@@ -177,7 +177,7 @@ describe("in the app", () => {
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#save-dns")?.closest("section"))).toEqual(["next-connect"]); // DNS card
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
-    expect(badgesIn(c.querySelector("#route-mode"))).toEqual(["next-connect"]); // Routing mode (plan route-mode-selector, was the Full tunnel box)
+    expect(badgesIn(c.querySelector("#route-mode")?.closest("label"))).toEqual(["next-connect"]); // Routing mode (plan route-mode-selector, was the Full tunnel box; a select in its label since plan route-mode-combobox)
     expect(badgesIn(c.querySelector('label[for="transport-select"]'))).toEqual(["next-connect"]); // Transport (plan tcp-data-transport)
     expect(badgesIn(c.querySelector("#observe-dns")?.closest("label"))).toEqual(["live"]); // observe-DNS
     expect(badgesIn(h2("Exit nodes"))).toEqual(["on-save"]); // exit rules editor head
@@ -210,7 +210,7 @@ describe("in the app", () => {
   it("a mid-session switch to Mesh only feeds the banner; #mode-pending-note is gone", async () => {
     const { view } = await renderAuthed();
     const c = view.container;
-    act(() => (c.querySelector("#route-mode-mesh") as HTMLInputElement).click());
+    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
     await settle();
     expect(c.querySelector("#mode-pending-note")).toBeNull();
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");

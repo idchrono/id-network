@@ -1,7 +1,7 @@
 // The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then two stacked
-// labelled setting lines (.conn-settings) — the Routing mode selector (plan route-mode-selector) and Transport, each with its ApplyBadge; then the
-// DNS line (the summary/status lines live in the StatusHero above). A mid-session mode change is announced by the shell's reconnect banner
-// (reconnectReasons) AND by the selector's own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the
+// labelled setting lines (.conn-settings) — the Routing mode select (plan route-mode-selector, a native select with a #route-mode-desc line since
+// plan route-mode-combobox) and Transport, each with its ApplyBadge; then the DNS line (the summary/status lines live in the StatusHero
+// above). A mid-session mode change is announced by the shell's reconnect banner (reconnectReasons) AND by the selector's own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the
 // 1 Hz DNS-mode line never re-renders the profile table.
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
@@ -9,7 +9,7 @@ import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
 import { ROUTE_MODES, dnsModeLineView, nextConnectRouteMode, routeModeLabel, routeModePending, routeModeUnavailable } from "../../utils";
 
-// What each segment does — its tooltip, and (with "applies at the next connect") the success toast.
+// What each mode does — its option tooltip, the #route-mode-desc line (plan route-mode-combobox), and (with "applies at the next connect") the success toast.
 const MODE_WORDS: Record<RouteMode, string> = {
   full: "full tunnel — all traffic through the exit node",
   apps: "app split — only the selected apps use the tunnel, everything else goes direct",
@@ -50,6 +50,8 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
     }
   };
   const unavailable = ROUTE_MODES.map(({ mode, label }) => ({ mode, label, why: routeModeUnavailable(mode, s.platform) })).filter((m) => m.why);
+  // plan route-mode-combobox: the select is described by the mode's words, plus the unavailable/pending lines while they render
+  const describedBy = ["route-mode-desc", unavailable.length > 0 && "route-mode-unavailable", s.pending && s.liveMode && "route-mode-pending"].filter(Boolean).join(" ");
 
   // The UDP | TCP transport selector (plan tcp-data-transport): same optimistic flip-and-revert as the route-mode selector,
   // persisted machine-wide via PUT /api/routing { transport }. A live session keeps the transport it connected with, so a
@@ -87,32 +89,26 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
 
       {/* the two machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
       <div className="conn-settings">
-        {/* plan route-mode-selector: four native radios (arrow keys move between the enabled ones) in a labelled radiogroup; a
-            segment this host cannot run is disabled with its reason as tooltip AND as visible text (aria-describedby) below */}
-        <div id="route-mode" className="conn-setting" role="radiogroup" aria-labelledby="route-mode-label" title="machine-wide, stored in routing.json — applies at the next connect">
-          <span id="route-mode-label">Routing mode</span>
-          <span className="chips-row">
+        {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
+            a mode this host cannot run stays listed but disabled (so a stored-but-unavailable mode is still the shown value), its
+            reason in the option title AND as visible text below; #route-mode-desc spells out the stored mode — all via aria-describedby */}
+        <label htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
+          Routing mode{" "}
+          <select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
             {ROUTE_MODES.map(({ mode, label }) => {
               const why = routeModeUnavailable(mode, s.platform);
               return (
-                <label key={mode} htmlFor={"route-mode-" + mode} className={why ? "dim" : undefined} title={why ? `${label} is not available here — ${why}` : MODE_WORDS[mode]}>
-                  <input
-                    id={"route-mode-" + mode}
-                    type="radio"
-                    name="route-mode"
-                    value={mode}
-                    checked={s.routeMode === mode}
-                    disabled={!!why}
-                    aria-describedby={why ? "route-mode-why-" + mode : undefined}
-                    onChange={() => void setRouteMode(mode)}
-                  />{" "}
+                <option key={mode} value={mode} disabled={!!why} title={why ? `${label} is not available here — ${why}` : MODE_WORDS[mode]}>
                   {label}
-                </label>
+                </option>
               );
             })}
-          </span>
+          </select>{" "}
           <ApplyBadge kind="next-connect" />
-        </div>
+        </label>
+        <p id="route-mode-desc" className="dim hint">
+          {MODE_WORDS[s.routeMode]}
+        </p>
         {unavailable.length > 0 && (
           <p id="route-mode-unavailable" className="dim hint">
             {unavailable.map((m, i) => (

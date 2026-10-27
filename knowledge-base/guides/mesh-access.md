@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -36,7 +36,7 @@ working either way.
 ## Split vs full tunnel
 
 The desktop clients connect as **full tunnel** by default. The machine-wide "Routing mode" selector on the Connection page
-([route modes](../features/exit-routing/route-modes.md)) offers App split and Domain routing too. Its "Mesh only" segment
+([route modes](../features/exit-routing/route-modes.md)) offers App split and Domain routing too. Its "Mesh only" option
 ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)) leaves the desktop with the overlay-ranges-only shape
 Android's split mode has. The choice below applies to the Android client, which offers both modes:
 

@@ -19,7 +19,7 @@ _None open._
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Routing mode: a combobox instead of radio buttons](tasks/route-mode-combobox.md) | Replace the Connection page's four-radio "Routing mode" group with a native `<select id="route-mode">` (disabled options for unsupported modes) plus a visible description line `#route-mode-desc`; UI only, API unchanged. | Implemented (uncommitted); manual checks remain: browser pass via `npm run dev:demo`, Android device picker |
 
 ## Bugs
 

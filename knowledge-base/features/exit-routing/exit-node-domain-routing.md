@@ -4,7 +4,7 @@ title: Exit-node domain routing (per-domain exit rules)
 description: The Domain routing route mode — steer egress to different gateways by destination domain with user regex rules; unmatched traffic goes to a persisted target (missing = this device, direct); hot-reloaded without reconnect.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
 sources:
   - id: route-mode-plan
     resource: plans/features/route-mode-selector.md
@@ -99,8 +99,8 @@ The mesh only ever sees IPs; domains enter through **client-side DNS observation
 
 # Dependencies & scope
 
-- Every session that is not in Domain routing ignores this feature ENTIRELY, exactly like an exit-node session ignores it for its own flows. That covers Full tunnel, App split and [mesh-only](mesh-only-mode.md) (the "Mesh only" segment). The stored default, rules, groups and the observation wish never apply there: no carve-in routes and no observation, and a mesh-only session additionally keeps its resolver zone-only with no redirection. The Routing page's rules/groups/observation controls are disabled in those modes; the values are kept, not applied.
-- Android cannot run Domain routing (VpnService bakes routes at `Establish()`, so `LocalExitUnsupported` is set). The segment is disabled there with that reason, and a hand-edited `domains` degrades to full tunnel at connect with a warning ([route modes](route-modes.md#connect-the-effective-mode)).
+- Every session that is not in Domain routing ignores this feature ENTIRELY, exactly like an exit-node session ignores it for its own flows. That covers Full tunnel, App split and [mesh-only](mesh-only-mode.md) (the "Mesh only" route mode). The stored default, rules, groups and the observation wish never apply there: no carve-in routes and no observation, and a mesh-only session additionally keeps its resolver zone-only with no redirection. The Routing page's rules/groups/observation controls are disabled in those modes; the values are kept, not applied.
+- Android cannot run Domain routing (VpnService bakes routes at `Establish()`, so `LocalExitUnsupported` is set). The Domain routing option of the Routing mode select is disabled there with that reason, and a hand-edited `domains` degrades to full tunnel at connect with a warning ([route modes](route-modes.md#connect-the-effective-mode)).
 - The DNS redirection is on **all three desktop platforms** (plan [desktop-platform-parity](../../../plans/archive/features/desktop-platform-parity.md)): Linux via the iptables IDNETDNS chain ([dns-redirect](../system-dns/dns-redirect.md)), macOS via a marker block in /etc/pf.conf — stub-resolver hosts only, the macOS norm: mDNSResponder at 127.0.0.53 ([pf form](../system-dns/pf-dns-redirect.md)) — and Windows by pointing EVERY up DNS-carrying adapter's server list at the resolver's actual loopback address (documented powershell cmdlet, :53 bind-fallback chain with a 127.0.0.5x marker alias) with exact per-adapter snapshot/restore + state-file crash recovery, no kernel-mode code ([win-dns-override](../system-dns/win-dns-override.md)). A platform that cannot redirect refuses by name (`SetupDnsRedirect` throws) — its persisted *default* still applies, and settings/UI/CLI are shared across all three platforms.
 - No protocol or server changes: gateways are ordinary advertised exit nodes.
 - The gateway value may also be the `local` sentinel — "this machine's own internet" as an exit destination; its per-destination kernel routing is a separate feature built on this one's map + policy ([local exit node](local-exit-node.md)).

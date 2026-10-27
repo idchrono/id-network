@@ -4,14 +4,14 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app list, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what App split with an empty app list runs.
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
 sources:
   - id: route-mode-plan
     resource: plans/features/route-mode-selector.md
-    title: Route mode selector — the checkbox became the "Mesh only" segment; RouteMode key + FullTunnel:false mirror
+    title: Route mode selector — the checkbox became the "Mesh only" route mode; RouteMode key + FullTunnel:false mirror
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
-    title: Four-segment "Routing mode" radio group replacing the "Full tunnel" checkbox
+    title: '"Routing mode" native select (#route-mode) replacing the "Full tunnel" checkbox'
   - id: plan
     resource: plans/features/mesh-only-mode.md
     title: Feature plan (semantics, decisions, acceptance criteria)
@@ -46,14 +46,14 @@ sources:
 
 # Purpose
 
-The **Mesh only** [route mode](route-modes.md) (`RouteMode: "mesh"`), one of the four segments of the Connection page's
+The **Mesh only** [route mode](route-modes.md) (`RouteMode: "mesh"`), one of the four options of the Connection page's
 "Routing mode" selector on every client (Linux, macOS, Windows, Android). The choice persists and takes effect at the
 NEXT connect, never mid-session. A mesh-only session joins the mesh and makes peers reachable by their overlay IPs ONLY.
 Everything else on the host stays exactly as when disconnected: no default route, no per-destination carve-ins, no
 system-DNS redirection.
 
 > **History.** Plan mesh-only-mode shipped this as the Connection page's "Full tunnel (all traffic through the exit node)"
-> checkbox, where unchecked meant mesh-only. Plan route-mode-selector replaced that checkbox with the "Mesh only" segment.
+> checkbox, where unchecked meant mesh-only. Plan route-mode-selector replaced that checkbox with the "Mesh only" route mode, an option of the "Routing mode" select since plan route-mode-combobox.
 > The session behaviour below is unchanged.
 
 A session also runs mesh-only when the stored mode is **App split with an empty app list**. `DesktopApp.ConnectRouteMode`
@@ -110,9 +110,9 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 # UI (shared SPA, every platform)
 
-- Connection page: "Mesh only" is the fourth segment (`#route-mode-mesh`) of the "Routing mode" radio group (`#route-mode`), the first of the two stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
+- Connection page: "Mesh only" is the fourth option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), the first of the two stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
   via `PUT /api/routing {routeMode: "mesh"}` and reverted on failure, with a toast saying it applies at the next connect ([route modes](route-modes.md#interface)).
-- While the stored mode is mesh: the Exit Node panel is not rendered (the stored gateway pick untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place. The Apps card is hidden too, because it renders only in App split. The Routing page's exit-rules/groups/observation/capture controls disable with the same hint. Picking another segment restores exactly what was configured.
+- While the stored mode is mesh: the Exit Node panel is not rendered (the stored gateway pick untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place. The Apps card is hidden too, because it renders only in App split. The Routing page's exit-rules/groups/observation/capture controls disable with the same hint. Picking another mode restores exactly what was configured.
 - The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the live session's mode differs from the one the next connect would run, a line
   (`#route-mode-pending`, "this session runs … — … applies at the next connect") explains that the session keeps the
@@ -133,7 +133,7 @@ absent-keeps / wrong-typed-400, idle `meshOnly=false`), the stats slot in `Stats
 # Dependencies & scope
 
 - Every platform: since plan android-web-ui-parity Android runs the same Engine and shared SPA, so the Mesh only
-  segment is the same there. A CLI `up` flag, server/protocol changes, per-profile modes and live mid-session switching
+  option is the same there. A CLI `up` flag, server/protocol changes, per-profile modes and live mid-session switching
   are out of scope (plan mesh-only-mode). The one-shot `route-mode mesh` CLI sets the stored mode ([route modes](route-modes.md#interface)).
 - No new platform surface: zero footprint is simply *not calling* the existing `IClientPlatform` members — the mode
   reuses the exit-node session's zone-only DNS shape and the overlay-subnet route every session already installs.

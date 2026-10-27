@@ -1,9 +1,10 @@
-// Plan route-mode-selector (task 06) against the real App wiring: the Connection page's four-segment "Routing mode" radio group
-// (Full tunnel / App split / Domain routing / Mesh only) replaces the "Full tunnel" checkbox — segments the host cannot run are
-// disabled with their reason, a pick is an optimistic PUT /api/routing { routeMode } reverted on failure, and a live session in
-// another mode gets a status line. The stored mode then gates the other surfaces: AppsCard only in App split (warning on an empty
-// list), the exit picker per mode (no "this device" in Full/App split, the unmatched-traffic target with persistence in Domain
-// routing, hidden in Mesh only), and the Routing page's rule/group/observation controls only in Domain routing.
+// Plan route-mode-selector (task 06) against the real App wiring, reshaped by plan route-mode-combobox: the Connection page's
+// "Routing mode" line is one native <select id="route-mode"> (Full tunnel / App split / Domain routing / Mesh only) plus a visible
+// #route-mode-desc line — options the host cannot run stay listed but disabled with their reason, a pick is an optimistic PUT
+// /api/routing { routeMode } reverted on failure, and a live session in another mode gets a status line. The stored mode then gates
+// the other surfaces: AppsCard only in App split (warning on an empty list), the exit picker per mode (no "this device" in Full/App
+// split, the unmatched-traffic target with persistence in Domain routing, hidden in Mesh only), and the Routing page's
+// rule/group/observation controls only in Domain routing.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
@@ -33,7 +34,12 @@ async function boot(state: Record<string, unknown>, rt: Record<string, unknown>)
   return { c: view.container, fetchMock, es };
 }
 
-const radio = (c: HTMLElement, mode: string) => c.querySelector<HTMLInputElement>("#route-mode-" + mode)!;
+// plan route-mode-combobox: the selector is one native <select>; picks are change events, never clicks
+const sel = (c: HTMLElement) => c.querySelector<HTMLSelectElement>("#route-mode")!;
+const opt = (c: HTMLElement, mode: string) => c.querySelector<HTMLOptionElement>(`#route-mode option[value="${mode}"]`)!;
+const desc = (c: HTMLElement) => c.querySelector("#route-mode-desc")?.textContent;
+const describedBy = (c: HTMLElement) => (sel(c).getAttribute("aria-describedby") ?? "").split(" ");
+const pick = (c: HTMLElement, mode: string) => fireEvent.change(sel(c), { target: { value: mode } });
 
 describe("route-mode helpers", () => {
   it("parses routeMode, falling back to the legacy fullTunnel flag for an old backend", () => {
@@ -68,67 +74,93 @@ describe("route-mode helpers", () => {
 });
 
 describe("routing mode selector", () => {
-  it("renders four labelled radios in a radiogroup with the next-connect badge; the stored mode is checked", async () => {
+  it("renders a labelled select with the next-connect badge and the stored mode's description; the stored mode is selected", async () => {
     const { c } = await boot(connected(), routing({ routeMode: "domains" }));
-    const group = c.querySelector('#route-mode[role="radiogroup"]')!;
-    expect(group.getAttribute("aria-labelledby")).toBe("route-mode-label");
-    expect(c.querySelector("#route-mode-label")?.textContent).toBe("Routing mode");
-    const radios = [...group.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
-    expect(radios.map((r) => r.value)).toEqual(["full", "apps", "domains", "mesh"]);
-    expect(radios.map((r) => r.closest("label")?.textContent?.trim())).toEqual(["Full tunnel", "App split", "Domain routing", "Mesh only"]);
-    expect(new Set(radios.map((r) => r.name)).size).toBe(1); // one native group: arrow keys move between segments
-    expect(radios.filter((r) => r.checked).map((r) => r.value)).toEqual(["domains"]);
-    expect(radios.every((r) => !r.disabled)).toBe(true); // this host can do all four
-    expect([...group.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]);
+    const select = sel(c);
+    expect(select.tagName).toBe("SELECT");
+    const label = select.closest("label")!;
+    expect(label.classList.contains("conn-setting")).toBe(true); // laid out like the Transport line
+    expect(label.htmlFor).toBe("route-mode");
+    expect(label.textContent?.startsWith("Routing mode")).toBe(true);
+    const options = [...select.options];
+    expect(options.map((o) => o.value)).toEqual(["full", "apps", "domains", "mesh"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Full tunnel", "App split", "Domain routing", "Mesh only"]);
+    expect(select.value).toBe("domains");
+    expect(options.every((o) => !o.disabled)).toBe(true); // this host can do all four
+    expect([...label.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]);
+    expect(desc(c)).toBe("domain routing — only domains matched by your rules use their exit nodes, unmatched traffic goes to the picked target");
+    expect(c.querySelector("#route-mode-desc")!.className).toBe("dim hint");
+    expect(describedBy(c)).toEqual(["route-mode-desc"]); // nothing unavailable, nothing pending
+    // the radio group is gone: no radio(group) role, no group label, no per-segment ids, no radio inputs (built selectors keep the
+    // old literals out of the tree, so a repo grep for them stays empty)
+    expect(c.querySelector('[role^="radio"]')).toBeNull();
+    expect(c.querySelector("#route-mode-label")).toBeNull();
+    expect(c.querySelectorAll(["full", "apps", "domains", "mesh"].map((m) => "#route-mode-" + m).join(", "))).toHaveLength(0);
+    expect(c.querySelector('input[name="route-mode"]')).toBeNull();
     expect(c.querySelector("#full-tunnel-cb")).toBeNull(); // the old checkbox is gone
     expect(c.querySelector("#route-mode-unavailable")).toBeNull();
   });
 
-  it("disables App split / Domain routing where the host cannot run them, with the reason as tooltip and described text", async () => {
+  it("disables App split / Domain routing where the host cannot run them, with the reason as option title and described text", async () => {
     const { c } = await boot(connected({ platform: { name: "Windows", localExit: false, localExitReason: "no WFP filter" } }), routing());
-    expect(radio(c, "full").disabled).toBe(false);
-    expect(radio(c, "mesh").disabled).toBe(false);
-    expect(radio(c, "apps").disabled).toBe(true);
-    expect(radio(c, "domains").disabled).toBe(true);
-    expect(radio(c, "apps").closest("label")!.title).toContain("not supported on this platform");
-    expect(radio(c, "domains").closest("label")!.title).toContain("no WFP filter");
-    expect(c.querySelector("#" + radio(c, "domains").getAttribute("aria-describedby"))?.textContent).toContain("Domain routing: no WFP filter");
-    expect(c.querySelector("#" + radio(c, "apps").getAttribute("aria-describedby"))?.textContent).toContain("App split: not supported on this platform");
+    expect(opt(c, "full").disabled).toBe(false);
+    expect(opt(c, "mesh").disabled).toBe(false);
+    expect(opt(c, "apps").disabled).toBe(true); // still listed, just not pickable
+    expect(opt(c, "domains").disabled).toBe(true);
+    expect(opt(c, "apps").title).toBe("App split is not available here — not supported on this platform");
+    expect(opt(c, "domains").title).toBe("Domain routing is not available here — no WFP filter");
+    expect(opt(c, "full").title).toBe("full tunnel — all traffic through the exit node"); // an enabled option's title is its words
+    expect(c.querySelector("#route-mode-why-domains")?.textContent).toContain("Domain routing: no WFP filter");
+    expect(c.querySelector("#route-mode-why-apps")?.textContent).toContain("App split: not supported on this platform");
+    expect(describedBy(c)).toEqual(["route-mode-desc", "route-mode-unavailable"]);
+  });
+
+  it("a stored but unavailable mode stays the selected value, with its description and the full-tunnel note", async () => {
+    const { c } = await boot(connected({ platform: { name: "Windows", localExit: false, localExitReason: "no WFP filter" } }), routing({ routeMode: "domains" }));
+    expect(sel(c).value).toBe("domains");
+    expect(opt(c, "domains").disabled).toBe(true);
+    expect(desc(c)).toContain("domain routing — only domains matched");
+    expect(c.querySelector("#route-mode-why-domains")?.textContent).toContain("— connects run as full tunnel");
   });
 
   it("shows the host's own App split reason (Linux without cgroup v2)", async () => {
     const { c } = await boot(connected({ platform: { name: "Linux", apps: false, appsReason: "cgroup v2 is not mounted", localExit: true } }), routing());
-    expect(radio(c, "apps").disabled).toBe(true);
+    expect(opt(c, "apps").disabled).toBe(true);
+    expect(opt(c, "apps").title).toContain("cgroup v2 is not mounted");
     expect(c.querySelector("#route-mode-why-apps")?.textContent).toContain("cgroup v2 is not mounted");
-    expect(radio(c, "domains").disabled).toBe(false);
+    expect(opt(c, "domains").disabled).toBe(false);
   });
 
   it("a pick PUTs { routeMode } optimistically and toasts that it applies at the next connect", async () => {
     const { c, fetchMock } = await boot(connected({ routeMode: "full" }), routing());
+    expect(desc(c)).toBe("full tunnel — all traffic through the exit node");
     fetchMock.mockClear();
-    fireEvent.click(radio(c, "mesh"));
-    expect(radio(c, "mesh").checked).toBe(true); // optimistic
+    pick(c, "mesh");
+    expect(sel(c).value).toBe("mesh"); // optimistic
+    expect(desc(c)).toBe("mesh only — peers reachable by overlay IP, nothing else on this machine is touched"); // follows the pick
     await settle();
-    expect(puts(fetchMock)).toEqual([{ routeMode: "mesh" }]); // exactly the one field
-    expect(document.body.textContent).toContain("mesh only — peers reachable by overlay IP");
-    expect(document.body.textContent).toContain("applies at the next connect");
+    expect(puts(fetchMock)).toEqual([{ routeMode: "mesh" }]); // exactly one PUT, exactly the one field
+    expect(document.body.textContent).toContain("mesh only — peers reachable by overlay IP, nothing else on this machine is touched; applies at the next connect");
     // the live session still runs Full tunnel: the status line says so, and the shell's banner lists the mode
     expect(c.querySelector("#route-mode-pending")?.textContent).toBe("this session runs Full tunnel — Mesh only applies at the next connect");
+    expect(describedBy(c)).toEqual(["route-mode-desc", "route-mode-pending"]);
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
   });
 
-  it("a rejected pick reverts the selector and toasts the server's reason", async () => {
+  it("a rejected pick reverts the selector and its description and toasts the server's reason", async () => {
     const { c, fetchMock } = await boot(connected({ routeMode: "full" }), routing());
     const ok = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation(async (path: string, init?: RequestInit) =>
       init?.method === "PUT" ? ({ status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "unknown route mode 'x'" }) } as never) : ok(path, init),
     );
-    fireEvent.click(radio(c, "domains"));
+    pick(c, "domains");
+    expect(desc(c)).toContain("domain routing"); // optimistic
     await settle();
-    expect(radio(c, "full").checked).toBe(true);
-    expect(radio(c, "domains").checked).toBe(false);
+    expect(sel(c).value).toBe("full");
+    expect(desc(c)).toBe("full tunnel — all traffic through the exit node"); // reverted with the selection
     expect(document.body.textContent).toContain("unknown route mode 'x'");
     expect(c.querySelector("#route-mode-pending")).toBeNull();
+    expect(describedBy(c)).toEqual(["route-mode-desc"]);
   });
 
   it("App split with an empty list (live: mesh) shows the empty-list warning, not a misleading pending line", async () => {
@@ -158,7 +190,7 @@ describe("AppsCard follows the route mode", () => {
   it("switching the selector to App split brings the card in (empty list → warning)", async () => {
     const { c } = await boot(connected(), routing());
     expect(c.querySelector("#apps-card")).toBeNull();
-    fireEvent.click(radio(c, "apps"));
+    pick(c, "apps");
     await settle();
     expect(c.querySelector("#apps-card #apps-empty-warning")).not.toBeNull();
     expect(document.body.textContent).toContain("no apps selected yet: only the mesh is reachable");

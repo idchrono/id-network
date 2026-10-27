@@ -4,11 +4,14 @@ title: Route modes (Full tunnel / App split / Domain routing / Mesh only)
 description: One explicit, mutually exclusive route mode in routing.json (full | apps | domains | mesh) decides at connect time whether a session full-tunnels, splits by app, applies per-domain exit rules or stays mesh-only — with one-time inference for old files, a FullTunnel:false downgrade mirror, capability degrade and the empty-app-list mesh fallback.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
 sources:
   - id: plan
     resource: plans/features/route-mode-selector.md
     title: Feature plan route-mode-selector (mode semantics table, decisions, acceptance criteria)
+  - id: plan-combobox
+    resource: plans/tasks/route-mode-combobox.md
+    title: Task plan route-mode-combobox — the Routing mode control became a native select with a description line
   - id: type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
     title: RouteMode enum + RouteModes wire names / Parse / TryParse / ToWire
@@ -41,7 +44,7 @@ sources:
     title: exit-rules enable|disable retired (exit 2), list banner names the route mode
   - id: ui-selector
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
-    title: four-segment "Routing mode" radio group, disabled segments with reasons, pending line
+    title: '"Routing mode" native select (#route-mode), disabled options with reasons, #route-mode-desc description line, pending line'
   - id: ui-picker
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodePanel.tsx
     title: per-mode exit picker; Domain routing persists the unmatched-traffic target
@@ -85,7 +88,7 @@ time only**. A live session keeps the mode it connected with, and a change appli
 - Exit-node sessions ignore apps and domains exactly as before. A stored `mesh` still conflicts with the exit-node role, and
   the engine refuses that connect.
 - Mesh only is byte-identical to the [mesh-only mode](mesh-only-mode.md) session. Only its control changed, from a
-  checkbox to a segment.
+  checkbox to an option of the "Routing mode" select.
 
 # Storage
 
@@ -209,11 +212,20 @@ longer writes the default (nor `exitRulesEnabled`); it shows a read-only mirror,
   - `exit-rules enable|disable` exits 2 with `error: the exit-rules switch was replaced by route modes — use 'route-mode domains' or 'route-mode full'`;
   - `exit-rules list` prints `(not applied — route mode is <mode>; …)` whenever the mode is not `domains`.
 - **Web UI (shared SPA):**
-  - The Connection card has a "Routing mode" radio group (`#route-mode`, radios `#route-mode-full|apps|domains|mesh`) with
-    a next-connect badge. A pick is saved optimistically with `PUT {routeMode}` and reverted with a toast on failure.
-  - A segment the host cannot run is disabled. Its reason shows as a tooltip and as visible text (`#route-mode-unavailable`):
-    App split when `platform.apps !== true` (`appsReason` or a generic text), Domain routing when
-    `platform.localExit !== true` (`localExitReason`).
+  - The Connection card has a "Routing mode" line: a native `<select id="route-mode">` inside `label.conn-setting`, built
+    like the Transport line below it, with a next-connect badge. Its four options are `full`, `apps`, `domains`, `mesh`
+    ("Full tunnel", "App split", "Domain routing", "Mesh only"), and its value is the stored mode. A pick is saved
+    optimistically with `PUT {routeMode}` and reverted with a toast on failure. On Android the WebView opens the system
+    picker instead of four wrapping controls.
+  - A mode the host cannot run stays listed as a **disabled** option, so a stored but unavailable mode is still the
+    shown value. The option's `title` is "`<label>` is not available here — `<why>`", and the visible
+    `#route-mode-unavailable` line lists every unavailable mode's reason (spans `#route-mode-why-<mode>`), with
+    "— connects run as full tunnel" after the stored one: App split when `platform.apps !== true` (`appsReason` or a
+    generic text), Domain routing when `platform.localExit !== true` (`localExitReason`).
+  - A visible `#route-mode-desc` line (`dim hint`) under the select spells out the stored mode (the component's
+    `MODE_WORDS`, e.g. "full tunnel — all traffic through the exit node"). It follows the optimistic pick and reverts with it.
+  - The select's `aria-describedby` is `route-mode-desc`, plus `route-mode-unavailable` and `route-mode-pending` while
+    those lines are rendered.
   - `#route-mode-pending` appears while the live session runs another mode than the next connect would. That comparison uses
     the effective next-connect mode, so a degrade or an empty App split never reads as pending. The reconnect banner reason
     is "routing mode".

@@ -315,7 +315,7 @@ describe("connection card rows", () => {
     const primary = c.querySelector(".conn-primary")!;
     expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
     expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
-    for (const id of ["#route-mode-full", "#transport-select"]) {
+    for (const id of ["#route-mode", "#transport-select"]) {
       const el = c.querySelector(id)!;
       expect(primary.contains(el)).toBe(false); // no four-controls-in-one-wrap anymore
       expect(el.closest(".conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
