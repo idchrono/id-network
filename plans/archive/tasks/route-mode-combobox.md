@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-27
 updated: 2026-10-27
 ---
 
 # Routing mode: a combobox instead of radio buttons
+
+## Status: Completed (2026-10-27 — c4d5246)
 
 ## Summary
 
