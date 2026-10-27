@@ -10,7 +10,7 @@
 // copy that resets on restart. Not emulated: the Android native bridge (/__idnet/*), self-update, the per-app VPN list.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PortForward, Profile, WireExitRule } from "../src/types";
+import type { AccessRule, PortForward, Profile, RouteMode, WireExitRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -136,7 +136,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       return [200, {}];
     case "POST /api/connect":
     case "POST /api/disconnect":
-      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
+      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle", routeMode: res === "connect" ? ((s.routing.routeMode as RouteMode | undefined) ?? "full") : null }; // the live mode: what was stored at connect, none while idle
       broadcastState();
       return [200, {}];
     case "POST /api/gateway/:id": // /api/gateway/select
@@ -146,7 +146,10 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "GET /api/routing":
       return [200, s.routing];
     case "PUT /api/routing": {
-      const next = { ...s.routing, ...b };
+      // per-key like RoutingApi: the exit block merges (an absent default/groups/rules keeps the stored one), fullTunnel follows routeMode
+      const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };
+      if (typeof b.routeMode === "string") next.fullTunnel = b.routeMode !== "mesh";
+      else if (typeof b.fullTunnel === "boolean") next.routeMode = b.fullTunnel ? (s.routing.routeMode === "mesh" ? "full" : s.routing.routeMode) : "mesh";
       const rules = (next.exitNodes?.rules ?? []) as WireExitRule[];
       if (next.exitNodes) next.exitNodes = { ...next.exitNodes, rules: rules.map((r) => ({ ...r, id: r.id || mint("r") })) }; // new rows get ids, like the store
       s.routing = next;

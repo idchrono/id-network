@@ -25,8 +25,6 @@ internal interface ILinuxRoutingOps
 
     /// <summary>Reverse of <see cref="InstallAppTunnelDefault"/> (best effort, never throws).</summary>
     void RemoveAppTunnelDefault(IReadOnlyList<string>? localSubnets);
-
-    void AddAppTunnelRoute(IPAddress ip);
 }
 
 /// <summary>Production <see cref="ILinuxRoutingOps"/>: forwards to <see cref="NetConfig"/> exactly as <see cref="LinuxPlatform"/> did before the seam.</summary>
@@ -64,8 +62,6 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
             NetConfig.RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioMarked - 1}");
         }
     }
-
-    public void AddAppTunnelRoute(IPAddress ip) => NetConfig.AddAppTunnelRoute(ip);
 
     private static IEnumerable<string> Cidrs(IReadOnlyList<string>? localSubnets) =>
         (localSubnets ?? []).Select(c => c.Trim()).Where(c => c.Length > 0);

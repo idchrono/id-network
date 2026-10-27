@@ -77,6 +77,24 @@ public sealed class DesktopApp
     /// answering 404 there. Mirrored to the UI as <c>/api/state.platform.apps</c>.</summary>
     public IAppInventory? Apps { get; set; }
 
+    /// <summary>Why this host cannot split by app although its OS layer has the capability (plan route-mode-selector): the
+    /// <see cref="IAppSplitTunnel.AppSplitUnsupported"/> text (Linux on a cgroup v1/hybrid host) — null when the capability is
+    /// there or the platform has none at all. Mirrored to the UI as <c>/api/state.platform.appsReason</c> (App split segment tooltip).</summary>
+    public string? AppsUnsupported { get; set; }
+
+    /// <summary>The allowlist the platform applies right now (plan route-mode-selector) — what both hosts' allowlist providers
+    /// return (Linux <see cref="IAppSplitTunnel.AllowedAppsProvider"/>, Android's <c>AllowedPackagesProvider</c>): the stored list
+    /// while the LIVE session runs App split, otherwise empty. Connect-time semantics: a stored-mode switch mid-session never
+    /// flips a live session (the Linux scope watcher re-reads this every ≤ 5 s), while list edits inside App split still land
+    /// live. Setup runs after the session exists, so the connect-time read already sees the mode being connected; only while
+    /// idle (the pre-session connect note) does the stored mode answer.</summary>
+    public IReadOnlyList<string> SessionAllowedApps() => SessionAllowedApps(Engine.RouteMode, () => Routing.RouteMode, Routing.AllowedApps);
+
+    /// <summary>Pure half of <see cref="SessionAllowedApps()"/>: <paramref name="allowedApps"/> when the session's mode (the stored
+    /// one, read lazily, only while no session is live) is App split, otherwise empty.</summary>
+    internal static IReadOnlyList<string> SessionAllowedApps(RouteMode? live, Func<RouteMode> stored, IReadOnlyList<string> allowedApps) =>
+        (live ?? stored()) == RouteMode.Apps ? allowedApps : [];
+
     /// <summary>Host capability replacing the desktop self-update pipeline behind /api/update* when the OS cannot replace its own
     /// executable (Android's APK installer flow, plan android-web-ui-parity task 09). Null = today's desktop pipeline, unchanged.</summary>
     public IClientUpdateHost? UpdateHost { get; set; }
@@ -178,6 +196,7 @@ public sealed class DesktopApp
             stealth = e.Stealth,
             exitNode = e.ExitNode,
             meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
+            routeMode = e.RouteMode?.ToWire(), // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after capability degrade / the empty-app-list mesh fallback; null while idle) — the stored one is GET /api/routing's
             transport = e.ActiveTransport,           // plan tcp-data-transport: the data plane IN USE ("udp" | "tcp", null while idle) — what the connection indicator shows
             requestedTransport = e.RequestedTransport, // …and what this session asked for; a mismatch means TCP fell back to UDP (the server offers no data-link)
             overlayIp = e.OverlayIp?.ToString(),
@@ -194,6 +213,7 @@ public sealed class DesktopApp
                 localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
                 localExitReason = e.Platform.LocalExitUnsupported,
                 apps = Apps is not null, // plan linux-per-app-split-tunnel: GET /api/apps answers (Android; Linux on cgroup v2) — the SPA's gate for the per-app card
+                appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why App split is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text)
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -436,6 +456,7 @@ public sealed class DesktopApp
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
         }
 
+        var (routeMode, meshOnly) = ConnectRouteMode();
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
             p.NodeKeyHex, p.Network,
@@ -443,11 +464,13 @@ public sealed class DesktopApp
             ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it). No Stealth passed — sealing is unconditional since plan control-channel-stealth-always-on.
                                                                                                                      // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
-            // Plan mesh-only-mode: the machine-wide "Full tunnel" checkbox, read at connect time — mesh-only sessions
-            // skip every platform routing/DNS call (zero host footprint) and conflict with the exit-node role.
-            MeshOnly: Routing.MeshOnly,
+            // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
+            // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or
+            // app split with an empty list), and the EFFECTIVE mode rides along so the engine gates rules per session.
+            MeshOnly: meshOnly,
             // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
-            Transport: TransportOverride ?? Routing.Transport));
+            Transport: TransportOverride ?? Routing.Transport,
+            RouteMode: routeMode));
         if (err is null)
         {
             PersistSelection(p.Id);
@@ -456,6 +479,45 @@ public sealed class DesktopApp
         }
 
         return err;
+    }
+
+    /// <summary>The route mode a connect starting NOW runs with (plan route-mode-selector), from the stored mode: a mode this
+    /// platform cannot do degrades to <see cref="RouteMode.Full"/> with a warning (Domain routing without per-destination
+    /// routing; App split without an app inventory), and App split with an empty list runs mesh-only (logged) — the effective
+    /// mode is then <see cref="RouteMode.Mesh"/>. An exit-node session ignores apps/domains exactly as before, so neither the
+    /// degrade nor the empty-list fallback applies to it; a stored Mesh still conflicts with the exit role (the engine refuses).</summary>
+    internal (RouteMode Mode, bool MeshOnly) ConnectRouteMode()
+    {
+        var mode = Routing.RouteMode;
+        if (mode == RouteMode.Mesh)
+        {
+            return (mode, true);
+        }
+
+        if (ExitNode)
+        {
+            return (mode, false);
+        }
+
+        if (mode == RouteMode.Domains && Engine.Platform.LocalExitUnsupported is { } noLe)
+        {
+            AppLog.Warn($"route mode: domain routing is not supported on {Engine.Platform.Name} ({noLe}) — this session runs as full tunnel");
+            return (RouteMode.Full, false);
+        }
+
+        if (mode == RouteMode.Apps && Apps is null)
+        {
+            AppLog.Warn($"route mode: app split is not supported on {Engine.Platform.Name} (no per-app tunnel selection) — this session runs as full tunnel");
+            return (RouteMode.Full, false);
+        }
+
+        if (mode == RouteMode.Apps && Routing.AllowedApps.Count == 0)
+        {
+            AppLog.Warn("route mode: app split with no apps selected — this session runs mesh only (only the mesh is reachable, internet goes direct)");
+            return (RouteMode.Mesh, true);
+        }
+
+        return (mode, false);
     }
 
     /// <summary>Persist the last-used selection so a reopened UI restores it. A no-op when nothing changed.</summary>

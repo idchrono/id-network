@@ -11,6 +11,7 @@
     "exitRulesEnabled": true,
     "observeDns": false,
     "fullTunnel": true,
+    "routeMode": "full",
     "transport": "udp",
     "dnsMode": "system",
     "dohProvider": "cloudflare",

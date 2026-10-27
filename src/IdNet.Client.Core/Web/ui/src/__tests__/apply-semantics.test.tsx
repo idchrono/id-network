@@ -40,11 +40,13 @@ describe("pendingReconnect", () => {
   });
 
   it("reconnectReasons adds the derived mode mismatch and is empty unless connected", () => {
-    const base = { st: { ...connected, meshOnly: false }, fullTunnel: true, pendingReconnect: ["subnets" as const] };
+    const base = { st: { ...connected, meshOnly: false, routeMode: "full" as const }, routeMode: "full" as const, allowedApps: [], pendingReconnect: ["subnets" as const] };
     expect(reconnectReasons(base)).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, fullTunnel: false })).toEqual(["subnets", "mode"]); // box flipped to mesh-only mid-session
-    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true }, fullTunnel: false })).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, st: idle, fullTunnel: false })).toEqual([]);
+    expect(reconnectReasons({ ...base, routeMode: "mesh" })).toEqual(["subnets", "mode"]); // mode switched to mesh-only mid-session
+    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true, routeMode: "mesh" }, routeMode: "mesh" })).toEqual(["subnets"]);
+    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true, routeMode: "mesh", platform: { apps: true } }, routeMode: "apps" })).toEqual(["subnets"]); // App split with no apps connects mesh-only — nothing pending
+    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true }, routeMode: "mesh" })).toEqual(["subnets"]); // a backend without st.routeMode: the meshOnly fallback
+    expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
   });
 });
@@ -154,7 +156,7 @@ describe("runReconnect", () => {
 
 const ROUTING = {
   localSubnets: [],
-  exitRulesEnabled: true,
+  routeMode: "domains", // plan route-mode-selector: the rule editor below acts only in Domain routing
   exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b\\.com", gateway: "gw2", group: null }] },
 };
 
@@ -175,14 +177,13 @@ describe("in the app", () => {
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#save-dns")?.closest("section"))).toEqual(["next-connect"]); // DNS card
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
-    expect(badgesIn(c.querySelector('label[for="full-tunnel-cb"]'))).toEqual(["next-connect"]); // Full tunnel
+    expect(badgesIn(c.querySelector("#route-mode"))).toEqual(["next-connect"]); // Routing mode (plan route-mode-selector, was the Full tunnel box)
     expect(badgesIn(c.querySelector('label[for="transport-select"]'))).toEqual(["next-connect"]); // Transport (plan tcp-data-transport)
-    expect(badgesIn(c.querySelector("#exit-enabled")?.closest("label"))).toEqual(["live"]); // exit-routing master switch
     expect(badgesIn(c.querySelector("#observe-dns")?.closest("label"))).toEqual(["live"]); // observe-DNS
     expect(badgesIn(h2("Exit nodes"))).toEqual(["on-save"]); // exit rules editor head
     expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs
     expect(badgesIn(c.querySelector("#auto-update-toggle")?.closest("label"))).toEqual(["live"]); // auto-update
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(9); // nothing else carries one
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(8); // nothing else carries one (the exit-routing master switch is gone)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -206,13 +207,13 @@ describe("in the app", () => {
     expect(c.querySelector("#reconnect-banner")).toBeNull();
   });
 
-  it("a mid-session Full tunnel flip feeds the banner; #mode-pending-note is gone", async () => {
+  it("a mid-session switch to Mesh only feeds the banner; #mode-pending-note is gone", async () => {
     const { view } = await renderAuthed();
     const c = view.container;
-    act(() => (c.querySelector("#full-tunnel-cb") as HTMLInputElement).click());
+    act(() => (c.querySelector("#route-mode-mesh") as HTMLInputElement).click());
     await settle();
     expect(c.querySelector("#mode-pending-note")).toBeNull();
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(tunnel mode)");
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
   });
 
   it("the Transport selector reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {

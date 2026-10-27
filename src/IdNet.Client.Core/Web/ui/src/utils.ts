@@ -1,5 +1,5 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
-import type { AccessRule, CapturedDomain, ExitGroup, ExitRule, PeerInfo, StateFrame, WireExitRule } from "./types";
+import type { AccessRule, CapturedDomain, ExitGroup, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireExitRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
@@ -63,6 +63,61 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   }
   if (gateways.length > 0) return `auto-selecting from ${gateways.length} exit-node(s)`;
   return "";
+}
+
+// ---- route mode (plan route-mode-selector) ------------------------------------------------------
+export const ROUTE_MODES: readonly { mode: RouteMode; label: string }[] = [
+  { mode: "full", label: "Full tunnel" },
+  { mode: "apps", label: "App split" },
+  { mode: "domains", label: "Domain routing" },
+  { mode: "mesh", label: "Mesh only" },
+];
+
+export const routeModeLabel = (mode: RouteMode): string => ROUTE_MODES.find((m) => m.mode === mode)?.label ?? mode;
+
+// GET /api/routing's routeMode, else (a backend that predates it) the old fullTunnel flag: false = mesh, anything else = full.
+export function parseRouteMode(data: { routeMode?: string | null; fullTunnel?: boolean | null }): RouteMode {
+  const m = String(data.routeMode ?? "").trim().toLowerCase();
+  if (ROUTE_MODES.some((x) => x.mode === m)) return m as RouteMode;
+  return data.fullTunnel === false ? "mesh" : "full";
+}
+
+// Why this host cannot run `mode` (the selector's disabled-segment tooltip), or null when it can. The capability flags of
+// /api/state.platform decide — absent (old backend, idle frame without platform) counts as unsupported.
+export function routeModeUnavailable(mode: RouteMode, platform?: Pick<PlatformInfo, "apps" | "appsReason" | "localExit" | "localExitReason"> | null): string | null {
+  if (mode === "apps" && platform?.apps !== true) return platform?.appsReason?.trim() || "not supported on this platform";
+  if (mode === "domains" && platform?.localExit !== true) return platform?.localExitReason?.trim() || "not supported on this platform";
+  return null;
+}
+
+// The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: an unsupported mode degrades to full,
+// App split with no apps runs mesh only; an exit-node session keeps the stored mode (it ignores apps/domains either way).
+export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "allowedApps">): RouteMode {
+  const mode = s.routeMode;
+  if (mode === "mesh" || s.st.exitNode) return mode;
+  if (routeModeUnavailable(mode, s.st.platform)) return "full";
+  if (mode === "apps" && s.allowedApps.length === 0) return "mesh";
+  return mode;
+}
+
+// Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
+// so App split with an empty list (live: mesh) or a degraded mode never reads as "pending". A backend without st.routeMode
+// falls back to the mesh-only comparison (plan mesh-only-mode). Idle: never pending.
+export function routeModePending(s: Pick<Store, "st" | "routeMode" | "allowedApps">): boolean {
+  if (s.st.state !== "connected") return false;
+  const next = nextConnectRouteMode(s);
+  return s.st.routeMode ? s.st.routeMode !== next : !!s.st.meshOnly !== (next === "mesh");
+}
+
+// Domain routing's target for unmatched traffic (plan route-mode-selector step 6): the live pick of a domain-routing session,
+// else the persisted ExitNodes.Default, else "this device" (direct) — the engine's `preferred ?? Default ?? local`.
+export function domainTarget(st: Pick<StateFrame, "routeMode" | "activeGateway">, exitDefault: string): string {
+  return (st.routeMode === "domains" ? st.activeGateway : null) || exitDefault || LOCAL_EXIT;
+}
+
+// The words for a domain-routing target: "this device (direct)" for the local sentinel, else the node's label.
+export function domainTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
+  return id === LOCAL_EXIT ? "this device (direct)" : gatewayLabel(id, gateways);
 }
 
 // The status hero's state: connected / connecting from the frame, an "error…" status while idle, else idle.
@@ -231,14 +286,14 @@ export function isExitDirty(s: ExitDirtyInput): boolean {
   return v;
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "tunnel mode", transport: "transport" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "routing mode", transport: "transport" };
 
 // What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
-// "mode" while the live session's mode disagrees with the "Full tunnel" box (plan mesh-only-mode) — derived, so flipping
-// the box back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
-export function reconnectReasons(s: Pick<Store, "st" | "fullTunnel" | "pendingReconnect">): ReconnectReason[] {
+// "mode" while the live session's mode disagrees with the stored route mode (routeModePending, plan route-mode-selector) —
+// derived, so picking the live mode back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
+export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  const modePending = !!s.st.meshOnly !== !s.fullTunnel;
+  const modePending = routeModePending(s);
   return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
 }
 

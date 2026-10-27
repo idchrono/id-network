@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Route mode selector: Full tunnel / App split / Domain routing / Mesh only](features/route-mode-selector.md) | One explicit, mutually exclusive route mode (`RouteMode` in routing.json) chosen on the Connection page, replacing the Full-tunnel checkbox, the implicit allowlist/“this device” switches and the exit-rules master switch; Android Domain routing disabled in v1. | Implemented, uncommitted; manual checks pending: Android build + on-device (no android workload here), Linux/macOS/Windows per-mode routing, upgrade inference from old routing.json, browser pass |
 
 ## Tasks
 

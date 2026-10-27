@@ -1,29 +1,57 @@
 // The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then two stacked
-// labelled setting lines (.conn-settings) — Full tunnel and Transport, each with its ApplyBadge; then the DNS line (the summary/status lines live in
-// the StatusHero above). A mid-session "Full tunnel" flip is announced by the shell's reconnect banner (reconnectReasons), not here. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the 1 Hz DNS-mode line never
-// re-renders the profile table.
+// labelled setting lines (.conn-settings) — the Routing mode selector (plan route-mode-selector) and Transport, each with its ApplyBadge; then the
+// DNS line (the summary/status lines live in the StatusHero above). A mid-session mode change is announced by the shell's reconnect banner
+// (reconnectReasons) AND by the selector's own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the
+// 1 Hz DNS-mode line never re-renders the profile table.
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
-import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore, type Transport } from "../../store";
-import { dnsModeLineView } from "../../utils";
+import type { RouteMode } from "../../types";
+import { ROUTE_MODES, dnsModeLineView, nextConnectRouteMode, routeModeLabel, routeModePending, routeModeUnavailable } from "../../utils";
+
+// What each segment does — its tooltip, and (with "applies at the next connect") the success toast.
+const MODE_WORDS: Record<RouteMode, string> = {
+  full: "full tunnel — all traffic through the exit node",
+  apps: "app split — only the selected apps use the tunnel, everything else goes direct",
+  domains: "domain routing — only domains matched by your rules use their exit nodes, unmatched traffic goes to the picked target",
+  mesh: "mesh only — peers reachable by overlay IP, nothing else on this machine is touched",
+};
 
 export default function ConnectionCard({ onImport, onNewProfile }: { onImport: () => void; onNewProfile: () => void }) {
   const { d, api, toast } = useClient();
-  const s = useStore((x) => ({ fullTunnel: x.fullTunnel, transport: x.transport }), shallowEqual);
+  const s = useStore(
+    (x) => ({
+      routeMode: x.routeMode,
+      transport: x.transport,
+      platform: x.st.platform,
+      liveMode: x.st.routeMode,
+      pending: routeModePending(x), // the live session runs another mode than the next connect would
+      next: nextConnectRouteMode(x),
+      noApps: x.allowedApps.length === 0,
+    }),
+    shallowEqual,
+  );
   // stats contributes just the DNS-mode line — selected as its rendered {text,warn}, so an unchanged line skips the render
   const dnsLine = useStore((x) => dnsModeLineView(x.stats?.dns), shallowEqual);
 
-  // The "Full tunnel" checkbox (plan mesh-only-mode): optimistic flip, reverted on failure — the same hook the Routing
-  // page's observe-only and master switches use. Persisted machine-wide via PUT /api/routing { fullTunnel }; a live
-  // session keeps the mode it connected with (Android parity, MainActivity._fullTunnelCb: applies at the NEXT connect).
-  const toggleFullTunnel = useOptimisticRoutingFlag("fullTunnel", "fullTunnel", (on) =>
-    on
-      ? "full tunnel on — all traffic through the exit node; applies at the next connect"
-      : "mesh only — peers reachable by overlay IP, nothing else on this machine is touched; applies at the next connect",
-  );
+  // The Routing mode selector (plan route-mode-selector, replacing plan mesh-only-mode's "Full tunnel" checkbox): optimistic
+  // pick, reverted + toasted on failure. Persisted machine-wide via PUT /api/routing { routeMode }; a live session keeps the
+  // mode it connected with (applies at the NEXT connect) — the reconnect banner's "routing mode" reason is derived from that.
+  const setRouteMode = async (next: RouteMode) => {
+    const prev = s.routeMode;
+    if (next === prev) return;
+    d({ type: "routing-patch", patch: { routeMode: next } });
+    try {
+      await api("/api/routing", { method: "PUT", body: JSON.stringify({ routeMode: next }) });
+      toast(`${MODE_WORDS[next]}; applies at the next connect` + (next === "apps" && s.noApps ? " — no apps selected yet: only the mesh is reachable" : ""));
+    } catch (e) {
+      d({ type: "routing-patch", patch: { routeMode: prev } }); // revert so the selector never lies about state
+      toast((e as Error).message, true);
+    }
+  };
+  const unavailable = ROUTE_MODES.map(({ mode, label }) => ({ mode, label, why: routeModeUnavailable(mode, s.platform) })).filter((m) => m.why);
 
-  // The UDP | TCP transport selector (plan tcp-data-transport): same optimistic flip-and-revert as the Full tunnel box,
+  // The UDP | TCP transport selector (plan tcp-data-transport): same optimistic flip-and-revert as the route-mode selector,
   // persisted machine-wide via PUT /api/routing { transport }. A live session keeps the transport it connected with, so a
   // mid-session change feeds the shell's reconnect banner (like a DNS save) instead of touching the session.
   const setTransport = async (next: Transport) => {
@@ -59,11 +87,48 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
 
       {/* the two machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
       <div className="conn-settings">
-        {/* plan mesh-only-mode: label text is the Android checkbox's verbatim (MainActivity.cs:59) */}
-        <label htmlFor="full-tunnel-cb" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
-          <input id="full-tunnel-cb" type="checkbox" checked={s.fullTunnel} onChange={(e) => void toggleFullTunnel(e.target.checked)} />{" "}
-          Full tunnel (all traffic through the exit node) <ApplyBadge kind="next-connect" />
-        </label>
+        {/* plan route-mode-selector: four native radios (arrow keys move between the enabled ones) in a labelled radiogroup; a
+            segment this host cannot run is disabled with its reason as tooltip AND as visible text (aria-describedby) below */}
+        <div id="route-mode" className="conn-setting" role="radiogroup" aria-labelledby="route-mode-label" title="machine-wide, stored in routing.json — applies at the next connect">
+          <span id="route-mode-label">Routing mode</span>
+          <span className="chips-row">
+            {ROUTE_MODES.map(({ mode, label }) => {
+              const why = routeModeUnavailable(mode, s.platform);
+              return (
+                <label key={mode} htmlFor={"route-mode-" + mode} className={why ? "dim" : undefined} title={why ? `${label} is not available here — ${why}` : MODE_WORDS[mode]}>
+                  <input
+                    id={"route-mode-" + mode}
+                    type="radio"
+                    name="route-mode"
+                    value={mode}
+                    checked={s.routeMode === mode}
+                    disabled={!!why}
+                    aria-describedby={why ? "route-mode-why-" + mode : undefined}
+                    onChange={() => void setRouteMode(mode)}
+                  />{" "}
+                  {label}
+                </label>
+              );
+            })}
+          </span>
+          <ApplyBadge kind="next-connect" />
+        </div>
+        {unavailable.length > 0 && (
+          <p id="route-mode-unavailable" className="dim hint">
+            {unavailable.map((m, i) => (
+              <span key={m.mode} id={"route-mode-why-" + m.mode}>
+                {i > 0 && " · "}
+                {m.label}: {m.why}
+                {s.routeMode === m.mode && " — connects run as full tunnel"}
+              </span>
+            ))}
+          </p>
+        )}
+        {s.pending && s.liveMode && (
+          <p id="route-mode-pending" className="dim hint">
+            this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)} applies at the next connect
+          </p>
+        )}
         <label
           htmlFor="transport-select"
           className="conn-setting"

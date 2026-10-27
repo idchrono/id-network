@@ -32,7 +32,8 @@ public interface IAppSplitTunnel
     IAppInventory Inventory { get; }
 
     /// <summary>Set once by the host: a FRESH read of <c>RoutingSettings.AllowedApps</c> on every call (empty = every app routed,
-    /// today's behaviour). Null until wired — the platform must treat that as an empty allowlist.</summary>
+    /// today's behaviour), empty unless the live session runs App split (<see cref="DesktopApp.SessionAllowedApps()"/>, plan
+    /// route-mode-selector). Null until wired — the platform must treat that as an empty allowlist.</summary>
     Func<IReadOnlyList<string>>? AllowedAppsProvider { set; }
 }
 

@@ -53,9 +53,10 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
           <ExitRulesEditor />
 
           <Hint>
-            Rules match this machine's DNS answers (the client observes its own resolver while at least one rule exists)
-            and steer traffic to that exit-node — or to "this device", which sends it out your own internet instead of the
-            mesh; unmatched traffic falls through to the default, then auto-pick. A gateway that is offline simply never
+            Rules apply in Domain routing only (the Routing mode on the Connection page). They match this machine's DNS
+            answers (the client observes its own resolver while at least one rule exists) and steer traffic to that
+            exit-node — or to "this device", which sends it out your own internet instead of the mesh; unmatched traffic goes
+            to the target picked on the Connection page (this device, direct, unless you pick a node). A gateway that is offline simply never
             matches — traffic continues via the next candidate. Rules can be collected into named groups (one name + ONE
             exit-node per group, e.g. "Youtube Video") — every pattern in the group leaves through that gateway and is
             tried in table order like everything else; deleting a group deletes its rules with it. Stored locally (

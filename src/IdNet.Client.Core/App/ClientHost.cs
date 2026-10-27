@@ -48,6 +48,8 @@ public static class ClientHost
             case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
             // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
             case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
+            // Route mode (plan route-mode-selector): prints/sets full|apps|domains|mesh in the shared routing file — applies at the next connect.
+            case "route-mode": return RouteModeCommand.Run(args, o.Binary);
             // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
             case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
@@ -232,7 +234,8 @@ public static class ClientHost
 
     /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)
     /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
-    /// and gets a fresh reader of the persisted allowlist. Unsupported (cgroup v1) or a platform without the capability → Apps stays
+    /// and gets a fresh reader of the persisted allowlist, gated on the session's route mode (<see cref="DesktopApp.SessionAllowedApps()"/>,
+    /// plan route-mode-selector). Unsupported (cgroup v1) or a platform without the capability → Apps stays
     /// null: 404 + card hidden, exactly as before. Android does not come through here (its AppHost wires its own inventory).</summary>
     internal static void WireAppSplitTunnel(DesktopApp app, IClientPlatform platform)
     {
@@ -244,11 +247,12 @@ public static class ClientHost
         if (split.AppSplitUnsupported is { } reason)
         {
             AppLog.Info($"per-app tunnel selection unavailable: {reason}");
+            app.AppsUnsupported = reason; // plan route-mode-selector: the App split segment's disabled reason (/api/state.platform.appsReason)
             return;
         }
 
         app.Apps = split.Inventory;
-        split.AllowedAppsProvider = () => app.Routing.AllowedApps;
+        split.AllowedAppsProvider = app.SessionAllowedApps; // plan route-mode-selector: the list only while the live session runs App split
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested

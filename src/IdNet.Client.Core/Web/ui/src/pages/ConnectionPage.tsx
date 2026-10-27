@@ -31,7 +31,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
       <ExitNodePanel />
 
-      {/* android-only per-app allowlist (renders nothing + fetches nothing elsewhere) — plan android-web-ui-parity task 09 */}
+      {/* the App split list (plan route-mode-selector): only in that mode on hosts with an app inventory — renders + fetches nothing elsewhere */}
       <AppsCard />
 
       {modal?.kind === "profile" && <ProfileModal existing={modal.profile} onClose={() => setModal(null)} />}

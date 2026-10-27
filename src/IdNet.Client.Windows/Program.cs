@@ -28,12 +28,13 @@ const string Usage = """
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                             hot-reloads this file automatically
          remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
+       idnet-client-win route-mode [full|apps|domains|mesh] print or set how this machine routes while connected (applies at the next connect):
+         full = everything via the exit node · apps = only selected apps · domains = per-domain exit rules · mesh = peers only
        idnet-client-win exit-rules …              manage per-domain exit-node routing (%LOCALAPPDATA%\idnet\routing.json):
          list                             show the default + rules; a running instance hot-reloads this file automatically
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
          remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
          default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)
-         enable|disable                   master switch: off keeps the settings but ignores them (no DNS observation either)
          observe on|off                   capture mode: run DNS observation even with ZERO rules, so a fresh device can start capturing; nothing is routed by it until you add rules (list cleared each connect)
          add-from-capture <nodeId> [--all|--domain a,b]   one rule per captured domain — pattern matches that domain + its subdomains only; idempotent re-runs
 

@@ -1,5 +1,6 @@
-// The per-domain exit-node rule editor (plan exit-node-rule-groups): the header actions, the master switch, the readonly
-// default mirror and the rules table with its group header rows. Renders the top of the "Exit nodes" card only — the
+// The per-domain exit-node rule editor (plan exit-node-rule-groups): the header actions, the readonly unmatched-traffic mirror
+// and the rules table with its group header rows. Plan route-mode-selector: the controls act only in Domain routing (the
+// Connection page's Routing mode) — disabled with a dim hint otherwise — and the old master switch is gone (the mode replaced it). Renders the top of the "Exit nodes" card only — the
 // DNS-observation panel and the capture section are siblings in the same card (RoutingPage), so a 1 Hz stats frame or a
 // capture poll never re-renders this table. While the working set differs from the last save (isExitDirty) the save
 // button is highlighted and "discard" restores the saved snapshot — the nav dot + beforeunload guard live in UnsavedDot.
@@ -17,11 +18,11 @@ import { gatewayOptions } from "../../components/GatewayOptions";
 import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../../components/icons";
 import TableWrap from "../../components/TableWrap";
 import { useClient } from "../../client";
-import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
-import { LOCAL_EXIT, checkResultLine, gatewayLabel, groupRefResolves, isExitDirty } from "../../utils";
+import { LOCAL_EXIT, checkResultLine, domainTarget, domainTargetLabel, gatewayLabel, groupRefResolves, isExitDirty } from "../../utils";
+import { routingInertHint } from "../connection/meshOnly";
 import AddRuleModal from "./AddRuleModal";
 import GroupHeaderRow from "./GroupHeaderRow";
 import NewGroupModal from "./NewGroupModal";
@@ -32,9 +33,8 @@ export default function ExitRulesEditor() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      activeGateway: x.st.activeGateway,
-      fullTunnel: x.fullTunnel,
-      exitEnabled: x.exitEnabled,
+      target: domainTarget(x.st, x.exitDefault), // the unmatched-traffic target: a domain session's live pick > stored default > direct
+      routeMode: x.routeMode,
       exitDefault: x.exitDefault,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules,
@@ -57,19 +57,15 @@ export default function ExitRulesEditor() {
   };
   const [testDomain, setTestDomain] = useState("");
 
-  // Plan mesh-only-mode: while the Connection page's "Full tunnel" box is off, everything exit-routing/DNS-observation
-  // is inert — the engine ignores the default, the rules and the observation wish. The controls disable (with the dim
-  // hint below) but NO stored value is dropped: flipping the box back on restores exactly what was configured.
-  const meshOnly = !s.fullTunnel;
-
-  // The master switch applies immediately on its own (one click flips the feature live — rules are kept but ignored when off).
-  const toggleExitEnabled = useOptimisticRoutingFlag("exitEnabled", "exitRulesEnabled", (on) =>
-    on ? "per-domain exit routing enabled" : "per-domain exit routing disabled — rules are kept but ignored",
-  );
+  // Plan route-mode-selector (generalizing plan mesh-only-mode): outside Domain routing everything exit-routing/DNS-observation
+  // is inert — the engine ignores the rules, the default and the observation wish. The controls disable (with the dim hint
+  // below) but NO stored value is dropped: picking Domain routing again restores exactly what was configured.
+  const inertHint = routingInertHint(s.routeMode);
+  const inert = inertHint !== null;
 
   const gateways = s.gateways;
   const gwOpts = useMemo(() => gatewayOptions(gateways, s.exitRules, s.exitDefault), [gateways, s.exitRules, s.exitDefault]);
-  const defaultId = s.activeGateway || s.exitDefault;
+  const defaultId = s.target;
   const check = useRoutingCheck(s.exitRules, s.exitGroups, defaultId, testDomain);
   const errors = check.errors;
 
@@ -106,7 +102,7 @@ export default function ExitRulesEditor() {
               value={r.pattern}
               placeholder="example\.ru|mail\."
               spellCheck="false"
-              disabled={meshOnly}
+              disabled={inert}
               onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
             />
             {err && <div className="er-error">{err}</div>}
@@ -115,15 +111,15 @@ export default function ExitRulesEditor() {
           <td role="cell" data-label="gateway" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</td>
           <td role="cell" data-label="" className="row-actions">
             {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
-            <button className="ghost" aria-label="move rule up" title="move rule up" disabled={meshOnly || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
+            <button className="ghost" aria-label="move rule up" title="move rule up" disabled={inert || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
               <ChevronUpIcon />
               <span className="btn-label">move rule up</span>
             </button>
-            <button className="ghost" aria-label="move rule down" title="move rule down" disabled={meshOnly || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
+            <button className="ghost" aria-label="move rule down" title="move rule down" disabled={inert || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
               <ChevronDownIcon />
               <span className="btn-label">move rule down</span>
             </button>
-            <button className="danger" aria-label="delete" title="delete this rule" disabled={meshOnly} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
+            <button className="danger" aria-label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
               <TrashIcon />
               <span className="btn-label">delete</span>
             </button>
@@ -142,7 +138,7 @@ export default function ExitRulesEditor() {
     });
     // no ungrouped tail any more: rules whose group ref doesn't resolve to a header are legacy file lines — hidden here and dropped from every save/check body (wireExitNodes)
     return rows;
-  }, [d, errors, exitRules, exitGroups, expanded, gateways, gwOpts, meshOnly]);
+  }, [d, errors, exitRules, exitGroups, expanded, gateways, gwOpts, inert]);
 
   const test = check.test;
 
@@ -154,15 +150,15 @@ export default function ExitRulesEditor() {
           Exit nodes <ApplyBadge kind="on-save" />
         </h2>
         <span className="dim">
-          Per-domain exit-node routing — regex rules + default (first matching rule wins; rules apply even while a node
-          is selected on the Connection page)
+          Per-domain exit-node routing — regex rules (first matching rule wins); unmatched traffic goes to the target picked
+          on the Connection page
         </span>
         <span className="spacer"></span>
-        <button id="new-group" className="ghost" disabled={meshOnly} onClick={() => setShowNewGroup(true)}>
+        <button id="new-group" className="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
           + new group
         </button>
         {/* rules can only be born inside an existing group now — with none yet there is nowhere to put one, so the button waits for a group */}
-        <button id="add-rule" className="ghost" disabled={meshOnly || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
+        <button id="add-rule" className="ghost" disabled={inert || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
           + add rule
         </button>
         {s.dirty && (
@@ -174,49 +170,29 @@ export default function ExitRulesEditor() {
           id="save-exit-nodes"
           className={"primary" + (s.dirty ? " dirty" : "")}
           title={s.dirty ? "unsaved changes" : undefined}
-          disabled={meshOnly}
+          disabled={inert}
           onClick={() => void saveExitNodes()}
         >
           save
         </button>
       </div>
 
-      {meshOnly && (
-        <p className="dim hint">
-          mesh only — per-domain exit routing, groups and DNS observation are ignored while “Full tunnel” is off (the
-          Connection page); rules are kept, not applied
+      {inert && (
+        <p id="exit-rules-inert" className="dim hint">
+          {inertHint}
         </p>
       )}
 
-      <label className="toggle-line">
-        <input
-          type="checkbox"
-          id="exit-enabled"
-          checked={s.exitEnabled}
-          disabled={meshOnly}
-          onChange={(e) => void toggleExitEnabled(e.target.checked)}
-        />{" "}
-        per-domain exit routing{" "}
-        <span className="dim">(off = rules are kept but ignored, no DNS observation — applies immediately)</span>{" "}
-        <ApplyBadge kind="live" />
-      </label>
-
+      {/* the read-only mirror of Domain routing's unmatched-traffic target — picked (and stored) on the Connection page */}
       <label htmlFor="exit-default" className="dim">
-        default exit-node <span>(follows your pick on the Connection page — stored here when you save)</span>
+        unmatched traffic → <span>(picked on the Connection page in Domain routing)</span>
       </label>
       <input
         id="exit-default"
         readOnly
-        placeholder="(auto-pick)"
         spellCheck="false"
-        value={defaultId ? gatewayLabel(defaultId, gateways) : ""}
-        title={
-          !defaultId
-            ? "no exit-node selected on the Connection page — unmatched traffic auto-picks"
-            : defaultId === LOCAL_EXIT
-              ? "this device's own internet (local exit node)"
-              : `node ${defaultId}`
-        }
+        value={domainTargetLabel(defaultId, gateways)}
+        title={defaultId === LOCAL_EXIT ? "this device's own internet — direct, outside the mesh" : `node ${defaultId}`}
       />
 
       <TableWrap>
@@ -234,7 +210,7 @@ export default function ExitRulesEditor() {
       {/* "zero VISIBLE rules": legacy ungrouped rows don't render at all, so they can't count as content either — a file of only those lines shows the hint under an otherwise empty table */}
       {!exitRules.some((r) => groupRefResolves(r.group, exitGroups)) && (
         <p id="exit-rules-empty" className="dim">
-          no rules — all traffic uses the default.
+          no rules — all traffic goes to the unmatched-traffic target.
         </p>
       )}
 

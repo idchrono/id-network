@@ -42,7 +42,11 @@ export interface PlatformInfo {
   localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
   localExitReason?: string | null;
   apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the per-app card's gate
+  appsReason?: string | null; // plan route-mode-selector: why App split is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
 }
+
+/** Plan route-mode-selector: how this machine routes while connected — ONE mutually exclusive choice (routing.json RouteMode). */
+export type RouteMode = "full" | "apps" | "domains" | "mesh";
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
 export interface StateFrame {
@@ -53,6 +57,7 @@ export interface StateFrame {
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
   meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
+  routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after capability degrade / empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle / old backend
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
   platform?: PlatformInfo | null;
@@ -197,11 +202,12 @@ export interface ExitGroup {
 export interface RoutingResponse {
   localSubnets?: string[] | null;
   advertisedSubnets?: string[] | null; // plan exit-node-lan-access; [] on pre-feature files
-  exitRulesEnabled?: boolean | null; // missing key (old file) reads as on
+  exitRulesEnabled?: boolean | null; // the retired master switch (plan route-mode-selector replaced it with routeMode) — read by nothing here, never written
   observeDns?: boolean | null; // missing key (pre-feature file) reads as off
   dnsMode?: "direct-doh" | "system" | string | null; // missing key (pre-move file) reads as "system"
   dohProvider?: string | null;
-  fullTunnel?: boolean | null; // plan mesh-only-mode: missing key (pre-feature file) reads as on — unchecked = mesh only (overlay IPs reachable, nothing else touched)
+  fullTunnel?: boolean | null; // plan mesh-only-mode: since plan route-mode-selector DERIVED server-side (routeMode != mesh) — only the fallback for a backend without routeMode
+  routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored (or once-inferred) mode for the next connect
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp
   allowedApps?: string[] | null; // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED when unset ([] = no restriction); android-only in practice
   exitNodes?: {

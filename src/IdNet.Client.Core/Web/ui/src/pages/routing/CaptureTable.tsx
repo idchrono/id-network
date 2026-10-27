@@ -10,6 +10,7 @@ import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
 import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
 import Hint from "../../components/Hint";
+import { routingInertHint } from "../connection/meshOnly";
 
 const ruledBadge = <span className="badge" title="a rule with exactly this pattern is already in the table above">ruled</span>;
 const loadSort = (): CaptureSort => (localStorage.getItem(CAPTURE_SORT_KEY) === "count" ? "count" : "last");
@@ -29,7 +30,7 @@ export default function CaptureTable() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      fullTunnel: x.fullTunnel,
+      routeMode: x.routeMode,
       observeDns: x.observeDns,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules, // the "ruled" badge — an edit re-renders this table, a stats frame does not
@@ -50,7 +51,8 @@ export default function CaptureTable() {
   };
 
   const gateways = s.gateways || [];
-  const meshOnly = !s.fullTunnel; // plan mesh-only-mode: observation and capture-adds are inert while mesh-only
+  const inertHint = routingInertHint(s.routeMode); // plan route-mode-selector: observation and capture-adds act only in Domain routing
+  const inert = inertHint !== null;
 
   // The target is always an EXISTING group now (a group implies its own gateway — there is no separate picker): a deleted or
   // renamed pick must not linger, and with nothing valid picked the selector falls back to the FIRST group, like the old
@@ -172,7 +174,7 @@ export default function CaptureTable() {
           type="checkbox"
           id="observe-dns"
           checked={s.observeDns}
-          disabled={meshOnly}
+          disabled={inert}
           onChange={(e) => void toggleObserveDns(e.target.checked)}
         />{" "}
         observe-only capture{" "}
@@ -182,6 +184,11 @@ export default function CaptureTable() {
         </span>{" "}
         <ApplyBadge kind="live" />
       </label>
+      {inert && (
+        <p id="capture-inert" className="dim hint">
+          {inertHint}
+        </p>
+      )}
 
       <div className="capture-bar">
         <input id="capture-filter" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -203,7 +210,7 @@ export default function CaptureTable() {
         <button
           id="capture-add"
           className="primary"
-          disabled={meshOnly} // plan mesh-only-mode: it writes + saves rules — the editor is inert while mesh-only; with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
+          disabled={inert} // plan route-mode-selector: it writes + saves rules — the editor is inert outside Domain routing; with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
           onClick={() => void addSelectedToRules({ groupName: capGroup })}
         >
           add selected to rules

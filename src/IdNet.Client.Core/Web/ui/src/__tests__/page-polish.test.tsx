@@ -308,18 +308,18 @@ describe("profile rows", () => {
 });
 
 describe("connection card rows", () => {
-  it("profile select + the big toggle share .conn-primary; Full tunnel and Transport are stacked setting lines outside it", async () => {
+  it("profile select + the big toggle share .conn-primary; Routing mode and Transport are stacked setting lines outside it", async () => {
     stubServer(); // a stored token signs in on load — renderAuthed needs the fetch/EventSource stubs first
     const { view } = await renderAuthed();
     const c = view.container;
     const primary = c.querySelector(".conn-primary")!;
     expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
     expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
-    for (const id of ["#full-tunnel-cb", "#transport-select"]) {
+    for (const id of ["#route-mode-full", "#transport-select"]) {
       const el = c.querySelector(id)!;
       expect(primary.contains(el)).toBe(false); // no four-controls-in-one-wrap anymore
-      expect(el.closest("label.conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
+      expect(el.closest(".conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
     }
-    expect(c.querySelectorAll("#profile-select, #toggle, #full-tunnel-cb, #transport-select")).toHaveLength(4); // all ids present and unique
+    expect(c.querySelectorAll("#profile-select, #toggle, #route-mode, #transport-select")).toHaveLength(4); // all ids present and unique
   });
 });

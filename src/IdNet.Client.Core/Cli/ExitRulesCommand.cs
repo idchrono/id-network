@@ -6,20 +6,21 @@ namespace IdNet.Client.Cli;
 /// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed. Also owns observe-only capture (plan exit-node-domain-capture): <c>observe on|off</c> flips the flag that lets DNS observation run with zero rules, and <c>add-from-capture</c> turns a captured round into bulk rules in one validate+persist pass.</summary>
 internal static class ExitRulesCommand
 {
-    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' --group <name> [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | enable|disable | observe on|off | add-from-capture <nodeId> --group <name> [--all|--domain a,b]";
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' --group <name> [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | observe on|off | add-from-capture <nodeId> --group <name> [--all|--domain a,b]";
 
-    public static int Run(string[] args, string binary)
+    public static int Run(string[] args, string binary, string? routingPath = null) // routingPath: tests redirect; null = the default shared file
     {
         if (args.Length < 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
-        using var store = new RoutingSettings(); // default path — a running instance watches this file and hot-reloads
+        using var store = new RoutingSettings(routingPath); // default path — a running instance watches this file and hot-reloads
 
         switch (args[1])
         {
             case "list":
                 {
-                    if (!store.ExitRoutingEnabled)
+                    // Plan route-mode-selector: the route mode — not the retired master switch — decides whether rules apply.
+                    if (store.RouteMode != RouteMode.Domains)
                     {
-                        Console.WriteLine("(feature DISABLED — the settings below are kept but not applied; 'exit-rules enable' turns it back on)");
+                        Console.WriteLine($"(not applied — route mode is {store.RouteMode.ToWire()}; the settings below are kept, 'route-mode domains' applies them)");
                     }
 
                     Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
@@ -95,18 +96,10 @@ internal static class ExitRulesCommand
                 }
 
             case "enable":
-                {
-                    store.SetExitRoutingEnabled(true); // a running instance picks this up automatically (hot reload)
-                    Console.WriteLine("per-domain exit routing enabled — stored rules/default apply again");
-                    return 0;
-                }
-
             case "disable":
-                {
-                    store.SetExitRoutingEnabled(false); // rules/default are KEPT, just ignored until re-enabled
-                    Console.WriteLine("per-domain exit routing disabled — stored settings kept but ignored (no rule matching, no DNS observation)");
-                    return 0;
-                }
+                // Plan route-mode-selector: the master switch is retired — the route mode decides; nothing is written.
+                Console.Error.WriteLine("error: the exit-rules switch was replaced by route modes — use 'route-mode domains' or 'route-mode full'");
+                return 2;
 
             case "observe":
                 {

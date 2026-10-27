@@ -38,7 +38,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, isExitDirty, nextUid, peerDefaultAction, wireExitNodes } from "./utils";
+import { ALL_NODES, LOCAL_EXIT, canonicalizeExitRules, capturedFamilies, isExitDirty, nextUid, parseRouteMode, peerDefaultAction, wireExitNodes } from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
   { page: "connection", label: "Connection" },
@@ -101,11 +101,10 @@ export default function App() {
         settings: {
           localSubnets: data.localSubnets || [],
           advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access; [] on pre-feature files
-          exitEnabled: data.exitRulesEnabled !== false, // missing key (old file) reads as on, like the store does
           observeDns: data.observeDns === true, // missing key (pre-feature file) reads as off
           dnsMode: data.dnsMode || "system", // missing key (pre-move file) reads as the default
           dohProvider: data.dohProvider || "cloudflare",
-          fullTunnel: data.fullTunnel !== false, // plan mesh-only-mode: missing key (pre-feature file) reads as ON — exactly the historical behavior
+          routeMode: parseRouteMode(data), // plan route-mode-selector: the stored/inferred mode; a backend without it falls back to fullTunnel (false = mesh)
           transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself
           allowedApps: data.allowedApps || [], // plan android-web-ui-parity task 09: omitted key (desktop, unrestricted) reads as no restriction
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
@@ -196,10 +195,11 @@ export default function App() {
       const st = getState();
       const { groups, rules } = wireExitNodes(st.exitRules, st.exitGroups); // an explicit wire shape in table order — the client-only uid is never sent
       try {
-        // the default is stored from the Connection page's pick — not editable on the Routing page
+        // Plan route-mode-selector: no `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
+        // the Connection page's picker in Domain routing only, so a Full/App-split pick can never leak into it through this save.
         await api("/api/routing", {
           method: "PUT",
-          body: JSON.stringify({ exitRulesEnabled: st.exitEnabled, exitNodes: { default: st.st.activeGateway || st.exitDefault || null, groups, rules } }),
+          body: JSON.stringify({ exitNodes: { groups, rules } }),
         });
         toast("exit-node routing saved — applies to the live session without reconnect");
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids

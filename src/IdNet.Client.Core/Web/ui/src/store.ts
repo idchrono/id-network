@@ -12,14 +12,15 @@ import type {
   PeerInfo,
   PortForward,
   Profile,
+  RouteMode,
   StateFrame,
   StatsFrame,
 } from "./types";
 import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type LogLineMeta, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
-// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the "Full tunnel"
-// mode (the last one is derived from the live session vs the checkbox, see reconnectReasons in utils.ts).
+// Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the route mode
+// (the last one is derived from the live session vs the stored mode, see reconnectReasons in utils.ts).
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
@@ -47,11 +48,11 @@ export interface Store {
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   localSubnets: string[];
   advertisedSubnets: string[]; // plan exit-node-lan-access
-  exitEnabled: boolean; // master switch; a pre-toggle file reads as on
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dohProvider: string; // preset name or custom https URL
-  fullTunnel: boolean; // the Connection page's "Full tunnel" checkbox (plan mesh-only-mode) — off = mesh only; a pre-feature file reads as on
+  routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
+  fullTunnel: boolean; // DERIVED by the reducer (= routeMode !== "mesh", plan mesh-only-mode's old checkbox) — kept for its readers (DnsCard); never patched directly
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   allowedApps: string[]; // per-app VPN allowlist (plan android-web-ui-parity task 09, android-only card): package ids whose traffic alone enters the tunnel; [] = every app routed
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
@@ -154,11 +155,11 @@ export function initStore(): Store {
     logMeta: [],
     localSubnets: [],
     advertisedSubnets: [],
-    exitEnabled: true,
     observeDns: false,
     dnsMode: "system",
     dohProvider: "cloudflare",
-    fullTunnel: true, // full tunnel is the historical behavior — the default until /api/routing says otherwise
+    routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
+    fullTunnel: true, // derived from routeMode
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     allowedApps: [], // no restriction until routing.json carries an allowlist (android-only in practice)
     exitDefault: "",
@@ -198,8 +199,8 @@ export type Action =
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
   // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "allowedApps" | "exitDefault" | "exitGroups" | "exitRules"> }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "exitEnabled" | "observeDns" | "dnsMode" | "dohProvider" | "fullTunnel" | "transport" | "allowedApps">> }
+  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "allowedApps" | "exitDefault" | "exitGroups" | "exitRules"> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "allowedApps" | "exitDefault">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
@@ -282,9 +283,11 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, activeId: a.id };
 
     case "routing-settings":
-      return { ...s, ...a.settings, exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules }, routingRev: s.routingRev + 1 };
-    case "routing-patch":
-      return { ...s, ...a.patch };
+      return { ...s, ...a.settings, fullTunnel: a.settings.routeMode !== "mesh", exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules }, routingRev: s.routingRev + 1 };
+    case "routing-patch": {
+      const routeMode = a.patch.routeMode ?? s.routeMode; // fullTunnel follows the mode — one source of truth (plan route-mode-selector)
+      return { ...s, ...a.patch, routeMode, fullTunnel: routeMode !== "mesh" };
+    }
 
     case "add-rule-in-group": {
       // The group-mandatory successor of the old ungrouped "+ add rule" (the editor's modal dispatches this): the row inherits its

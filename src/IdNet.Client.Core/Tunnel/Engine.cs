@@ -43,7 +43,17 @@ public sealed record ConnectParams(
     bool MeshOnly = false,
     // Plan tcp-data-transport: the data-plane transport. Tcp carries every frame over one TCP data-link to the server
     // (relay-only); against a server without data-links the node silently runs on UDP (MeshNode.ActiveTransport).
-    DataTransport Transport = DataTransport.Udp);
+    DataTransport Transport = DataTransport.Udp,
+    // Plan route-mode-selector: the EFFECTIVE route mode of this session (after DesktopApp's capability degrade). Only
+    // Domains applies exit rules, DNS observation/capture and the local-exit router; Full/Apps always full-tunnel and
+    // ignore them. The default keeps old call sites and tests on today's full-tunnel meaning.
+    RouteMode RouteMode = RouteMode.Full)
+{
+    /// <summary>Whether this session applies the per-domain exit rules (plan route-mode-selector): domain routing only, and
+    /// never for an exit-node or a mesh-only session (they ignore stored routing exactly as before). Gates the rule hooks
+    /// handed to the MeshNode, DNS observation, the LOCAL-default base, the local-exit router and the "local" pick.</summary>
+    internal bool RulesApply => RouteMode == RouteMode.Domains && !ExitNode && !MeshOnly;
+}
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, full-tunnel policy routing — every connection routes all traffic through the mesh's exit
@@ -64,6 +74,7 @@ public sealed class Engine
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
+        public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (domain routing only) — read by tests via RuleHooksWired
 
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
         // session installed the system-DNS redirection.
@@ -284,6 +295,11 @@ public sealed class Engine
             return; // idle, or a teardown already owns this session — nothing live to re-apply on
         }
 
+        if (!s.Params.RulesApply)
+        {
+            return; // plan route-mode-selector: a full/apps/mesh/exit-node session ignores the policy — an edit has nothing to re-apply on
+        }
+
         AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
         _ = Task.Run(() => { try { EnsureLocalDns(s); if (s.LocalExit is { } le) { le.Apply(); FireStateChanged(); /* plan local-exit-node: the default may have crossed the local boundary — report the new active gateway once applied */ } } catch (Exception e) { AppLog.Warn($"dns: could not re-apply the exit-routing plumbing: {e.Message}"); } });
     }
@@ -305,6 +321,15 @@ public sealed class Engine
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     /// <summary>The LIVE session's effective mode (plan mesh-only-mode) — a settings flip applies at the next connect.</summary>
     public bool MeshOnly => _session?.Params.MeshOnly ?? false;
+
+    /// <summary>The LIVE session's effective route mode (plan route-mode-selector): what this session actually runs — after the
+    /// capability degrade and the empty-app-list fallback (a mesh-only session reports <see cref="Storage.RouteMode.Mesh"/>).
+    /// Null while idle; a settings change applies at the next connect, so this can differ from the stored mode.</summary>
+    public RouteMode? RouteMode => _session is { } s ? (s.Params.MeshOnly ? Storage.RouteMode.Mesh : s.Params.RouteMode) : null;
+
+    /// <summary>Test seam (plan route-mode-selector): whether the live session handed the per-domain rule hooks
+    /// (<c>GatewayCandidatesFor</c> / <c>RuleGatewaysFor</c>) to its MeshNode — only a domain-routing session does.</summary>
+    internal bool RuleHooksWired => _session?.RuleHooks ?? false;
 
     /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
     /// null while idle. Differs from <see cref="RequestedTransport"/> exactly when TCP fell back to UDP.</summary>
@@ -405,7 +430,7 @@ public sealed class Engine
                 // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
                 // a missing redirection is not. The reason is the one this apply's "exit-rules inert" line quoted — null
                 // when no rule asked to observe, so a deliberately zone-only session reports no fault.
-                ObservationActive: s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled,
+                ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled, // plan route-mode-selector: a full/apps session's DoH resolver records nothing
                 ObservationInertReason: s.DnsInertReason);
         }
     }
@@ -490,6 +515,11 @@ public sealed class Engine
 
         // Plan local-exit-node: "local" is a client-side sentinel, not an advertised node — accept it without the gateway check and keep it off the server.
         var isLocal = nodeIdHex == Gateway.Local;
+        if (isLocal && !s.Params.RulesApply)
+        {
+            return "'this device' is only available in Domain routing"; // plan route-mode-selector: full/apps sessions always full-tunnel — no local-exit router exists to flip
+        }
+
         if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
         {
             return $"unknown gateway '{nodeIdHex}'";
@@ -507,8 +537,9 @@ public sealed class Engine
         return null;
     }
 
-    /// <summary>The effective exit default (plan local-exit-node): a runtime preferred gateway when set, else the persisted policy's. "local" means this machine's own internet.</summary>
-    private string? EffectiveDefault(string? preferred) => preferred ?? ExitRouting?.Default;
+    /// <summary>The effective exit default (plan local-exit-node): a runtime preferred gateway when set, else the persisted policy's. "local" means this machine's own internet.
+    /// Plan route-mode-selector: in a domain-routing session a missing default means "local" (unmatched traffic goes direct).</summary>
+    private string? EffectiveDefault(ConnectParams p, string? preferred) => p.RulesApply ? preferred ?? ExitRouting?.Default ?? Gateway.Local : preferred ?? ExitRouting?.Default;
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
@@ -602,9 +633,10 @@ public sealed class Engine
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
-            Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
+            // Plan route-mode-selector: only a domain-routing session hands the rule hooks to the node — full/apps keep the legacy pick order.
+            Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
-            Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
+            Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
             // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
             // (plan dns-two-mode-unification).
             var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
@@ -644,7 +676,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
                     _session = session;
                 }
             }
@@ -853,7 +885,9 @@ public sealed class Engine
         // kind waits for DnsRoutingReady: nothing is redirected before routing exists.
         // Plan client-dns-system-mode: a 'system' session touches no DNS at all — observation is forced off (zone-only,
         // nothing redirected), while the routing wish still feeds the inert diagnosis below.
-        var wished = !s.Params.ExitNode && !s.Params.MeshOnly && ExitRouting is { WantsObservation: true };
+        // Plan route-mode-selector: observation (and with it observe-only capture and the inert diagnosis) belongs to domain
+        // routing only — RulesApply already excludes exit-node and mesh-only sessions, so a full/apps session never observes.
+        var wished = s.Params.RulesApply && ExitRouting is { WantsObservation: true };
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
         var useDoh = !s.Params.ExitNode && !s.Params.MeshOnly && s.DnsMode.IsDoh() && s.DohPins is { Count: > 0 } && s.DnsRoutingReady;
@@ -932,7 +966,7 @@ public sealed class Engine
                     try
                     {
                         dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), DnsServer.ForwardMode.Doh, doh: doh, bind: dnsBind,
-                            onForwardedAnswer: (name, ips, ttl) => { if (ExitRouting is { WantsObservation: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips
+                            onForwardedAnswer: (name, ips, ttl) => { if (s.Params.RulesApply && ExitRouting is { WantsObservation: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips
                     }
                     catch { doh.Dispose(); throw; } // a failed bind must not leak the client (the server owns it only once constructed)
                 }
@@ -1220,7 +1254,10 @@ public sealed class Engine
             }
             else if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
-                var wantLocalBase = EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local; // plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel
+                // Plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel.
+                // Plan route-mode-selector: only a domain-routing session can run LOCAL-default (a missing default there IS local);
+                // full/apps always full-tunnel, whatever default is stored.
+                var wantLocalBase = s.Params.RulesApply && EffectiveDefault(s.Params, s.Params.PreferredExitNodeId) == Gateway.Local;
                 if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
                 { AppLog.Warn($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel"); wantLocalBase = false; } // never dead-end this host's internet because the OS lacks per-destination routing
 
@@ -1257,11 +1294,13 @@ public sealed class Engine
                     }
 
                     // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change, policy hot-reload and gateway pick; created only where the platform can do it (the fallback above already ruled out unsupported ones).
-                    if (_platform.LocalExitUnsupported is null)
+                    // Plan route-mode-selector: and only for a domain-routing session — full/apps sessions carry no per-destination routes at all.
+                    if (s.Params.RulesApply && _platform.LocalExitUnsupported is null)
                     {
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
-                            advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList()); // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
+                            advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList(), // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
+                            missingDefault: Gateway.Local); // plan route-mode-selector: domain routing reads a missing default as direct — the same reading wantLocalBase used above
                     }
 
                     try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect

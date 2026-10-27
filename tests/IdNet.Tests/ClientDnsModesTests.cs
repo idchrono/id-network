@@ -321,7 +321,7 @@ public sealed class ClientDnsModesTests
         engine.ExitRouting = new ExitRoutingPolicy(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // ≥1 rule ⇒ observation wished
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System, routeMode: RouteMode.Domains));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationInertReason: not null }, cts.Token, 15_000);
             var st = engine.DnsStatus!;
             Assert.False(st.ObservationActive);
@@ -471,7 +471,7 @@ public sealed class ClientDnsModesTests
         try
         {
             engine.ExitRouting = settings.Policy; // flag off first: DoH resolves, nothing is captured
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh, routeMode: RouteMode.Domains));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
             await QueryAsync(engine.DnsStatus!.Port, "unseen.example");
             Assert.Empty(engine.CapturedDomains);
@@ -560,11 +560,11 @@ public sealed class ClientDnsModesTests
         };
     }
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
+    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null, RouteMode routeMode = RouteMode.Full) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
     {
         var (cfg, _) = fx.Mint(name: deviceName ?? $"dns-{mode}".ToLowerInvariant());
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName,
-            DnsMode: mode, DohProvider: "cloudflare"));
+            DnsMode: mode, DohProvider: "cloudflare", RouteMode: routeMode)); // plan route-mode-selector: rules/observation apply only in Domain routing
     }
 
     private static IPAddress Ip(string s) => IPAddress.Parse(s);

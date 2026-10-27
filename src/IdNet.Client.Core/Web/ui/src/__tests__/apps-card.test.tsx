@@ -27,8 +27,9 @@ const apps = [
   { label: "Messages", package: "com.google.android.apps.messaging" },
 ];
 
+// plan route-mode-selector: the card is the App split list — every boot stores that mode, so the capability flag alone decides below
 async function boot(overrides: Record<string, unknown>): Promise<{ container: HTMLElement; fetchMock: FetchMock }> {
-  const fetchMock = stubServer({ "/api/state": androidState, ...overrides });
+  const fetchMock = stubServer({ "/api/state": androidState, "/api/routing": { routeMode: "apps" }, ...overrides });
   const view = render(createElement(App));
   await waitFor(() => expect(view.container.querySelector("#app")).not.toBeNull());
   await settle();
@@ -54,7 +55,7 @@ describe("per-app allowlist card (gated on platform.apps)", () => {
       { label: "Firefox", package: "firefox.desktop" },
       { label: "Terminal", package: "org.gnome.Terminal.desktop" },
     ];
-    const { container, fetchMock } = await boot({ "/api/state": linuxState, "/api/apps": { apps: desktopApps }, "/api/routing": { allowedApps: ["firefox.desktop"] } });
+    const { container, fetchMock } = await boot({ "/api/state": linuxState, "/api/apps": { apps: desktopApps }, "/api/routing": { routeMode: "apps", allowedApps: ["firefox.desktop"] } });
     const card = container.querySelector("#apps-card");
     expect(card).not.toBeNull();
     expect(appsFetches(fetchMock)).toHaveLength(1);
@@ -69,22 +70,23 @@ describe("per-app allowlist card (gated on platform.apps)", () => {
     expect(card!.querySelector('[data-apply="live"]')).not.toBeNull();
   });
 
-  it("linux: editing the list while it is on toasts the live apply; turning it off toasts the next connect", async () => {
+  it("linux: editing the list while it is on toasts the live apply; emptying it warns that only the mesh stays reachable", async () => {
     const desktopApps = [
       { label: "Firefox", package: "firefox.desktop" },
       { label: "Terminal", package: "org.gnome.Terminal.desktop" },
     ];
-    const { container } = await boot({ "/api/state": linuxState, "/api/apps": { apps: desktopApps }, "/api/routing": { allowedApps: ["firefox.desktop"] } });
+    const { container } = await boot({ "/api/state": linuxState, "/api/apps": { apps: desktopApps }, "/api/routing": { routeMode: "apps", allowedApps: ["firefox.desktop"] } });
     const doc = container.ownerDocument;
     fireEvent.click(doc.getElementById("app-cb-org.gnome.Terminal.desktop")!); // 1 → 2 apps: list stays on
     await waitFor(() => expect(doc.body.textContent).toContain("2 apps will use the tunnel — their new connections switch within a few seconds"));
     fireEvent.click(doc.getElementById("app-cb-firefox.desktop")!); // 2 → 1
     fireEvent.click(doc.getElementById("app-cb-org.gnome.Terminal.desktop")!); // 1 → 0: list turned off
-    await waitFor(() => expect(doc.body.textContent).toContain("allowlist cleared — every app routes through the tunnel at the next connect"));
+    await waitFor(() => expect(doc.body.textContent).toContain("no apps selected — the next connect reaches only the mesh, internet goes direct"));
+    expect(container.querySelector("#apps-empty-warning")).not.toBeNull(); // and the card keeps saying so
   });
 
   it("android with apps: true keeps its wording and the single next-connect badge", async () => {
-    const { container } = await boot({ "/api/apps": { apps }, "/api/routing": { allowedApps: [] } });
+    const { container } = await boot({ "/api/apps": { apps }, "/api/routing": { routeMode: "apps", allowedApps: [] } });
     const card = container.querySelector("#apps-card");
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("Only apps with a launcher icon are listed.");
@@ -95,7 +97,7 @@ describe("per-app allowlist card (gated on platform.apps)", () => {
   });
 
   it("android: lists launchable apps with checkboxes reflecting the saved allowlist", async () => {
-    const { container } = await boot({ "/api/apps": { apps }, "/api/routing": { allowedApps: ["com.android.chrome"] } });
+    const { container } = await boot({ "/api/apps": { apps }, "/api/routing": { routeMode: "apps", allowedApps: ["com.android.chrome"] } });
     const card = container.querySelector("#apps-card");
     expect(card).not.toBeNull();
     expect(card!.textContent).toContain("Chrome");
@@ -105,7 +107,7 @@ describe("per-app allowlist card (gated on platform.apps)", () => {
   });
 
   it("android: toggling PUTs the whole list via /api/routing and updates the summary optimistically", async () => {
-    const { container, fetchMock } = await boot({ "/api/apps": { apps }, "/api/routing": { allowedApps: [] } });
+    const { container, fetchMock } = await boot({ "/api/apps": { apps }, "/api/routing": { routeMode: "apps", allowedApps: [] } });
     fireEvent.click(container.ownerDocument.getElementById("app-cb-com.android.camera")!);
     await waitFor(() => {
       const put = fetchMock.mock.calls.find((c) => String(c[0]) === "/api/routing" && (c[1] as RequestInit)?.method === "PUT");
@@ -117,7 +119,7 @@ describe("per-app allowlist card (gated on platform.apps)", () => {
   });
 
   it("android: a failed save reverts the checkbox so it never lies about state", async () => {
-    const { container, fetchMock } = await boot({ "/api/apps": { apps }, "/api/routing": { allowedApps: [] } });
+    const { container, fetchMock } = await boot({ "/api/apps": { apps }, "/api/routing": { routeMode: "apps", allowedApps: [] } });
     let refused = false;
     fetchMock.mockImplementation(async (path: string, init?: RequestInit) => {
       if (String(path) === "/api/routing" && init?.method === "PUT" && !refused) {

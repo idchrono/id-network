@@ -17,9 +17,9 @@ import { nextUid } from "../../utils";
 export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onToggle }: { g: ExitGroup; gwOpts: GatewayOption[]; first: boolean; last: boolean; collapsed: boolean; onToggle: () => void }) {
   const { d, toast, getState } = useClient();
   const ask = useConfirm();
-  const s = useStore((x) => ({ fullTunnel: x.fullTunnel, exitGroups: x.exitGroups, platform: x.st.platform }), shallowEqual);
+  const s = useStore((x) => ({ routeMode: x.routeMode, exitGroups: x.exitGroups, platform: x.st.platform }), shallowEqual);
   const [nameDraft, setNameDraft] = useState(g.name);
-  const meshOnly = !s.fullTunnel; // plan mesh-only-mode: the group editor is inert while mesh-only — kept, not applied
+  const inert = s.routeMode !== "domains"; // plan route-mode-selector: the group editor acts only in Domain routing — kept, not applied otherwise
 
   useEffect(() => {
     setNameDraft(g.name);
@@ -70,7 +70,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             value={nameDraft}
             placeholder="group name (e.g. Youtube Video)"
             spellCheck="false"
-            disabled={meshOnly}
+            disabled={inert}
             onChange={(e) => setNameDraft(e.target.value)}
             onBlur={commit}
             onKeyDown={(e) => {
@@ -82,7 +82,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             className="er-gateway er-ggw"
             aria-label={`exit-node for group ${g.name}`}
             value={g.gateway}
-            disabled={meshOnly}
+            disabled={inert}
             onChange={(e) => d({ type: "set-group-gateway", uid: g.uid, gateway: e.target.value })}
           >
             <LocalExitOption platform={s.platform} />
@@ -94,7 +94,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
           </select>
           <button
             className="ghost"
-            disabled={meshOnly}
+            disabled={inert}
             onClick={() => {
               if (collapsed) onToggle(); // a fresh empty-pattern row must be VISIBLE where it lands — unfold this block in the same click
               d({ type: "add-rules", rules: [{ uid: nextUid(), id: "", pattern: "", gateway: g.gateway, group: g.name }] }); // manual pattern straight into this group's block (gateway inherited from the header)
@@ -102,13 +102,13 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
           >
             + pattern
           </button>
-          <button className="ghost" aria-label={`move group ${g.name} up`} disabled={meshOnly || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
+          <button className="ghost" aria-label={`move group ${g.name} up`} disabled={inert || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
             ↑
           </button>
-          <button className="ghost" aria-label={`move group ${g.name} down`} disabled={meshOnly || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
+          <button className="ghost" aria-label={`move group ${g.name} down`} disabled={inert || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
             ↓
           </button>
-          <button className="danger ghost" disabled={meshOnly} onClick={() => void deleteGroup()}>
+          <button className="danger ghost" disabled={inert} onClick={() => void deleteGroup()}>
             delete group
           </button>
         </div>

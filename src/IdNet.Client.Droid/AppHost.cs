@@ -72,7 +72,10 @@ public static class AppHost
         // The provider feeds VpnService.Builder.AddAllowedApplication, which takes PACKAGES (the OS resolves them to uids at
         // Establish). Our routing.json slot stores the package names the SPA picked — pass them straight through. It also keeps
         // working when the tunnel runs in another process (the service attaches its own AppHost): read live settings each time.
-        platform.AllowedPackagesProvider = () => app.Routing.AllowedApps is { Count: > 0 } packages ? packages : null;
+        // Plan route-mode-selector: only an App split session bakes the list — gated on the session's mode (Establish runs inside
+        // the session's ConfigureInterface, so it sees the mode being connected); Full keeps every app routed, and DesktopApp
+        // already turns App split with an empty list into a mesh-only connect.
+        platform.AllowedPackagesProvider = () => app.SessionAllowedApps() is { Count: > 0 } packages ? packages : null;
         // APK pre-download escapes the full tunnel like the control link (no server escape route on Android — protect()).
         UpdateFlow.ProtectSocket = platform.SocketProtector;
         // Registration announcements feed the persistent install prompt (plan client-auto-update task 13), as they did

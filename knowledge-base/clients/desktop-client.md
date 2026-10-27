@@ -1,11 +1,20 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, full-tunnel (or machine-wide mesh-only) connections over a UDP or TCP data plane with runtime exit-node selection, per-app tunnel selection (systemd scopes, cgroup v2), and a local DNS resolver.
+description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, connections in one machine-wide route mode (Full tunnel / App split / Domain routing / Mesh only) over a UDP or TCP data plane with runtime exit-node selection, per-app tunnel selection (systemd scopes, cgroup v2), and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T20:42:15Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
 sources:
+  - id: route-mode-plan
+    resource: plans/features/route-mode-selector.md
+    title: Route mode selector — the four-segment Routing mode replaces the Full tunnel checkbox and the exit-rules master switch
+  - id: route-mode-cli
+    resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
+    title: route-mode [full|apps|domains|mesh] one-shot command
+  - id: route-mode-app
+    resource: src/IdNet.Client.Core/App/DesktopApp.cs
+    title: ConnectRouteMode (degrade + empty App split → mesh), SessionAllowedApps, /api/state routeMode + platform.appsReason
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
     title: AppLog — leveled ring buffer (Debug/Info/Warn/Error, MinimumLevel from --log-level / IDNET_LOG_LEVEL, legacy `HH:mm:ss.fff` render kept, stderr mirror info+) + desktop-only Serilog day-file attach at `<config dir>/logs/idnet-YYYYMMDD.log`; Android has its own buffer-only class and never attaches a file
@@ -80,7 +89,7 @@ sources:
     title: ClientHost.WireAppSplitTunnel — publishes the inventory as DesktopApp.Apps (/api/apps, platform.apps) + the allowlist reader
   - id: linux-platform
     resource: src/IdNet.Client.Linux/LinuxPlatform.cs
-    title: LinuxPlatform — session-fixed app mode, rule 101 instead of 100, fwmark-scoped AddTunnelRoute, AnnounceConnect note
+    title: LinuxPlatform — session-fixed app mode (full-tunnel setup only), rule 101 instead of 100, AnnounceConnect note; no app-mode local-exit branches
   - id: linux-routing-ops
     resource: src/IdNet.Client.Linux/LinuxRoutingOps.cs
     title: ILinuxRoutingOps seam (NetConfigRoutingOps) — the app-mode global default = LAN bypass + rule 101
@@ -101,7 +110,7 @@ sources:
     title: idnet-client-linux run <desktop-id> [-- cmd args] — systemd-run --user --scope helper for terminal launches
   - id: apps-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/AppsCard.tsx
-    title: AppsCard — gated on platform.apps, Linux wording + next-connect/live badges
+    title: AppsCard — rendered only in App split (and platform.apps), empty-list warning, Linux wording + next-connect/live badges
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -131,10 +140,20 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
-`ip addr/route` on the TUN → full-tunnel policy routing (every **consumer** connection routes all traffic through
-the mesh's advertised exit node — except when running as an **exit-node**, which forwards other members' packets out its own WAN and must not route its host via the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel), and except in the machine-wide **mesh-only mode** — the Connection page's "Full tunnel" checkbox off — which installs NO routing beyond the TUN's overlay-subnet route and forces the DNS resolver zone-only, see [mesh-only mode](../features/exit-routing/mesh-only-mode.md); if the setup fails, the tunnel stays up with only mesh traffic routed) →
-overlay-IP reassignment watch (a server restart resets its allocator; the interface is reconfigured when the IP
-changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
+`ip addr/route` on the TUN → the policy routing of the machine-wide [route mode](../features/exit-routing/route-modes.md) (Connection page "Routing mode" selector):
+  - **Full tunnel** (the default): every **consumer** connection routes all traffic through the mesh's advertised exit node.
+  - **App split**: only the selected apps' traffic, see [Per-app tunnel](#per-app-tunnel-linux).
+  - **Domain routing**: per-domain exit rules, with unmatched traffic going to a picked target, direct by default — see
+    [exit-node domain routing](../features/exit-routing/exit-node-domain-routing.md) and
+    [local exit node](../features/exit-routing/local-exit-node.md).
+  - **Mesh only**: installs NO routing beyond the TUN's overlay-subnet route and forces the DNS resolver zone-only, see
+    [mesh-only mode](../features/exit-routing/mesh-only-mode.md).
+  - An **exit-node** ignores the mode: it forwards other members' packets out its own WAN and must not route its host via
+    the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel).
+  - If the setup fails, the tunnel stays up with only mesh traffic routed.
+
+After the routing step the lifecycle continues: overlay-IP reassignment watch (a server restart resets its allocator; the
+interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
 the CLI into **`IdNet.Core/Net/NetConfig.cs`** so `idnet` and `idnet-client-linux` share one implementation (table 200,
 `fwmark` 99, priority 100). The `Engine` itself never calls the kernel directly — it goes through
 **`IClientPlatform`** (`CreateTun`, `ConfigureInterface`, `SetupFullTunnel`/`TeardownFullTunnel`,
@@ -149,13 +168,13 @@ Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
 (`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
 private key + network PSK). Missing or corrupt file → reseeded with one empty profile, so the UI always has
 something to select. Old files may still carry a `"mode"` field (`split`/`full`/`extended`) —
-the selectable per-profile mode no longer exists (the connect mode is machine-wide: full tunnel by default, or
-mesh-only with the "Full tunnel" checkbox off — [mesh-only mode](../features/exit-routing/mesh-only-mode.md)), so it is ignored on load and dropped on
+the selectable per-profile mode no longer exists (the connect mode is the machine-wide
+[route mode](../features/exit-routing/route-modes.md) in `routing.json`), so it is ignored on load and dropped on
 the next save.
 
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
-profile on load. The selected exit-node gateway is **not** persisted — it resets to auto-pick on every start
+profile on load. Outside Domain routing the selected exit-node gateway is **not** persisted — it resets to auto-pick on every start
 (Android behaves identically since plan android-web-ui-parity; only a migrated legacy preference landed once in
 `routing.json`'s default-exit-node slot).
 
@@ -165,9 +184,10 @@ Machine-local routing settings live in a separate file, **`~/.config/idnet/routi
  server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
  apply to **every** profile — as does the machine-wide DNS egress choice (`DnsMode`/`DohProvider`, plan
  client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
- [client DNS modes](../features/system-dns/client-dns-modes.md)) and the full-tunnel/mesh-only connect choice
- (`FullTunnel`, plan mesh-only-mode — the Connection page's "Full tunnel" checkbox, applied at the next connect; see
- [mesh-only mode](../features/exit-routing/mesh-only-mode.md)) and the data-plane transport (`Transport`, plan
+ [client DNS modes](../features/system-dns/client-dns-modes.md)) and the route mode
+ (`RouteMode` full | apps | domains | mesh, plan route-mode-selector — the Connection page's "Routing mode" selector,
+ applied at the next connect; `mesh` also writes the old `FullTunnel:false` key as a downgrade mirror; see
+ [route modes](../features/exit-routing/route-modes.md)) and the data-plane transport (`Transport`, plan
  tcp-data-transport — `udp` default or `tcp`, the Connection page's transport selector, applied at the next connect; see
  [Data-plane transport](#data-plane-transport-udp--tcp)). Missing/corrupt file → the default `192.168.1.0/24`;
 an explicit list — even empty ("route everything through the mesh") — is respected as-is. On first start after
@@ -184,8 +204,8 @@ allowlist never lived in it — it is a `routing.json` slot, `AllowedApps`, shar
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`. **No Stealth field** — control-channel
   + UDP sealing is unconditional in current builds (plan control-channel-stealth-always-on): a profile cannot opt out,
   and an old file carrying a per-profile `stealth` key loads fine (ignored). **No mode field** — the
-  connect mode is machine-wide, not per-profile: full tunnel by default (the exit-node role excepted), or mesh-only
-  with the "Full tunnel" checkbox off ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)); old files with a per-profile `FullTunnel` key load fine (ignored) and
+  connect mode is machine-wide, not per-profile: the [route mode](../features/exit-routing/route-modes.md), full tunnel
+  by default (the exit-node role excepted); old files with a per-profile `FullTunnel` key load fine (ignored) and
   the key is dropped on the next save.
   No DNS fields: the mesh zone is answered from the live peer list by the client's own resolver and foreign-name
   egress is a machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with
@@ -224,10 +244,10 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, and Linux on a cgroup v2 host; the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md) after capability degrade and the empty-App-split mesh fallback; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, and Linux on a cgroup v2 host — plus `appsReason`, the App split segment's disabled reason when the host knows one (Linux cgroup v1 text; omitted otherwise); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
  | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth` (deprecated compat constant `true`),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
-  | `POST /api/connect` | `{profileId?}` → 202 when starting (full tunnel unless the machine-wide mesh-only mode is on); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
+  | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, after `DesktopApp.ConnectRouteMode`'s degrade); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
  | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above) |
  | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. A legacy `mode` field in the body is ignored |
@@ -239,7 +259,7 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
  | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — daily files under `<config dir>/logs/idnet-YYYYMMDD.log` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [file logging](../features/logging/file-logging.md) |
 | `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) — no UI button wires it yet ([file logging](../features/logging/file-logging.md)) |
 | `GET/POST /api/port-forwards`, `PUT/DELETE /api/port-forwards/{id}` | the [port forwards](../features/port-forwarding/port-forwarding.md) rules: `GET` → `{forwards}`; `POST` `{listenPort,targetIp,targetPort}` (all three required) → 201 `{rule}`, **409** duplicate listen port, **400** shared validation messages; `PUT` tri-state `{listenPort?,targetIp?,targetPort?}` (absent keeps, empty body 400) → 200 `{rule}` / 404 unknown id / 409 collision; `DELETE` → 204 / 404. Persisted to `port-forwards.json`; the `Changed` event reconciles a live relay without reconnect |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled`, `observeDns`, `fullTunnel` — the [mesh-only mode](../features/exit-routing/mesh-only-mode.md) choice, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block, `allowedApps` — the per-app allowlist, omitted while empty); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `fullTunnel` and `transport` shape the NEXT connect only; a `transport` other than the string `udp`/`tcp` is a 400; `allowedApps` — present array replaces, `[]` clears — follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled` — the retired master switch, stored verbatim with no effect, `observeDns`, `routeMode` — the stored or inferred [route mode](../features/exit-routing/route-modes.md), `fullTunnel` — derived `routeMode != "mesh"`, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block, `allowedApps` — the per-app allowlist, omitted while empty); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `routeMode`, `fullTunnel` and `transport` shape the NEXT connect only; a `routeMode` that is not one of the strings `full`/`apps`/`domains`/`mesh` and a `transport` other than the string `udp`/`tcp` are a 400; `fullTunnel` is an alias through the `SetFullTunnel` shim and is ignored when `routeMode` is present; `allowedApps` — present array replaces, `[]` clears — follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
 | `GET /api/apps` | `{apps:[{label,package}]}` — the per-app picker's candidates, answered only while the host registered an app inventory (`platform.apps` true): Linux lists the visible `.desktop` applications (`package` = the desktop-id), Android its launchable packages; everywhere else (macOS, Windows, a cgroup v1 Linux host) a **404** `this platform has no app inventory`. Enumerates only — the selection lives in `/api/routing` `allowedApps` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,…}], default?, domain?}` (the unsaved working set) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches). 400 on bad JSON |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line (frame is now `{line, level?, tsUtc?}` — the legacy rendering plus the entry's severity token and canonical UTC stamp; an empty buffer still sends just `{ "line": "" }`, plan file-logging-incident-analysis), `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
@@ -249,8 +269,7 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
-**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — "Full tunnel" checkbox off = [mesh-only mode](../features/exit-routing/mesh-only-mode.md), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the Exit Node panel while connected; while mesh-only is SET
-it hides with a dim hint and the Routing page's exit-rules/observation controls disable, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus two stacked machine-wide setting lines — the four-segment "Routing mode" selector (`#route-mode`: Full tunnel / App split / Domain routing / Mesh only, [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; below that the Apps card (App split only) and the Exit Node panel while connected. The panel's options follow the mode: no "this device" entry in Full tunnel and App split; in Domain routing it is the unmatched-traffic target with "this device (direct)" as default; in Mesh only it hides with a dim hint. The Routing page's exit-rules/group/observation/capture controls are enabled only in Domain routing, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md);
 plus the **Port forwards** card (`FirewallPage.tsx`): a rules list of one listen port → one `targetIp:port` LAN
 forward each, managed through a `PortForwardModal` with client-side validation mirroring the API's 400 messages —
@@ -284,7 +303,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
   line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
   `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head (import / new profile) plus two
-  stacked `.conn-settings` lines ("Full tunnel" checkbox, transport selector), each with its ApplyBadge; `ProfilesTable` — rows
+  stacked `.conn-settings` lines (the "Routing mode" radio group, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector), each with its ApplyBadge; `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
    `ExitNodePanel`, `ProfileModal`, `ImportModal`); the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
@@ -293,7 +312,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`, `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
   `.net-head` pattern (title left, actions right).
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
-  (optimistic checkbox flips reverted on failure), `components/` (`Modal` — `role="dialog"`, focus trap, Escape, focus
+  (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), `components/` (`Modal` — `role="dialog"`, focus trap, Escape, focus
   restore; `useConfirm()` from `Confirm.tsx` instead of `window.confirm`; deduped `Toasts` where errors stay until
   dismissed; `TableWrap`; collapsible `Hint`; `RestartOverlay` after `POST /api/update/run`). Exit-rule rows carry a
   client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Firewall peer list has
@@ -306,11 +325,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
   (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
   control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
-- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from `components/ApplyBadge.tsx` — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers (`data-apply` + per-kind classes stay as CSS/test hooks): `live` (exit-rules master switch, DNS observation / observe-only capture, auto-update), `next connect` (Full tunnel, transport, DNS card, local subnets), `on save` (the exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
+- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from `components/ApplyBadge.tsx` — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers (`data-apply` + per-kind classes stay as CSS/test hooks): `live` (DNS observation / observe-only capture, auto-update), `next connect` (Routing mode, transport, DNS card, local subnets), `on save` (the exit-rules working set) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
   records a reconnect reason; `components/ReconnectBanner.tsx` then shows "settings changed — reconnect to apply (…)" listing
-  the reasons (`DNS`, `local subnets`, `tunnel mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
-  connect, ~20 s deadline). The `tunnel mode` reason is derived (live `meshOnly` vs the checkbox), so flipping it back
-  clears it; the banner renders only while connected and clears when the next session connects.
+  the reasons (`DNS`, `local subnets`, `routing mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
+  connect, ~20 s deadline). The `routing mode` reason is derived (`routeModePending`: the live `/api/state.routeMode` vs the
+  mode the next connect would run after degrade and the empty-App-split fallback), so picking the live mode back clears it; the banner renders only while connected and clears when the next session connects.
 - **Unsaved exit rules.** `isExitDirty` compares the working set with the last loaded/saved snapshot (uid-blind: order,
   patterns, gateways, groups); while dirty the Save button is highlighted, a **discard** button (confirmed) restores the
   snapshot, `components/UnsavedDot.tsx` puts a `•` on the Routing nav button and a `beforeunload` guard warns before
@@ -424,32 +443,42 @@ server stays a pure relay; the selection is per-client state:
 
 - **Discovery** — gateways arrive with `PeerJoined`/peer refreshes (`Register.Gateway` flag); Core keeps them in
   `_gateways`, exposed as `MeshNode.GetAvailableGateways()` (node id, hostname, overlay IP, client version) and
-  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI shows an "Exit Node" panel while connected:
-  a dropdown ("auto (first available)" or one entry per gateway) plus a status line; picking one POSTs
-  `/api/gateway/select`.
+  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI shows an "Exit Node" panel while connected,
+  shaped by the [route mode](../features/exit-routing/route-modes.md):
+  - In Full tunnel and App split it is a dropdown ("auto (first available)" or one entry per gateway) plus a status line,
+    and picking one POSTs `/api/gateway/select`.
+  - In Domain routing it is "Unmatched traffic goes to", with "this device (direct)" first. A pick also persists
+    `ExitNodes.Default`.
+  - In Mesh only the panel is hidden.
 - **Routing** — `MeshNode.PickExitPeer()` resolves internet-bound traffic as *preferred* (if set and still alive)
   → anchored gateway → first available → none. `SetPreferredGateway(nodeIdHex?)` changes the preference live, fires
   `GatewaySelectionChanged`, and sends a `SelectGateway` control message to the server — no tunnel teardown.
 - **Fallback** — if the preferred gateway leaves, `_preferredGatewayNodeId` is cleared on its `PeerLeft`, traffic
   re-picks (anchor → first available) and the UI's status line reflects it; a single-gateway mesh behaves exactly
-  as before when no preference is set. The choice is session-local: not persisted in `profiles.json`. DNS does not
+  as before when no preference is set. The choice is session-local: not persisted in `profiles.json`. The one exception is
+  Domain routing, where the picker's target is stored as `routing.json`'s `ExitNodes.Default`. DNS does not
   follow the selection — foreign-name egress is the client's own [DNS mode](#dns-two-client-modes), not an
   exit-node property.
 
 ## Per-app tunnel (Linux)
 
-Plan linux-per-app-split-tunnel gives Linux the same Apps choice Android has. The user ticks applications in the Apps card
-(Connection page), and the choice is stored in the shared `routing.json` `AllowedApps` slot
-([routing settings](../features/exit-routing/routing-settings.md)). When the list is non-empty, only the **new connections**
-of those apps enter the tunnel and every other app keeps direct egress. An empty list keeps today's behaviour: every app is
-routed, and the client emits exactly today's commands. Nothing moves processes between cgroups. The client tags the packets of
+Plan linux-per-app-split-tunnel gives Linux the same Apps choice Android has. It is the **App split**
+[route mode](../features/exit-routing/route-modes.md). The user picks App split in the "Routing mode" selector and ticks
+applications in the Apps card (Connection page), which renders only in that mode. The choice is stored in the shared
+`routing.json` `AllowedApps` slot ([routing settings](../features/exit-routing/routing-settings.md)). In an App split
+session only the **new connections** of those apps enter the tunnel, and every other app keeps direct egress.
+- App split with an empty list runs the session mesh-only. The card shows `#apps-empty-warning` ("no apps selected — only
+  the mesh is reachable, internet goes direct").
+- In every other mode the list is kept but ignored, and the client emits exactly the non-app commands. Nothing moves processes between cgroups. The client tags the packets of
 the selected apps' **systemd scopes** with iptables' `-m cgroup --path` and routes that mark through table 200.
 
 **Capability.** `LinuxPlatform` implements `IAppSplitTunnel` (`HostCapabilities.cs`). `IClientPlatform` is unchanged.
 - The feature is usable when `/sys/fs/cgroup/cgroup.controllers` exists, i.e. the unified cgroup v2 hierarchy.
 - A cgroup v1 or hybrid host is unsupported. `ClientHost.WireAppSplitTunnel` then logs
   `per-app tunnel selection unavailable: …` and registers no inventory, so `GET /api/apps` answers 404,
-  `/api/state.platform.apps` is false and the card stays hidden.
+  `/api/state.platform.apps` is false and the card stays hidden. The reason is also stored as `DesktopApp.AppsUnsupported`
+  and shown as `/api/state.platform.appsReason`, the disabled App split segment's reason. A stored `apps` degrades to full
+  tunnel at connect with a warning.
 - WSL with systemd has cgroup v2 and therefore counts as supported. The mechanism was proven there.
 - Matching also needs a running **systemd user manager** (`user@<uid>.service`): desktop sessions have one, and the `run`
   helper refuses without one. A host where apps do not run under a user manager (no login session, bare `su`) has no scopes to match.
@@ -463,20 +492,26 @@ the selected apps' **systemd scopes** with iptables' `-m cgroup --path` and rout
 - Order: label (case-insensitive), then id. The files are re-read on every call.
 The desktop-id is the stored identity (`/api/apps` `package`).
 
-**Session mode** (fixed per session). `SetupFullTunnel` / `SetupLocalExitBase` read the allowlist fresh, trimmed and deduplicated.
-- **App mode** needs a non-empty list on a supported host. The log says
+**Session mode** (fixed per session). `SetupFullTunnel` reads the allowlist fresh, trimmed and deduplicated, through
+`IAppSplitTunnel.AllowedAppsProvider`. `ClientHost` wires that provider to `DesktopApp.SessionAllowedApps`, which returns
+the list only while the LIVE session's effective route mode is App split and an empty list otherwise. A stored mode switch
+mid-session therefore never flips a live session.
+- **App mode** needs an App split session with a non-empty list on a supported host. The log says
   `app allowlist ON: N apps (ids) — only their new connections enter the tunnel`.
-- A non-empty list on an unsupported host is ignored with a warning, and every app is routed.
+- On an unsupported host `DesktopApp.ConnectRouteMode` already degrades a stored App split to full tunnel, so app mode is
+  never attempted there. If the platform still sees a non-empty list there, it ignores it with a warning and routes every app.
 - App mode needs the overlay IP (the SNAT source). Without it the setup throws before installing anything, and the Engine keeps
   the tunnel mesh-only, as it does for any setup failure.
 - Full tunnel in app mode = the local-exit base (table 200 + the `fwmark 0x4944` escape, no catch-all), then the app chains,
   then the LAN bypass rules and **rule 101** instead of the prio-100 catch-all. The prio-100 catch-all is never installed, not even briefly.
-- Local-exit default in app mode = the base plus the app chains. There is no catch-all at all; only the per-domain
-  into-tunnel /32s are added, scoped by fwmark ([local exit node](../features/exit-routing/local-exit-node.md)).
-- The live members follow the session flag: `InstallGlobalTunnelDefault` / `RemoveGlobalTunnelDefault` toggle rule 101
-  (together with the LAN bypass), and `AddTunnelRoute` emits `to <ip>/32 fwmark 0x4945 priority 100 lookup 200`.
-- MeshOnly and exit-node sessions never reach these paths. `AnnounceConnect` logs one line,
-  `app allowlist ignored: N apps selected, but a mesh-only|exit-node session …`, when a list is stored.
+- App mode never meets the [local exit node](../features/exit-routing/local-exit-node.md): App split and Domain routing
+  are exclusive route modes, so `SetupLocalExitBase`, `InstallGlobalTunnelDefault` / `RemoveGlobalTunnelDefault` and
+  `AddTunnelRoute` have no app-mode branches. Plan route-mode-selector removed them, together with
+  `NetConfig.AddAppTunnelRoute`.
+- MeshOnly and exit-node sessions never reach these paths. `AnnounceConnect` runs before the session exists, so the
+  provider answers from the stored mode. It logs one line, `app allowlist ignored: N apps selected, but a mesh-only|exit-node session …`,
+  when the stored mode is App split with a list but the session cannot use it. In practice that is an exit-node session:
+  App split with an empty list has no apps to report.
 
 Chains (all from `NetConfig`, created only in app mode; `Rt.AppMark = 0x4945`, next to idnet's own socket mark `0x4944`):
 
@@ -492,14 +527,14 @@ Rule priorities in app mode:
 
 | prio | rule | vs. every-app routing |
 |---|---|---|
-| 98 | LAN bypass `to <cidr> lookup main`; per-domain direct `to <ip>/32 lookup main` (all apps) | unchanged |
+| 98 | LAN bypass `to <cidr> lookup main` (all apps) | unchanged |
 | 99 | `fwmark 0x4944 lookup main` (idnet's own sockets) | unchanged |
-| 100 | per-domain into-tunnel `to <ip>/32 fwmark 0x4945 lookup 200` (local default only) | scoped by mark; the global catch-all is never installed |
-| 101 | `fwmark 0x4945 lookup 200` — the app catch-all (full tunnel / a live switch to a mesh default) | new; every add/delete carries the `fwmark` selector |
-| 101 | advertised LAN subnets `to <cidr> lookup 200` (all apps) | unchanged (`Rt.PrioTunnelSubnet` shares the number harmlessly: both go to table 200 and every add or delete carries a selector) |
+| 100 | — | the global catch-all is never installed |
+| 101 | `fwmark 0x4945 lookup 200` — the app catch-all | new; every add/delete carries the `fwmark` selector |
 
-The overlay subnet route stays in `main`, so mesh peers stay reachable from every app. A domain ruled `local` leaves directly
-even for a selected app.
+No per-domain /32s and no advertised-LAN subnet rules (`Rt.PrioTunnelSubnet`) exist in app mode: both come from the
+local-exit router, which runs only in Domain routing. The overlay subnet route stays in `main`, so mesh peers stay
+reachable from every app.
 
 **Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units whose desktop-id
 is in the allowlist".
@@ -521,9 +556,11 @@ is in the allowlist".
   - Empty paths are dropped, because `--path ""` would match the root cgroup, i.e. every process. Paths with control characters are dropped too.
 
 **Apply rules.**
-- Turning the list on (empty → non-empty) or off takes effect at the **next connect**, as on Android and with the Full-tunnel flag.
-- Adding or removing an app while the list stays on applies **live** to that app's new connections, within ~5 s (the safety
-  rescan; no settings event reaches the platform layer).
+- Switching into or out of App split takes effect at the **next connect**, as on Android and like every route-mode change.
+  An App split connect with an empty list runs mesh-only.
+- Adding or removing an app during an App split session applies **live** to that app's new connections, within ~5 s (the
+  safety rescan; no settings event reaches the platform layer). Emptying the list mid-session leaves app mode on with no
+  selected scopes until the next connect.
 - Already-open connections are never moved either way: tagging is NEW-only, and a tagged flow keeps its connmark.
 - The card shows both badges on Linux (`next-connect` + `live`), and its hint names `idnet-client-linux run`.
 
@@ -643,9 +680,10 @@ idnet-client-linux --config /etc/idnet/office.json [--web off] [--transport udp|
 idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # the one-time join link
 ```
 
-`--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects —
-full tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
-[mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out) — and on a
+`--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects in
+the machine-wide [route mode](../features/exit-routing/route-modes.md) — full tunnel by default (all of this host's
+traffic routes through the mesh's advertised exit node); `idnet-client-linux route-mode [full|apps|domains|mesh]`
+prints or sets it for the next connect (it replaced `exit-rules enable|disable`, which now exits 2 pointing at it) — and on a
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules, including the

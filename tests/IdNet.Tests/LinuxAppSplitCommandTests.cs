@@ -127,12 +127,16 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void App_Mode_Tunnel_Route_Is_Fwmark_Scoped_In_The_Same_Slot_As_Today()
+    public void Tunnel_Route_Delete_Still_Removes_An_Older_Builds_Fwmark_Scoped_Form()
     {
-        Assert.Equal("rule add to 198.51.100.7/32 fwmark 0x4945 priority 100 lookup 200", NetConfig.AppTunnelRouteCommand(Dest));
-        // RemoveTunnelRoute's delete form names only to/priority/lookup — the kernel ignores selectors a delete omits, so it removes both forms
-        var plain = NetConfig.TunnelRouteCommand(Dest).Replace("rule add ", "");
-        Assert.Equal(plain, NetConfig.AppTunnelRouteCommand(Dest).Replace("rule add ", "").Replace("fwmark 0x4945 ", ""));
+        // Plan route-mode-selector: app mode never meets local exit any more, so no current build installs the fwmark-scoped /32 —
+        // but a crash-recovered older build's one must still go. The delete names only to/priority/lookup (the kernel ignores
+        // selectors a delete omits), so it matches both the plain form and the old fwmark form in the same slot.
+        const string olderAppModeForm = "rule add to 198.51.100.7/32 fwmark 0x4945 priority 100 lookup 200";
+        Assert.Equal("rule del to 198.51.100.7/32 priority 100 lookup 200", NetConfig.TunnelRouteDeleteCommand(Dest));
+        Assert.DoesNotContain("fwmark", NetConfig.TunnelRouteDeleteCommand(Dest));
+        Assert.Equal(NetConfig.TunnelRouteDeleteCommand(Dest).Replace("rule del ", ""), olderAppModeForm.Replace("rule add ", "").Replace("fwmark 0x4945 ", ""));
+        Assert.Equal(NetConfig.TunnelRouteDeleteCommand(Dest).Replace("rule del ", ""), NetConfig.TunnelRouteCommand(Dest).Replace("rule add ", ""));
     }
 
     [Fact]

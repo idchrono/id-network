@@ -199,8 +199,12 @@ public static class NetConfig
 
     public static void AddDirectRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main"); RunIpc(DirectRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main");
-    public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}"); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
-    public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}");
+    /// <summary>Its delete — deliberately WITHOUT a fwmark selector: the kernel compares only the selectors a delete names, so it
+    /// also removes the fwmark-scoped app-mode form older builds installed (crash recovery, plan route-mode-selector).</summary>
+    internal static string TunnelRouteDeleteCommand(IPAddress ip) => $"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}";
+
+    public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet(TunnelRouteDeleteCommand(ip)); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
+    public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet(TunnelRouteDeleteCommand(ip));
 
     /// <summary>Send an ADVERTISED LAN subnet into the tunnel — LOCAL-default mode only (plan exit-node-lan-access): traffic for a CIDR some gateway says it can reach goes through the mesh to get there. Own priority slot (<see cref="Rt.PrioTunnelSubnet"/>) so these rules coexist with, and are removed independently of, the catch-all at <see cref="Rt.PrioTunnel"/> (whose non-selective delete would eat them). Delete-then-add: idempotent over stale state. Linux-only — other platforms refuse by name in their platform layer.</summary>
     public static void AddTunnelSubnet(string cidr) { RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); RunIpc($"rule add to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); }
@@ -261,8 +265,9 @@ public static class NetConfig
     /// <summary>The ordered app-mode teardown (exposed for tests; no execution) — all best effort, so it is idempotent and
     /// tolerant of "doesn't exist" (never installed, already removed). The per-scope chains are flushed FIRST: under
     /// iptables-legacy a stale cgroup rule makes every other edit of its table fail, unhooking included (spike finding 2b).
-    /// Fwmark-scoped into-tunnel /32 rules are not listed: <see cref="RemoveTunnelRoute"/> (and the local-exit leftover
-    /// cleanup built on it) already deletes them.</summary>
+    /// Fwmark-scoped into-tunnel /32 rules (only older builds installed them — app mode no longer meets local exit, plan
+    /// route-mode-selector) are not listed: <see cref="RemoveTunnelRoute"/> (and the local-exit leftover cleanup built on it)
+    /// still deletes them, its delete names no fwmark.</summary>
     public static IReadOnlyList<NetCommand> AppModeTeardownCommands() =>
     [
         new("iptables", $"-t mangle -F {AppScopeChain}", Quiet: true),
@@ -332,12 +337,6 @@ public static class NetConfig
     /// <summary>Its delete — always with the fwmark selector, so the advertised-subnet rules sharing the slot are never touched (see <see cref="Rt.PrioAppTunnel"/>).</summary>
     public static string AppTunnelDefaultDeleteCommand() => $"rule del fwmark {AppMarkHex} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
 
-    /// <summary>The app-mode form of <see cref="TunnelRouteCommand"/>: one destination into the tunnel for the selected apps only.
-    /// Same priority slot and table, so the existing delete form (<see cref="RemoveTunnelRoute"/>: <c>to … priority … lookup …</c>,
-    /// no fwmark) still removes it — the kernel compares only the selectors a delete names (spike finding 3) — and the local-exit
-    /// leftover cleanup covers both forms unchanged.</summary>
-    public static string AppTunnelRouteCommand(IPAddress ip) => $"rule add to {ip}/32 fwmark {AppMarkHex} priority {Rt.PrioTunnel} lookup {Rt.Table}";
-
     /// <summary>Install the app-mode chains (Linux, needs CAP_NET_ADMIN). Throws with the failing command's stderr.</summary>
     public static void SetupAppMode(string iface, IPAddress overlayIp)
     {
@@ -375,9 +374,6 @@ public static class NetConfig
 
     /// <summary>Remove the app-mode catch-all (best effort, never throws).</summary>
     public static void RemoveAppTunnelDefault() => RunIpcQuiet(AppTunnelDefaultDeleteCommand());
-
-    /// <summary>App-mode <see cref="AddTunnelRoute"/>: delete-then-add with the shared delete form; remove with <see cref="RemoveTunnelRoute"/>.</summary>
-    public static void AddAppTunnelRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}"); RunIpc(AppTunnelRouteCommand(ip)); }
 
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the

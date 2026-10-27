@@ -35,7 +35,8 @@ internal static class RoutingApi
             advertisedSubnets = app.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
             exitRulesEnabled = app.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
-            fullTunnel = app.Routing.FullTunnel, // plan mesh-only-mode: the connect-mode choice — a pre-feature file reads as true (full tunnel, exactly as before)
+            fullTunnel = app.Routing.FullTunnel, // plan mesh-only-mode: since plan route-mode-selector DERIVED (routeMode != mesh) — kept for clients that predate routeMode
+            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | apps | domains | mesh for the next connect — stored, or inferred once for a pre-feature file
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
             allowedApps = app.Routing.AllowedApps.Count > 0 ? app.Routing.AllowedApps : null, // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED (null) when unset, so desktop and unrestricted files answer byte-for-byte today's shape
             dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system) — a pre-move file reads as system (default)
@@ -64,6 +65,24 @@ internal static class RoutingApi
                     if (RoutingSettings.ParseTransport(transport) is null)
                     {
                         return ApiResponse.Err($"unknown transport '{transport.Trim()}' — use udp or tcp", ApiStatus.BadRequest);
+                    }
+                }
+
+                // Route mode (plan route-mode-selector): validated with transport, before ANY slot is written — a non-string or an
+                // unknown name is a 400 that saves nothing. When present it wins over the legacy fullTunnel alias below.
+                RouteMode? routeMode = null;
+                if (body.TryGetPropertyValue("routeMode", out var rm) && rm is not null)
+                {
+                    if (rm.GetValueKind() != JsonValueKind.String)
+                    {
+                        return ApiResponse.Err($"routeMode must be a string — use {RouteModes.Names}", ApiStatus.BadRequest);
+                    }
+
+                    var raw = rm.GetValue<string>();
+                    routeMode = RouteModes.Parse(raw);
+                    if (routeMode is null)
+                    {
+                        return ApiResponse.Err($"unknown route mode '{raw.Trim()}' — use {RouteModes.Names}", ApiStatus.BadRequest);
                     }
                 }
 
@@ -136,9 +155,13 @@ internal static class RoutingApi
                     app.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
                 }
 
-                if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
+                if (routeMode is { } mode)
                 {
-                    app.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode: no policy re-apply — the value shapes the NEXT connect only (a live session keeps its mode)
+                    app.Routing.SetRouteMode(mode); // plan route-mode-selector: validated above; no policy re-apply — the NEXT connect only (a live session keeps its mode)
+                }
+                else if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
+                {
+                    app.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode alias, via the route-mode shim (false → mesh, true leaves mesh for full); ignored when routeMode is present
                 }
 
                 if (body.TryGetPropertyValue("allowedApps", out var aa) && aa is not null)

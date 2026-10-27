@@ -185,6 +185,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
         Assert.Same(platform.Inventory, app.Apps);
         Assert.True(StatePlatform(app).GetProperty("apps").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appsReason").ValueKind); // supported → no reason (omitted on the wire)
         Assert.Empty(platform.CurrentAllowedApps());
         Assert.Null(app.Routing.SetAllowedApps(["firefox", "org.telegram.desktop"]));
         Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAllowedApps()); // read fresh, not captured at wiring time
@@ -200,6 +201,8 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
         Assert.Null(app.Apps); // → GET /api/apps keeps answering 404 (pinned by the apps-not-supported golden)
         Assert.False(StatePlatform(app).GetProperty("apps").GetBoolean());
+        Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // plan route-mode-selector: the App split segment's disabled reason
+        Assert.Contains("cgroup v2", StatePlatform(app).GetProperty("appsReason").GetString());
         Assert.Empty(platform.CurrentAllowedApps());
     }
 

@@ -4,7 +4,7 @@ title: Client DNS modes (direct-doh / system)
 description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-18T18:09:07Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
 sources:
   - id: plan
     resource: plans/features/dns-two-mode-unification.md
@@ -72,7 +72,7 @@ touch system DNS unless the user opted into DoH. The trade-off is accepted and s
 resolve system-wide in `system` mode — reach peers by overlay IP (a desktop's loopback resolver still answers if you
 query it directly), and per-domain exit rules go inert (nothing is observed). An exit-node session never full-tunnels
 itself: zone-only resolver, no redirection — the stored mode is ignored. A **mesh-only** session
-([mesh-only mode](../exit-routing/mesh-only-mode.md) — the Connection page's "Full tunnel" checkbox off) forces the
+([mesh-only mode](../exit-routing/mesh-only-mode.md) — the "Mesh only" [route mode](../exit-routing/route-modes.md), or App split with an empty app list) forces the
 exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
 provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
 changes — the choice is purely client-side machine state. Android carries the same two modes in its `routing.json`
