@@ -25,13 +25,13 @@ public interface IClientDiagnostics
     DiagProbeResult TunProbe();
 
     /// <summary>Is the policy routing around that device intact — judged against what the session's EFFECTIVE route mode
-    /// (plan route-mode-selector) should have installed: on Linux Full wants the fwmark prio-99→main / prio-100→table 200 pair,
-    /// Apps the fwmark escape + table-200 catch-all at prio 101 (and NO leftover prio-100 global), Domains only the local-exit
-    /// base (fwmark escape; per-domain rules appear on demand), Mesh nothing of ours at all. macOS checks the server escape
+    /// (plan full-tunnel-app-domain-rules) should have installed: on Linux Full wants the fwmark prio-99→main escape on either
+    /// base — the prio-100 catch-all (TUN base) or per-domain rules (LOCAL base, "this device" target), the selected-app rule at
+    /// prio 97 and the advertised-subnet rules are reported, not required — and Mesh nothing of ours at all. macOS checks the server escape
     /// route leaving via the physical gateway (not back through utun); Windows the DNS-override state file being readable and
     /// pointing at a recognized resolver marker — both take mesh-only as "nothing expected" and otherwise ignore the mode.
     /// <paramref name="active"/> is the live session's routing when the caller knows it (its ServerIp anchors the escape-route
     /// check); null lets platforms fall back to their own captured session context or report what they cannot verify.
-    /// <paramref name="routeMode"/> is the wire name ("full"|"apps"|"domains"|"mesh"); null judges as full.</summary>
+    /// <paramref name="routeMode"/> is the wire name ("full"|"mesh"); null judges as full.</summary>
     DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null);
 }

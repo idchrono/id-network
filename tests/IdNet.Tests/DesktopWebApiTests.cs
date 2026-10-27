@@ -1119,10 +1119,8 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     [Theory]
     [InlineData("full", "full", true)]
-    [InlineData("apps", "apps", true)]
-    [InlineData("domains", "domains", true)]
     [InlineData("mesh", "mesh", false)] // fullTunnel is derived: everything but mesh
-    [InlineData(" Domains ", "domains", true)] // trimmed, case-insensitive — answered canonically
+    [InlineData(" Mesh ", "mesh", false)] // trimmed, case-insensitive — answered canonically
     public async Task Routing_Route_Mode_Put_Sets_Each_Mode_And_Get_Answers_It(string sent, string expected, bool fullTunnel)
     {
         if (expected == "full")
@@ -1140,12 +1138,15 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "unknown route mode 'split'")]
-    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string")]
-    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string")]
-    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string")]
-    [InlineData("""{"routeMode":"","exitNodes":{"default":"node-a"},"advertisedSubnets":["10.8.0.0/24"]}""", "unknown route mode ''")]
-    public async Task Routing_Route_Mode_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
+    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "unknown route mode 'split' — use full or mesh")]
+    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"allowedApps":["firefox"]}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":"","exitNodes":{"default":"node-a"},"advertisedSubnets":["10.8.0.0/24"]}""", "unknown route mode '' — use full or mesh")]
+    // Plan full-tunnel-app-domain-rules: the removed modes get their own text — and save nothing either.
+    [InlineData("""{"routeMode":"domains","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"default":"local"}}""", "route mode 'domains' was removed — use full or mesh")]
+    [InlineData("""{"routeMode":" Apps ","transport":"tcp","allowedApps":["firefox"]}""", "route mode 'Apps' was removed — use full or mesh")]
+    public async Task Routing_Route_Mode_Removed_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
     {
         string before;
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
@@ -1155,9 +1156,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-        var text = await bad.Content.ReadAsStringAsync();
-        Assert.Contains(message, text);
-        Assert.Contains("full, apps, domains or mesh", text); // the error names the accepted values
+        Assert.Contains(message, await bad.Content.ReadAsStringAsync()); // the error names the accepted values
 
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
@@ -1168,10 +1167,10 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData("""{"routeMode":"apps","fullTunnel":false}""", "apps", true)]   // the alias alone would have chosen mesh
+    [InlineData("""{"routeMode":"full","fullTunnel":false}""", "full", true)]   // the alias alone would have chosen mesh
     [InlineData("""{"fullTunnel":false,"routeMode":"full"}""", "full", true)]   // key order is irrelevant
     [InlineData("""{"routeMode":"mesh","fullTunnel":true}""", "mesh", false)]   // the alias alone would have left mesh
-    [InlineData("""{"routeMode":"domains","fullTunnel":"yes"}""", "domains", true)] // the ignored alias is not even type-checked
+    [InlineData("""{"routeMode":"mesh","fullTunnel":"yes"}""", "mesh", false)]  // the ignored alias is not even type-checked
     public async Task Routing_Route_Mode_Wins_Over_The_Full_Tunnel_Alias(string body, string expected, bool fullTunnel)
     {
         var res = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
@@ -1188,12 +1187,31 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""")).StatusCode);
         Assert.Equal(("full", true), await RoutingModeAsync());
 
-        // …and true outside mesh changes nothing (an old client re-saving its ticked box must not knock App split / Domain routing back to full)
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", new { routeMode = "domains" })).StatusCode);
+        // …true in full changes nothing, false from full is mesh again.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""")).StatusCode);
-        Assert.Equal(("domains", true), await RoutingModeAsync());
+        Assert.Equal(("full", true), await RoutingModeAsync());
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false}""")).StatusCode);
         Assert.Equal(("mesh", false), await RoutingModeAsync());
+    }
+
+    [Fact]
+    public async Task Routing_Exit_Default_Null_Is_Auto_Local_Is_This_Device_And_A_Node_Id_Is_That_Node()
+    {
+        async Task<string?> DefaultAsync()
+        {
+            using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+            // the web serializer omits nulls: no key = auto
+            return doc.RootElement.GetProperty("exitNodes").TryGetProperty("default", out var d) ? d.GetString() : null;
+        }
+
+        Assert.Null(await DefaultAsync()); // missing = auto
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":"local"}}""")).StatusCode);
+        Assert.Equal("local", await DefaultAsync()); // this device (direct)
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":"node-a"}}""")).StatusCode);
+        Assert.Equal("node-a", await DefaultAsync());
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":null}}""")).StatusCode);
+        Assert.Null(await DefaultAsync()); // null clears back to auto
+        Assert.Equal(("full", true), await RoutingModeAsync()); // the target never touches the mode
     }
 
     // ---- /api/routing: data-plane transport (plan tcp-data-transport) ---------------------------

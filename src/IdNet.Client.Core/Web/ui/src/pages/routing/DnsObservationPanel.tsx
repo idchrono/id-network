@@ -1,11 +1,14 @@
 // The DNS-observation panel inside the "Exit nodes" card: a health dot + headline, the resolver counters and the last few
-// observed names. Rendered from the live 1 Hz stats frame — the one routing card that subscribes to stats.
+// observed names. Rendered from the live 1 Hz stats frame — the one routing card that subscribes to stats. Plan
+// full-tunnel-app-domain-rules: observation runs in Full tunnel; in Mesh only the panel shows the mesh-only hint instead.
 import { useMemo } from "react";
 import { shallowEqual, useStore } from "../../store";
 import { dnsObsView } from "../../utils";
+import { routingInertHint } from "../connection/meshOnly";
 
 export default function DnsObservationPanel() {
-  const s = useStore((x) => ({ dns: x.stats?.dns, observeDns: x.observeDns, ruleCount: x.exitRules.length }), shallowEqual);
+  const s = useStore((x) => ({ dns: x.stats?.dns, observeDns: x.observeDns, ruleCount: x.exitRules.length, routeMode: x.routeMode, platform: x.st.platform }), shallowEqual);
+  const inertHint = routingInertHint(s.routeMode, s.platform);
 
   const { obs, recentText } = useMemo(() => {
     const obs = dnsObsView(s.dns, s.observeDns, s.ruleCount);
@@ -23,17 +26,24 @@ export default function DnsObservationPanel() {
   }, [s.dns, s.observeDns, s.ruleCount]);
 
   return (
-    <div id="dns-obs" className={"panel-box" + (obs ? "" : " hidden")}>
-      <div>
-        {/* the dot colour is the one dynamic inline style — it follows the observation health */}
-        <span id="dns-obs-dot" style={{ background: obs?.color }}></span> <strong id="dns-obs-head">{obs?.head}</strong>
+    <>
+      {inertHint && (
+        <p id="dns-obs-inert" className="dim hint">
+          {inertHint}
+        </p>
+      )}
+      <div id="dns-obs" className={"panel-box" + (obs ? "" : " hidden")}>
+        <div>
+          {/* the dot colour is the one dynamic inline style — it follows the observation health */}
+          <span id="dns-obs-dot" style={{ background: obs?.color }}></span> <strong id="dns-obs-head">{obs?.head}</strong>
+        </div>
+        <div className="dim mono" id="dns-obs-counters">
+          {obs?.counters}
+        </div>
+        <div className="mono dim" id="dns-obs-recent">
+          {recentText}
+        </div>
       </div>
-      <div className="dim mono" id="dns-obs-counters">
-        {obs?.counters}
-      </div>
-      <div className="mono dim" id="dns-obs-recent">
-        {recentText}
-      </div>
-    </div>
+    </>
   );
 }

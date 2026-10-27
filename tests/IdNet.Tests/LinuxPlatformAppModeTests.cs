@@ -13,9 +13,9 @@ namespace IdNet.Tests;
 /// <summary>Plan linux-per-app-split-tunnel step 6: <see cref="LinuxPlatform"/>'s per-session app-mode decision. The kernel steps go
 /// through the <see cref="ILinuxRoutingOps"/> seam (recorded here, never executed) and the scope watcher is a real
 /// <see cref="LinuxAppScopeWatcher"/> on a temp-dir fake cgroup tree with a recording runner — so the tests run on any OS and prove:
-/// an empty allowlist issues exactly today's steps; a non-empty one installs app mode (rule 101, never the prio-100 catch-all);
-/// teardown stops the watcher (per-scope rules flushed) before the app chains go. Plan route-mode-selector: app mode never meets local
-/// exit (App split and Domain routing are exclusive), so the local-exit members always issue today's commands, and the host's
+/// an empty allowlist issues exactly today's steps; a non-empty one adds app mode (LAN bypass + the app rule at prio 97) on top of
+/// EITHER base — the TUN base keeps its prio-100 catch-all, the LOCAL base keeps none (plan full-tunnel-app-domain-rules); the live
+/// base flips never touch the app rule; teardown stops the watcher (per-scope rules flushed) before the app chains go. The host's
 /// provider answers per the SESSION's route mode — a stored-mode switch mid-session never flips a live session.</summary>
 public sealed class LinuxPlatformAppModeTests : IDisposable
 {
@@ -125,7 +125,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     // ---- non-empty allowlist: app mode -------------------------------------------------------------
 
     [Fact]
-    public void Non_Empty_Allowlist_Full_Tunnel_Installs_App_Mode_With_Rule_101_And_No_Catch_All()
+    public void Non_Empty_Allowlist_Tun_Base_Keeps_The_Catch_All_And_Adds_App_Mode()
     {
         _allowed.Add("firefox.desktop");
 
@@ -133,35 +133,67 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
         Assert.Equal(
         [
-            $"SetupLocalExitBase {Iface}",                 // table 200 + idnet's 0x4944 escape, no catch-all
+            $"SetupFullTunnel {Iface} {Lan}",             // the TUN base unchanged: LAN bypass at 96, idnet's escape at 99, catch-all at 100
             $"SetupAppMode {Iface} {Overlay}",            // chains, SNAT to the overlay IP, rp_filter
-            $"InstallAppTunnelDefault {Lan}",             // LAN bypass + rule 101
+            $"InstallAppTunnelDefault {Lan}",             // LAN bypass (converges) + the app rule at 97 — ahead of the direct carve-outs at 98
             $"watcher {Firefox}",                         // the watcher's synchronous first scan tags the running Firefox
         ], _steps);
-        Assert.DoesNotContain(_steps, s => s.StartsWith("SetupFullTunnel", StringComparison.Ordinal) || s.StartsWith("InstallGlobalTunnelDefault", StringComparison.Ordinal));
+        Assert.DoesNotContain(_steps, s => s.StartsWith("SetupLocalExitBase", StringComparison.Ordinal)); // no catch-all replacement any more
         Assert.True(_platform.AppModeActive);
         Assert.Equal(1, _watchersCreated);
     }
 
     [Fact]
-    public void Local_Exit_Never_Enters_App_Mode_And_Its_Live_Members_Are_Todays()
+    public void Non_Empty_Allowlist_Local_Base_Adds_App_Mode_Too()
     {
-        _allowed.Add("firefox"); // even a provider that answered non-empty (it never does in a domain-routing session)
+        _allowed.Add("firefox"); // "this device" target: selected apps still enter the tunnel, everything else exits directly
 
         _platform.SetupLocalExitBase(Routing);
-        _platform.InstallGlobalTunnelDefault();
-        _platform.RemoveGlobalTunnelDefault();
+
+        Assert.Equal(
+        [
+            $"SetupLocalExitBase {Iface}",                // table 200 + idnet's 0x4944 escape, no catch-all
+            $"SetupAppMode {Iface} {Overlay}",
+            $"InstallAppTunnelDefault {Lan}",             // LAN bypass at 96 (the LOCAL base has none) + the app rule at 97
+            $"watcher {Firefox}",
+        ], _steps);
+        Assert.True(_platform.AppModeActive);
+        Assert.Equal(1, _watchersCreated);
+    }
+
+    [Fact]
+    public void Base_Flips_In_An_App_Session_Never_Touch_The_App_Rule()
+    {
+        _allowed.Add("firefox");
+        _platform.SetupLocalExitBase(Routing);
+        _steps.Clear();
+
+        _platform.InstallGlobalTunnelDefault(); // this device → node: the catch-all comes back
+        _platform.RemoveGlobalTunnelDefault();  // node → this device: the catch-all goes again
         _platform.AddTunnelRoute(Dest);
 
         Assert.Equal(
         [
-            $"SetupLocalExitBase {Iface}",
             $"InstallGlobalTunnelDefault {Lan}",
-            $"RemoveGlobalTunnelDefault {Lan}",
-            $"AddTunnelRoute {Dest}", // never the fwmark-scoped form any more; RemoveTunnelRoute's selector-less delete still removes an older build's one
+            "RemoveGlobalTunnelDefault",          // the LAN bypass stays: the selected apps' LAN traffic would otherwise match the app rule
+            $"AddTunnelRoute {Dest}",
         ], _steps);
-        Assert.False(_platform.AppModeActive);
-        Assert.Equal(0, _watchersCreated);
+        Assert.DoesNotContain(_steps, s => s.Contains("App", StringComparison.Ordinal)); // no app-rule or app-chain command
+        Assert.True(_platform.AppModeActive);
+    }
+
+    [Fact]
+    public void Base_Flips_From_A_Tun_Base_App_Session_Never_Touch_The_App_Rule()
+    {
+        _allowed.Add("firefox");
+        _platform.SetupFullTunnel(Routing);
+        _steps.Clear();
+
+        _platform.RemoveGlobalTunnelDefault();
+        _platform.InstallGlobalTunnelDefault();
+
+        Assert.Equal(["RemoveGlobalTunnelDefault", $"InstallGlobalTunnelDefault {Lan}"], _steps);
+        Assert.True(_platform.AppModeActive);
     }
 
     [Fact]
@@ -185,24 +217,24 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     {
         // The host's provider (DesktopApp.SessionAllowedApps): the live session's mode, the stored one only while idle.
         RouteMode? live = null;
-        var stored = RouteMode.Apps;
+        var stored = RouteMode.Full; // plan full-tunnel-app-domain-rules: the list applies in full tunnel
         IReadOnlyList<string> list = ["firefox"];
         ((IAppSplitTunnel)_platform).AllowedAppsProvider = () => DesktopApp.SessionAllowedApps(live, () => stored, list);
         LinuxAppScopeWatcher? watcher = null;
         var inner = _platform.AppScopeWatcherFactory;
         _platform.AppScopeWatcherFactory = apps => watcher = inner(apps);
 
-        live = RouteMode.Apps; // connect: the engine's session exists before the platform's setup runs
+        live = RouteMode.Full; // connect: the engine's session exists before the platform's setup runs
         _platform.SetupFullTunnel(Routing);
         Assert.True(_platform.AppModeActive);
 
-        stored = RouteMode.Full; // the user picks Full tunnel mid-session (applies at the next connect)
+        stored = RouteMode.Mesh; // the user picks Mesh only mid-session (applies at the next connect)
         watcher!.Refresh();      // the scope watcher's ≤ 5 s safety rescan re-reads the provider
         Assert.Equal(["firefox"], _platform.CurrentAllowedApps());
         Assert.Equal([Firefox], watcher.Installed); // live app mode NOT torn down
         Assert.True(_platform.AppModeActive);
 
-        list = []; // a list edit inside the App split session still lands live
+        list = []; // a list edit inside the full-tunnel session still lands live
         watcher.Refresh();
         Assert.Empty(watcher.Installed);
 
@@ -211,11 +243,11 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Empty(_platform.CurrentAllowedApps());
 
         list = ["firefox"];
-        live = RouteMode.Full; // the next connect runs Full…
-        stored = RouteMode.Apps; // …and the user switches to App split mid-session
+        live = RouteMode.Mesh; // the next session runs mesh only (the provider is all this test drives)…
+        stored = RouteMode.Full; // …and the user switches to Full tunnel mid-session
         _steps.Clear();
         _platform.SetupFullTunnel(Routing);
-        Assert.Empty(_platform.CurrentAllowedApps()); // a Full session never turns app mode on
+        Assert.Empty(_platform.CurrentAllowedApps()); // a mesh-only session never turns app mode on
         Assert.Equal([$"SetupFullTunnel {Iface} {Lan}"], _steps);
         Assert.False(_platform.AppModeActive);
     }
@@ -238,6 +270,19 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         _platform.AddTunnelRoute(Dest);
         _platform.TeardownFullTunnel(Routing); // idempotent: a second teardown is today's alone
         Assert.Equal([$"AddTunnelRoute {Dest}", $"TeardownFullTunnel {Lan}"], _steps);
+    }
+
+    [Fact]
+    public void Local_Base_App_Session_Teardown_Removes_App_Mode_Then_Todays_Teardown()
+    {
+        _allowed.Add("firefox");
+        _platform.SetupLocalExitBase(Routing);
+        _steps.Clear();
+
+        _platform.TeardownFullTunnel(Routing);
+
+        Assert.Equal(["watcher (flush)", "TeardownAppMode", $"TeardownFullTunnel {Lan}"], _steps); // app rule + chains, then LAN bypass and both bases
+        Assert.False(_platform.AppModeActive);
     }
 
     [Fact]
@@ -278,6 +323,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         _allowed.Add("firefox");
 
         Assert.Throws<InvalidOperationException>(() => _platform.SetupFullTunnel(Routing with { OverlayIp = null }));
+        Assert.Throws<InvalidOperationException>(() => _platform.SetupLocalExitBase(Routing with { OverlayIp = null }));
 
         Assert.Empty(_steps);
         Assert.False(_platform.AppModeActive);
@@ -357,6 +403,6 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         public void SetupAppMode(string iface, IPAddress overlayIp) => Step(nameof(SetupAppMode), $"{iface} {overlayIp}");
         public void TeardownAppMode() => Step(nameof(TeardownAppMode));
         public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallAppTunnelDefault), Subnets(localSubnets));
-        public void RemoveAppTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(RemoveAppTunnelDefault), Subnets(localSubnets));
+        public void RemoveAppTunnelDefault() => Step(nameof(RemoveAppTunnelDefault));
     }
 }

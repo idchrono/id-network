@@ -41,12 +41,13 @@ export interface PlatformInfo {
   name?: string | null;
   localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
   localExitReason?: string | null;
-  apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the per-app card's gate
-  appsReason?: string | null; // plan route-mode-selector: why App split is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
+  apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the per-app list's gate
+  appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
 }
 
-/** Plan route-mode-selector: how this machine routes while connected — ONE mutually exclusive choice (routing.json RouteMode). */
-export type RouteMode = "full" | "apps" | "domains" | "mesh";
+/** How this machine routes while connected (routing.json RouteMode). Plan full-tunnel-app-domain-rules: only two modes — Full tunnel applies
+ *  the selected apps and the domain rules, then sends the rest to the picked target; Mesh only touches nothing outside the mesh. */
+export type RouteMode = "full" | "mesh";
 
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
 export interface StateFrame {
@@ -57,7 +58,7 @@ export interface StateFrame {
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
   meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
-  routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after capability degrade / empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
+  routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after the Android "this device" + empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle / old backend
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
   platform?: PlatformInfo | null;

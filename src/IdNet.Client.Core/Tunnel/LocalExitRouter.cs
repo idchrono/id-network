@@ -27,7 +27,7 @@ public sealed class LocalExitRouter : IDisposable
     private readonly string _statePath;
     private readonly Func<IPAddress, bool>? _excluded;         // IPs another session-owned helper routes (plan client-dns-modes: pinned DoH provider addresses) — never ours to add or remove
     private readonly Func<IReadOnlyList<string>>? _advertisedSubnetsProvider; // plan exit-node-lan-access: the directory's currently advertised LAN CIDRs, read live
-    private readonly string? _missingDefault;                  // plan route-mode-selector: what an unset policy default means (domain routing: "local" = direct); null = no default
+    private readonly string? _missingDefault;                  // plan route-mode-selector: what an unset policy default means; null = no default (auto — the engine passes null since plan full-tunnel-app-domain-rules)
 
     private readonly object _gate = new();
     private bool _isLocalMode;          // which base this session runs under — drives Install/RemoveGlobalTunnelDefault on a switch
@@ -39,7 +39,7 @@ public sealed class LocalExitRouter : IDisposable
     /// <param name="initialLocalMode">Whether the session's base install was already done in local-default mode (the engine chose it at connect time).</param>
     /// <param name="excluded">Destinations owned by another route owner (the DoH provider routes, plan client-dns-modes) — skipped when computing the per-IP sets, so the two owners never add/remove the same route. Null = none.</param>
     /// <param name="advertisedSubnetsProvider">Plan exit-node-lan-access: live source of the LAN CIDRs gateways currently advertise reaching (the mesh directory's snapshot) — installed as into-tunnel rules in LOCAL-default mode only. Null/empty = nothing to install; a change is picked up on the next <see cref="Apply"/> (the engine re-applies from the node's subnet-routes event).</param>
-    /// <param name="missingDefault">Plan route-mode-selector: the default to assume while neither a preferred gateway nor the policy names one — the engine's domain-routing sessions pass <see cref="Gateway.Local"/> (unmatched traffic goes direct). Null = no default (TUN-default), the pre-feature reading.</param>
+    /// <param name="missingDefault">Plan route-mode-selector: the default to assume while neither a preferred gateway nor the policy names one. Null = no default (TUN-default), what the engine passes since plan full-tunnel-app-domain-rules (a missing default is auto).</param>
     public LocalExitRouter(IClientPlatform platform, Func<ExitRoutingPolicy?> policyProvider, IpDomainMap? map, Func<string?> preferredProvider, Action<string> diag, string statePath, bool initialLocalMode,
         Func<IPAddress, bool>? excluded = null, Func<IReadOnlyList<string>>? advertisedSubnetsProvider = null, string? missingDefault = null)
     {

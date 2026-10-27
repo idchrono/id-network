@@ -40,11 +40,14 @@ describe("pendingReconnect", () => {
   });
 
   it("reconnectReasons adds the derived mode mismatch and is empty unless connected", () => {
-    const base = { st: { ...connected, meshOnly: false, routeMode: "full" as const }, routeMode: "full" as const, allowedApps: [], pendingReconnect: ["subnets" as const] };
+    const base = { st: { ...connected, meshOnly: false, routeMode: "full" as const }, routeMode: "full" as const, allowedApps: [], exitDefault: "", pendingReconnect: ["subnets" as const] };
     expect(reconnectReasons(base)).toEqual(["subnets"]);
     expect(reconnectReasons({ ...base, routeMode: "mesh" })).toEqual(["subnets", "mode"]); // mode switched to mesh-only mid-session
     expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true, routeMode: "mesh" }, routeMode: "mesh" })).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true, routeMode: "mesh", platform: { apps: true } }, routeMode: "apps" })).toEqual(["subnets"]); // App split with no apps connects mesh-only — nothing pending
+    // plan full-tunnel-app-domain-rules: Android's "this device" target with no selected apps connects mesh-only — nothing pending…
+    const android = { ...connected, meshOnly: true, routeMode: "mesh" as const, platform: { name: "Android", apps: true, localExit: false } };
+    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local" })).toEqual(["subnets"]);
+    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", allowedApps: ["com.a"] })).toEqual(["subnets", "mode"]); // …until an app is selected
     expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true }, routeMode: "mesh" })).toEqual(["subnets"]); // a backend without st.routeMode: the meshOnly fallback
     expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
@@ -156,7 +159,7 @@ describe("runReconnect", () => {
 
 const ROUTING = {
   localSubnets: [],
-  routeMode: "domains", // plan route-mode-selector: the rule editor below acts only in Domain routing
+  routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor below acts in Full tunnel
   exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b\\.com", gateway: "gw2", group: null }] },
 };
 

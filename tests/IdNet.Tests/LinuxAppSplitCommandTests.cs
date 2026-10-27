@@ -7,7 +7,8 @@ namespace IdNet.Tests;
 
 /// <summary>The Linux per-app split-tunnel command builders (plan linux-per-app-split-tunnel, step 5 with the spike's binding
 /// adjustments): the selected apps' systemd scopes are matched with <c>-m cgroup</c>, their NEW connections CONNMARKed 0x4945,
-/// routed by rule 101 into the tunnel table and SNATed to the overlay IP; their IPv6 is rejected. Verified off-kernel by asserting
+/// routed by the app rule at prio 97 (plan full-tunnel-app-domain-rules) into the tunnel table and SNATed to the overlay IP; their
+/// IPv6 is rejected. Verified off-kernel by asserting
 /// the exact command lists — and that nothing the app-mode-off session emits changes.</summary>
 public class LinuxAppSplitCommandTests
 {
@@ -17,12 +18,15 @@ public class LinuxAppSplitCommandTests
     private const string Scope = "user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-org.mozilla.firefox-4242.scope";
 
     [Fact]
-    public void Constants_Take_Their_Own_Mark_And_The_Slot_After_The_Global_Catch_All()
+    public void Constants_Take_Their_Own_Mark_And_The_Slot_Between_Lan_Bypass_And_Direct_Carve_Outs()
     {
         Assert.Equal(0x4945, Rt.AppMark);
         Assert.NotEqual(MeshNode.SocketMark, Rt.AppMark); // never overwrite idnet's own socket mark
-        Assert.Equal(101, Rt.PrioAppTunnel);
-        Assert.True(Rt.PrioAppTunnel > Rt.PrioTunnel); // per-domain fwmark-scoped /32s at 100 are consulted first
+        Assert.Equal(97, Rt.PrioAppTunnel);
+        Assert.True(Rt.PrioAppTunnel > Rt.PrioLanBypass); // the LAN stays physical for the selected apps too
+        Assert.True(Rt.PrioAppTunnel < Rt.PrioDirect);    // a selected app beats a domain rule that says "this device"
+        Assert.True(Rt.PrioAppTunnel < Rt.PrioTunnel);    // …and is independent of the prio-100 catch-all
+        Assert.Equal(101, Rt.LegacyPrioAppTunnel);       // where older builds put it — deleted for crash recovery only
     }
 
     [Fact]
@@ -120,10 +124,10 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void Rule_101_Routes_The_App_Mark_To_The_Tunnel_Table_And_Deletes_By_Its_Selector()
+    public void App_Rule_At_97_Routes_The_App_Mark_To_The_Tunnel_Table_And_Deletes_By_Its_Selector()
     {
-        Assert.Equal("rule add fwmark 0x4945 priority 101 lookup 200", NetConfig.AppTunnelDefaultCommand());
-        Assert.Equal("rule del fwmark 0x4945 priority 101 lookup 200", NetConfig.AppTunnelDefaultDeleteCommand()); // never selector-less: advertised-subnet rules share the slot
+        Assert.Equal("rule add fwmark 0x4945 priority 97 lookup 200", NetConfig.AppTunnelDefaultCommand());
+        Assert.Equal("rule del fwmark 0x4945 priority 97 lookup 200", NetConfig.AppTunnelDefaultDeleteCommand()); // never selector-less
     }
 
     [Fact]
@@ -155,18 +159,30 @@ public class LinuxAppSplitCommandTests
             new("iptables", "-t nat -X IDNETAPPNAT", Quiet: true),
             new("ip6tables", "-D OUTPUT -j IDNETAPP6", Quiet: true),
             new("ip6tables", "-X IDNETAPP6", Quiet: true),
-            new("ip", "rule del fwmark 0x4945 priority 101 lookup 200", Quiet: true),
+            new("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true),
+            new("ip", "rule del fwmark 0x4945 priority 101 lookup 200", Quiet: true), // an older build's slot; the fwmark selector spares the advertised-subnet rules there
         };
         Assert.Equal(expected, NetConfig.AppModeTeardownCommands());
     }
 
     [Fact]
-    public void Cleanup_Routing_Includes_The_App_Mode_Teardown() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain and no rule 101
+    public void Cleanup_Routing_Removes_The_New_And_The_Old_Slots() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no LAN bypass, no direct carve-out
     {
         var cleanup = NetConfig.CleanupRoutingCommands();
-        Assert.Equal(NetConfig.AppModeTeardownCommands(), cleanup);
+        Assert.Equal(
+        [
+            .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97 and at the old 101
+            new NetCommand("ip", "rule del priority 96", Quiet: true, UntilFails: true),     // LAN bypass — no CIDR is known after a crash
+            new NetCommand("ip", "rule del priority 98", Quiet: true, UntilFails: true),     // direct /32s AND an older build's LAN bypass
+        ], cleanup);
+        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 97 lookup 200");
+        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 101 lookup 200");
         Assert.All(cleanup, c => Assert.True(c.Quiet)); // cleanup never throws on a host that never ran app mode
     }
+
+    [Fact]
+    public void A_Drain_Stops_At_The_First_Failure_And_Never_Throws() =>
+        NetConfig.RunAll([new NetCommand("idnet-no-such-tool", "rule del priority 96", Quiet: true, UntilFails: true)]); // the tool cannot run → one failed attempt, no loop, no throw
 
     [Fact]
     public void Running_A_Teardown_Without_The_Tools_Never_Throws() => NetConfig.RunAll(NetConfig.AppModeTeardownCommands()); // all Quiet: the tools are missing on the test host
@@ -197,6 +213,6 @@ public class LinuxAppSplitCommandTests
             "-t nat -X IDNETDNS",
         }, DnsRedirect.TeardownCommands());
         Assert.Equal(100, Rt.PrioTunnel);
-        Assert.Equal(101, Rt.PrioTunnelSubnet); // the advertised-subnet slot is untouched
+        Assert.Equal(101, Rt.PrioTunnelSubnet); // the advertised-subnet slot is untouched (alone there since the app rule moved to 97)
     }
 }

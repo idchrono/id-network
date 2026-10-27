@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:40:28Z }
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -35,15 +35,17 @@ working either way.
 
 ## Split vs full tunnel
 
-The desktop clients connect as **full tunnel** by default. The machine-wide "Routing mode" selector on the Connection page
-([route modes](../features/exit-routing/route-modes.md)) offers App split and Domain routing too. Its "Mesh only" option
-([mesh-only mode](../features/exit-routing/mesh-only-mode.md)) leaves the desktop with the overlay-ranges-only shape
-Android's split mode has. The choice below applies to the Android client, which offers both modes:
+Every client (desktop and Android) connects as **Full tunnel** by default. The machine-wide "Routing mode" select on the
+Connection page ([route modes](../features/exit-routing/route-modes.md)) has two options: Full tunnel, which applies the
+selected apps (Routing → Apps), the per-domain exit rules and an unmatched-traffic target (auto / a node / this device),
+and **Mesh only** ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)), the overlay-ranges-only shape. Mesh
+traffic is unaffected by apps, rules and the target:
 
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
-| **Split** (default on Android) | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface. SSH/RDP apps must be in the VPN's allowed-apps list, or they bypass the tunnel entirely (see below). |
-| **Full tunnel** | All traffic; non-mesh destinations ride an exit gateway | Peer-to-peer traffic behaves identically to split mode — it is still addressed straight at the peer. Only *internet* egress changes. This is every desktop connection's default. |
+| **Mesh only** | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface; nothing else on the host is touched. |
+| **Full tunnel** (default) | All traffic; non-mesh destinations follow the apps → domain rules → target order | Peer-to-peer traffic is still addressed straight at the peer. Only *internet* egress changes. |
+| **Full tunnel, target "this device" on Android** | Only the selected apps' traffic enters the VPN at all | The phone restricts the VPN to the selected apps (`AddAllowedApplication`), so SSH/RDP apps must be selected, or they bypass the tunnel entirely (see below). With no app selected the connect runs Mesh only. |
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live
 peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and **system-wide
@@ -134,11 +136,11 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    lists on Windows; on Android the "Resolve names over DoH" checkbox), and that the client is not in
    [mesh-only mode](../features/exit-routing/mesh-only-mode.md) — there names never resolve by design (overlay IPs
    only).
-5. **Android split-tunnel app filtering**: with an allowed-apps list set, the SSH/RDP *app itself* must be in it —
-   otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Use ALL apps or add the app
-   (main screen → Apps…). Full tunnel has no such filter.
-6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel; a broken state can blackhole
-   overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect.
+5. **Android per-app VPN**: with Full tunnel's target set to "this device" and apps selected, the SSH/RDP *app itself*
+   must be selected — otherwise its traffic never enters the VPN and "can't connect" means "never tunneled". Add the app
+   (Routing → Apps → "+ add app") or pick auto / a node as the target, which puts every app in the VPN.
+6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel (Linux slots 96–101); a broken
+   state can blackhole overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect.
 
 ## What this is NOT
 

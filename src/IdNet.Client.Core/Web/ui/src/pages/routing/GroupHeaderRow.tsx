@@ -13,13 +13,14 @@ import { useConfirm } from "../../components/Confirm";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
 import { nextUid } from "../../utils";
+import { routingInertHint } from "../connection/meshOnly";
 
 export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onToggle }: { g: ExitGroup; gwOpts: GatewayOption[]; first: boolean; last: boolean; collapsed: boolean; onToggle: () => void }) {
   const { d, toast, getState } = useClient();
   const ask = useConfirm();
   const s = useStore((x) => ({ routeMode: x.routeMode, exitGroups: x.exitGroups, platform: x.st.platform }), shallowEqual);
   const [nameDraft, setNameDraft] = useState(g.name);
-  const inert = s.routeMode !== "domains"; // plan route-mode-selector: the group editor acts only in Domain routing — kept, not applied otherwise
+  const inert = routingInertHint(s.routeMode, s.platform) !== null; // plan full-tunnel-app-domain-rules: the group editor acts in Full tunnel — kept, not applied in Mesh only
 
   useEffect(() => {
     setNameDraft(g.name);

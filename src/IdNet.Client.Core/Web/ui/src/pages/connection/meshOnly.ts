@@ -1,11 +1,14 @@
 // Plan mesh-only-mode: the one hint every gated surface shows while the route mode is Mesh only.
 export const MESH_ONLY_HINT = "mesh only — internet, DNS and exit routing are untouched";
 
-// Plan route-mode-selector: the Routing page's rule/group/observation controls act only in Domain routing — the dim hint they
-// show in every other mode (Mesh only keeps its own words above).
-export const DOMAIN_ONLY_HINT = "applies only in Domain routing — pick it as the Routing mode on the Connection page; rules are kept, not applied";
-
-export function routingInertHint(routeMode: string): string | null {
-  if (routeMode === "domains") return null;
-  return routeMode === "mesh" ? MESH_ONLY_HINT : DOMAIN_ONLY_HINT;
+// Plan full-tunnel-app-domain-rules: the Routing page's rule/group/observation/capture controls act in Full tunnel (every non-exit-node
+// session applies the domain rules) and are inert only in Mesh only — plus, inside Full tunnel, on a host without per-destination
+// routing (Android: platform.localExit === false), which explains itself with its own reason. Returns the dim hint, or null = active.
+export function routingInertHint(routeMode: string, platform?: { name?: string | null; localExit?: boolean; localExitReason?: string | null } | null): string | null {
+  if (routeMode === "mesh") return MESH_ONLY_HINT;
+  if (platform?.localExit === false) {
+    const why = platform.localExitReason?.trim();
+    return `domain rules are not available on ${platform.name || "this device"}${why ? ` — ${why}` : ""}; rules are kept, not applied`;
+  }
+  return null;
 }

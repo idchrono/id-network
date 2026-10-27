@@ -36,6 +36,8 @@ describe("hash routing", () => {
   it("parses Routing's sub-tab; a bare or other hash means rules", () => {
     expect(routingSubFromHash("#/routing/capture")).toBe("capture");
     expect(routingSubFromHash("#/routing/dns")).toBe("dns");
+    expect(routingSubFromHash("#/routing/apps")).toBe("apps"); // plan full-tunnel-app-domain-rules: the Apps sub-tab
+    expect(pageFromHash("#/routing/apps")).toBe("routing");
     expect(routingSubFromHash("#/routing/rules")).toBe("rules");
     expect(routingSubFromHash("#/routing")).toBe("rules"); // bare → default, no rewrite needed
     expect(routingSubFromHash("#/connection")).toBe("rules");
@@ -142,9 +144,17 @@ describe("hash routing", () => {
     expect(location.hash).toBe("#/routing"); // …and stays in that canonical form (no rewrite to "#/routing/rules")
     const panel = (sub: string) => root.querySelector(`[data-routing-panel="${sub}"]`) as HTMLElement;
     const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-routing-sub="${sub}"]`)!;
+    expect([...root.querySelectorAll("[data-routing-sub]")].map((b) => b.textContent)).toEqual(["Rules", "Apps", "DNS observation", "Capture"]);
     expect(panel("rules").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
-    expect(panel("dns").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
+    expect(panel("apps").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
+    expect(panel("dns").classList.contains("hidden")).toBe(true);
     expect(panel("capture").classList.contains("hidden")).toBe(true);
+
+    act(() => tab("apps").click());
+    expect(location.hash).toBe("#/routing/apps"); // the Apps sub-tab mirrors into the hash like the others
+    expect(panel("apps").classList.contains("hidden")).toBe(false);
+    expect(panel("rules").classList.contains("hidden")).toBe(true);
+    expect(tab("apps").getAttribute("aria-selected")).toBe("true");
 
     act(() => tab("capture").click());
     expect(location.hash).toBe("#/routing/capture"); // the hash mirrors the sub-tab (Back can walk it)
@@ -172,6 +182,21 @@ describe("hash routing", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
     expect(visiblePage(root)).toEqual(["page-connection"]);
+  });
+
+  it("a reload of #/routing/apps reopens Apps (and only then fetches /api/apps on a capable host)", async () => {
+    const fetchMock = stubServer({
+      "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true } },
+      "/api/routing": { localSubnets: [], routeMode: "full", allowedApps: ["firefox.desktop"], exitNodes: { default: "", rules: [] } },
+      "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
+    });
+    history.replaceState(null, "", "/#/routing/apps");
+    const { view } = await renderAuthed();
+    expect(location.hash).toBe("#/routing/apps"); // no rewrite to rules
+    const apps = view.container.querySelector('[data-routing-panel="apps"]')!;
+    expect(apps.classList.contains("hidden")).toBe(false);
+    await waitFor(() => expect(apps.querySelector('#apps-list [data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
   });
 
   it("a reload of #/routing/capture reopens Capture", async () => {
@@ -235,14 +260,17 @@ describe("accessibility sweep", () => {
 
   it("labels every form control on every page and in every modal; wraps every table", async () => {
     stubServer({
-      "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0" },
-      "/api/routing": { localSubnets: [], routeMode: "domains", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw1" }] } },
+      "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true } }, // apps: true → the Apps sub-tab's add-app modal joins the sweep
+      "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw1" }] } },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });
     const { view } = await renderAuthed();
     const root = view.container;
     act(() => nav(root, "routing").click());
+    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="apps"]')!.click()); // first show of Apps fetches the inventory for its modal
+    await settle();
     // the capture poll now keys off the Capture sub-tab (not just Routing), so open it to feed #capture-table — every id
     // stays queryable regardless because all three panels remain mounted under .hidden
     act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
@@ -254,7 +282,7 @@ describe("accessibility sweep", () => {
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too
+    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#add-app"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #add-app = the Apps sub-tab picker (its search box)
       act(() => (root.querySelector(opener) as HTMLButtonElement).click());
       const dlg = document.querySelector('[role="dialog"]')!;
       expect(dlg).not.toBeNull();

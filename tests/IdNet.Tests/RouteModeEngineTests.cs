@@ -11,13 +11,13 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan route-mode-selector (task 02): the engine applies exactly the machinery of the session's route mode. Only
-/// <see cref="RouteMode.Domains"/> hands the rule hooks to the MeshNode, observes DNS, may run the LOCAL-default base (a missing
-/// default there means "this device") and creates the local-exit router; Full and Apps always full-tunnel and ignore stored
-/// rules, defaults and observation wishes; <c>SelectGateway("local")</c> is refused outside domain routing. The DesktopApp half
-/// covers the connect-time degrade (a mode the platform cannot do → full + warning) and App split with an empty list → mesh
-/// only. Mesh-only itself stays covered, unchanged, by <see cref="MeshOnlyModeTests"/>. End-to-end against a real
-/// CoordinationServer behind a recording platform, in the <c>MeshOnlyModeTests</c> style.</summary>
+/// <summary>Plan full-tunnel-app-domain-rules (on top of plan route-mode-selector): two route modes. Every non-exit-node
+/// <see cref="RouteMode.Full"/> session applies the rules — it hands the rule hooks to the MeshNode, observes DNS, creates the
+/// local-exit router and accepts <c>SelectGateway("local")</c>; the unmatched-traffic target decides the base (missing = auto
+/// and a node → TUN-default, <c>local</c> → LOCAL-default). On a platform without per-destination routing (Android-like)
+/// a <c>local</c> target turns into a per-app VPN when apps are selected (no fallback warning) and into a mesh-only connect when
+/// none are. Mesh-only itself stays covered by <see cref="MeshOnlyModeTests"/>. End-to-end against a real CoordinationServer
+/// behind a recording platform, in the <c>MeshOnlyModeTests</c> style.</summary>
 [Collection("engine-session")] // a real Engine logging to the process-wide AppLog — and these tests count AppLog lines
 public sealed class RouteModeEngineTests
 {
@@ -25,56 +25,50 @@ public sealed class RouteModeEngineTests
     private static readonly IPAddress Answer = IPAddress.Parse("198.51.100.7");
 
     private const string ReapplyLine = "exit routing: settings changed mid-session";
+    private const string FallbackLine = "local exit node not supported on recording";
+    private const string PerAppVpnLine = "local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)";
+    private const string EmptyListMeshLine = "route mode: unmatched traffic goes direct and no apps are selected — this session runs mesh only (only the mesh is reachable, internet goes direct)";
 
-    // ---- engine: full / apps ------------------------------------------------------------------------------------------------
+    // ---- engine: full tunnel, target auto / node (TUN-default) ------------------------------------------------------------
 
     [Theory]
-    [InlineData(RouteMode.Full)]
-    [InlineData(RouteMode.Apps)] // the allowlist is a platform concern — at engine level App split is exactly a full tunnel
-    public async Task Full_And_Apps_Full_Tunnel_And_Ignore_Rules_Default_And_Observation(RouteMode mode)
+    [InlineData(null)]     // a missing default is auto — no longer "this device"
+    [InlineData("gw-eu")]  // a node target keeps the RU/EU steering: TUN-default, "local" rules carve their domains OUT
+    public async Task Full_With_Auto_Or_Node_Target_Runs_Tun_Base_With_Router_Rule_Hooks_And_Observation(string? target)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
-        var localExitState = TempFile();
-        var engine = NewEngine(platform, localExitState);
-        // Everything a domain session would act on: a LOCAL default (would pick the local-exit base) and a rule (rule hooks +
-        // the observation wish) — all of it must be ignored here.
-        var policy = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // ≥1 rule ⇒ observation wished
+        var engine = NewEngine(platform, TempFile());
+        var policy = new ExitRoutingPolicy(target, [new ExitNodeRule("r1", "^direct\\.", Gateway.Local)]);
         engine.ExitRouting = policy;
         try
         {
-            Assert.Null(Connect(engine, fx, mode, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
-            Assert.Equal(mode, engine.RouteMode);
-            Assert.False(engine.MeshOnly);
-            Assert.False(engine.RuleHooksWired);                     // no GatewayCandidatesFor / RuleGatewaysFor on the node
-            Assert.Equal(1, platform.Count("setup-full-tunnel"));    // full tunnel even though the stored default is "local"…
+            Assert.Equal(RouteMode.Full, engine.RouteMode);
+            Assert.True(engine.RuleHooksWired);                    // GatewayCandidatesFor / RuleGatewaysFor on the node
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));  // unmatched traffic enters the tunnel…
             Assert.Equal(0, platform.Count("setup-local-exit-base"));
             Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
-            Assert.False(File.Exists(localExitState));               // …and no local-exit router was ever created (it mirrors its state on first apply)
-            Assert.Equal(0, platform.Count("install-global"));
-            Assert.Equal(0, platform.Count("remove-global"));
+            Assert.Equal(0, platform.Count("remove-global"));      // …and the router's first apply kept the TUN-default
+            Assert.True(engine.DnsStatus!.ObservationActive);
+            Assert.False(engine.AppsOnlyVpn);
 
-            // The DoH resolver answers (DNS mode is independent of the route mode) but records NOTHING for the rules.
-            var (rcode, _) = await QueryAsync(engine.DnsStatus!.Port, "mail.example");
-            Assert.Equal(DnsWire.RcodeNoError, rcode);
-            await Task.Delay(200, cts.Token);
-            Assert.Empty(engine.CapturedDomains);
-            Assert.Equal(0, platform.Count("add-tunnel"));
-            Assert.Equal(0, platform.Count("add-direct"));
-            Assert.False(engine.DnsStatus!.ObservationActive);
-            Assert.Null(engine.DnsStatus.ObservationInertReason);
+            // The router exists: an observed name under a local rule gets its bypass route.
+            await QueryAsync(engine.DnsStatus.Port, "direct.example");
+            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "direct.example"), cts.Token);
+            await WaitUntilAsync(() => platform.Count($"add-direct {Answer}") == 1, cts.Token);
 
-            // A policy hot reload is a no-op for this session — nothing to re-apply.
+            // A policy hot reload re-applies for a full-tunnel session.
             var before = CountLog(ReapplyLine);
-            policy.Set("gw-other", [new ExitNodeRule("r2", "^video\\.", "gw-video")], wantsObservation: true);
-            await Task.Delay(200, cts.Token);
-            Assert.Equal(before, CountLog(ReapplyLine));
+            policy.Set(target, [new ExitNodeRule("r1", "^direct\\.", Gateway.Local), new ExitNodeRule("r2", "^video\\.", "gw-video")], wantsObservation: true);
+            await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
 
-            // "this device" is a domain-routing-only target.
-            Assert.Equal("'this device' is only available in Domain routing", engine.SelectGateway(Gateway.Local));
+            // "this device" is accepted live: the router flips to the LOCAL-default base.
+            Assert.Null(engine.SelectGateway(Gateway.Local));
+            await WaitUntilAsync(() => platform.Count("remove-global") == 1, cts.Token);
             Assert.Null(engine.SelectGateway(null)); // auto-pick stays available
 
             await engine.DisconnectAsync();
@@ -82,34 +76,21 @@ public sealed class RouteModeEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Fact]
-    public void Default_Connect_Params_Mean_Full_Tunnel()
-    {
-        var p = new ConnectParams("t", "h", 1, 1, new byte[32], "k", "n", null);
-        Assert.Equal(RouteMode.Full, p.RouteMode);  // old call sites / tests keep today's meaning
-        Assert.False(p.RulesApply);
-        Assert.True((p with { RouteMode = RouteMode.Domains }).RulesApply);
-        Assert.False((p with { RouteMode = RouteMode.Domains, MeshOnly = true }).RulesApply); // mesh-only ignores rules
-        Assert.False((p with { RouteMode = RouteMode.Domains, ExitNode = true }).RulesApply); // so does an exit node
-    }
-
-    // ---- engine: domains ----------------------------------------------------------------------------------------------------
+    // ---- engine: full tunnel, target this device (LOCAL-default) ---------------------------------------------------------
 
     [Fact]
-    public async Task Domains_With_Default_Unset_Runs_Local_Base_With_Router_Rules_And_Observation()
+    public async Task Full_With_Local_Target_Runs_Local_Base_With_Router_Rules_And_Observation()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile());
-        var policy = new ExitRoutingPolicy(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // NO default: domain routing reads it as "local"
-        engine.ExitRouting = policy;
+        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
         try
         {
-            Assert.Null(Connect(engine, fx, RouteMode.Domains, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
-            Assert.Equal(RouteMode.Domains, engine.RouteMode);
             Assert.True(engine.RuleHooksWired);
             Assert.Equal(1, platform.Count("setup-local-exit-base")); // unmatched traffic goes direct…
             Assert.Equal(0, platform.Count("setup-full-tunnel"));
@@ -119,15 +100,7 @@ public sealed class RouteModeEngineTests
 
             // An observed name matching a node rule is carved INTO the tunnel per destination.
             await QueryAsync(engine.DnsStatus.Port, "mail.example");
-            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "mail.example"), cts.Token);
             await WaitUntilAsync(() => platform.Count($"add-tunnel {Answer}") == 1, cts.Token);
-
-            // Hot reload re-applies for a domain session (the positive control of the full/apps no-op).
-            var before = CountLog(ReapplyLine);
-            policy.Set(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail"), new ExitNodeRule("r2", "^video\\.", "gw-video")], wantsObservation: true);
-            await WaitUntilAsync(() => CountLog(ReapplyLine) > before, cts.Token);
-
-            Assert.Null(engine.SelectGateway(Gateway.Local)); // "this device" is accepted here
 
             await engine.DisconnectAsync();
         }
@@ -135,108 +108,147 @@ public sealed class RouteModeEngineTests
     }
 
     [Fact]
-    public async Task Domains_With_Node_Default_Full_Tunnels_With_Router_And_Rule_Hooks()
+    public void Connect_Params_Apply_Rules_In_Every_Full_Tunnel_Session_Only()
+    {
+        var p = new ConnectParams("t", "h", 1, 1, new byte[32], "k", "n", null);
+        Assert.Equal(RouteMode.Full, p.RouteMode);  // old call sites / tests: full tunnel…
+        Assert.True(p.RulesApply);                  // …which now applies the rules
+        Assert.False(p.AppsOnlyVpn);
+        Assert.False((p with { RouteMode = RouteMode.Mesh }).RulesApply);
+        Assert.False((p with { MeshOnly = true }).RulesApply);  // mesh-only ignores rules
+        Assert.False((p with { ExitNode = true }).RulesApply);  // so does an exit node
+    }
+
+    [Fact]
+    public async Task Mesh_Only_Session_Refuses_This_Device_And_Applies_Nothing()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform();
         var engine = NewEngine(platform, TempFile());
-        // A node default keeps today's RU/EU steering: TUN-default base, a "local" rule carves its domains OUT.
-        engine.ExitRouting = new ExitRoutingPolicy("gw-eu", [new ExitNodeRule("r1", "^direct\\.", Gateway.Local)]);
+        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
         try
         {
-            Assert.Null(Connect(engine, fx, RouteMode.Domains, ClientDnsMode.DirectDoh));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+            Assert.Null(Connect(engine, fx, RouteMode.Mesh, ClientDnsMode.System, meshOnly: true));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
 
-            Assert.True(engine.RuleHooksWired);
-            Assert.Equal(1, platform.Count("setup-full-tunnel"));
+            Assert.Equal(RouteMode.Mesh, engine.RouteMode);
+            Assert.False(engine.RuleHooksWired);
+            Assert.Equal(0, platform.Count("setup-full-tunnel"));
             Assert.Equal(0, platform.Count("setup-local-exit-base"));
-            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);
-
-            // The router exists: an observed name under a local rule gets its bypass route.
-            await QueryAsync(engine.DnsStatus!.Port, "direct.example");
-            await WaitUntilAsync(() => platform.Count($"add-direct {Answer}") == 1, cts.Token);
+            Assert.Equal("'this device' is only available in Full tunnel", engine.SelectGateway(Gateway.Local));
 
             await engine.DisconnectAsync();
         }
         finally { engine.Shutdown(); }
     }
 
-    // ---- DesktopApp: capability degrade + empty app list -------------------------------------------------------------------
+    // ---- platform without per-destination routing (Android-like) ----------------------------------------------------------
 
     [Fact]
-    public async Task Domains_On_A_Platform_Without_Local_Exit_Degrades_To_Full_With_A_Warning()
+    public async Task Without_Local_Exit_A_Node_Target_Full_Tunnels_And_A_Live_Flip_To_This_Device_Applies_At_The_Next_Connect()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { LocalExitReason = "no per-destination routing here" };
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new ExitRoutingPolicy(null, []); // auto target: every app in the VPN
+        try
+        {
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));
+            Assert.Equal(0, platform.Count("setup-local-exit-base"));
+            Assert.Equal(Engine.AppliesAtNextConnect, engine.SelectGateway(Gateway.Local)); // the VPN's shape is baked at connect
+            Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);                       // nothing switched
+            Assert.Null(engine.SelectGateway(null));                                          // same side of the boundary: fine
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Without_Local_Exit_This_Device_With_Apps_Runs_A_Per_App_Vpn_Without_The_Fallback_Warning()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Domains));
+        Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
+        Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, []));
 
         Assert.Equal((RouteMode.Full, false), app.App.ConnectRouteMode());
-        Assert.Contains("route mode: domain routing is not supported on recording (no per-destination routing here) — this session runs as full tunnel", AppLog.Snapshot());
-        Assert.Null(StateRouteMode(app.App)); // idle: no live session, no effective mode
+        Assert.True(app.App.ConnectAppsOnlyVpn());
+        Assert.False(app.App.AppsOnlyVpn); // idle: no session carries the flag yet
+        Assert.Null(StateRouteMode(app.App));
 
+        var fallbackBefore = CountLog(FallbackLine);
+        var perAppBefore = CountLog(PerAppVpnLine);
         Assert.Null(app.App.RequestConnect(app.AddProfile(fx)));
         await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
-        Assert.Equal(RouteMode.Full, app.App.Engine.RouteMode); // the EFFECTIVE mode reached the engine…
-        Assert.Equal("full", StateRouteMode(app.App));            // …and /api/state reports it…
-        Assert.Equal(RouteMode.Domains, app.App.Routing.RouteMode); // …while the stored choice is kept
-        Assert.Equal(1, app.Platform.Count("setup-full-tunnel"));
-        Assert.Equal(0, app.Platform.Count("setup-local-exit-base"));
+        await WaitUntilAsync(() => CountLog(PerAppVpnLine) > perAppBefore, cts.Token);
+
+        Assert.True(app.App.AppsOnlyVpn);                  // the hosts' allowlist provider reads this
+        Assert.True(app.App.Engine.AppsOnlyVpn);
+        Assert.Equal(fallbackBefore, CountLog(FallbackLine)); // no "falling back to full tunnel" warning for a per-app VPN
+        Assert.Equal(RouteMode.Full, app.App.Engine.RouteMode);
+        Assert.Equal("full", StateRouteMode(app.App));     // /api/state: the live effective mode
+        Assert.Equal(1, app.Platform.Count("setup-full-tunnel")); // the base stays full tunnel; the VPN restricts the apps
+        Assert.Equal(["org.example.browser"], app.App.SessionAllowedApps());
+
+        // "this device" again is the same side; a stored switch to auto + auto-pick crosses the boundary → next connect.
+        Assert.Null(app.App.Engine.SelectGateway(Gateway.Local));
+        Assert.Null(app.App.Routing.SetExitNodes(null, []));
+        Assert.Equal(Engine.AppliesAtNextConnect, app.App.Engine.SelectGateway(null));
+        Assert.True(app.App.AppsOnlyVpn); // the live session keeps its shape
         await app.App.Engine.DisconnectAsync();
+        Assert.False(app.App.AppsOnlyVpn);
     }
 
     [Fact]
-    public void Apps_Without_An_App_Inventory_Degrades_To_Full_With_A_Warning()
-    {
-        using var app = new AppFixture(new RecordingPlatform());
-        Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Apps));
-        Assert.Null(app.App.Apps); // no per-app capability registered on this host
-
-        Assert.Equal((RouteMode.Full, false), app.App.ConnectRouteMode());
-        Assert.Contains("route mode: app split is not supported on recording", AppLog.Snapshot());
-    }
-
-    [Fact]
-    public async Task Apps_With_An_Empty_List_Runs_Mesh_Only_And_Says_Why()
+    public async Task Without_Local_Exit_This_Device_With_An_Empty_List_Runs_Mesh_Only_And_Says_Why()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
-        using var app = new AppFixture(new RecordingPlatform());
-        app.App.Apps = new FakeInventory();
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Apps)); // no apps selected
+        using var app = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
+        Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, [])); // no apps selected
 
         Assert.Equal((RouteMode.Mesh, true), app.App.ConnectRouteMode());
-        Assert.Contains("route mode: app split with no apps selected — this session runs mesh only", AppLog.Snapshot());
+        Assert.Contains(EmptyListMeshLine, AppLog.Snapshot());
+        Assert.False(app.App.ConnectAppsOnlyVpn());
 
         Assert.Null(app.App.RequestConnect(app.AddProfile(fx)));
         await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
         Assert.True(app.App.Engine.MeshOnly);
         Assert.Equal(RouteMode.Mesh, app.App.Engine.RouteMode);
         Assert.Equal("mesh", StateRouteMode(app.App)); // /api/state: the live effective mode, next to meshOnly
+        Assert.False(app.App.AppsOnlyVpn);
         Assert.Equal(0, app.Platform.Count("setup-full-tunnel"));
         Assert.Equal(0, app.Platform.Count("setup-local-exit-base"));
-        Assert.Equal(RouteMode.Apps, app.App.Routing.RouteMode); // the stored mode is untouched
+        Assert.Equal(RouteMode.Full, app.App.Routing.RouteMode); // the stored mode is untouched
         await app.App.Engine.DisconnectAsync();
     }
 
     [Fact]
-    public void Apps_With_A_List_Stays_Apps_And_Exit_Nodes_Never_Fall_Back_To_Mesh_Only()
+    public void Exit_Nodes_And_Platforms_With_Local_Exit_Never_Fall_Back_To_Mesh_Only()
     {
-        using var app = new AppFixture(new RecordingPlatform());
-        app.App.Apps = new FakeInventory();
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Apps));
-        Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
-        Assert.Equal((RouteMode.Apps, false), app.App.ConnectRouteMode());
+        using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
+        Assert.Null(android.App.Routing.SetExitNodes(Gateway.Local, []));
+        Assert.Null(android.App.Routing.SetAllowedApps(["org.example.browser"]));
+        android.App.ExitNode = true; // an exit node ignores apps/domains exactly as before
+        Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
+        Assert.False(android.App.ConnectAppsOnlyVpn());
+        Assert.Null(android.App.Routing.SetAllowedApps([]));
+        Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode()); // an empty list must not turn it into a refused mesh-only connect
 
-        // An exit node ignores apps/domains exactly as before — an empty list must not turn it into a refused mesh-only connect.
-        Assert.Null(app.App.Routing.SetAllowedApps([]));
-        app.App.ExitNode = true;
-        Assert.Equal((RouteMode.Apps, false), app.App.ConnectRouteMode());
+        using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the list
+        Assert.Null(desktop.App.Routing.SetExitNodes(Gateway.Local, []));
+        Assert.Equal((RouteMode.Full, false), desktop.App.ConnectRouteMode());
+        Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
-    // ---- DesktopApp: the platforms' allowlist provider (task 03) -------------------------------------------------------------
+    // ---- DesktopApp: the platforms' allowlist provider ---------------------------------------------------------------------
 
     [Fact]
     public async Task Session_Allowlist_Follows_The_Live_Session_Mode_Not_A_Mid_Session_Stored_Switch()
@@ -246,26 +258,25 @@ public sealed class RouteModeEngineTests
         using var app = new AppFixture(new RecordingPlatform());
         app.App.Apps = new FakeInventory();
         Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Apps));
         Assert.Equal(["org.example.browser"], app.App.SessionAllowedApps()); // idle: the stored mode answers (the pre-session connect note)
         var profile = app.AddProfile(fx);
 
-        // An App split session: a stored switch to Full mid-session does not flip it, list edits still land live.
+        // A full-tunnel session: a stored switch to Mesh mid-session does not flip it, list edits still land live.
         Assert.Null(app.App.RequestConnect(profile));
         await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
-        Assert.Equal(RouteMode.Apps, app.App.Engine.RouteMode);
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Full));
+        Assert.Equal(RouteMode.Full, app.App.Engine.RouteMode);
+        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Mesh));
         Assert.Equal(["org.example.browser"], app.App.SessionAllowedApps());
         Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser", "org.example.chat"]));
         Assert.Equal(["org.example.browser", "org.example.chat"], app.App.SessionAllowedApps());
         await app.App.Engine.DisconnectAsync();
-        Assert.Empty(app.App.SessionAllowedApps()); // idle again: the stored Full answers
+        Assert.Empty(app.App.SessionAllowedApps()); // idle again: the stored Mesh answers
 
-        // A Full session: a stored switch to App split mid-session does not turn the allowlist on.
+        // A mesh-only session: a stored switch to Full mid-session does not turn the allowlist on.
         Assert.Null(app.App.RequestConnect(profile));
         await WaitUntilAsync(() => app.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
-        Assert.Equal(RouteMode.Full, app.App.Engine.RouteMode);
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Apps));
+        Assert.Equal(RouteMode.Mesh, app.App.Engine.RouteMode);
+        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Full));
         Assert.Empty(app.App.SessionAllowedApps());
         await app.App.Engine.DisconnectAsync();
     }
@@ -277,32 +288,23 @@ public sealed class RouteModeEngineTests
         var storedReads = 0;
         RouteMode Stored(RouteMode m) { storedReads++; return m; }
 
-        Assert.Equal(list, DesktopApp.SessionAllowedApps(RouteMode.Apps, () => Stored(RouteMode.Full), list));
-        Assert.Empty(DesktopApp.SessionAllowedApps(RouteMode.Full, () => Stored(RouteMode.Apps), list));
-        Assert.Empty(DesktopApp.SessionAllowedApps(RouteMode.Mesh, () => Stored(RouteMode.Apps), list)); // apps + empty list ran mesh-only
-        Assert.Empty(DesktopApp.SessionAllowedApps(RouteMode.Domains, () => Stored(RouteMode.Apps), list));
+        Assert.Equal(list, DesktopApp.SessionAllowedApps(RouteMode.Full, () => Stored(RouteMode.Mesh), list));
+        Assert.Empty(DesktopApp.SessionAllowedApps(RouteMode.Mesh, () => Stored(RouteMode.Full), list)); // incl. the empty-list mesh fallback
         Assert.Equal(0, storedReads); // a live session never consults the store
-        Assert.Equal(list, DesktopApp.SessionAllowedApps(null, () => Stored(RouteMode.Apps), list));
-        Assert.Empty(DesktopApp.SessionAllowedApps(null, () => Stored(RouteMode.Full), list));
+        Assert.Equal(list, DesktopApp.SessionAllowedApps(null, () => Stored(RouteMode.Full), list));
+        Assert.Empty(DesktopApp.SessionAllowedApps(null, () => Stored(RouteMode.Mesh), list));
         Assert.Equal(2, storedReads);
     }
 
     [Theory]
-    [InlineData(RouteMode.Full)]
-    [InlineData(RouteMode.Domains)]
-    public void Supported_Modes_Pass_Through_Unchanged(RouteMode mode)
+    [InlineData(RouteMode.Full, false)]
+    [InlineData(RouteMode.Mesh, true)]
+    public void Stored_Modes_Pass_Through_On_A_Platform_With_Local_Exit(RouteMode mode, bool meshOnly)
     {
         using var app = new AppFixture(new RecordingPlatform());
+        Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, [])); // "this device" + no apps: only Android-like platforms fall back
         Assert.Null(app.App.Routing.SetRouteMode(mode));
-        Assert.Equal((mode, false), app.App.ConnectRouteMode());
-    }
-
-    [Fact]
-    public void Mesh_Mode_Is_Mesh_Only()
-    {
-        using var app = new AppFixture(new RecordingPlatform());
-        Assert.Null(app.App.Routing.SetRouteMode(RouteMode.Mesh));
-        Assert.Equal((RouteMode.Mesh, true), app.App.ConnectRouteMode());
+        Assert.Equal((mode, meshOnly), app.App.ConnectRouteMode());
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------------
@@ -318,11 +320,11 @@ public sealed class RouteModeEngineTests
         DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
     };
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, RouteMode mode, ClientDnsMode dns)
+    private static string? Connect(Engine engine, MeshServerFixture fx, RouteMode mode, ClientDnsMode dns, bool meshOnly = false)
     {
         var (cfg, _) = fx.Mint();
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null,
-            DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode));
+            DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode, MeshOnly: meshOnly));
     }
 
     /// <summary>The <c>/api/state</c> <c>routeMode</c> slot (null while idle — the web serializer then omits it).</summary>

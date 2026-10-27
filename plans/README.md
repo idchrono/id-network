@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Full tunnel with app and domain rules (App split and Domain routing removed)](features/full-tunnel-app-domain-rules.md) | Two route modes (Full tunnel / Mesh only); Full tunnel applies selected apps, then domain rules, then an explicit unmatched-traffic target (auto / node / this device); app selection moves to a Routing → Apps sub-tab listing only selected apps with an "add app" picker. | Implemented, uncommitted (2026-10-27). Manual checks remain: real Linux, Android, Windows and macOS routing per target; upgrade from apps/domains/garbage/keyless `routing.json`; browser pass of Connection + Routing → Apps |
 
 ## Tasks
 

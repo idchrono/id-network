@@ -519,7 +519,7 @@ public class RoutingSettingsTests
             Assert.Null(r.SetObserveDns(true)); // …and the flag: observation is on either way
 
             // Plan route-mode-selector: the legacy switch is persisted but no longer empties the policy — the Engine decides per
-            // session (only Domain routing applies rules + observation; RouteModeEngineTests covers that side).
+            // session (only full tunnel applies rules + observation; RouteModeEngineTests covers that side).
             Assert.Null(r.SetExitRoutingEnabled(false));
             Assert.False(r.ExitRoutingEnabled);
             Assert.True(r.Policy.WantsObservation);
@@ -1728,45 +1728,52 @@ public class RoutingSettingsTests
         Assert.Equal(" · tcp→udp (server lacks data-link)", IdNet.Client.Tunnel.Engine.TransportToken(DataTransport.Tcp, DataTransport.Udp));
     }
 
-    // ---- route mode (plan route-mode-selector) ----------------------------------------------------------------
+    // ---- route mode (plan route-mode-selector; two modes since plan full-tunnel-app-domain-rules) ------------------------
+
+    private const string UnsupportedModeLine = "routing.json: route mode '{0}' is no longer supported — reading it as mesh only; pick Full tunnel to route internet traffic";
+
+    private static int CountLog(string message) => IdNet.Client.AppLog.Entries().Count(e => e.Message == message);
 
     [Fact]
     public void RouteMode_Wire_Names_Roundtrip_Trimmed_Case_Insensitive_And_Reject_Unknowns()
     {
-        foreach (var mode in new[] { RouteMode.Full, RouteMode.Apps, RouteMode.Domains, RouteMode.Mesh })
+        foreach (var mode in new[] { RouteMode.Full, RouteMode.Mesh })
         {
             Assert.Equal(mode, RouteModes.Parse(mode.ToWire())); // every wire name parses back to its mode
         }
 
-        Assert.Equal(["full", "apps", "domains", "mesh"], new[] { RouteMode.Full, RouteMode.Apps, RouteMode.Domains, RouteMode.Mesh }.Select(m => m.ToWire()).ToArray());
-        Assert.Equal(RouteMode.Apps, RouteModes.Parse(" Apps "));   // trimmed + case-insensitive, like ParseTransport
-        Assert.Equal(RouteMode.Mesh, RouteModes.Parse("MESH"));
-        Assert.True(RouteModes.TryParse("\tdomains\n", out var parsed));
-        Assert.Equal(RouteMode.Domains, parsed);
+        Assert.Equal(["full", "mesh"], Enum.GetValues<RouteMode>().Select(m => m.ToWire()).ToArray()); // exactly two modes
+        Assert.Equal("full or mesh", RouteModes.Names);
+        Assert.Equal(RouteMode.Mesh, RouteModes.Parse(" Mesh "));   // trimmed + case-insensitive, like ParseTransport
+        Assert.True(RouteModes.TryParse("\tFULL\n", out var parsed));
+        Assert.Equal(RouteMode.Full, parsed);
 
-        foreach (var bad in new[] { null, "", "  ", "split", "full-tunnel", "mesh-only", "app" })
+        foreach (var bad in new[] { null, "", "  ", "apps", "domains", "split", "full-tunnel", "mesh-only", "app" })
         {
-            Assert.Null(RouteModes.Parse(bad));               // unknown names are rejected…
+            Assert.Null(RouteModes.Parse(bad));               // unknown names — the removed ones included — are rejected…
             Assert.False(RouteModes.TryParse(bad, out _));   // …by both shapes of the helper
+        }
+
+        // The removed names are recognized only for the "was removed" error text.
+        Assert.True(RouteModes.IsRemoved("apps"));
+        Assert.True(RouteModes.IsRemoved(" Domains "));
+        foreach (var other in new[] { null, "", "full", "mesh", "split", "app" })
+        {
+            Assert.False(RouteModes.IsRemoved(other));
         }
     }
 
     [Theory]
-    // Pre-feature fixtures (no RouteMode key): the inference order is FullTunnel=false → mesh; non-empty AllowedApps → apps;
-    // (rules enabled AND ≥1 applied grouped rule) OR Default == local → domains; else full.
+    // Files without a RouteMode key infer from FullTunnel alone: false → mesh, true/absent → full. The app list, rules and a
+    // LOCAL default are no inference inputs any more (plan full-tunnel-app-domain-rules) — full tunnel applies them all.
     [InlineData("""{"LocalSubnets":["10.9.8.0/24"]}""", "full")]
-    [InlineData("""{"LocalSubnets":[],"FullTunnel":false,"AllowedApps":["com.a"],"ExitNodes":{"Default":"local"}}""", "mesh")] // mesh wins over everything
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a"],"ExitNodes":{"Default":"local","Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""", "apps")] // apps beats domains
-    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"Video","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"youtube","Gateway":"n1","Group":" video "}]}}""", "domains")] // group resolves case-insensitively, trimmed
-    [InlineData("""{"LocalSubnets":[],"ExitRulesEnabled":true,"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""", "domains")]
-    [InlineData("""{"LocalSubnets":[],"ExitRulesEnabled":false,"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""", "full")] // master switch off: rules don't count
-    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1"}]}}""", "full")] // a legacy ungrouped row is never applied
-    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"Other"}]}}""", "full")] // dangling ref: not applied
-    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Default":"local"}}""", "domains")] // LOCAL default = today's implicit local-exit mode
-    [InlineData("""{"LocalSubnets":[],"ExitRulesEnabled":false,"ExitNodes":{"Default":"local"}}""", "domains")] // …regardless of the master switch
-    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Default":"abcd1234"}}""", "full")] // a real node default is plain full tunnel
-    [InlineData("""{"LocalSubnets":[],"ObserveDns":true}""", "full")] // capture alone (no rules) infers full — release-note item
-    public void RouteMode_Is_Inferred_From_PreFeature_Files_Without_Rewriting_Them(string json, string expected)
+    [InlineData("""{"LocalSubnets":[],"FullTunnel":true}""", "full")]
+    [InlineData("""{"LocalSubnets":[],"FullTunnel":false}""", "mesh")]
+    [InlineData("""{"LocalSubnets":[],"FullTunnel":false,"AllowedApps":["com.a"],"ExitNodes":{"Default":"local"}}""", "mesh")]
+    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a"]}""", "full")] // a non-empty list no longer turns app split on
+    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Default":"local","Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""", "full")]
+    [InlineData("""{"LocalSubnets":[],"ObserveDns":true}""", "full")]
+    public void RouteMode_Is_Inferred_From_FullTunnel_For_Keyless_Files_Without_Rewriting_Them(string json, string expected)
     {
         var path = TempPath();
         try
@@ -1777,6 +1784,7 @@ public class RoutingSettingsTests
                 Assert.Equal(expected, r.RouteMode.ToWire());
                 Assert.Equal(expected != "mesh", r.FullTunnel); // FullTunnel/MeshOnly are derived from the mode
                 Assert.Equal(expected == "mesh", r.MeshOnly);
+                Assert.Equal(expected == "full", r.RouteModeStored); // full IS stored as no key; a keyless mesh is inference until the next save
             }
 
             Assert.Equal(json, File.ReadAllText(path)); // reading alone never rewrites the file
@@ -1790,36 +1798,99 @@ public class RoutingSettingsTests
         }
     }
 
+    [Theory]
+    [InlineData("apps")]     // the removed App split…
+    [InlineData("domains")]  // …and Domain routing
+    [InlineData(" DOMAINS ")]
+    [InlineData("warp")]     // garbage
+    public void Unknown_Stored_RouteMode_Reads_As_Mesh_With_A_Warning_And_Is_Rewritten_Canonically(string stored)
+    {
+        var path = TempPath();
+        var line = string.Format(UnsupportedModeLine, stored.Trim());
+        try
+        {
+            // ExitRulesEnabled rides along: round-tripped verbatim, read by nothing.
+            File.WriteAllText(path, $$"""{"LocalSubnets":[],"AllowedApps":["com.a"],"ExitRulesEnabled":false,"ExitNodes":{"Default":"local"},"RouteMode":"{{stored}}"}""");
+            var before = CountLog(line);
+            using var r = new RoutingSettings(path);
+            Assert.Equal(RouteMode.Mesh, r.RouteMode); // the user re-picks Full tunnel — no silent migration into full
+            Assert.True(r.MeshOnly);
+            Assert.True(r.RouteModeStored);
+            Assert.True(CountLog(line) > before); // the warning names the value (≥: a parallel test may load the same removed name)
+
+            r.SetLocalSubnets(["10.0.0.0/8"]); // the next save rewrites it canonically
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"RouteMode\":\"mesh\"", raw);
+            Assert.Contains("\"FullTunnel\":false", raw);
+            Assert.Contains("\"ExitRulesEnabled\":false", raw);
+            Assert.Equal(["com.a"], r.AllowedApps.ToArray()); // nothing else is touched
+            Assert.Equal("local", r.DefaultExitNodeId);
+            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
     [Fact]
-    public void Mesh_Writes_RouteMode_And_The_FullTunnel_Mirror_Other_Modes_Write_No_FullTunnel_And_Full_No_Key()
+    public void An_Unknown_Stored_RouteMode_Warns_Exactly_Once_Per_Load_And_A_Non_String_Value_Is_A_Corrupt_File()
+    {
+        var path = TempPath();
+        var garbage = $"warp-{Guid.NewGuid():N}"; // unique: no parallel test can log this line
+        var line = string.Format(UnsupportedModeLine, garbage);
+        try
+        {
+            File.WriteAllText(path, $$"""{"LocalSubnets":[],"RouteMode":"{{garbage}}"}""");
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal(RouteMode.Mesh, r.RouteMode);
+                _ = r.RouteMode; // reads never warn again
+                Assert.Equal(1, CountLog(line));
+            }
+
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":7}"""); // not a string: the whole load falls back to defaults
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal(RouteMode.Full, r.RouteMode);
+            }
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Mesh_Writes_RouteMode_And_The_FullTunnel_Mirror_Full_Writes_No_Key()
     {
         var path = TempPath();
         try
         {
             using var r = new RoutingSettings(path);
             Assert.Equal(RouteMode.Full, r.RouteMode); // a fresh machine is full tunnel
+            // Everything full tunnel applies is stored — none of it may force an explicit "full" key any more.
+            Assert.Null(r.SetAllowedApps(["com.a"]));
+            Assert.Null(r.SetExitNodes("local", [new IdNet.Client.Tunnel.ExitNodeRule("", "youtube", "n1", "Video")], [new IdNet.Client.Tunnel.ExitNodeGroup("Video", "n1")]));
 
             Assert.Null(r.SetRouteMode(RouteMode.Mesh));
             var raw = File.ReadAllText(path);
             Assert.Contains("\"RouteMode\":\"mesh\"", raw);
             Assert.Contains("\"FullTunnel\":false", raw); // the downgrade mirror: an older build reads this file as mesh-only
             Assert.True(r.MeshOnly);
-
-            foreach (var (mode, wire) in new[] { (RouteMode.Apps, "apps"), (RouteMode.Domains, "domains") })
-            {
-                Assert.Null(r.SetRouteMode(mode));
-                raw = File.ReadAllText(path);
-                Assert.Contains($"\"RouteMode\":\"{wire}\"", raw);
-                Assert.DoesNotContain("FullTunnel", raw); // the mirror is removed again
-                Assert.True(r.FullTunnel);
-                using var reloaded = new RoutingSettings(path); // a fresh process reads the stored mode back
-                Assert.Equal(mode, reloaded.RouteMode);
-            }
+            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
 
             Assert.Null(r.SetRouteMode(RouteMode.Full));
             raw = File.ReadAllText(path);
             Assert.DoesNotContain("RouteMode", raw); // full is the shape a pre-feature file already has: NO key…
-            Assert.DoesNotContain("FullTunnel", raw);
+            Assert.DoesNotContain("FullTunnel", raw); // …and the mirror is gone
+            Assert.True(r.FullTunnel);
             Assert.Equal(RouteMode.Full, new RoutingSettings(path).RouteMode); // …and reads back as full
         }
         finally
@@ -1838,28 +1909,23 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetRouteMode(RouteMode.Apps));
             Assert.Null(r.SetAllowedApps(["com.a", "com.b"]));
             Assert.Null(r.SetExitNodes("local", [new IdNet.Client.Tunnel.ExitNodeRule("", "youtube", "n1", "Video")], [new IdNet.Client.Tunnel.ExitNodeGroup("Video", "n1")]));
 
-            foreach (var mode in new[] { RouteMode.Domains, RouteMode.Mesh, RouteMode.Full, RouteMode.Apps, RouteMode.Full })
+            foreach (var mode in new[] { RouteMode.Mesh, RouteMode.Full, RouteMode.Mesh, RouteMode.Full })
             {
                 Assert.Null(r.SetRouteMode(mode));
-                Assert.Equal(mode, r.RouteMode); // the store keeps the explicit choice even though the state would infer apps…
+                Assert.Equal(mode, r.RouteMode);
                 using var reloaded = new RoutingSettings(path);
-                Assert.Equal(mode, reloaded.RouteMode); // …and so does a fresh process
+                Assert.Equal(mode, reloaded.RouteMode); // a fresh process reads the same mode
                 foreach (var s in new[] { r, reloaded })
                 {
-                    Assert.Equal(["com.a", "com.b"], s.AllowedApps.ToArray()); // nothing the other modes own is cleared
+                    Assert.Equal(["com.a", "com.b"], s.AllowedApps.ToArray()); // nothing full tunnel applies is cleared
                     Assert.Equal("youtube", Assert.Single(s.ExitRules).Pattern);
                     Assert.Equal("Video", Assert.Single(s.ExitGroups).Name);
                     Assert.Equal("local", s.DefaultExitNodeId);
                 }
             }
-
-            // Full is written as no key only when the state would re-infer full — with an app list stored it must land explicitly,
-            // or the next read would silently turn it back into app split.
-            Assert.Contains("\"RouteMode\":\"full\"", File.ReadAllText(path));
         }
         finally
         {
@@ -1879,23 +1945,15 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path);
             Assert.Null(r.SetFullTunnel(false));            // false → mesh…
             Assert.Equal(RouteMode.Mesh, r.RouteMode);
+            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path));
             Assert.Null(r.SetFullTunnel(true));             // …true from mesh → full…
             Assert.Equal(RouteMode.Full, r.RouteMode);
-            Assert.Null(r.SetFullTunnel(true));             // …true from full stays full
+            var before = File.ReadAllText(path);
+            Assert.Null(r.SetFullTunnel(true));             // …true from full stays full and writes nothing
             Assert.Equal(RouteMode.Full, r.RouteMode);
-
-            Assert.Null(r.SetRouteMode(RouteMode.Apps));
-            Assert.Null(r.SetFullTunnel(true));             // true from apps → apps: "full tunnel on" is not a mode switch there
-            Assert.Equal(RouteMode.Apps, r.RouteMode);
-            Assert.Equal(RouteMode.Apps, new RoutingSettings(path).RouteMode);
-
-            Assert.Null(r.SetRouteMode(RouteMode.Domains));
-            Assert.Null(r.SetFullTunnel(true));             // likewise domains
-            Assert.Equal(RouteMode.Domains, r.RouteMode);
-
-            Assert.Null(r.SetFullTunnel(false));            // false from any mode → mesh
-            Assert.Equal(RouteMode.Mesh, r.RouteMode);
-            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path));
+            Assert.Equal(before, File.ReadAllText(path));
+            Assert.Null(r.SetFullTunnel(false));            // false from full → mesh again
+            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
         }
         finally
         {
@@ -1907,24 +1965,26 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void SetRouteMode_By_Name_Accepts_The_Four_Names_And_Rejects_Anything_Else_Without_Writing()
+    public void SetRouteMode_By_Name_Accepts_Full_And_Mesh_And_Rejects_Removed_And_Unknown_Names_Without_Writing()
     {
         var path = TempPath();
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetRouteMode(" Domains "));
-            Assert.Equal(RouteMode.Domains, r.RouteMode);
+            Assert.Null(r.SetRouteMode(" Mesh "));
+            Assert.Equal(RouteMode.Mesh, r.RouteMode);
             var before = File.ReadAllText(path);
 
-            var err = r.SetRouteMode("split");
-            Assert.NotNull(err);
-            Assert.Contains("'split'", err);
-            Assert.Contains("full, apps, domains or mesh", err);
+            Assert.Equal("route mode 'apps' was removed — use full or mesh", r.SetRouteMode("apps"));
+            Assert.Equal("route mode 'Domains' was removed — use full or mesh", r.SetRouteMode(" Domains "));
+            Assert.Equal("unknown route mode 'split' — use full or mesh", r.SetRouteMode("split"));
             Assert.NotNull(r.SetRouteMode((string?)null));
             Assert.NotNull(r.SetRouteMode((RouteMode)42)); // an undefined enum value is rejected too
-            Assert.Equal(RouteMode.Domains, r.RouteMode);  // nothing changed in memory…
+            Assert.Equal(RouteMode.Mesh, r.RouteMode);     // nothing changed in memory…
             Assert.Equal(before, File.ReadAllText(path));  // …or on disk
+
+            Assert.Null(r.SetRouteMode("FULL"));
+            Assert.Equal(RouteMode.Full, r.RouteMode);
         }
         finally
         {
@@ -1941,81 +2001,22 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"LocalSubnets":[],"AllowedApps":["com.a"],"RouteMode":"full"}""");
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"full","FullTunnel":false}"""); // a contradictory hand edit
             using (var r = new RoutingSettings(path))
             {
-                Assert.Equal(RouteMode.Full, r.RouteMode); // the explicit key beats the app-list inference
-            }
-
-            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"apps","FullTunnel":false}"""); // a contradictory hand edit
-            using (var r = new RoutingSettings(path))
-            {
-                Assert.Equal(RouteMode.Apps, r.RouteMode); // the mode is the single source of truth…
-                Assert.True(r.FullTunnel);
-                r.SetLocalSubnets(["10.0.0.0/8"]);         // …and the next save rewrites the mirror to match it
-                Assert.DoesNotContain("FullTunnel", File.ReadAllText(path));
-            }
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void An_Inferred_Mode_Persists_On_The_Next_Save_And_Then_Stays_Put()
-    {
-        var path = TempPath();
-        try
-        {
-            File.WriteAllText(path, """{"LocalSubnets":[],"AllowedApps":["com.a"]}""");
-            using var r = new RoutingSettings(path);
-            Assert.Equal(RouteMode.Apps, r.RouteMode);
-            r.SetLocalSubnets(["10.0.0.0/8"]);                               // an unrelated save…
-            Assert.Contains("\"RouteMode\":\"apps\"", File.ReadAllText(path)); // …freezes the inference into the file…
-            Assert.Null(r.SetAllowedApps([]));                              // …so emptying the list no longer flips the mode
-            Assert.Equal(RouteMode.Apps, r.RouteMode);
-            Assert.Equal(RouteMode.Apps, new RoutingSettings(path).RouteMode);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Theory]
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a"],"RouteMode":"warp"}""", "apps", "\"RouteMode\":\"apps\"")]
-    [InlineData("""{"LocalSubnets":[],"RouteMode":" DOMAINS "}""", "domains", "\"RouteMode\":\"domains\"")]
-    [InlineData("""{"LocalSubnets":[],"RouteMode":"bogus"}""", "full", null)] // unknown + nothing to infer → full, the key is dropped
-    [InlineData("""{"LocalSubnets":[],"RouteMode":7}""", null, null)] // a non-string value is a corrupt file — the load falls back to defaults
-    public void Unknown_Or_Sloppy_RouteMode_On_Disk_Reads_Via_Inference_And_Is_Rewritten_Canonically(string json, string? expected, string? written)
-    {
-        var path = TempPath();
-        try
-        {
-            File.WriteAllText(path, json);
-            using var r = new RoutingSettings(path);
-            Assert.Equal(expected ?? "full", r.RouteMode.ToWire());
-            if (expected is null)
-            {
-                return; // corrupt: covered by the reseed tests — nothing canonical to check
-            }
-
-            r.SetLocalSubnets(["10.0.0.0/8"]); // the next save
-            var raw = File.ReadAllText(path);
-            if (written is null)
-            {
+                Assert.Equal(RouteMode.Full, r.RouteMode); // the key is the single source of truth…
+                r.SetLocalSubnets(["10.0.0.0/8"]);        // …and the next save writes full canonically: no key, no mirror
+                var raw = File.ReadAllText(path);
                 Assert.DoesNotContain("RouteMode", raw);
+                Assert.DoesNotContain("FullTunnel", raw);
             }
-            else
+
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"mesh"}"""); // mesh without its mirror
+            using (var r = new RoutingSettings(path))
             {
-                Assert.Contains(written, raw);
+                Assert.Equal(RouteMode.Mesh, r.RouteMode);
+                r.SetLocalSubnets(["10.0.0.0/8"]);
+                Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path)); // the mirror is added on save
             }
         }
         finally
@@ -2028,22 +2029,30 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Static_Save_And_Legacy_Seed_Preserve_A_Stored_RouteMode()
+    public void Static_Save_And_Legacy_Seed_Preserve_A_Stored_Mesh_And_Canonicalize_An_Unknown_One()
     {
         var profiles = TempPath("profiles");
         var path = TempPath();
         try
         {
-            new RoutingSettings(path).SetRouteMode(RouteMode.Domains); // no rules: only the KEY can carry this mode, inference would say full
+            new RoutingSettings(path).SetRouteMode(RouteMode.Mesh);
             RoutingSettings.Save(path, ["10.0.0.0/8"]);                // the first-start migration's writer…
-            Assert.Equal(RouteMode.Domains, new RoutingSettings(path).RouteMode);
+            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
 
             File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"direct-doh","DohProvider":"google"}],"Active":"p1"}""");
             RoutingSettings.SeedFromLegacyProfiles(profiles, path);    // …and the legacy DNS seed must never drop a stored mode
-            using var r = new RoutingSettings(path);
-            Assert.Equal(RouteMode.Domains, r.RouteMode);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // the seed did run
-            Assert.Equal(new[] { "10.0.0.0/8" }, r.LocalSubnets);
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal(RouteMode.Mesh, r.RouteMode);
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // the seed did run
+                Assert.Equal(new[] { "10.0.0.0/8" }, r.LocalSubnets);
+            }
+
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"domains"}""");
+            RoutingSettings.Save(path, ["10.0.0.0/8"]); // a removed name is read as mesh and written back canonically, mirror included
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"RouteMode\":\"mesh\"", raw);
+            Assert.Contains("\"FullTunnel\":false", raw);
         }
         finally
         {
@@ -2056,35 +2065,28 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public async Task Hand_Edited_RouteMode_Hot_Reloads_Memory()
+    public async Task Hand_Edited_RouteMode_Hot_Reloads_Memory_And_A_Garbled_Key_Reads_As_Mesh_With_One_Warning()
     {
         var path = TempPath();
+        var garbage = $"domains-{Guid.NewGuid():N}"; // unique, so the warning count is exact
+        var line = string.Format(UnsupportedModeLine, garbage);
         try
         {
             using var r = new RoutingSettings(path);
             r.SetLocalSubnets(["192.168.1.0/24"]); // create the file so there is something to hand-edit
             Assert.Equal(RouteMode.Full, r.RouteMode);
 
-            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"domains"}""");
-            File.Move(path + ".tmp", path, overwrite: true);
-            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-            while (r.RouteMode != RouteMode.Domains && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50);
-            }
-
-            Assert.Equal(RouteMode.Domains, r.RouteMode);
-
-            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"mesh","FullTunnel":false}""");
-            File.Move(path + ".tmp", path, overwrite: true);
-            var back = DateTime.UtcNow.AddSeconds(5);
-            while (r.RouteMode != RouteMode.Mesh && DateTime.UtcNow < back)
-            {
-                await Task.Delay(50);
-            }
-
-            Assert.Equal(RouteMode.Mesh, r.RouteMode);
+            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"mesh","FullTunnel":false}""", () => r.RouteMode == RouteMode.Mesh);
             Assert.True(r.MeshOnly);
+
+            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"]}""", () => r.RouteMode == RouteMode.Full); // key dropped → inference → full
+            Assert.False(r.MeshOnly);
+
+            // A garbled key: mesh, warned once — even when the watcher fires again for the same value.
+            await HandEditAsync(path, $$"""{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"{{garbage}}"}""", () => r.RouteMode == RouteMode.Mesh);
+            await HandEditAsync(path, $$"""{"LocalSubnets":["192.168.1.1/32"],"RouteMode":"{{garbage}}"}""", () => r.LocalSubnets.Contains("192.168.1.1/32"));
+            Assert.Equal(RouteMode.Mesh, r.RouteMode);
+            Assert.Equal(1, CountLog(line));
         }
         finally
         {
@@ -2093,5 +2095,18 @@ public class RoutingSettingsTests
                 File.Delete(path);
             }
         }
+    }
+
+    private static async Task HandEditAsync(string path, string json, Func<bool> reloaded)
+    {
+        File.WriteAllText(path + ".tmp", json);
+        File.Move(path + ".tmp", path, overwrite: true);
+        var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
+        while (!reloaded() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.True(reloaded(), "the watcher did not reload the hand edit in time");
     }
 }

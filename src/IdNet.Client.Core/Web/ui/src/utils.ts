@@ -54,7 +54,7 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   if (active === LOCAL_EXIT) {
     // A stale pick from another OS / an older build cannot take effect here, so say so instead of pretending.
     return localExitSupported(st.platform)
-      ? "routing via this device's own internet — only domains sent to a mesh node enter the tunnel"
+      ? "routing via this device's own internet — only selected apps and domains sent to a mesh node enter the tunnel"
       : `“this device” exit is not available on ${st.platform?.name || "this OS"} (${(st.platform?.localExitReason || "").trim()}) — traffic follows the mesh default`;
   }
   if (active) {
@@ -65,11 +65,9 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   return "";
 }
 
-// ---- route mode (plan route-mode-selector) ------------------------------------------------------
+// ---- route mode (plan route-mode-selector, reduced to two modes by plan full-tunnel-app-domain-rules) ----------------------
 export const ROUTE_MODES: readonly { mode: RouteMode; label: string }[] = [
   { mode: "full", label: "Full tunnel" },
-  { mode: "apps", label: "App split" },
-  { mode: "domains", label: "Domain routing" },
   { mode: "mesh", label: "Mesh only" },
 ];
 
@@ -82,42 +80,44 @@ export function parseRouteMode(data: { routeMode?: string | null; fullTunnel?: b
   return data.fullTunnel === false ? "mesh" : "full";
 }
 
-// Why this host cannot run `mode` (the selector's disabled-segment tooltip), or null when it can. The capability flags of
-// /api/state.platform decide — absent (old backend, idle frame without platform) counts as unsupported.
-export function routeModeUnavailable(mode: RouteMode, platform?: Pick<PlatformInfo, "apps" | "appsReason" | "localExit" | "localExitReason"> | null): string | null {
-  if (mode === "apps" && platform?.apps !== true) return platform?.appsReason?.trim() || "not supported on this platform";
-  if (mode === "domains" && platform?.localExit !== true) return platform?.localExitReason?.trim() || "not supported on this platform";
-  return null;
-}
-
-// The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: an unsupported mode degrades to full,
-// App split with no apps runs mesh only; an exit-node session keeps the stored mode (it ignores apps/domains either way).
-export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "allowedApps">): RouteMode {
+// The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
+// routing (Android: platform.localExit !== true) the "this device" target with NO selected apps leaves nothing for the VPN to
+// carry, so that connect runs mesh only; an exit-node session keeps the stored mode (it ignores apps and domains either way).
+export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault">): RouteMode {
   const mode = s.routeMode;
   if (mode === "mesh" || s.st.exitNode) return mode;
-  if (routeModeUnavailable(mode, s.st.platform)) return "full";
-  if (mode === "apps" && s.allowedApps.length === 0) return "mesh";
+  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && s.allowedApps.length === 0) return "mesh";
   return mode;
 }
 
 // Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
-// so App split with an empty list (live: mesh) or a degraded mode never reads as "pending". A backend without st.routeMode
-// falls back to the mesh-only comparison (plan mesh-only-mode). Idle: never pending.
-export function routeModePending(s: Pick<Store, "st" | "routeMode" | "allowedApps">): boolean {
+// so the Android empty-list fallback (live: mesh) never reads as "pending". A backend without st.routeMode falls back to the
+// mesh-only comparison (plan mesh-only-mode). Idle: never pending.
+export function routeModePending(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault">): boolean {
   if (s.st.state !== "connected") return false;
   const next = nextConnectRouteMode(s);
   return s.st.routeMode ? s.st.routeMode !== next : !!s.st.meshOnly !== (next === "mesh");
 }
 
-// Domain routing's target for unmatched traffic (plan route-mode-selector step 6): the live pick of a domain-routing session,
-// else the persisted ExitNodes.Default, else "this device" (direct) — the engine's `preferred ?? Default ?? local`.
-export function domainTarget(st: Pick<StateFrame, "routeMode" | "activeGateway">, exitDefault: string): string {
-  return (st.routeMode === "domains" ? st.activeGateway : null) || exitDefault || LOCAL_EXIT;
+// Full tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
+// the persisted ExitNodes.Default — "" (missing) = auto (the first available node), "local" = this device (direct), else a node
+// id. The stored value is the truth: every pick on the Connection page persists it first, and the live session's activeGateway
+// is the auto-picked node, not the target.
+export const AUTO_TARGET = "";
+export function unmatchedTarget(exitDefault: string | null | undefined): string {
+  return exitDefault || AUTO_TARGET;
 }
 
-// The words for a domain-routing target: "this device (direct)" for the local sentinel, else the node's label.
-export function domainTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
+// The words for an unmatched-traffic target: "auto", "this device (direct)" for the local sentinel, else the node's label.
+export function unmatchedTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
+  if (id === AUTO_TARGET) return "auto";
   return id === LOCAL_EXIT ? "this device (direct)" : gatewayLabel(id, gateways);
+}
+
+// Can this host send unmatched traffic out its own internet? Per-destination routing (desktop) or a per-app VPN (Android, where
+// "this device" restricts the tunnel to the selected apps) — either makes "this device (direct)" a real target.
+export function localTargetOffered(platform?: PlatformInfo | null): boolean {
+  return platform?.localExit === true || platform?.apps === true;
 }
 
 // The status hero's state: connected / connecting from the frame, an "error…" status while idle, else idle.
@@ -291,7 +291,7 @@ export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "D
 // What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
 // "mode" while the live session's mode disagrees with the stored route mode (routeModePending, plan route-mode-selector) —
 // derived, so picking the live mode back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
-export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "pendingReconnect">): ReconnectReason[] {
+export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "allowedApps" | "exitDefault" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
   const modePending = routeModePending(s);
   return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));

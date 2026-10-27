@@ -93,9 +93,9 @@ export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "fire
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules; an unknown sub is invalid like an unknown page.
-export type RoutingSub = "rules" | "dns" | "capture";
+export type RoutingSub = "rules" | "apps" | "dns" | "capture";
 
-export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
+export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "apps", "dns", "capture"];
 
 // The Logs page's sub-tabs (plan log-search-console task 07), same mechanism as Routing: mirrored as "#/logs/search",
 // a bare "#/logs" means live. LogConsole serializes its committed query INTO that segment ("#/logs/search?q=…") via

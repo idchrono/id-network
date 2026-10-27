@@ -4,7 +4,7 @@ title: Client DNS modes (direct-doh / system)
 description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T23:45:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:32:50Z }
 sources:
   - id: plan
     resource: plans/features/dns-two-mode-unification.md
@@ -72,7 +72,7 @@ touch system DNS unless the user opted into DoH. The trade-off is accepted and s
 resolve system-wide in `system` mode — reach peers by overlay IP (a desktop's loopback resolver still answers if you
 query it directly), and per-domain exit rules go inert (nothing is observed). An exit-node session never full-tunnels
 itself: zone-only resolver, no redirection — the stored mode is ignored. A **mesh-only** session
-([mesh-only mode](../exit-routing/mesh-only-mode.md) — the "Mesh only" [route mode](../exit-routing/route-modes.md), or App split with an empty app list) forces the
+([mesh-only mode](../exit-routing/mesh-only-mode.md) — the "Mesh only" [route mode](../exit-routing/route-modes.md), an unknown stored route mode read as mesh, or the Android Full-tunnel session with target "this device" and no app selected) forces the
 exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
 provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
 changes — the choice is purely client-side machine state. Android carries the same two modes in its `routing.json`
@@ -142,7 +142,9 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
      router, and the matrix re-runs once (`EnsureLocalDns` loops at most two passes). Reconnect to retry direct-doh.
 4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
    [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
-   whenever the policy wishes observation — read live, so flipping rules/capture needs no rebuild and no second resolver.
+   whenever the policy wishes observation in a Full-tunnel (non-exit-node) session (`RulesApply` — since plan
+   full-tunnel-app-domain-rules every Full-tunnel session, not a separate route mode) — read live, so flipping
+   rules/capture needs no rebuild and no second resolver.
    Observation is **DoH-fed only** now: the former gateway-mode forwarding resolver (and its captured upstreams) is gone,
    so observing what this machine resolves requires `direct-doh`.
 5. **Re-pin** every `DohRepinInterval` (30 min): the provider's own hostname is resolved **over DoH through the current pin**

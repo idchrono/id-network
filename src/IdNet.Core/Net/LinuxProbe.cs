@@ -5,7 +5,7 @@ namespace IdNet.Core.Net;
 /// <summary>Pure parsers behind the read-only Linux diagnostics probes (plan diagnostics-doctor-page task 04). The command
 /// runners live in <c>LinuxPlatform</c>; these functions take CAPTURED <c>ip</c> output only, so CI feeds them real-format
 /// fixture text without ever executing anything. Kept next to <see cref="NetConfig"/> whose install commands define exactly
-/// what "healthy" looks like here — the fwmark prio-99→main / prio-100→table {Rt.Table} pair from
+/// what "healthy" looks like here — the fwmark prio-99→main escape and the table-{Rt.Table} rules from
 /// <see cref="SetupFullTunnel"/>.</summary>
 public static class LinuxProbe
 {
@@ -52,26 +52,33 @@ public static class LinuxProbe
         => addrs.FirstOrDefault(a => a.Iface.StartsWith(TunPrefix, StringComparison.Ordinal));
 
     /// <summary>Verdict over the policy-routing rules <see cref="NetConfig"/> installs, shaped by the session's route mode
-    /// (plan route-mode-selector). Flags carry their own story because half-state matters: fwmark present but catch-all absent
-    /// is local-default/Domains base working as designed, while catch-all present and fwmark MISSING is the FM2 self-DoS
-    /// signature (everything including idnet's own control traffic enters table 200 → tunnel → gone).</summary>
-    public sealed record RuleVerdict(bool FwmarkEscapeToMain, bool TunnelRuleAtPrio100, bool AppCatchAllAtPrio101 = false)
+    /// (plan full-tunnel-app-domain-rules). Flags carry their own story because half-state matters: fwmark present but catch-all
+    /// absent is the LOCAL base ("this device" target) working as designed, while table 200 wired and fwmark MISSING is the FM2
+    /// self-DoS signature (everything including idnet's own control traffic enters table 200 → tunnel → gone).
+    /// <see cref="AppRuleAtPrio97"/> is the selected apps' rule; <see cref="TunnelSubnetAtPrio101"/> an advertised-LAN rule;
+    /// <see cref="LegacyAppRuleAtPrio101"/> an older build's app rule (crash debris).</summary>
+    public sealed record RuleVerdict(bool FwmarkEscapeToMain, bool TunnelRuleAtPrio100, bool AppRuleAtPrio97 = false, bool TunnelSubnetAtPrio101 = false, bool LegacyAppRuleAtPrio101 = false)
     {
-        /// <summary>Both halves of the full-tunnel rule pair are in place.</summary>
+        /// <summary>Both halves of the TUN-base rule pair are in place.</summary>
         public bool Complete => FwmarkEscapeToMain && TunnelRuleAtPrio100;
+
+        /// <summary>Any rule sends something into table 200.</summary>
+        public bool TableWired => TunnelRuleAtPrio100 || AppRuleAtPrio97 || TunnelSubnetAtPrio101 || LegacyAppRuleAtPrio101;
     }
 
     /// <summary>Parses <c>ip rule show</c> output for the idnet rules: a line at priority <see cref="Rt.PrioMarked"/> that
-    /// selects on <c>fwmark</c> AND looks up <c>main</c>, one at <see cref="Rt.PrioTunnel"/> looking up table
-    /// <see cref="Rt.Table"/>, and the app-mode catch-all at <see cref="Rt.PrioAppTunnel"/> — which like prio 100 accepts any
-    /// selector ("lookup 200" after an optional <c>to &lt;dest&gt;</c>): per-destination into-tunnel rules
-    /// (<see cref="NetConfig.TunnelRouteCommand"/>) share those slots, and their presence is just as much evidence the tunnel
-    /// table is wired in. Unparseable lines (kernel-version noise) simply match nothing.</summary>
+    /// selects on <c>fwmark</c> AND looks up <c>main</c>; one at <see cref="Rt.PrioTunnel"/> looking up table <see cref="Rt.Table"/>
+    /// with any selector (the catch-all and the per-destination into-tunnel rules of <see cref="NetConfig.TunnelRouteCommand"/>
+    /// share that slot, and both are evidence the tunnel table is wired in); the app rule at <see cref="Rt.PrioAppTunnel"/>; and at
+    /// <see cref="Rt.PrioTunnelSubnet"/> the advertised-subnet rules apart from an older build's fwmark app rule. Unparseable lines
+    /// (kernel-version noise) simply match nothing.</summary>
     public static RuleVerdict ParseRules(string ipRuleOutput)
     {
         var fwmark = false;
         var tunnel = false;
-        var appTunnel = false;
+        var appRule = false;
+        var subnet = false;
+        var legacyApp = false;
         foreach (var raw in ipRuleOutput.Split('\n'))
         {
             var colon = raw.IndexOf(':'); // "99:\tfrom all fwmark 0x4944/0xffffffff lookup main" — everything before it is the priority
@@ -82,7 +89,8 @@ public static class LinuxProbe
 
             var rest = raw[(colon + 1)..];
             var toTable = rest.Contains($"lookup {Rt.Table}", StringComparison.Ordinal);
-            if (prio == Rt.PrioMarked && rest.Contains("fwmark", StringComparison.Ordinal) && rest.Contains("main", StringComparison.Ordinal))
+            var marked = rest.Contains("fwmark", StringComparison.Ordinal);
+            if (prio == Rt.PrioMarked && marked && rest.Contains("main", StringComparison.Ordinal))
             {
                 fwmark = true;
             }
@@ -92,58 +100,61 @@ public static class LinuxProbe
             }
             else if (prio == Rt.PrioAppTunnel && toTable)
             {
-                appTunnel = true; // the fwmark-0x4945 app catch-all AND advertised-LAN subnet rules land here — both wire table 200 in
+                appRule = true;
+            }
+            else if (prio == Rt.PrioTunnelSubnet && toTable)
+            {
+                if (marked)
+                {
+                    legacyApp = true; // Rt.LegacyPrioAppTunnel: the fwmark-0x4945 rule older builds put here
+                }
+                else
+                {
+                    subnet = true;
+                }
             }
         }
 
-        return new RuleVerdict(fwmark, tunnel, appTunnel);
+        return new RuleVerdict(fwmark, tunnel, appRule, subnet, legacyApp);
     }
 
-    /// <summary>Judge a parsed verdict against what the session's EFFECTIVE route mode (plan route-mode-selector) should have
-    /// installed: Full → the classic prio-99/prio-100 pair; Apps → fwmark escape + the table-200 rule at prio
-    /// <see cref="Rt.PrioAppTunnel"/> and NO leftover prio-100 global catch-all (that coexistence is crashed-full-tunnel debris
-    /// routing non-app traffic into the mesh); Domains → the local-exit base: only the fwmark escape is mandatory (per-domain
-    /// into-tunnel rules appear on demand and may legitimately be zero yet); Mesh → NOTHING of ours may exist (the host's own
-    /// routing stays untouched). A null/unknown mode judges as Full. FM2 posture (table wired without the fwmark escape) fails
-    /// every mode that wires anything.</summary>
+    /// <summary>Judge a parsed verdict against what the session's EFFECTIVE route mode should have installed (plan
+    /// full-tunnel-app-domain-rules): Full → the fwmark escape at prio <see cref="Rt.PrioMarked"/> is mandatory on either base; the
+    /// prio-100 rules (catch-all on the TUN base, per-domain /32s on the LOCAL base — the "this device" target, where they may
+    /// legitimately be zero yet), the app rule at <see cref="Rt.PrioAppTunnel"/> and the advertised-subnet rules are reported, not
+    /// required, since the probe cannot see the picked target or the app list; an older build's app rule at prio
+    /// <see cref="Rt.LegacyPrioAppTunnel"/> is crash debris. Mesh → NOTHING of ours may exist (the host's own routing stays
+    /// untouched). A null/unknown mode judges as Full. FM2 posture (table wired without the fwmark escape) fails every mode.</summary>
     public static (bool Ok, string Detail) Assess(RuleVerdict r, string? routeMode) => routeMode switch
     {
-        "mesh" when !r.FwmarkEscapeToMain && !r.TunnelRuleAtPrio100 && !r.AppCatchAllAtPrio101
+        "mesh" when !r.FwmarkEscapeToMain && !r.TableWired
             => (true, "host policy routing untouched (mesh-only)"),
         "mesh"
-            => (false, $"leftover idnet rules while connected mesh-only — full:{r.FwmarkEscapeToMain} tunnel@{Rt.PrioTunnel}:{r.TunnelRuleAtPrio100} app/subnet@{Rt.PrioAppTunnel}:{r.AppCatchAllAtPrio101}"),
-        "apps" when r.FwmarkEscapeToMain && r.AppCatchAllAtPrio101 && !r.TunnelRuleAtPrio100
-            => (true, $"app-split routing in place: fwmark→main at prio {Rt.PrioMarked}, table-{Rt.Table} catch-all for marked apps at prio {Rt.PrioAppTunnel}"),
-        "apps" when !r.FwmarkEscapeToMain && (r.AppCatchAllAtPrio101 || r.TunnelRuleAtPrio100)
-            => (false, $"FM2 self-loop signature in App split: table-{Rt.Table} wired without the fwmark escape at prio {Rt.PrioMarked}"),
-        "apps"
-            => (false, AppsFailure(r)),
-        "domains" when r.FwmarkEscapeToMain
-            => (true, $"domain-routing base intact: fwmark→main at prio {Rt.PrioMarked}; per-domain into-tunnel rules ride prios {Rt.PrioTunnel}/{Rt.PrioAppTunnel} on demand"),
-        "domains"
-            => (false, $"domain-routing base broken — no fwmark escape to main at prio {Rt.PrioMarked}"),
-        _ when r.Complete
-            => (true, $"policy routing in place: fwmark→main at prio {Rt.PrioMarked}, lookup {Rt.Table} at prio {Rt.PrioTunnel}"),
-        _ => (false, $"policy routing incomplete — missing {(r.FwmarkEscapeToMain ? "" : $"fwmark escape to main at prio {Rt.PrioMarked} (its absence while the catch-all lives is the FM2 self-loop signature)")}{(!r.FwmarkEscapeToMain && !r.TunnelRuleAtPrio100 ? " and " : "")}{(r.TunnelRuleAtPrio100 ? "" : $"table-{Rt.Table} rule at prio {Rt.PrioTunnel}")}"),
+            => (false, $"leftover idnet rules while connected mesh-only — fwmark@{Rt.PrioMarked}:{r.FwmarkEscapeToMain} tunnel@{Rt.PrioTunnel}:{r.TunnelRuleAtPrio100} app@{Rt.PrioAppTunnel}:{r.AppRuleAtPrio97} subnet/old-app@{Rt.PrioTunnelSubnet}:{r.TunnelSubnetAtPrio101 || r.LegacyAppRuleAtPrio101}"),
+        _ when !r.FwmarkEscapeToMain && r.TableWired
+            => (false, $"FM2 self-loop signature: table-{Rt.Table} wired without the fwmark escape to main at prio {Rt.PrioMarked}"),
+        _ when !r.FwmarkEscapeToMain
+            => (false, $"full-tunnel routing not installed — missing fwmark escape to main at prio {Rt.PrioMarked}"),
+        _ when r.LegacyAppRuleAtPrio101
+            => (false, $"stale app rule from an older build at prio {Rt.LegacyPrioAppTunnel} (fwmark 0x{Rt.AppMark:x} lookup {Rt.Table}) — run cleanup-routing while disconnected"),
+        _ => (true, FullDetail(r)),
     };
 
-    /// <summary>The App-split failure sentence: names every missing half, and calls out a stale full-tunnel catch-all as the
-    /// dangerous coexistence it is (non-app traffic would ride the mesh).</summary>
-    private static string AppsFailure(RuleVerdict r)
+    /// <summary>The healthy full-tunnel sentence: which base the prio-100 slot shows, and whether the app rule is in place.</summary>
+    private static string FullDetail(RuleVerdict r)
     {
-        var parts = new List<string>();
-        if (!r.FwmarkEscapeToMain)
+        var parts = new List<string>
         {
-            parts.Add($"fwmark escape to main at prio {Rt.PrioMarked}");
+            $"fwmark→main at prio {Rt.PrioMarked}",
+            r.TunnelRuleAtPrio100
+                ? $"lookup {Rt.Table} at prio {Rt.PrioTunnel} (catch-all or per-domain rules)"
+                : $"no rule at prio {Rt.PrioTunnel} yet (unmatched traffic goes direct)",
+        };
+        if (r.AppRuleAtPrio97)
+        {
+            parts.Add($"selected-app rule at prio {Rt.PrioAppTunnel}");
         }
 
-        if (!r.AppCatchAllAtPrio101)
-        {
-            parts.Add($"table-{Rt.Table} app rule at prio {Rt.PrioAppTunnel}");
-        }
-
-        var missing = parts.Count > 0 ? $"missing {string.Join(" and ", parts)}" : "";
-        var stale = r.TunnelRuleAtPrio100 ? $"{(missing.Length > 0 ? "; " : "")}stale global catch-all at prio {Rt.PrioTunnel} routes non-app traffic into the mesh" : "";
-        return $"app-split routing incomplete — {(missing.Length > 0 ? missing : stale)}";
+        return $"policy routing in place: {string.Join(", ", parts)}";
     }
 }

@@ -11,7 +11,7 @@ import { renderAuthed, settle, stubServer } from "./fakeServer";
 // picks are stale ON PURPOSE: a member's effective exit-node is its GROUP's) plus a legacy ungrouped row that must never render.
 const ROUTING = {
   localSubnets: [],
-  routeMode: "domains", // plan route-mode-selector: the editor acts only in Domain routing
+  routeMode: "full", // plan full-tunnel-app-domain-rules: the editor acts in Full tunnel
   exitNodes: {
     default: "",
     groups: [{ name: "G", gateway: "gw1" }],
@@ -47,6 +47,21 @@ async function openRouting() {
 }
 
 describe("exit-rules editor", () => {
+  // plan full-tunnel-app-domain-rules: the rules apply in Full tunnel — so the editor is live there and inert (with the mesh-only hint) in Mesh only
+  it.each([
+    ["full", false],
+    ["mesh", true],
+  ] as const)("%s: the editor's controls are disabled = %s", async (mode, off) => {
+    fetchMock = stubServer({ "/api/routing": { ...ROUTING, routeMode: mode } });
+    const { view, patterns, toggles } = await openRouting();
+    const c = view.container;
+    for (const id of ["#new-group", "#add-rule", "#save-exit-nodes"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(off);
+    act(() => toggles()[0].click()); // folding stays available either way
+    expect(patterns().every((i) => i.disabled === off)).toBe(true);
+    expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(off);
+    expect(c.querySelector("#exit-rules-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
+  });
+
   it("member rows are hidden by default; the header chevron unfolds them and folds them again", async () => {
     const { view, patterns, toggles } = await openRouting();
     expect(toggles()).toHaveLength(1); // one group block…
@@ -144,7 +159,7 @@ describe("exit-rules editor: reorder + dry-run check", () => {
   it("outlines the rows the server rejects ~300 ms after an edit, and save stays enabled", async () => {
     // a grouped fixture on purpose — only rows with a resolvable group reach /api/routing/check anymore (ungrouped ones are dropped), so there must be one for its error index to map onto a row
     fetchMock = stubServer({
-      "/api/routing": { localSubnets: [], routeMode: "domains", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw2" }], rules: [
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw2" }], rules: [
         { id: "r1", pattern: "a\\.com", gateway: "stale-gw", group: "G" }, // the row's own pick is stale on purpose — G's gateway wins on the wire
         { id: "r2", pattern: "b\\.com", gateway: "gw9", group: "g" },      // lowercase ref, matched case-insensitively like everywhere else
       ] } },
@@ -165,8 +180,8 @@ describe("exit-rules editor: reorder + dry-run check", () => {
     const calls = checkCalls();
     expect(calls).toHaveLength(1);
     // both rows are G members, so the sent list carries GROUP's gateway for each (the stale per-row picks never reach it) — and index 1 below maps onto exactly this second row
-    // plan route-mode-selector: the dry run's default is Domain routing's unmatched-traffic target — "this device" (direct) while ExitNodes.Default is unset
-    expect(calls[0]).toEqual({ rules: [{ pattern: "a\\.com", gateway: "gw2" }, { pattern: "b(", gateway: "gw2" }], default: "local" });
+    // plan full-tunnel-app-domain-rules: an unset ExitNodes.Default is auto — the dry run carries no default at all (the engine's auto-pick)
+    expect(calls[0]).toEqual({ rules: [{ pattern: "a\\.com", gateway: "gw2" }, { pattern: "b(", gateway: "gw2" }] });
     const bad = patterns()[1];
     expect(bad.classList.contains("input-error")).toBe(true);
     expect(bad.title).toBe("bad regex: ( unclosed");
@@ -199,7 +214,7 @@ describe("exit-rules editor: reorder + dry-run check", () => {
 
 describe("+ add rule modal", () => {
   it("is disabled with a hint while there are no groups yet (a legacy-only file renders nothing but the empty hint)", async () => {
-    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "domains", exitNodes: { default: "", rules: [{ id: "u1", pattern: "legacy\\.", gateway: "gwU", group: null }] } } }); // no groups key at all — a pre-groups / legacy file
+    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [{ id: "u1", pattern: "legacy\\.", gateway: "gwU", group: null }] } } }); // no groups key at all — a pre-groups / legacy file
     const { view, patterns } = await openRouting();
 
     expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // the ungrouped row is hidden…
@@ -212,7 +227,7 @@ describe("+ add rule modal", () => {
   });
 
   it("requires a picked group AND a pattern, then appends into that group with inherited gateway and unfolds it", async () => {
-    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "domains", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }, { name: "H", gateway: "gw2" }], rules: [
+    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }, { name: "H", gateway: "gw2" }], rules: [
       { id: "r1", pattern: "a\\.com", gateway: "staleA", group: "G" }, // G has a member; H is empty — the pick must decide where the new row lands
     ] } } });
     const { view, patterns } = await openRouting();
@@ -260,7 +275,7 @@ describe("capture target picker", () => {
   });
 
   it("add selected with zero groups toasts 'create a group first' and appends nothing", async () => {
-    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "domains", exitNodes: { default: "", rules: [] } }, "/api/domains": { domains: [
+    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [] } }, "/api/domains": { domains: [
       { domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "(?:^|\\.)x\\.example\\.com$", domainGroup: "example.com", groupSuggestedPattern: "(?:^|\\.)example\\.com$" },
     ] } }); // a captured family is available to select — the guard must still fire on the missing GROUP, not on an empty selection
     const { view } = await openRouting();

@@ -42,6 +42,13 @@ internal static class TunnelApi
         {
             var body = req.Bind<SelectGatewayBody>();
             var err = app.Engine.SelectGateway(body?.NodeIdHex);
+            if (err == Tunnel.Engine.AppliesAtNextConnect)
+            {
+                // Plan full-tunnel-app-domain-rules: not a failure — the pick crosses a boundary baked at connect (Android's per-app VPN)
+                // and applies at the next connect; the SPA shows that instead of an error.
+                return ApiResponse.Ok(new { ok = true, appliesAtNextConnect = true, message = err });
+            }
+
             return err is null ? ApiResponse.Ok(new { ok = true }) : ApiResponse.Err(err, ApiStatus.BadRequest);
         })
         { ConsumesJson = true },

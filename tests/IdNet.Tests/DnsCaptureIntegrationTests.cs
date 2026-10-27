@@ -155,7 +155,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 engine.ExitRouting = settings.Policy;
                 Assert.Equal(0, settings.Policy.RuleCount);
                 var (cfg, _) = fx.Mint(name: "capture-client");
-                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, RouteMode: RouteMode.Domains))); // plan route-mode-selector: observe-only capture runs in Domain routing only
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, RouteMode: RouteMode.Full))); // plan full-tunnel-app-domain-rules: observe-only capture runs in every full-tunnel session
 
                 await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "zone-only" }, cts.Token, 20_000);
                 Assert.False(engine.DnsStatus!.ObservationActive);       // inactive, but…

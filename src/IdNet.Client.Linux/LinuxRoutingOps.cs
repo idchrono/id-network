@@ -8,7 +8,7 @@ namespace IdNet.Client.Linux;
 /// OS with a recording fake; production is <see cref="NetConfigRoutingOps"/>, a one-line forward per step.</summary>
 internal interface ILinuxRoutingOps
 {
-    // ---- today's steps (every-app routing) ----
+    // ---- the two bases and the live flip between them (every session) ----
     void SetupFullTunnel(string iface, IReadOnlyList<string>? localSubnets);
     void TeardownFullTunnel(IReadOnlyList<string>? localSubnets);
     void SetupLocalExitBase(string iface);
@@ -16,15 +16,17 @@ internal interface ILinuxRoutingOps
     void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets);
     void AddTunnelRoute(IPAddress ip);
 
-    // ---- app mode (a non-empty allowlist) ----
+    // ---- app mode (a non-empty allowlist), on top of either base ----
     void SetupAppMode(string iface, IPAddress overlayIp);
     void TeardownAppMode();
 
-    /// <summary>The app-mode global default: LAN bypass rules (all apps, as today) + rule <see cref="Rt.PrioAppTunnel"/> — never the prio-100 catch-all.</summary>
+    /// <summary>The app rule at <see cref="Rt.PrioAppTunnel"/> plus the LAN bypass rules at <see cref="Rt.PrioLanBypass"/> (the LOCAL
+    /// base has none of its own, and without them a selected app's LAN traffic would match the app rule) — never the prio-100
+    /// catch-all, which stays the base's business (plan full-tunnel-app-domain-rules).</summary>
     void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets);
 
-    /// <summary>Reverse of <see cref="InstallAppTunnelDefault"/> (best effort, never throws).</summary>
-    void RemoveAppTunnelDefault(IReadOnlyList<string>? localSubnets);
+    /// <summary>Remove the app rule (best effort, never throws). The LAN bypass rules stay — the session teardown removes them.</summary>
+    void RemoveAppTunnelDefault();
 }
 
 /// <summary>Production <see cref="ILinuxRoutingOps"/>: forwards to <see cref="NetConfig"/> exactly as <see cref="LinuxPlatform"/> did before the seam.</summary>
@@ -45,24 +47,9 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
 
     public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets)
     {
-        foreach (var cidr in Cidrs(localSubnets))
-        {
-            try { NetConfig.RunIpc($"rule add to {cidr} priority {Rt.PrioMarked - 1} lookup main"); } // the same LAN bypass slot NetConfig.InstallGlobalTunnelDefault uses — LAN stays physical for every app
-            catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {cidr}: {ex.Message}"); } // one bad CIDR must not block the session — same tolerance as SetupFullTunnel
-        }
-
+        NetConfig.InstallLanBypass(localSubnets); // delete-then-add: on the TUN base SetupFullTunnel already added them, this converges
         NetConfig.InstallAppTunnelDefault();
     }
 
-    public void RemoveAppTunnelDefault(IReadOnlyList<string>? localSubnets)
-    {
-        NetConfig.RemoveAppTunnelDefault();
-        foreach (var cidr in Cidrs(localSubnets))
-        {
-            NetConfig.RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioMarked - 1}");
-        }
-    }
-
-    private static IEnumerable<string> Cidrs(IReadOnlyList<string>? localSubnets) =>
-        (localSubnets ?? []).Select(c => c.Trim()).Where(c => c.Length > 0);
+    public void RemoveAppTunnelDefault() => NetConfig.RemoveAppTunnelDefault();
 }

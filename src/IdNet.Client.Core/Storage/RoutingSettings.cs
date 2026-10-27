@@ -14,7 +14,7 @@ namespace IdNet.Client.Storage;
 /// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
 /// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProvider"/>, plan dns-two-mode-unification —
 /// one for every profile, applied at connect time), the route mode (<see cref="RouteMode"/>, plan route-mode-selector —
-/// full/apps/domains/mesh, applied at connect time; the mesh-only-mode <see cref="FullTunnel"/> is derived from it) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
+/// full/mesh since plan full-tunnel-app-domain-rules, applied at connect time; the mesh-only-mode <see cref="FullTunnel"/> is derived from it) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
 /// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
 /// in place so live sessions see edits on their next packet without reconnect. Memory is authoritative: a failed or
@@ -34,7 +34,8 @@ public sealed class RoutingSettings : IDisposable
     private List<ExitNodeGroup> _exitGroups;
     private bool? _fullTunnel; // the plan mesh-only-mode key: since plan route-mode-selector an inference input for files without RouteMode and the downgrade mirror (false only in mesh) — null = no key
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
-    private RouteMode? _routeMode; // plan route-mode-selector: the mode as stored in the file — null = not stored (pre-feature file, an unknown hand edit, or full omitted because the state already infers it); reads via InferRouteMode
+    private RouteMode? _routeMode; // plan route-mode-selector: the mode as stored in the file — null = no key (pre-feature file, or full, which is written as no key); reads via InferRouteMode. Plan full-tunnel-app-domain-rules: a present but unknown value (incl. the removed apps/domains) loads as Mesh
+    private string? _warnedRouteMode; // plan full-tunnel-app-domain-rules: the unknown stored value already warned about — one warning per distinct value, not one per watcher event
     private List<string>? _allowedApps; // per-app VPN allowlist (plan android-web-ui-parity task 09): null/empty = no restriction (every app routed). Only a non-empty list lands in the file, so desktop and unrestricted Android files keep their exact old shape.
     private FileSystemWatcher? _watcher;
 
@@ -62,14 +63,14 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _allowedApps, _routeMode) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _allowedApps, _routeMode) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
 
     /// <summary>The legacy master switch for per-domain exit routing (key <c>ExitRulesEnabled</c>; a missing key reads as on).
-    /// Plan route-mode-selector: it no longer gates the policy — the route mode decides (only Domain routing applies rules); the
-    /// value is kept verbatim for downgrade and feeds only the one-time route-mode inference.</summary>
+    /// Plan route-mode-selector: it no longer gates the policy — the route mode decides (full tunnel applies rules, plan
+    /// full-tunnel-app-domain-rules); the value is round-tripped verbatim and read by nothing else.</summary>
     public bool ExitRoutingEnabled { get { lock (_gate) { return _exitEnabled ?? true; } } }
 
     /// <summary>Persists the legacy master switch verbatim. Plan route-mode-selector: the shared policy no longer depends on it
@@ -174,8 +175,8 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>The legacy full-tunnel/mesh-only setter, kept as a shim over <see cref="SetRouteMode(RouteMode)"/> with its old
     /// contract (plan route-mode-selector — the Android legacy migration and the web API's <c>fullTunnel</c> alias call it): OFF
-    /// selects <see cref="RouteMode.Mesh"/>; ON leaves mesh for <see cref="RouteMode.Full"/> and is a no-op in every other mode
-    /// ("not mesh-only" already holds for apps/domains). The file keeps its old shape: only mesh writes <c>FullTunnel:false</c>,
+    /// selects <see cref="RouteMode.Mesh"/>; ON leaves mesh for <see cref="RouteMode.Full"/> and is a no-op in full (nothing
+    /// written). The file keeps its old shape: only mesh writes <c>FullTunnel:false</c>,
     /// full writes no key. No policy re-apply: the value shapes the next connect only (like <see cref="SetDns"/>). Returns null when persisted.</summary>
     public string? SetFullTunnel(bool on)
     {
@@ -191,8 +192,9 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>The route mode for the next connect (plan route-mode-selector): the stored <c>RouteMode</c> key, else — for a file
-    /// that predates it, or holds an unknown value — the one-time inference from the implicit switches it replaced (see
-    /// <see cref="InferRouteMode"/>); the inferred value is persisted by the next save. Connect-time only, like <see cref="FullTunnel"/>.</summary>
+    /// without it — the inference from <c>FullTunnel</c> (see <see cref="InferRouteMode"/>). Plan full-tunnel-app-domain-rules: a
+    /// present but unknown value (including the removed <c>apps</c>/<c>domains</c>) reads as <see cref="RouteMode.Mesh"/> with one
+    /// warning, and the next save rewrites it canonically. Connect-time only, like <see cref="FullTunnel"/>.</summary>
     public RouteMode RouteMode { get { lock (_gate) { return RouteModeLocked(); } } }
 
     /// <summary>False while <see cref="RouteMode"/> is only the one-time inference that the next save would freeze into the file
@@ -201,9 +203,9 @@ public sealed class RoutingSettings : IDisposable
     public bool RouteModeStored { get { lock (_gate) { return _routeMode is not null || InferRouteModeLocked() == RouteMode.Full; } } }
 
     /// <summary>Sets the route mode and persists it. <see cref="RouteMode.Mesh"/> also writes the <c>FullTunnel:false</c> mirror (an
-    /// older build reads that file as mesh-only); every other mode drops it. Switching never clears what the other modes own — the
-    /// app list, rules, groups and the default exit-node all stay stored. No policy re-apply: the value shapes the next connect
-    /// only. Returns an error message for an undefined value, or null when persisted.</summary>
+    /// older build reads that file as mesh-only); full drops it. Switching never clears what full tunnel applies — the app list,
+    /// rules, groups and the default exit-node all stay stored. No policy re-apply: the value shapes the next connect only.
+    /// Returns an error message for an undefined value, or null when persisted.</summary>
     public string? SetRouteMode(RouteMode mode)
     {
         if (!Enum.IsDefined(mode))
@@ -220,51 +222,74 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>The by-name form for the API/CLI: one of <c>full | apps | domains | mesh</c> (trimmed, case-insensitive); anything
-    /// else is rejected with a message before anything is written. Returns an error message, or null when persisted.</summary>
+    /// <summary>The by-name form for the API/CLI: <c>full | mesh</c> (trimmed, case-insensitive); anything else is rejected with a
+    /// message before anything is written — the removed <c>apps</c>/<c>domains</c> (plan full-tunnel-app-domain-rules) with
+    /// <see cref="RemovedRouteModeError"/>, the rest with <see cref="UnknownRouteModeError"/>. Returns an error message, or null when persisted.</summary>
     public string? SetRouteMode(string? mode) =>
-        RouteModes.Parse(mode) is { } parsed ? SetRouteMode(parsed) : $"unknown route mode '{mode?.Trim()}' — use {RouteModes.Names}";
+        RouteModes.Parse(mode) is { } parsed ? SetRouteMode(parsed) : RouteModes.IsRemoved(mode) ? RemovedRouteModeError(mode) : UnknownRouteModeError(mode);
+
+    /// <summary>The rejection text for a removed route-mode name (plan full-tunnel-app-domain-rules) — shared with the web API.</summary>
+    public static string RemovedRouteModeError(string? mode) => $"route mode '{mode?.Trim()}' was removed — use {RouteModes.Names}";
+
+    /// <summary>The rejection text for any other unknown route-mode name — shared with the web API.</summary>
+    public static string UnknownRouteModeError(string? mode) => $"unknown route mode '{mode?.Trim()}' — use {RouteModes.Names}";
 
     private RouteMode RouteModeLocked() => _routeMode ?? InferRouteModeLocked();
 
-    private RouteMode InferRouteModeLocked() => InferRouteMode(_fullTunnel, _allowedApps, _exitEnabled, _exitRules, _exitGroups, _defaultExitNode);
+    private RouteMode InferRouteModeLocked() => InferRouteMode(_fullTunnel);
 
-    /// <summary>The one-time inference for a file without a (valid) <c>RouteMode</c> key, in this exact order: <c>FullTunnel:false</c>
-    /// → mesh; a non-empty app allowlist → apps; (the exit-rules switch not off AND ≥1 APPLIED rule — grouped, the same test
-    /// <see cref="ApplyPolicyLocked"/> uses) OR a LOCAL default → domains; else full. Each branch is the implicit switch the
-    /// pre-feature build honoured at connect, so an upgrade keeps the machine routing the way it did.</summary>
-    private static RouteMode InferRouteMode(bool? fullTunnel, IReadOnlyList<string>? allowedApps, bool? exitEnabled,
-        IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<ExitNodeGroup> groups, string? defaultExitNode)
-    {
-        if (fullTunnel == false)
-        {
-            return RouteMode.Mesh;
-        }
+    /// <summary>The inference for a file without a <c>RouteMode</c> key (plan full-tunnel-app-domain-rules): <c>FullTunnel:false</c>
+    /// → mesh, else full. The app list, rules and the default are no inference inputs any more — full tunnel applies them all.</summary>
+    private static RouteMode InferRouteMode(bool? fullTunnel) => fullTunnel == false ? RouteMode.Mesh : RouteMode.Full;
 
-        if (allowedApps is { Count: > 0 })
-        {
-            return RouteMode.Apps;
-        }
-
-        if (((exitEnabled ?? true) && AppliedRules(rules, groups).Count > 0) || defaultExitNode == Gateway.Local)
-        {
-            return RouteMode.Domains;
-        }
-
-        return RouteMode.Full;
-    }
-
-    /// <summary>The file projection of the mode, run by every save: freezes an inferred mode into the store (it persists from now
-    /// on), rewrites the <c>FullTunnel</c> mirror to match, and omits <see cref="RouteMode.Full"/> — the pre-feature shape — only
-    /// when the state being written would infer full again on the next read; with an app list, an applied rule or a LOCAL default
-    /// stored, full lands as an explicit <c>"full"</c> so a restart cannot silently switch modes. Memory mirrors the file.</summary>
+    /// <summary>The file projection of the mode, run by every save: full is written as NO key (the pre-feature shape — a keyless
+    /// file without <c>FullTunnel:false</c> infers it again), mesh as <c>"mesh"</c> plus the <c>FullTunnel:false</c> mirror. A loaded
+    /// unknown value (already read as mesh) is thereby rewritten canonically. Memory mirrors the file.</summary>
     private string? RouteModeForFileLocked()
     {
-        var mode = RouteModeLocked();
-        _fullTunnel = mode == RouteMode.Mesh ? false : null;
-        var omit = mode == RouteMode.Full && InferRouteModeLocked() == RouteMode.Full;
-        _routeMode = omit ? null : mode;
-        return omit ? null : mode.ToWire();
+        var mesh = RouteModeLocked() == RouteMode.Mesh;
+        _fullTunnel = mesh ? false : null;
+        _routeMode = mesh ? RouteMode.Mesh : null;
+        return mesh ? RouteModes.Mesh : null;
+    }
+
+    /// <summary>Plan full-tunnel-app-domain-rules: the one warning for a stored route mode this build no longer knows — logged once
+    /// per distinct value (the constructor and every watcher reload report here; a valid or absent value, reported as null, re-arms it).</summary>
+    private void WarnUnknownRouteMode(string? raw)
+    {
+        lock (_gate)
+        {
+            if (raw is null)
+            {
+                _warnedRouteMode = null;
+                return;
+            }
+
+            if (raw == _warnedRouteMode)
+            {
+                return;
+            }
+
+            _warnedRouteMode = raw;
+        }
+
+        AppLog.Warn($"routing.json: route mode '{raw}' is no longer supported — reading it as mesh only; pick Full tunnel to route internet traffic");
+    }
+
+    /// <summary>The stored <c>RouteMode</c> key as loaded (plan full-tunnel-app-domain-rules): absent → null (inference from
+    /// <c>FullTunnel</c>); a known name → that mode; anything else present (the removed <c>apps</c>/<c>domains</c>, garbage) →
+    /// <see cref="RouteMode.Mesh"/>, reported through <paramref name="onUnknown"/> (which gets null for a valid or absent value).</summary>
+    private static RouteMode? ReadRouteMode(string? raw, Action<string?>? onUnknown)
+    {
+        if (raw is null)
+        {
+            onUnknown?.Invoke(null);
+            return null;
+        }
+
+        var parsed = RouteModes.Parse(raw);
+        onUnknown?.Invoke(parsed is null ? raw.Trim() : null);
+        return parsed ?? RouteMode.Mesh;
     }
 
     /// <summary>The data-plane transport for the next connect (plan tcp-data-transport): <see cref="DataTransport.Udp"/>
@@ -610,7 +635,7 @@ public sealed class RoutingSettings : IDisposable
     {
         lock (_gate)
         {
-            var fresh = TryLoadAll(_path);
+            var fresh = TryLoadAll(_path, WarnUnknownRouteMode);
             if (fresh is null)
             {
                 return; // corrupt/partial — keep what we have
@@ -625,7 +650,7 @@ public sealed class RoutingSettings : IDisposable
             _fullTunnel = fresh.Value.FullTunnel; // a hand edit that drops the key resets to full tunnel at the next connect
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
             _allowedApps = fresh.Value.AllowedApps; // a hand edit / CLI write that drops the key clears the allowlist (= all apps routed again)
-            _routeMode = fresh.Value.RouteMode;     // a hand edit that drops (or garbles) the key reads via inference again
+            _routeMode = fresh.Value.RouteMode;     // a hand edit that drops the key reads via inference again; a garbled one reads as mesh (warned once)
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
@@ -636,7 +661,7 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. A pre-groups
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<string>? AllowedApps, RouteMode? RouteMode)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<string>? AllowedApps, RouteMode? RouteMode)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
     {
         if (!File.Exists(path))
         {
@@ -662,14 +687,15 @@ public sealed class RoutingSettings : IDisposable
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
                 // Per-app allowlist (task 09): trimmed + empties dropped; an empty list normalizes to null (= no restriction, no key).
                 shape?.AllowedApps is { } aa && aa.Count > 0 ? [.. aa.Select(s => s.Trim()).Where(s => s.Length > 0)] : null,
-                // Route mode: parsed tolerantly (trimmed, case-insensitive); an unknown value reads as null = inference, rewritten canonically on the next save.
-                RouteModes.Parse(shape?.RouteMode));
+                // Route mode: parsed tolerantly (trimmed, case-insensitive); absent = inference; an unknown value (plan
+                // full-tunnel-app-domain-rules: incl. the removed apps/domains) reads as mesh, rewritten canonically on the next save.
+                ReadRouteMode(shape?.RouteMode, onUnknownRouteMode));
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<string>?, RouteMode?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null, null);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<string>?, RouteMode?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, null, null);
 
     /// <summary>Persists the subnets (and optionally the DNS egress keys — the first-start migration's seed path) while
     /// preserving whatever advertised list, DNS choice, full-tunnel choice and exit-node block are already on disk
@@ -681,7 +707,7 @@ public sealed class RoutingSettings : IDisposable
             existing?.Advertised is { Count: > 0 } a ? [.. a] : null, // an empty list serializes as NO key (WhenWritingNull takes an actual null) — pre-feature files keep their exact old shape
             existing?.Enabled, existing?.Observe,
             dnsMode ?? existing?.Dns, dohProvider ?? existing?.Provider, // an explicit seed wins; otherwise the stored choice survives
-            existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
+            existing?.RouteMode == RouteMode.Mesh ? false : existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key — incl. an unknown value read as mesh — keeps its mirror)
             BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : []),
             existing?.Transport, // a migration must never flip a stored tcp choice back to udp
             existing?.AllowedApps, // …nor drop a configured per-app allowlist
@@ -962,7 +988,7 @@ public sealed class RoutingSettings : IDisposable
                 existing.Value.Advertised.Count > 0 ? [.. existing.Value.Advertised] : null,
                 existing.Value.Enabled, existing.Value.Observe,
                 dnsMode, dohProvider,
-                existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel
+                existing.Value.RouteMode == RouteMode.Mesh ? false : existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key keeps its mirror)
                 BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules),
                 existing.Value.Transport, // a migration must never flip a stored tcp choice back to udp
                 existing.Value.AllowedApps, // …nor drop a configured per-app allowlist

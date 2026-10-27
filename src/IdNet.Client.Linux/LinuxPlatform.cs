@@ -17,9 +17,10 @@ namespace IdNet.Client.Linux;
 /// role. Everything here needs root or CAP_NET_ADMIN — exactly what the binary already required. No behavioural
 /// change: each member forwards to the helper the engine used to call directly. Also the per-app tunnel capability
 /// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: a non-empty
-/// allowlist switches a full-tunnel setup to app mode (cgroup-marked traffic only, rule 101) — an empty one keeps every step as before.
-/// The provider answers non-empty only in an App split session (plan route-mode-selector), so app mode never meets local exit.
-/// And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
+/// allowlist adds app mode to either base (plan full-tunnel-app-domain-rules): the selected apps' cgroup-marked traffic enters the
+/// tunnel by the app rule at prio 97, ahead of the direct domain carve-outs (98), while the base (TUN catch-all at 100, or the LOCAL
+/// base) decides for everything else — an empty one keeps every step as before. The provider answers non-empty in every full-tunnel
+/// session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
 public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDiagnostics
 {
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
@@ -35,24 +36,20 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
+    /// <summary>The TUN base (catch-all at prio 100), plus app mode on top when the allowlist is non-empty.</summary>
     public void SetupFullTunnel(TunnelRouting r)
     {
         _localSubnets = r.LocalSubnets;
-        if (!BeginAppSession(r))
+        var appMode = BeginAppSession(r); // decided (and refused without an overlay IP) before anything is installed
+        Routing.SetupFullTunnel(r.Interface, r.LocalSubnets);
+        if (appMode)
         {
-            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets); // empty allowlist: exactly today's full tunnel
-            return;
+            StartAppMode(r);
         }
-
-        // plan linux-per-app-split-tunnel: app mode = the local-exit base + rule 101 instead of the prio-100 catch-all
-        Routing.SetupLocalExitBase(r.Interface);
-        Routing.SetupAppMode(r.Interface, r.OverlayIp!);
-        Routing.InstallAppTunnelDefault(r.LocalSubnets);
-        StartAppScopeWatcher();
     }
 
     /// <summary>Converges both bases (full tunnel and local exit); in app mode the watcher stops (flushing its per-scope rules)
-    /// and the app-mode chains + rule 101 go first (plan linux-per-app-split-tunnel). Best effort, never throws.</summary>
+    /// and the app-mode chains + app rule go first (plan linux-per-app-split-tunnel). Best effort, never throws.</summary>
     public void TeardownFullTunnel(TunnelRouting r)
     {
         EndAppSession();
@@ -73,17 +70,27 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
 
     /// <summary>Per-destination local-exit routing (plan local-exit-node): dynamic ip-rule management — the exact commands live in NetConfig.</summary>
     public string? LocalExitUnsupported => null;
-    // Plan route-mode-selector: App split and Domain routing are exclusive, so the local-exit members below only ever run in a
-    // domain-routing session — never in app mode (the allowlist provider answers empty outside App split). No app-mode branches.
-    public void SetupLocalExitBase(TunnelRouting r) // remembers the CIDRs for a later live switch to full tunnel (see IClientPlatform docs)
+    // Plan full-tunnel-app-domain-rules: a full-tunnel session applies the app list AND the domain rules, so app mode runs on
+    // either base and is independent of it — the app rule (prio 97) sits before the direct carve-outs (98) and lives for the
+    // whole session; the live base flips below only toggle the prio-100 catch-all (and the LAN bypass that comes with it).
+
+    /// <summary>The LOCAL base (no catch-all; remembers the CIDRs for a later live switch to full tunnel — see IClientPlatform docs),
+    /// plus app mode on top when the allowlist is non-empty.</summary>
+    public void SetupLocalExitBase(TunnelRouting r)
     {
         _localSubnets = r.LocalSubnets;
+        var appMode = BeginAppSession(r);
         Routing.SetupLocalExitBase(r.Interface);
+        if (appMode)
+        {
+            StartAppMode(r);
+        }
     }
 
-    // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs).
+    // LAN bypass rules come with the catch-all — captured at setup time (see IClientPlatform docs). Never the app rule. In an app
+    // session the LAN bypass stays on a TUN → LOCAL flip: the selected apps' LAN traffic would otherwise match the app rule.
     public void InstallGlobalTunnelDefault() => Routing.InstallGlobalTunnelDefault(_localSubnets);
-    public void RemoveGlobalTunnelDefault() => Routing.RemoveGlobalTunnelDefault(_localSubnets);
+    public void RemoveGlobalTunnelDefault() => Routing.RemoveGlobalTunnelDefault(_appMode ? null : _localSubnets);
     public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
     public void AddTunnelSubnet(string cidr) => NetConfig.AddTunnelSubnet(cidr); // plan exit-node-lan-access: own priority slot, see Rt.PrioTunnelSubnet
@@ -199,6 +206,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
         return true;
     }
 
+    /// <summary>App mode on top of the base just installed: the marking chains, the LAN bypass + app rule, then the scope watcher.</summary>
+    private void StartAppMode(TunnelRouting r)
+    {
+        Routing.SetupAppMode(r.Interface, r.OverlayIp!); // BeginAppSession refused a null overlay IP
+        Routing.InstallAppTunnelDefault(r.LocalSubnets);
+        StartAppScopeWatcher();
+    }
+
     /// <summary>Start the scope watcher on the live provider (allowlist edits apply at its next safety rescan, at most 5 s later).
     /// Its first scan + apply runs synchronously, so already running selected apps are tagged before the setup returns.</summary>
     private void StartAppScopeWatcher()
@@ -209,7 +224,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDia
     }
 
     /// <summary>App-mode half of the teardown: stop the watcher (flushes its per-scope rules), then remove the app-mode chains and
-    /// rule 101. No-op outside app mode, so an empty allowlist keeps exactly today's teardown. Never throws.</summary>
+    /// app rule. No-op outside app mode, so an empty allowlist keeps exactly today's teardown. Never throws.</summary>
     private void EndAppSession()
     {
         LinuxAppScopeWatcher? watcher;

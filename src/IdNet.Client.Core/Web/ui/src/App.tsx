@@ -174,7 +174,12 @@ export default function App() {
     async (nodeIdHex: string | null) => {
       try {
         // the server accepts the "local" sentinel without a gateway check (plan local-exit-node)
-        await api("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) });
+        const r = await api<{ appliesAtNextConnect?: boolean; message?: string } | null>("/api/gateway/select", { method: "POST", body: JSON.stringify({ nodeIdHex }) });
+        if (r?.appliesAtNextConnect) {
+          // plan full-tunnel-app-domain-rules: a host that bakes the VPN's shape at connect (Android) cannot switch this pick live — not an error
+          toast(r.message || "this exit target applies at the next connect — reconnect to switch");
+          return;
+        }
         toast(
           nodeIdHex === LOCAL_EXIT
             ? "local exit node selected — this device's own internet"

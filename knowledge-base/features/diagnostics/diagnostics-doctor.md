@@ -4,7 +4,7 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/qwen3.8-flash-next, at: 2026-10-27T09:10:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:41:51Z }
 sources:
   - id: diag-engine
     resource: src/IdNet.Client.Core/Diagnostics/DiagRunner.cs
@@ -21,6 +21,9 @@ sources:
   - id: diag-probe-seam
     resource: src/IdNet.Client.Core/Platform/IClientDiagnostics.cs
     title: read-only platform probe seam (TunProbe/RoutingProbe), implemented by Linux/Mac/Win only
+  - id: linux-probe
+    resource: src/IdNet.Core/Net/LinuxProbe.cs
+    title: LinuxProbe.Assess — two-mode (full/mesh) ip rule verdict, app rule at 97, old prio-101 app rule = debris
 ---
 
 # Purpose
@@ -44,7 +47,7 @@ The plan `diagnostics-doctor-page` automates the manual workflow of `.claude/ski
 | 2 | `control-session` | ControlPlane · **gate** | control link up + registration acknowledged; FM2 self-DoS pattern → warn hint |
 | 3 | `mesh-dns` | Dns · **gate** | A queries via UDP to the local zone resolver (`127.0.0.1:15353`, see [client DNS modes](../system-dns/client-dns-modes.md)) for own name + one online peer, compared against directory IPs |
 | 4 | `doh-reachability` | Dns | mode-gated (`skip` in system mode); HTTPS probe of the pinned provider (`DohProviders.Resolve ?? DefaultUrl`); warns on degraded-to-system |
-| 5 | `tun-routing` | TunRouting · **gate** | `IClientDiagnostics` probes judged against the session's EFFECTIVE route mode (plan route-mode-selector): Linux Full → fwmark prio-99/100 pair, Apps → fwmark escape + table-200 rule at prio 101 with NO stale prio-100 catch-all, Domains → local-exit base only (per-domain rules land on demand), Mesh → nothing of ours may exist; macOS escape route (mesh = untouched-by-design); Windows adapter/DNS-override incl. the `127.0.0.54-58` markers |
+| 5 | `tun-routing` | TunRouting · **gate** | `IClientDiagnostics` probes judged against the session's EFFECTIVE route mode (`full`/`mesh` since plan full-tunnel-app-domain-rules; `LinuxProbe.Assess`): Linux Full → the fwmark prio-99 escape is mandatory, a table-200 rule without it is the FM2 self-loop, an app rule at the old prio 101 is crash debris, and the prio-100 catch-all / app rule at 97 are reported but not required (the probe cannot tell the "this device" target from auto/node), Mesh → nothing of ours may exist; macOS escape route (mesh = untouched-by-design); Windows adapter/DNS-override incl. the `127.0.0.54-58` markers |
 | 6 | `peer-path` | DataPlane | per-peer online/path state (`direct=<ep>` vs relay, from `MeshNode.GetPeerPaths()`) + growing drop counters between two stats samples (~2 s apart); hints FM5/FM8 |
 | 7 | `gateway-egress` | GatewayEgress | active gateway present? ip-echo HTTPS GET through the tunnel → echo IP + gateway name; none/mesh-only = skip; timeout = "data plane blackholed" |
 | 8 | `data-plane-health` | Health | FM1 heuristic: connected >60 s with a frozen rx counter while tx grows → warn (idle-but-flat stays pass) |

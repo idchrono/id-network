@@ -36,7 +36,7 @@ internal static class RoutingApi
             exitRulesEnabled = app.Routing.ExitRoutingEnabled, // master switch; a pre-toggle file reads as true
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
             fullTunnel = app.Routing.FullTunnel, // plan mesh-only-mode: since plan route-mode-selector DERIVED (routeMode != mesh) — kept for clients that predate routeMode
-            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | apps | domains | mesh for the next connect — stored, or inferred once for a pre-feature file
+            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | mesh (plan full-tunnel-app-domain-rules) for the next connect — stored, or inferred from FullTunnel for a keyless file
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
             allowedApps = app.Routing.AllowedApps.Count > 0 ? app.Routing.AllowedApps : null, // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED (null) when unset, so desktop and unrestricted files answer byte-for-byte today's shape
             dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system) — a pre-move file reads as system (default)
@@ -82,7 +82,8 @@ internal static class RoutingApi
                     routeMode = RouteModes.Parse(raw);
                     if (routeMode is null)
                     {
-                        return ApiResponse.Err($"unknown route mode '{raw.Trim()}' — use {RouteModes.Names}", ApiStatus.BadRequest);
+                        // Plan full-tunnel-app-domain-rules: the removed apps/domains get their own "was removed" text.
+                        return ApiResponse.Err(RouteModes.IsRemoved(raw) ? RoutingSettings.RemovedRouteModeError(raw) : RoutingSettings.UnknownRouteModeError(raw), ApiStatus.BadRequest);
                     }
                 }
 

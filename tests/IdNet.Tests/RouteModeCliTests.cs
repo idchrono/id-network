@@ -4,8 +4,8 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The one-shot CLI side of plan route-mode-selector over a redirected routing path: <c>route-mode</c> get (with the
-/// "inferred — not stored yet" note) / set / bad-name, and <c>exit-rules</c> with its retired <c>enable|disable</c> switch and the
+/// <summary>The one-shot CLI side of plan route-mode-selector (two modes since plan full-tunnel-app-domain-rules) over a redirected routing path: <c>route-mode</c> get (with the
+/// "inferred — not stored yet" note) / set / removed-name / bad-name, and <c>exit-rules</c> with its retired <c>enable|disable</c> switch and the
 /// <c>list</c> banner that now follows the route mode.</summary>
 [Collection("WatcherSerial")] // console-redirecting facts: keep Console.SetOut/SetError swaps from racing other CLI tests
 public class RouteModeCliTests : IDisposable
@@ -64,27 +64,26 @@ public class RouteModeCliTests : IDisposable
     [Fact]
     public void RouteMode_Get_Says_Inferred_Until_A_Set_Stores_The_Mode()
     {
-        File.WriteAllText(_path, """{"AllowedApps":["firefox"]}"""); // a pre-feature file: a non-empty allowlist infers apps
+        File.WriteAllText(_path, """{"AllowedApps":["firefox"],"FullTunnel":false}"""); // a pre-feature file: only FullTunnel:false infers (mesh)
 
         var (before, _, code) = RouteModeCli();
         Assert.Equal(0, code);
-        Assert.Equal("route mode: apps (inferred — not stored yet)", before.Trim());
+        Assert.Equal("route mode: mesh (inferred — not stored yet)", before.Trim());
         Assert.DoesNotContain("RouteMode", File.ReadAllText(_path)); // a get never writes
 
-        var (set, setErr, setCode) = RouteModeCli("apps");
+        var (set, setErr, setCode) = RouteModeCli("mesh");
         Assert.Equal(0, setCode);
         Assert.Equal("", setErr);
-        Assert.Contains("route mode set to apps — applies at the next connect", set);
-        Assert.Contains("\"RouteMode\":\"apps\"", File.ReadAllText(_path));
+        Assert.Contains("route mode set to mesh — applies at the next connect", set);
+        Assert.Contains("\"RouteMode\":\"mesh\"", File.ReadAllText(_path));
 
         var (after, _, _) = RouteModeCli();
-        Assert.Equal("route mode: apps", after.Trim()); // stored now — the note is gone
+        Assert.Equal("route mode: mesh", after.Trim()); // stored now — the note is gone
     }
 
     [Theory]
-    [InlineData("domains", RouteMode.Domains)]
+    [InlineData("full", RouteMode.Full)]
     [InlineData(" MESH ", RouteMode.Mesh)] // trimmed, case-insensitive like the API
-    [InlineData("apps", RouteMode.Apps)]
     public void RouteMode_Set_Persists_The_Mode_And_Says_It_Applies_At_The_Next_Connect(string name, RouteMode expected)
     {
         var (output, error, code) = RouteModeCli(name);
@@ -97,6 +96,25 @@ public class RouteModeCliTests : IDisposable
         Assert.True(reloaded.RouteModeStored);
     }
 
+    [Theory]
+    [InlineData("apps")]
+    [InlineData("domains")]
+    [InlineData(" Domains ")]
+    public void RouteMode_Removed_Name_Exits_2_With_The_Was_Removed_Message_And_Writes_Nothing(string name)
+    {
+        var (output, error, code) = RouteModeCli(name);
+
+        Assert.Equal(2, code);
+        Assert.Equal("", output);
+        Assert.Equal($"error: route mode '{name.Trim()}' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'", error.Trim());
+        Assert.False(File.Exists(_path)); // rejected before anything is written
+
+        const string file = """{"FullTunnel":false}""";
+        File.WriteAllText(_path, file);
+        Assert.Equal(2, RouteModeCli(name).Code);
+        Assert.Equal(file, File.ReadAllText(_path)); // an existing file is left exactly as stored
+    }
+
     [Fact]
     public void RouteMode_Bad_Name_Exits_2_With_Usage_And_Writes_Nothing()
     {
@@ -104,8 +122,8 @@ public class RouteModeCliTests : IDisposable
 
         Assert.Equal(2, code);
         Assert.Equal("", output);
-        Assert.Contains("unknown route mode 'proxy' — use full, apps, domains or mesh", error);
-        Assert.Contains("usage: idnet-client-test route-mode [full|apps|domains|mesh]", error);
+        Assert.Contains("unknown route mode 'proxy' — use full or mesh", error);
+        Assert.Contains("usage: idnet-client-test route-mode [full|mesh]", error);
         Assert.False(File.Exists(_path)); // rejected before anything is written
 
         var (_, extraErr, extraCode) = RouteModeCli("full", "extra"); // a stray argument is a usage error too
@@ -125,7 +143,7 @@ public class RouteModeCliTests : IDisposable
 
         Assert.Equal(2, code);
         Assert.Equal("", output);
-        Assert.Contains("error: the exit-rules switch was replaced by route modes — use 'route-mode domains' or 'route-mode full'", error);
+        Assert.Contains("error: the exit-rules switch was replaced by route modes — use 'route-mode full' (rules apply in full tunnel)", error);
         Assert.Equal(file, File.ReadAllText(_path)); // the legacy switch is left exactly as stored
     }
 
@@ -139,27 +157,24 @@ public class RouteModeCliTests : IDisposable
         Assert.DoesNotContain("enable|disable", error);
     }
 
-    [Theory]
-    [InlineData("full")]
-    [InlineData("apps")]
-    [InlineData("mesh")]
-    public void ExitRules_List_Banner_Says_Not_Applied_Outside_Domains(string mode)
+    [Fact]
+    public void ExitRules_List_Banner_Says_Not_Applied_Only_In_Mesh()
     {
-        Assert.Equal(0, RouteModeCli(mode).Code);
+        Assert.Equal(0, RouteModeCli("mesh").Code);
 
         var (output, error, code) = ExitRulesCli("list");
 
         Assert.Equal(0, code);
         Assert.Equal("", error);
-        Assert.Contains($"not applied — route mode is {mode}", output);
+        Assert.Contains("not applied — route mode is mesh; the settings below are kept, 'route-mode full' applies them", output);
         Assert.DoesNotContain("DISABLED", output); // the retired master-switch banner is gone
     }
 
     [Fact]
-    public void ExitRules_List_Has_No_Banner_In_Domains_Even_With_The_Legacy_Switch_Off()
+    public void ExitRules_List_Has_No_Banner_In_Full_Even_With_The_Legacy_Switch_Off()
     {
         File.WriteAllText(_path, """{"ExitRulesEnabled":false}""");
-        Assert.Equal(0, RouteModeCli("domains").Code);
+        Assert.Equal(0, RouteModeCli("full").Code);
 
         var (output, _, code) = ExitRulesCli("list");
 

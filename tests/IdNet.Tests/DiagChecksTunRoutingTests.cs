@@ -245,63 +245,75 @@ public class DiagChecksTunRoutingTests
         Assert.Contains("1 adapter(s)", verdict.Detail);
     }
 
-    // ---- route-mode adaptation (plan route-mode-selector follow-up) --------------------------------------------------
+    // ---- route-mode adaptation (plan full-tunnel-app-domain-rules) -------------------------------------------------
 
     [Fact]
-    public void LinuxRules_AppsMode_PassOnFwmarkPlusAppCatchAll()
+    public void LinuxRules_FullMode_TunBaseWithAppRule_Passes()
     {
         var rules = LinuxProbe.ParseRules("""
             0:	from all lookup local
+            96:	from all to 192.168.1.0/24 lookup main
+            97:	from all fwmark 0x4945 lookup 200
+            98:	from all to 203.0.113.9 lookup main
             99:	from all fwmark 0x4944/0xffffffff lookup main
-            101:	from all fwmark 0x4945 lookup 200
+            100:	from all lookup 200
             32766:	from all lookup main
             32767:	from all lookup default
             """);
-        var (ok, detail) = LinuxProbe.Assess(rules, "apps");
+        Assert.True(rules.AppRuleAtPrio97);
+        Assert.False(rules.LegacyAppRuleAtPrio101);
+
+        var (ok, detail) = LinuxProbe.Assess(rules, "full");
 
         Assert.True(ok);
-        Assert.Contains("app-split routing in place", detail);
+        Assert.Contains("selected-app rule at prio 97", detail);
+        Assert.Contains("lookup 200 at prio 100", detail);
     }
 
     [Fact]
-    public void LinuxRules_AppsMode_FailOnStaleFullTunnelCatchAll()
+    public void LinuxRules_FullMode_LocalBase_FwmarkOnly_ZeroTunnelRulesYetPasses()
     {
-        // crashed full-tunnel run: prio-100 global survived next to the app rule → non-app traffic rides the mesh
+        // "this device" target: no catch-all; per-domain into-tunnel rules appear on demand — their absence is not a fault
+        var rules = LinuxProbe.ParseRules("""
+            0:	from all lookup local
+            99:	from all fwmark 0x4944/0xffffffff lookup main
+            101:	from all to 10.20.0.0/16 lookup 200
+            32766:	from all lookup main
+            """);
+        Assert.True(rules.TunnelSubnetAtPrio101); // an advertised LAN subnet, not the old app rule
+        Assert.False(rules.LegacyAppRuleAtPrio101);
+
+        var (ok, detail) = LinuxProbe.Assess(rules, "full");
+
+        Assert.True(ok);
+        Assert.Contains("no rule at prio 100 yet", detail);
+    }
+
+    [Fact]
+    public void LinuxRules_FullMode_OlderBuildsAppRuleAt101_IsDebris()
+    {
         var rules = LinuxProbe.ParseRules("""
             99:	from all fwmark 0x4944/0xffffffff lookup main
             100:	from all lookup 200
             101:	from all fwmark 0x4945 lookup 200
             """);
-        var (ok, detail) = LinuxProbe.Assess(rules, "apps");
+        Assert.True(rules.LegacyAppRuleAtPrio101);
+        Assert.False(rules.TunnelSubnetAtPrio101);
+
+        var (ok, detail) = LinuxProbe.Assess(rules, "full");
 
         Assert.False(ok);
-        Assert.Contains("stale global catch-all at prio 100", detail);
+        Assert.Contains("stale app rule from an older build at prio 101", detail);
+        Assert.Contains("cleanup-routing", detail);
     }
 
     [Fact]
-    public void LinuxRules_AppsMode_MissingAppRule_IsIncomplete()
+    public void LinuxRules_FullMode_AppRuleWithoutFwmarkEscape_IsTheFm2Signature()
     {
-        var rules = LinuxProbe.ParseRules("""
-            99:	from all fwmark 0x4944/0xffffffff lookup main
-            """);
-        var (ok, detail) = LinuxProbe.Assess(rules, "apps");
+        var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"), "full");
 
         Assert.False(ok);
-        Assert.Contains($"table-{IdNet.Core.Net.Rt.Table} app rule at prio 101", detail);
-    }
-
-    [Fact]
-    public void LinuxRules_DomainsMode_BaseIsFwmarkOnly_ZeroTunnelRulesYetPasses()
-    {
-        var rules = LinuxProbe.ParseRules("""
-            0:	from all lookup local
-            99:	from all fwmark 0x4944/0xffffffff lookup main
-            32766:	from all lookup main
-            """);
-        var (ok, detail) = LinuxProbe.Assess(rules, "domains");
-
-        Assert.True(ok); // per-domain into-tunnel rules appear on demand — their absence is not a fault here
-        Assert.Contains("domain-routing base intact", detail);
+        Assert.Contains("FM2 self-loop signature", detail);
     }
 
     [Fact]
@@ -314,10 +326,12 @@ public class DiagChecksTunRoutingTests
         var (ok, detail) = LinuxProbe.Assess(debris, "mesh");
         Assert.False(ok); // mesh-only touches nothing — any idnet rule is a killed run's debris
         Assert.Contains("leftover idnet rules", detail);
+
+        Assert.False(LinuxProbe.Assess(LinuxProbe.ParseRules("97:\tfrom all fwmark 0x4945 lookup 200\n"), "mesh").Ok); // a lone app rule too
     }
 
     [Fact]
-    public void LinuxRules_NullOrFullMode_KeepsTheClassicPairVerdict()
+    public void LinuxRules_NullOrFullMode_RequiresTheFwmarkEscape()
     {
         var pair = LinuxProbe.ParseRules("""
             99:	from all fwmark 0x4944/0xffffffff lookup main
@@ -325,17 +339,20 @@ public class DiagChecksTunRoutingTests
             """);
         Assert.True(LinuxProbe.Assess(pair, null).Ok);
         Assert.True(LinuxProbe.Assess(pair, "full").Ok);
-        Assert.False(LinuxProbe.Assess(new LinuxProbe.RuleVerdict(true, false), null).Ok);
+        Assert.True(LinuxProbe.Assess(new LinuxProbe.RuleVerdict(true, false), null).Ok); // LOCAL base — the probe cannot see the picked target
+        var (ok, detail) = LinuxProbe.Assess(new LinuxProbe.RuleVerdict(false, false), null);
+        Assert.False(ok);
+        Assert.Contains("missing fwmark escape to main at prio 99", detail);
     }
 
     [Fact]
     public async Task TunRouting_ForwardsEffectiveRouteMode_ToTheProbe()
     {
         var probe = new FakeProbe();
-        var ctx = new DiagContext { Platform = probe, ControlStatusProvider = () => Status(routeMode: "apps") };
+        var ctx = new DiagContext { Platform = probe, ControlStatusProvider = () => Status(routeMode: "mesh") };
         await new TunRoutingCheck().RunAsync(ctx, CancellationToken.None);
 
-        Assert.Equal("apps", probe.SeenRouteMode); // the check must judge against what the session actually installed
+        Assert.Equal("mesh", probe.SeenRouteMode); // the check must judge against what the session actually installed
     }
 
     // ---- check-level behaviour ---------------------------------------------------------------------------------------

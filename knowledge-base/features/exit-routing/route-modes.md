@@ -1,258 +1,349 @@
 ---
 type: Domain
-title: Route modes (Full tunnel / App split / Domain routing / Mesh only)
-description: One explicit, mutually exclusive route mode in routing.json (full | apps | domains | mesh) decides at connect time whether a session full-tunnels, splits by app, applies per-domain exit rules or stays mesh-only — with one-time inference for old files, a FullTunnel:false downgrade mirror, capability degrade and the empty-app-list mesh fallback.
+title: Route modes (Full tunnel / Mesh only)
+description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the selected apps, then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror and the Android empty-list mesh fallback.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T07:30:45Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:32:50Z }
 sources:
   - id: plan
-    resource: plans/features/route-mode-selector.md
-    title: Feature plan route-mode-selector (mode semantics table, decisions, acceptance criteria)
+    resource: plans/features/full-tunnel-app-domain-rules.md
+    title: Feature plan full-tunnel-app-domain-rules (two modes, rule order, unmatched target, Linux re-slot, Routing → Apps)
+  - id: plan-selector
+    resource: plans/archive/features/route-mode-selector.md
+    title: Archived predecessor plan route-mode-selector (the one explicit RouteMode key; its four-mode model was replaced)
   - id: plan-combobox
-    resource: plans/tasks/route-mode-combobox.md
-    title: Task plan route-mode-combobox — the Routing mode control became a native select with a description line
+    resource: plans/archive/tasks/route-mode-combobox.md
+    title: Archived task plan route-mode-combobox — the Routing mode control is a native select with a description line
   - id: type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
-    title: RouteMode enum + RouteModes wire names / Parse / TryParse / ToWire
+    title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire / IsRemoved
   - id: store
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RouteMode key, inference, RouteModeStored, SetRouteMode, FullTunnel mirror + SetFullTunnel shim, policy always compiled
+    title: RouteMode key, keyless inference, unknown → mesh + warning, RouteModeStored, SetRouteMode + error texts, FullTunnel mirror + SetFullTunnel shim
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
-    title: ConnectRouteMode (capability degrade, empty App split → mesh), SessionAllowedApps, /api/state routeMode + platform.appsReason
+    title: ConnectRouteMode (Android empty-list fallback → mesh), ConnectAppsOnlyVpn / AppsOnlyVpn, SessionAllowedApps, /api/state routeMode + platform.appsReason
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: ConnectParams.RouteMode + RulesApply gating (rule hooks, observation, LOCAL-default base, LocalExitRouter, SelectGateway("local")), Engine.RouteMode
+    title: ConnectParams.RouteMode / AppsOnlyVpn, RulesApply gating, EffectiveDefault (missing = auto), wantLocalBase, SelectGateway("local") + AppliesAtNextConnect
   - id: router
     resource: src/IdNet.Client.Core/Tunnel/LocalExitRouter.cs
-    title: missingDefault ctor parameter — a domain session reads an unset default as direct
+    title: missingDefault ctor parameter — the engine passes null (a missing default is auto)
+  - id: rt
+    resource: src/IdNet.Core/Net/NetConfig.cs
+    title: Linux ip rule slots Rt.PrioLanBypass 96 / PrioAppTunnel 97 / PrioDirect 98 + legacy slots, cleanup-routing drains
+  - id: linux
+    resource: src/IdNet.Client.Linux/LinuxPlatform.cs
+    title: app mode in both the TUN base (SetupFullTunnel) and the LOCAL base (SetupLocalExitBase)
+  - id: linux-ops
+    resource: src/IdNet.Client.Linux/LinuxRoutingOps.cs
+    title: InstallAppTunnelDefault = LAN bypass 96 + app rule 97; RemoveAppTunnelDefault removes the app rule only
   - id: host
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: route-mode CLI dispatch, Linux allowlist provider = SessionAllowedApps, AppsUnsupported
   - id: droid-host
     resource: src/IdNet.Client.Droid/AppHost.cs
-    title: Android AllowedPackagesProvider gated on the session mode
+    title: Android AllowedPackagesProvider — the list only in an AppsOnlyVpn session, else null (every app)
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: GET/PUT /api/routing routeMode slot (400 on unknown), fullTunnel alias
+    title: GET/PUT /api/routing routeMode slot (400 for removed and unknown names), fullTunnel alias
+  - id: api-tunnel
+    resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
+    title: POST /api/gateway/select answers AppliesAtNextConnect as 200 { appliesAtNextConnect, message }
   - id: cli
     resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
-    title: route-mode [full|apps|domains|mesh]
+    title: route-mode [full|mesh]; removed names exit 2 with the "was removed" message
   - id: cli-exit-rules
     resource: src/IdNet.Client.Core/Cli/ExitRulesCommand.cs
-    title: exit-rules enable|disable retired (exit 2), list banner names the route mode
+    title: exit-rules enable|disable retired (exit 2, points to route-mode full), list banner only in mesh
   - id: ui-selector
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
-    title: '"Routing mode" native select (#route-mode), disabled options with reasons, #route-mode-desc description line, pending line'
+    title: '"Routing mode" native select (#route-mode) with two options, #route-mode-desc, #route-mode-pending'
   - id: ui-picker
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ExitNodePanel.tsx
-    title: per-mode exit picker; Domain routing persists the unmatched-traffic target
+    title: Full-tunnel target picker (auto / nodes / this device) persisting ExitNodes.Default and live-selecting
+  - id: ui-apps
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppsPanel.tsx
+    title: Routing → Apps sub-tab — selected apps only, immediate save, capability gate
+  - id: ui-add-app
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
+    title: "+ add app" modal with search over the inventory minus the selected apps
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: ROUTE_MODES, routeModeUnavailable, nextConnectRouteMode, routeModePending, domainTarget
+    title: ROUTE_MODES, nextConnectRouteMode, routeModePending, unmatchedTarget / unmatchedTargetLabel, localTargetOffered
+  - id: ui-inert
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/meshOnly.ts
+    title: MESH_ONLY_HINT + routingInertHint (mesh, or a host without per-destination routing)
   - id: tests
     resource: tests/IdNet.Tests/RouteModeEngineTests.cs
-    title: Mode matrix (engine gating, degrade, empty-apps fallback, session allowlist) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, ui route-mode.test.tsx
+    title: Mode matrix (Full + target auto/node/local, Android per-app VPN + empty-list fallback, exit-node sessions, session allowlist) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, Linux*CommandTests, ui route-mode / apps-panel tests
 ---
 
 # Purpose
 
 How this machine routes its traffic while connected is ONE explicit choice, stored in the `RouteMode` key of
-[routing.json](routing-settings.md) and picked on the Connection page of the shared web UI. Every client (Linux, macOS,
-Windows, Android) gets the same selector. It replaces four implicit switches that used to decide this together:
+[routing.json](routing-settings.md) and picked in the Connection page's "Routing mode" select of the shared web UI (or with
+the `route-mode` CLI). Every client (Linux, macOS, Windows, Android) gets the same select. There are two modes:
 
-- the "Full tunnel" checkbox, where off meant mesh-only;
-- a non-empty app allowlist, which turned app split on by itself;
-- a `local` default exit node, which silently switched the session to the LOCAL-default base;
-- the `ExitRulesEnabled` master switch for per-domain exit rules.
+- **Full tunnel** (`full`) routes internet traffic. It applies the app list and the per-domain exit rules in one fixed
+  order and sends everything else to one explicit target.
+- **Mesh only** (`mesh`) joins the mesh and touches nothing else on the host ([mesh-only mode](mesh-only-mode.md)).
 
-The modes are mutually exclusive by design. Apps + domains cannot be combined. Switching modes never clears what another
-mode owns: the app list, the rules, the groups and `ExitNodes.Default` all stay stored. The mode applies at **connect
-time only**. A live session keeps the mode it connected with, and a change applies at the next connect.
+History: plan route-mode-selector (archived) introduced the key with four mutually exclusive modes. Plan
+full-tunnel-app-domain-rules removed the two middle ones, the former "apps" and "domains" modes; their app list and domain
+rules now apply inside Full tunnel. A stored `apps` / `domains` value now reads as Mesh only (see [Storage](#storage)).
 
-# The four modes
+Switching modes never clears anything: the app list, the rules, the groups and `ExitNodes.Default` all stay stored. The
+mode applies at **connect time only**. A live session keeps the mode it connected with, and a change applies at the next
+connect.
 
-| | Full tunnel (`full`) | App split (`apps`) | Domain routing (`domains`) | Mesh only (`mesh`) |
+# The rule order in Full tunnel
+
+For internet-bound traffic of a Full-tunnel session, the first match wins:
+
+1. **A selected app** (routing.json `AllowedApps`, edited in Routing → Apps) → the tunnel, always — even to a domain whose
+   rule says "this device". Its gateway: a matching node rule → the picked node → auto. Packets inside the tunnel carry no
+   app identity, so an app cannot have its own exit node.
+2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md)) → a node rule sends it through the
+   tunnel via that node; a `local` rule sends it direct ([local exit node](local-exit-node.md)).
+3. **Everything unmatched** → the **target** picked on the Connection page, stored as `ExitNodes.Default`:
+
+   | `ExitNodes.Default` | target | routing base |
+   |---|---|---|
+   | missing | **auto** — the first available exit-node | TUN-default (catch-all into the tunnel, direct carve-outs for `local` rules) |
+   | a node id | that node | TUN-default |
+   | `"local"` | **this device (direct)** | LOCAL-default (direct by default, per-destination into-tunnel routes for node rules) |
+
+LAN traffic (`LocalSubnets` bypass) and mesh traffic are unaffected for every app. Exit-node sessions ignore apps and
+domains exactly as before.
+
+```mermaid
+flowchart LR
+  M{route mode} -->|full| A{selected app?}
+  A -->|yes| T1[tunnel: node rule › picked node › auto]
+  A -->|no| R{domain rule?}
+  R -->|node| T2[tunnel via that node]
+  R -->|local| D[direct]
+  R -->|none| U[target: auto / node / this device]
+  M -->|mesh| X[mesh only]
+```
+
+## Per platform
+
+A platform that can do only one half of the order applies that half:
+
+| | Linux (cgroup v2) | Linux (cgroup v1) | macOS / Windows | Android |
 |---|---|---|---|---|
-| Internet | everything → the selected gateway | the selected apps → the selected gateway, the rest direct | a matched rule → its gateway; unmatched → `ExitNodes.Default` (missing = `local` = direct) | untouched |
-| Exit rules, DNS observation, capture | not applied | not applied | **applied** | not applied |
-| App list | kept, ignored | applied (empty ⇒ the session runs mesh-only) | kept, ignored | kept, ignored |
-| Exit picker | auto + nodes, no "this device" | auto + nodes, no "this device" | the target for unmatched traffic, "this device (direct)" first and default | hidden |
-| `LocalExitRouter` | never created | never created | created (per-destination routes) | never created |
-| Linux / Android / macOS + Windows | ✅ / ✅ / ✅ | ✅ (cgroup v2) / ✅ / disabled | ✅ / disabled / ✅ | ✅ / ✅ / ✅ |
+| Selected apps | ✅ (systemd scopes, live edits) | — (`appsReason`) | — (no app inventory) | ✅ only with target "this device" (per-app VPN), next connect |
+| Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | — (`localExitReason`) |
+| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base | ✅ = only the selected apps use the VPN |
+| Mesh only | ✅ | ✅ | ✅ | ✅ |
 
-- The DNS mode (`system` / `direct-doh`, [client DNS modes](../system-dns/client-dns-modes.md)) stays independent of the
-  route mode. Mesh only still forces zone-only DNS.
-- `LocalSubnets` LAN bypass applies in every routed mode.
-- Exit-node sessions ignore apps and domains exactly as before. A stored `mesh` still conflicts with the exit-node role, and
-  the engine refuses that connect.
-- Mesh only is byte-identical to the [mesh-only mode](mesh-only-mode.md) session. Only its control changed, from a
-  checkbox to an option of the "Routing mode" select.
+- **macOS / Windows**: Full tunnel behaves like the former domain mode — target "this device" → LOCAL base, auto/node →
+  TUN base with direct carve-outs. The Apps sub-tab shows the "not available" reason.
+- **Android** (`Platform.LocalExitUnsupported` set — VpnService bakes routes at `Establish()`): domain rule controls are
+  disabled with `platform.localExitReason`. Target auto/node → every app in the VPN. Target "this device" + a non-empty
+  app list → `AddAllowedApplication` for the selected apps only, everything else direct. Target "this device" + an empty
+  list → the connect runs mesh only and logs why (see [Connect](#connect-the-effective-mode)).
+
+The DNS mode (`system` / `direct-doh`, [client DNS modes](../system-dns/client-dns-modes.md)) stays independent of the
+route mode; Mesh only still forces zone-only DNS.
 
 # Storage
 
-- **Key and wire names.** `RouteMode` holds `full | apps | domains | mesh` (`RouteModes` in `Storage/RouteMode.cs`).
-  Parsing is trimmed and case-insensitive. `SetRouteMode(string)` rejects any other name with
-  `unknown route mode '<x>' — use full, apps, domains or mesh` and writes nothing. An unknown value found on disk reads
-  through the inference and is rewritten canonically on the next save.
-- **When `full` is written.** `full` is written as NO key only while the state being written would infer `full` again: no
-  app list, no applied rule and no `local` default. That covers every fresh or pre-feature machine, so their files keep
-  their exact old shape. With such state stored, `full` lands as an explicit `"RouteMode": "full"`, so a restart cannot
-  re-infer another mode.
-- **Mesh mirror.** `mesh` also writes `FullTunnel: false`. Every other mode drops that key. An older build that reads the
-  file therefore keeps mesh-only working. That is the only mode that survives a downgrade: an older build honours a
-  non-empty `AllowedApps` regardless of mode, and `ExitRulesEnabled` keeps whatever value it had.
-- **Derived getters.** `RoutingSettings.FullTunnel` is `RouteMode != Mesh`, and `MeshOnly => !FullTunnel` is unchanged.
-- **`SetFullTunnel` shim.** It keeps its old signature and return contract, so the Android legacy migration and the web
-  API's `fullTunnel` alias still call it. `false` selects `mesh`. `true` selects `full` only when the current mode is
-  `mesh`, and is a no-op otherwise.
-- **`ExitRulesEnabled`** is still read and written verbatim (downgrade). It no longer gates anything: the exit-routing
-  policy is always compiled (`ApplyPolicyLocked`), and the engine decides per session. Its only remaining reader is the
-  inference.
-- **Carried everywhere.** The watcher hot reload, `Load`/`Save` and the legacy-profile seeding carry `RouteMode` like the
-  other connect-time keys.
+- **Key and wire names.** `RouteMode` holds `full | mesh` (`RouteModes` in `Storage/RouteMode.cs`, `Names = "full or mesh"`).
+  Parsing is trimmed and case-insensitive. `RouteModes.IsRemoved` recognises the removed names `apps` / `domains` only so
+  the CLI and the API can say "was removed" instead of "unknown".
+- **Reading the key** (`TryLoadAll` → `ReadRouteMode`, the same path for the watcher hot reload):
+  - absent → inference: `FullTunnel: false` → `mesh`, otherwise `full`. The app list, the rules and the default are no
+    inference inputs any more.
+  - a known name → that mode.
+  - present but unknown, including the removed `apps` / `domains` and garbage → **`mesh`**, with one warning per distinct
+    value: `routing.json: route mode '<x>' is no longer supported — reading it as mesh only; pick Full tunnel to route internet traffic`.
+    The next save of any slot rewrites it canonically.
+- **Writing.** `full` is written as NO key (the pre-feature shape; a keyless file without `FullTunnel:false` infers it
+  again). `mesh` is written as `"RouteMode": "mesh"` plus the `FullTunnel: false` mirror, so an older build that reads the
+  file keeps mesh-only working. Downgrade compatibility beyond that is not a goal.
+- **`RouteModeStored`** is false only while the mode is a not-yet-frozen inference: a keyless file that infers `mesh`.
+- **`SetRouteMode(string)`** rejects the removed names with `route mode '<x>' was removed — use full or mesh`
+  (`RemovedRouteModeError`) and every other unknown name with `unknown route mode '<x>' — use full or mesh`
+  (`UnknownRouteModeError`), writing nothing.
+- **Derived getters.** `RoutingSettings.FullTunnel` is `RouteMode != Mesh`; `MeshOnly => !FullTunnel`.
+- **`SetFullTunnel` shim.** Unchanged signature and contract, so the Android legacy migration and the web API's
+  `fullTunnel` alias still call it: `false` selects `mesh`; `true` selects `full` only from `mesh`, a no-op otherwise.
+- **`ExitRulesEnabled`** is round-tripped verbatim and read by nothing. The exit-routing policy is always compiled
+  (`ApplyPolicyLocked`); the engine decides per session.
+- **`ExitNodes.Default`** is the Full-tunnel target: missing = auto, `"local"` = this device, a node id = that node.
 
-## Inference for files without the key
+Upgrade consequences, by design (plan Risks):
 
-A file without a valid `RouteMode` reads as follows. The first match wins:
-
-1. `FullTunnel: false` → `mesh`.
-2. A non-empty `AllowedApps` → `apps`.
-3. (`ExitRulesEnabled` not `false` AND ≥ 1 applied rule) OR `ExitNodes.Default == "local"` → `domains`. An applied rule is
-   one whose group resolves, the same test the policy compiler uses.
-4. Otherwise → `full`.
-
-Reading never rewrites the file. The next save of any slot freezes the inferred mode into the file. Until then a keyless
-file follows the inference live; for example, the Android migration that lands a legacy allowlist still yields `apps`.
-`RouteModeStored` is false only while the mode is such a not-yet-frozen inference. A missing key that infers `full`
-counts as stored, because no key is how `full` is written.
-
-Upgrade consequences, by design:
-
-- A machine with capture mode (`ObserveDns`) but no rules and a node default infers `full`, so capture no longer runs until
-  the user picks Domain routing.
-- A Linux machine that combined app split with domain rules infers `apps`, and its rules stop applying.
-- In Full tunnel `ExitNodes.Default` is no longer a fallback candidate. The server-stored real-node preference keeps the pick.
+- former `apps` / `domains` files come up in Mesh only; the user picks Full tunnel again;
+- a former domain-mode user without a stored default gets target `auto` and must pick "this device" to keep
+  direct-by-default;
+- former `full` users: their stored rules and app list start applying, and DNS observation runs in every Full session
+  that wishes it;
+- a keyless file no longer turns app split on from a non-empty `AllowedApps` (an Android legacy allowlist keeps every app
+  in the VPN until "this device" is picked).
 
 # Connect: the effective mode
 
-`DesktopApp.ConnectRouteMode()` turns the stored mode into the mode a connect runs with. The engine and the platforms see
-only this effective mode:
+`DesktopApp.ConnectRouteMode()` turns the stored mode into the mode a connect runs with:
 
 | stored mode | condition | effective mode | log |
 |---|---|---|---|
 | `mesh` | — | `mesh` (`MeshOnly = true`) | — |
-| any | exit-node session | unchanged (it ignores apps/domains anyway) | — |
-| `domains` | `Platform.LocalExitUnsupported` set (Android) | `full` | `route mode: domain routing is not supported on <platform> (<reason>) — this session runs as full tunnel` |
-| `apps` | no app inventory (`DesktopApp.Apps` null: macOS, Windows, cgroup v1 Linux) | `full` | `route mode: app split is not supported on <platform> (no per-app tunnel selection) — this session runs as full tunnel` |
-| `apps` | empty `AllowedApps` | `mesh` (`MeshOnly = true`) | `route mode: app split with no apps selected — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
-| otherwise | — | unchanged | — |
+| `full` | exit-node session | `full` (it ignores apps/domains anyway) | — |
+| `full` | `Platform.LocalExitUnsupported` set (Android), `ExitNodes.Default == "local"`, empty `AllowedApps` | `mesh` (`MeshOnly = true`) | `route mode: unmatched traffic goes direct and no apps are selected — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
+| `full` | otherwise | `full` | — |
 
-The result travels as `ConnectParams.RouteMode` (default `Full`, so old call sites keep their meaning) next to `MeshOnly`.
-`Engine.RouteMode` reports the live session's effective mode: `Mesh` for any mesh-only session, and null while idle.
+`DesktopApp.ConnectAppsOnlyVpn()` computes the session's **`AppsOnlyVpn`** flag: a non-exit-node Full session on a
+platform with `LocalExitUnsupported` whose stored default is `local` and whose list is non-empty. Both travel in
+`ConnectParams` (`RouteMode` default `Full`, `MeshOnly`, `AppsOnlyVpn`). `Engine.RouteMode` reports the live session's
+effective mode (`Mesh` for any mesh-only session, null while idle); `Engine.AppsOnlyVpn` / `DesktopApp.AppsOnlyVpn` the live
+flag (false while idle).
 
 # Engine gating
 
-`ConnectParams.RulesApply = RouteMode == Domains && !ExitNode && !MeshOnly` is the one per-session gate. The mesh-only
-branch of `PumpAsync` is not touched.
+`ConnectParams.RulesApply = RouteMode == Full && !ExitNode && !MeshOnly` is the one per-session gate. The mesh-only branch
+of `PumpAsync` is not touched.
 
-- **Rule hooks.** `GatewayCandidatesFor` / `RuleGatewaysFor` are handed to the `MeshNode` only when `RulesApply` is true.
-  Full and App split sessions keep the legacy pick order: preferred → anchor → first available.
-- **DNS observation.** The observation wish, observe-only capture, the inert diagnosis, the `onForwardedAnswer` recording
-  hook and `DnsStatus.ObservationActive` all require `RulesApply`. A full or apps session with `direct-doh` resolves through
-  DoH but records nothing.
+- **Rule hooks.** `GatewayCandidatesFor` / `RuleGatewaysFor` are handed to the `MeshNode` when `RulesApply` is true. App
+  traffic that enters the tunnel gets its gateway from `MeshNode.PickExitPeer` (rule gateways → advertised LAN subnet →
+  preferred → policy candidates → anchor → first available); a `local` id simply falls through.
+- **DNS observation.** The observation wish, observe-only capture, the `onForwardedAnswer` recording hook and
+  `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)).
 - **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply`.
-- **Routing base.** `wantLocalBase = RulesApply && EffectiveDefault == local`. In a domain session the effective default is
-  `preferred ?? ExitNodes.Default ?? local`, so a missing default means LOCAL-default (direct). `LocalExitRouter` is created
-  only when `RulesApply` is true, with `missingDefault: local` so its own mode decision agrees. Full and App split always run
-  `SetupFullTunnel`, whatever default is stored.
-- **`SelectGateway("local")`** fails with `'this device' is only available in Domain routing` outside a domain session.
+- **Routing base.** `EffectiveDefault(preferred) = preferred ?? ExitRouting.Default` (missing = auto) and
+  `wantLocalBase = RulesApply && EffectiveDefault == local`. On a `LocalExitUnsupported` platform the LOCAL base is not
+  available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)`
+  (Info), any other session warns `local exit node not supported on <platform>: <reason> — falling back to full tunnel`.
+  `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination routing, with
+  `missingDefault: null` (auto), so its own mode decision agrees with `wantLocalBase`.
+- **`SelectGateway("local")`** is accepted whenever `RulesApply`; mesh-only and exit-node sessions refuse it with
+  `'this device' is only available in Full tunnel`. On a `LocalExitUnsupported` platform a live pick that crosses the
+  connect-time local / non-local boundary (`Session.ConnectLocalTarget`) switches nothing and returns
+  `Engine.AppliesAtNextConnect` ("this exit target applies at the next connect — reconnect to switch"), which
+  `POST /api/gateway/select` answers as 200 `{ ok, appliesAtNextConnect: true, message }`.
 
 ## Platform allowlist providers
 
-Both hosts read the app list through `DesktopApp.SessionAllowedApps()`. It returns the stored list while the **live
-session's** effective mode is `Apps`, and an empty list otherwise. The stored mode answers only while idle, for the
-pre-session connect note.
+Both hosts read the app list through `DesktopApp.SessionAllowedApps()`: the stored list while the **live session's**
+effective mode is `Full` (the stored mode answers only while idle), empty for mesh and exit-node sessions.
 
-- **Linux.** `IAppSplitTunnel.AllowedAppsProvider` uses it, so a stored mode switch made mid-session never flips the live
-  app mode. The scope watcher re-reads the provider every ≤ 5 s, and list edits inside App split still land live.
-- **Android.** `AllowedPackagesProvider` uses it too: an App split session bakes the list at `Establish()`, and Full keeps
-  every app routed.
+- **Linux.** `IAppSplitTunnel.AllowedAppsProvider` uses it. A stored mode switch made mid-session never flips the live app
+  mode; the scope watcher re-reads the provider every ≤ 5 s, so list edits land live.
+- **Android.** `AllowedPackagesProvider = app.AppsOnlyVpn && list non-empty ? list : null`. `null` keeps every app in the
+  VPN; the list is baked at `Establish()`.
 
-Because App split and Domain routing are exclusive, app mode never meets the local-exit router. The Linux app-mode branches
-of `SetupLocalExitBase`, `Install/RemoveGlobalTunnelDefault` and `AddTunnelRoute` are gone, together with
-`AddAppTunnelRoute` ([per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux)).
+## Linux `ip rule` slots
 
-# Domain routing's unmatched-traffic target
+App mode (a non-empty list on a cgroup v2 host) starts in BOTH bases — `SetupFullTunnel` (TUN) and `SetupLocalExitBase`
+(LOCAL): `BeginAppSession` → base setup → `SetupAppMode` + `InstallAppTunnelDefault` + `StartAppScopeWatcher`. The app rule
+is independent of the base; `Install/RemoveGlobalTunnelDefault` (a live target flip) toggle only the prio-100 catch-all
+and never touch the app rule.
 
-In Domain routing the Connection-page picker IS the persisted target for unmatched traffic. A pick does two things:
+| prio | rule | constant |
+|---|---|---|
+| 96 | LAN bypass `to <LocalSubnet> lookup main` | `Rt.PrioLanBypass` |
+| 97 | selected apps `fwmark 0x4945 lookup 200` | `Rt.PrioAppTunnel` |
+| 98 | direct carve-outs `to <ip>/32 lookup main` (`local` rules on the TUN base) | `Rt.PrioDirect` |
+| 99 | idnet's own marked sockets → main (loop avoidance) | `Rt.PrioMarked` |
+| 100 | catch-all into table 200 (TUN base) / per-domain into-tunnel `/32`s (LOCAL base) | `Rt.PrioTunnel` |
+| 101 | advertised LAN subnets into the tunnel (LOCAL base) | `Rt.PrioTunnelSubnet` |
 
-1. `PUT /api/routing { exitNodes: { default } }`. `null` means "this device (direct)".
-2. `POST /api/gateway/select`, but only when the live session itself runs Domain routing. Otherwise a toast says the pick
-   applies at the next connect.
+- LAN bypass beats the app rule, so the LAN stays physical for selected apps; the app rule beats the direct carve-outs, so
+  a selected app enters the tunnel even for a `local` domain.
+- In an app session the LAN bypass is installed by `InstallAppTunnelDefault` even on the LOCAL base, and a live flip to
+  the LOCAL base (`RemoveGlobalTunnelDefault`) removes only the catch-all, keeping the bypass.
+- Crash recovery: teardown also deletes the old slots of earlier builds (LAN bypass at 98 = `Rt.LegacyPrioLanBypass`, the
+  app rule at 101 = `Rt.LegacyPrioAppTunnel`, always with the fwmark selector). `cleanup-routing` runs the app-mode
+  teardown and drains every rule at 96 and 98 with selector-less deletes (`NetCommand.UntilFails`).
+- The doctor's routing probe (`LinuxProbe.Assess`) judges the two-mode shapes: mesh = nothing of ours; full = the fwmark
+  escape is mandatory, an app rule at 101 is debris ([diagnostics doctor](../diagnostics/diagnostics-doctor.md)).
 
-In Full tunnel and App split the picker only live-selects and never writes `ExitNodes.Default`. The Routing page's Save no
-longer writes the default (nor `exitRulesEnabled`); it shows a read-only mirror, "unmatched traffic →", labelled
-"this device (direct)" when unset. Rules keep their RU/EU steering: a node id as target means TUN-default via that node.
+More on the app mechanics (scopes, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
 
 # Interface
 
-- **Web API.** `GET /api/routing` returns `routeMode` and a derived `fullTunnel` (`mode != mesh`). `PUT` accepts `routeMode`:
-  - a non-string is a 400 (`routeMode must be a string — use …`), and an unknown name is a 400 (`unknown route mode '<x>' — use …`);
-  - it is validated with the other 400-capable slots before anything is written, so nothing is partially saved;
-  - JSON null means absent;
-  - `fullTunnel` is still accepted as an alias through the shim, and is ignored when `routeMode` is present.
-  `/api/state.routeMode` is the live effective mode, omitted while idle. `/api/state.platform.appsReason` carries why App
-  split is unavailable when the host knows (Linux cgroup v1 text) — see [desktop-client](../../clients/desktop-client.md#the-local-web-api-token-gated).
+- **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`) and a derived `fullTunnel` (`mode != mesh`). `PUT`
+  accepts `routeMode`:
+  - a non-string is a 400 (`routeMode must be a string — use full or mesh`); `apps` / `domains` are a 400
+    (`route mode '<x>' was removed — use full or mesh`); any other unknown name is a 400
+    (`unknown route mode '<x>' — use full or mesh`);
+  - it is validated with the other 400-capable slots before anything is written; JSON null means absent;
+  - `fullTunnel` is still accepted as an alias through the shim, and ignored when `routeMode` is present;
+  - `exitNodes.default`: null = auto, `"local"` = this device, a node id = that node.
+
+  `/api/state.routeMode` is the live effective mode (`full` / `mesh`), omitted while idle. `/api/state.platform.appsReason`
+  carries why the Apps sub-tab is unavailable when the host knows (Linux cgroup v1 text) — see
+  [desktop-client](../../clients/desktop-client.md#the-local-web-api-token-gated).
 - **CLI**, shared in Client.Core, so it works in every desktop binary:
-  - `<binary> route-mode` prints `route mode: <mode>`, with ` (inferred — not stored yet)` when applicable;
-  - `<binary> route-mode full|apps|domains|mesh` sets it: `… — applies at the next connect`. A bad name or extra arguments
-    exit 2 with usage and write nothing;
-  - `exit-rules enable|disable` exits 2 with `error: the exit-rules switch was replaced by route modes — use 'route-mode domains' or 'route-mode full'`;
-  - `exit-rules list` prints `(not applied — route mode is <mode>; …)` whenever the mode is not `domains`.
-- **Web UI (shared SPA):**
-  - The Connection card has a "Routing mode" line: a native `<select id="route-mode">` inside `label.conn-setting`, built
-    like the Transport line below it, with a next-connect badge. Its four options are `full`, `apps`, `domains`, `mesh`
-    ("Full tunnel", "App split", "Domain routing", "Mesh only"), and its value is the stored mode. A pick is saved
-    optimistically with `PUT {routeMode}` and reverted with a toast on failure. On Android the WebView opens the system
-    picker instead of four wrapping controls.
-  - A mode the host cannot run stays listed as a **disabled** option, so a stored but unavailable mode is still the
-    shown value. The option's `title` is "`<label>` is not available here — `<why>`", and the visible
-    `#route-mode-unavailable` line lists every unavailable mode's reason (spans `#route-mode-why-<mode>`), with
-    "— connects run as full tunnel" after the stored one: App split when `platform.apps !== true` (`appsReason` or a
-    generic text), Domain routing when `platform.localExit !== true` (`localExitReason`).
-  - A visible `#route-mode-desc` line (`dim hint`) under the select spells out the stored mode (the component's
-    `MODE_WORDS`, e.g. "full tunnel — all traffic through the exit node"). It follows the optimistic pick and reverts with it.
-  - The select's `aria-describedby` is `route-mode-desc`, plus `route-mode-unavailable` and `route-mode-pending` while
-    those lines are rendered.
-  - `#route-mode-pending` appears while the live session runs another mode than the next connect would. That comparison uses
-    the effective next-connect mode, so a degrade or an empty App split never reads as pending. The reconnect banner reason
-    is "routing mode".
-  - `AppsCard` renders only in App split and shows `#apps-empty-warning` ("no apps selected — only the mesh is reachable,
-    internet goes direct") while the list is empty.
-  - The exit picker follows the table above.
-  - The Routing page's rule, group, observation and capture controls are enabled only in `domains`. Elsewhere they are
-    disabled with a dim hint: `MESH_ONLY_HINT` in mesh, "applies only in Domain routing …" otherwise. The exit-rules
-    master-switch checkbox is gone.
+  - `<binary> route-mode` prints `route mode: full|mesh`, with ` (inferred — not stored yet)` when applicable;
+  - `<binary> route-mode full|mesh` sets it: `route mode set to <mode> — applies at the next connect`;
+  - `route-mode apps|domains` exits 2 with `error: route mode '<x>' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'`;
+    another unknown name exits 2 with the error plus usage; extra arguments exit 2 with usage. Validation runs before the
+    store is opened, so nothing is written;
+  - `exit-rules enable|disable` exits 2 with `error: the exit-rules switch was replaced by route modes — use 'route-mode full' (rules apply in full tunnel)`;
+  - `exit-rules list` prints `(not applied — route mode is mesh; the settings below are kept, 'route-mode full' applies them)`
+    only in mesh.
+- **Web UI — Connection page** (shared SPA):
+  - "Routing mode": a native `<select id="route-mode">` inside `label.conn-setting` with a next-connect badge and two
+    options, "Full tunnel" and "Mesh only" (`ROUTE_MODES`). A pick is saved optimistically with `PUT {routeMode}` and
+    reverted with a toast on failure. `#route-mode-desc` spells out the stored mode (`MODE_WORDS`: "full tunnel — selected
+    apps and domain rules first, the rest to the target below" / "mesh only — peers reachable by overlay IP, nothing else
+    on this machine is touched"). The select's `aria-describedby` is `route-mode-desc`, plus `route-mode-pending` while
+    rendered.
+  - `#route-mode-pending` appears while the live session runs another mode than the next connect would. The comparison uses
+    the effective next-connect mode (`nextConnectRouteMode`: mesh for a host without local exit + target `local` + empty
+    list), so the Android fallback never reads as pending. The reconnect banner reason is "routing mode".
+  - The **target picker** (`ExitNodePanel`, `#gateway-select`) is shown in Full tunnel, connected or not, and hidden in
+    Mesh only. Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
+    where `localTargetOffered` (`platform.localExit === true || platform.apps === true`). A stored `local` the host cannot
+    offer stays visible but disabled with the reason. On Android `#gateway-local-hint` reads "this device (direct): only
+    the selected apps use the tunnel". A pick does `PUT /api/routing { exitNodes: { default } }` (auto = null), then —
+    only while a Full session is live — `POST /api/gateway/select`; an `appliesAtNextConnect` answer or an idle/mesh
+    session toasts "applies at the next connect".
+- **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Rules | Apps | DNS observation | Capture**.
+  - Rules, groups, DNS observation and Capture are enabled in Full tunnel. `routingInertHint` disables them with
+    `MESH_ONLY_HINT` in mesh, and with "domain rules are not available on <platform> — <reason>; rules are kept, not
+    applied" on a host with `platform.localExit === false` (Android). The read-only mirror reads "unmatched traffic →
+    auto | <node> | this device (direct)" (`unmatchedTargetLabel`), picked on the Connection page. The Rules hint says
+    selected apps (the Apps tab) beat the rules.
+  - **Apps** (`#/routing/apps`, `AppsPanel`): lists ONLY the selected apps (`#apps-list`: label + id + remove button
+    `#app-remove-<id>`; id only when the inventory no longer has it). "+ add app" (`#add-app`) opens `AddAppModal`: a
+    search box `#add-app-search` (case-insensitive substring on label and id) over `/api/apps` minus the selected apps;
+    a click adds and saves, and the modal stays open. Add/remove save at once with `PUT /api/routing { allowedApps }`,
+    optimistic with revert + toast on failure. Without `platform.apps === true` the panel shows `#apps-unavailable`
+    (`appsReason` or "app selection is not available on this device") and fetches nothing; with it, `/api/apps` is fetched
+    once, the first time the sub-tab is shown. `#apps-empty-warning` appears when the host has no local exit, the target
+    is `local` and the list is empty (Android: the next connect would be mesh only). In mesh the panel shows `#apps-inert`
+    (`MESH_ONLY_HINT`) and disables add/remove. Apply badges: Linux turning the list on/off → next connect, edits while
+    on → live; Android → next connect.
   - The DNS card still keys off the derived `fullTunnel`.
 
 # Verification
 
-- `RouteModeEngineTests` holds the mode matrix:
-  - full/apps: full tunnel even with a `local` default, no router, no rule hooks, no recording, hot reload a no-op, `local` rejected;
-  - domains with the default unset (LOCAL base, router stays LOCAL, observation, carve-ins) and with a node default;
-  - the degrade and empty-apps fallback end to end, live `/api/state.routeMode`;
-  - the session allowlist against a mid-session stored switch.
-- `RoutingSettingsTests` covers every inference branch from pre-feature fixtures, the mirror, the shim, and the rule that
-  switching never clears state. `RouteModeCliTests` and `DesktopWebApiTests` cover the CLI and the API. The UI side is
-  `route-mode.test.tsx`.
-- Still manual (plan): per-platform exit IPs per mode, `ip rule` / iptables state, and a downgrade to the previous build.
+- `RouteModeEngineTests`: Full + target auto/node (TUN base, router, rule hooks, observation, `local` accepted), Full +
+  target `local` (LOCAL base), a `LocalExitUnsupported` platform + `local` + list (AppsOnlyVpn, no fallback warning) and +
+  empty list (mesh), exit-node sessions ignore apps/domains, live `/api/state.routeMode`, the session allowlist against a
+  mid-session stored change.
+- `RoutingSettingsTests`: absent key (FullTunnel false/true/absent), `apps` / `domains` / garbage → mesh + warning +
+  canonical rewrite, hot reload of a garbled key, full = no key, the mirror, the shim, switching never clears state.
+- `LinuxPlatformAppModeTests`, `LinuxLocalExitCommandTests`, `LinuxAppSplitCommandTests`: app mode in both bases, exact
+  command lists with slots 96/97/98, base flips leave the app rule alone, cleanup removes new and old slots.
+- `RouteModeCliTests`, `DesktopWebApiTests`: removed names rejected with the exact messages, nothing written.
+- Vitest: `route-mode.test.tsx`, `apps-panel.test.tsx`, `exit-rules.test.tsx`, `hash-a11y.test.tsx`,
+  `apply-semantics.test.tsx`.
+- Still manual (plan): per-app exit IPs on Linux with each target, a `local` rule hit by a selected app, `ip rule` state per
+  slot, live target flip, `kill -9` + `cleanup-routing`, Android this device + list / + empty list / node, upgrades from
+  files with `apps`, `domains`, garbage and no key.
 
 # Dependencies & scope
 
-- Out of scope (plan): Domain routing on Android, which stays disabled because VpnService bakes routes at `Establish()`;
-  `RouteMode` in the stats session record (`SessionInfo.MeshOnly` stays); app split on macOS and Windows.
+- Out of scope (plan): domain rules on Android (VpnService bakes routes at `Establish()`); app selection on macOS and
+  Windows (no app inventory); a per-app exit node; `RouteMode` in the stats session record (`SessionInfo.MeshOnly`
+  stays); removing the `ExitRulesEnabled` key.
 - Builds on [exit-node domain routing](exit-node-domain-routing.md), [local exit node](local-exit-node.md),
   [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md) and the
   [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android allowlist](../../clients/android-client.md).

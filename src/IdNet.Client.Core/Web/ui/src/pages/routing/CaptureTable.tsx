@@ -31,6 +31,7 @@ export default function CaptureTable() {
     (x) => ({
       gateways: x.st.gateways,
       routeMode: x.routeMode,
+      platform: x.st.platform,
       observeDns: x.observeDns,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules, // the "ruled" badge — an edit re-renders this table, a stats frame does not
@@ -51,7 +52,7 @@ export default function CaptureTable() {
   };
 
   const gateways = s.gateways || [];
-  const inertHint = routingInertHint(s.routeMode); // plan route-mode-selector: observation and capture-adds act only in Domain routing
+  const inertHint = routingInertHint(s.routeMode, s.platform); // plan full-tunnel-app-domain-rules: observation and capture-adds act in Full tunnel, not in Mesh only
   const inert = inertHint !== null;
 
   // The target is always an EXISTING group now (a group implies its own gateway — there is no separate picker): a deleted or
@@ -210,7 +211,7 @@ export default function CaptureTable() {
         <button
           id="capture-add"
           className="primary"
-          disabled={inert} // plan route-mode-selector: it writes + saves rules — the editor is inert outside Domain routing; with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
+          disabled={inert} // it writes + saves rules — the editor is inert in Mesh only (plan full-tunnel-app-domain-rules); with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
           onClick={() => void addSelectedToRules({ groupName: capGroup })}
         >
           add selected to rules

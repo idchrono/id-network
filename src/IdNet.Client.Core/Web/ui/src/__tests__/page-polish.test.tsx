@@ -113,7 +113,7 @@ describe("gatewayStatusLine", () => {
 
   it("keeps the Exit Node panel's exact strings", () => {
     expect(gatewayStatusLine({ activeGateway: "local", platform: { localExit: true } })).toBe(
-      "routing via this device's own internet — only domains sent to a mesh node enter the tunnel",
+      "routing via this device's own internet — only selected apps and domains sent to a mesh node enter the tunnel",
     );
     expect(gatewayStatusLine({ activeGateway: "local", platform: { name: "Windows", localExit: false, localExitReason: " no WFP " } })).toBe(
       "“this device” exit is not available on Windows (no WFP) — traffic follows the mesh default",

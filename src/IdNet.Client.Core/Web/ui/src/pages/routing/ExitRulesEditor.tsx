@@ -1,6 +1,7 @@
 // The per-domain exit-node rule editor (plan exit-node-rule-groups): the header actions, the readonly unmatched-traffic mirror
-// and the rules table with its group header rows. Plan route-mode-selector: the controls act only in Domain routing (the
-// Connection page's Routing mode) — disabled with a dim hint otherwise — and the old master switch is gone (the mode replaced it). Renders the top of the "Exit nodes" card only — the
+// and the rules table with its group header rows. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
+// page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing); the old master
+// switch is gone (the mode replaced it). Renders the top of the "Exit nodes" card only — the
 // DNS-observation panel and the capture section are siblings in the same card (RoutingPage), so a 1 Hz stats frame or a
 // capture poll never re-renders this table. While the working set differs from the last save (isExitDirty) the save
 // button is highlighted and "discard" restores the saved snapshot — the nav dot + beforeunload guard live in UnsavedDot.
@@ -21,7 +22,7 @@ import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
-import { LOCAL_EXIT, checkResultLine, domainTarget, domainTargetLabel, gatewayLabel, groupRefResolves, isExitDirty } from "../../utils";
+import { AUTO_TARGET, LOCAL_EXIT, checkResultLine, gatewayLabel, groupRefResolves, isExitDirty, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 import AddRuleModal from "./AddRuleModal";
 import GroupHeaderRow from "./GroupHeaderRow";
@@ -33,8 +34,9 @@ export default function ExitRulesEditor() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      target: domainTarget(x.st, x.exitDefault), // the unmatched-traffic target: a domain session's live pick > stored default > direct
+      target: unmatchedTarget(x.exitDefault), // the unmatched-traffic target picked on the Connection page: "" = auto, "local", a node id
       routeMode: x.routeMode,
+      platform: x.st.platform,
       exitDefault: x.exitDefault,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules,
@@ -57,10 +59,10 @@ export default function ExitRulesEditor() {
   };
   const [testDomain, setTestDomain] = useState("");
 
-  // Plan route-mode-selector (generalizing plan mesh-only-mode): outside Domain routing everything exit-routing/DNS-observation
-  // is inert — the engine ignores the rules, the default and the observation wish. The controls disable (with the dim hint
-  // below) but NO stored value is dropped: picking Domain routing again restores exactly what was configured.
-  const inertHint = routingInertHint(s.routeMode);
+  // Plan full-tunnel-app-domain-rules (generalizing plan mesh-only-mode): in Mesh only everything exit-routing/DNS-observation is
+  // inert — the engine ignores the rules and the observation wish. The controls disable (with the dim hint below) but NO stored
+  // value is dropped: picking Full tunnel again restores exactly what was configured.
+  const inertHint = routingInertHint(s.routeMode, s.platform);
   const inert = inertHint !== null;
 
   const gateways = s.gateways;
@@ -183,16 +185,16 @@ export default function ExitRulesEditor() {
         </p>
       )}
 
-      {/* the read-only mirror of Domain routing's unmatched-traffic target — picked (and stored) on the Connection page */}
+      {/* the read-only mirror of Full tunnel's unmatched-traffic target — picked (and stored) on the Connection page */}
       <label htmlFor="exit-default" className="dim">
-        unmatched traffic → <span>(picked on the Connection page in Domain routing)</span>
+        unmatched traffic → <span>(picked on the Connection page)</span>
       </label>
       <input
         id="exit-default"
         readOnly
         spellCheck="false"
-        value={domainTargetLabel(defaultId, gateways)}
-        title={defaultId === LOCAL_EXIT ? "this device's own internet — direct, outside the mesh" : `node ${defaultId}`}
+        value={unmatchedTargetLabel(defaultId, gateways)}
+        title={defaultId === AUTO_TARGET ? "auto — the first available exit-node" : defaultId === LOCAL_EXIT ? "this device's own internet — direct, outside the mesh" : `node ${defaultId}`}
       />
 
       <TableWrap>

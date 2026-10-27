@@ -9,22 +9,43 @@ namespace IdNet.Core.Net;
 /// <summary>Policy-routing constants shared by full-tunnel setup/teardown. idnet's own SO_MARK'd sockets use the
 /// main table; all other traffic uses <see cref="Table"/> (default via TUN). Used by <see cref="SetupFullTunnel"/>
 /// and by clients' crash-recovery (<c>cleanup-routing</c>).</summary>
+/// <remarks>The <c>ip rule</c> order (plan full-tunnel-app-domain-rules), first match wins:
+/// 96 LAN bypass → 97 selected apps → 98 direct domain carve-outs → 99 idnet's own sockets → 100 catch-all (TUN base) or
+/// per-domain into-tunnel /32s (LOCAL base) → 101 advertised LAN subnets. So a selected app beats a domain rule that says
+/// "this device", while the LAN stays physical for every app.</remarks>
 public static class Rt
 {
     public const int Table = 200;
+
+    /// <summary>LAN bypass (<c>to &lt;LocalSubnet&gt; lookup main</c>): the first idnet slot, so the LAN stays on the physical
+    /// interface for every app — selected apps included (their rule at <see cref="PrioAppTunnel"/> comes after).</summary>
+    public const int PrioLanBypass = 96;
+
+    /// <summary>The selected apps' rule (plan linux-per-app-split-tunnel, re-slotted by plan full-tunnel-app-domain-rules):
+    /// <c>fwmark <see cref="AppMark"/> lookup <see cref="Table"/></c>. Independent of the base — installed for the whole session
+    /// when the allowlist is non-empty, next to either the prio-100 catch-all (TUN base) or the LOCAL base. Before the direct
+    /// carve-outs at <see cref="PrioDirect"/> so a selected app enters the tunnel even for a domain whose rule says "this device".
+    /// Every add/delete carries the fwmark selector.</summary>
+    public const int PrioAppTunnel = 97;
+
+    /// <summary>Per-destination direct carve-outs (<c>to &lt;ip&gt;/32 lookup main</c>) — TUN-default mode, for domains whose rule
+    /// says local: first match beats the catch-all at <see cref="PrioTunnel"/>, but not a selected app (<see cref="PrioAppTunnel"/>).</summary>
+    public const int PrioDirect = 98;
+
     public const int PrioMarked = 99;   // fwmark rule: idnet's own traffic -> main table (loop avoidance)
     public const int PrioTunnel = 100;  // all other traffic -> tunnel table
 
-    /// <summary>Into-tunnel rules for ADVERTISED LAN subnets in LOCAL-default mode (plan exit-node-lan-access). Its own slot, deliberately: it must sit AFTER the fwmark rule so idnet's
+    /// <summary>Into-tunnel rules for ADVERTISED LAN subnets in LOCAL-default mode (plan exit-node-lan-access) — alone in this slot
+    /// since the app rule moved to <see cref="PrioAppTunnel"/>. Its own slot, deliberately: it must sit AFTER the fwmark rule so idnet's
     /// own sockets keep their loop-avoidance escape, and it must NOT share priority 100 — <see cref="NetConfig.InstallGlobalTunnelDefault"/>/<see cref="NetConfig.RemoveGlobalTunnelDefault"/> delete "the first" rule at that priority without a selector, which would eat a subnet rule (or leave the catch-all behind) on a live mode switch.</summary>
     public const int PrioTunnelSubnet = 101;
 
-    /// <summary>App-mode catch-all (plan linux-per-app-split-tunnel): <c>fwmark <see cref="AppMark"/> lookup <see cref="Table"/></c>
-    /// replaces the global catch-all at <see cref="PrioTunnel"/> when an app allowlist is active. Not 100: deletes there are
-    /// selector-less. It shares the numeric slot with <see cref="PrioTunnelSubnet"/> on purpose and harmlessly — both send to
-    /// <see cref="Table"/> (their relative order never matters) and every add/delete at this priority carries a selector
-    /// (<c>fwmark</c> here, <c>to &lt;cidr&gt;</c> there), so neither can delete the other.</summary>
-    public const int PrioAppTunnel = 101;
+    /// <summary>Where older builds put the LAN bypass (shared with the direct carve-outs) — deleted for crash recovery only.</summary>
+    public const int LegacyPrioLanBypass = 98;
+
+    /// <summary>Where older builds put the app rule (shared with the advertised-subnet rules) — deleted, always with the fwmark
+    /// selector, for crash recovery only.</summary>
+    public const int LegacyPrioAppTunnel = 101;
 
     /// <summary>Packet/connection mark of the selected apps' traffic (plan linux-per-app-split-tunnel) — "IE", next to
     /// idnet's own socket mark <see cref="MeshNode.SocketMark"/> (0x4944, "ID"), which it must never overwrite.</summary>
@@ -35,8 +56,9 @@ public static class Rt
 /// lists are asserted exactly in tests and executed by <see cref="NetConfig.RunAll"/>. <see cref="Quiet"/> = best effort
 /// (create-if-missing, teardown); <see cref="Check"/> = the <c>-C</c> probe of a check-then-insert hook (the command is
 /// skipped when the probe succeeds, so a re-run after a crash never duplicates a jump); <see cref="Stdin"/> = the payload of
-/// an <c>iptables-restore</c>.</summary>
-public sealed record NetCommand(string Tool, string Arguments, bool Quiet = false, string? Check = null, string? Stdin = null)
+/// an <c>iptables-restore</c>; <see cref="UntilFails"/> = repeat the (quiet) command until it fails — drains every rule a
+/// selector-less <c>ip rule del priority N</c> matches, one per run (crash recovery of an idnet-owned slot).</summary>
+public sealed record NetCommand(string Tool, string Arguments, bool Quiet = false, string? Check = null, string? Stdin = null, bool UntilFails = false)
 {
     public override string ToString() => $"{Tool} {Arguments}";
 }
@@ -97,20 +119,7 @@ public static class NetConfig
         TeardownFullTunnel(); // so 'add' is idempotent after a crashed run
         RunIpc($"route replace 100.64.0.0/16 dev {iface} table {Rt.Table}");
         RunIpc($"route replace default dev {iface} table {Rt.Table}");
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
-                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); }
-            }
-        }
+        InstallLanBypass(localSubnets);
         RunIpc($"rule add fwmark {MeshNode.SocketMark}/0xffffffff priority {Rt.PrioMarked} lookup main");
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
     }
@@ -120,19 +129,7 @@ public static class NetConfig
         if (OperatingSystem.IsMacOS()) { MacNetConfig.TeardownFullTunnel(serverIp, localSubnets); return; }
         RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}");
-            }
-        }
+        RunAll(LanBypassTeardownCommands(localSubnets)); // the current slot AND an older build's (crash recovery) — all best effort
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 
@@ -153,21 +150,7 @@ public static class NetConfig
     /// <summary>Add ONLY the global default-via-tunnel rule — the last piece of <see cref="SetupFullTunnel"/> — so a live session can switch local-default → full tunnel without reconnecting. Idempotent: delete-then-add converges over any prior state. LAN bypass rules come with it (the catch-all would otherwise swallow them) — same priority slot as in <see cref="SetupFullTunnel"/>.</summary>
     public static void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
     {
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
-
-                try { RunIpc($"rule add to {trimmed} priority {Rt.PrioMarked - 1} lookup main"); }
-                catch (Exception ex) { System.Diagnostics.Trace.TraceWarning($"local subnet bypass failed for {trimmed}: {ex.Message}"); } // one bad CIDR must not block the mode switch — same tolerance as SetupFullTunnel
-            }
-        }
-
+        InstallLanBypass(localSubnets); // one bad CIDR must not block the mode switch — same tolerance as SetupFullTunnel
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}"); // absent in the normal case — this makes 'add' converge regardless of what a crashed run left behind
         RunIpc($"rule add priority {Rt.PrioTunnel} lookup {Rt.Table}");
     }
@@ -176,29 +159,61 @@ public static class NetConfig
     public static void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets = null)
     {
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
-        if (localSubnets is not null)
-        {
-            foreach (var cidr in localSubnets)
-            {
-                var trimmed = cidr.Trim();
-                if (trimmed.Length == 0)
-                {
-                    continue;
-                }
+        RunAll(LanBypassRemoveCommands(localSubnets)); // stale ones are harmless either way — this keeps `ip rule` honest
+    }
 
-                RunIpcQuiet($"rule del to {trimmed} priority {Rt.PrioMarked - 1}"); // stale ones are harmless either way — this keeps `ip rule` honest
-            }
+    // ---- LAN bypass (slot Rt.PrioLanBypass) -----------------------------------------------------------------------
+
+    /// <summary>The non-blank, trimmed LAN bypass CIDRs.</summary>
+    private static IEnumerable<string> Cidrs(IReadOnlyList<string>? localSubnets) =>
+        (localSubnets ?? []).Select(c => c.Trim()).Where(c => c.Length > 0);
+
+    /// <summary>The <c>ip</c> arguments keeping one LAN subnet on the physical interface for every app.</summary>
+    internal static string LanBypassCommand(string cidr) => $"rule add to {cidr} priority {Rt.PrioLanBypass} lookup main";
+
+    /// <summary>Its delete (by destination, so nothing else in the slot is touched).</summary>
+    internal static string LanBypassDeleteCommand(string cidr) => $"rule del to {cidr} priority {Rt.PrioLanBypass} lookup main";
+
+    /// <summary>Install the LAN bypass rules (exposed for tests; no execution): per CIDR delete-then-add, so a re-install (a live
+    /// LOCAL → TUN flip in an app session, a crashed run) converges instead of duplicating.</summary>
+    internal static IReadOnlyList<NetCommand> LanBypassAddCommands(IReadOnlyList<string>? localSubnets) =>
+        [.. Cidrs(localSubnets).SelectMany(c => new NetCommand[] { new("ip", LanBypassDeleteCommand(c), Quiet: true), new("ip", LanBypassCommand(c)) })];
+
+    /// <summary>Remove the LAN bypass rules (exposed for tests; no execution) — all best effort.</summary>
+    internal static IReadOnlyList<NetCommand> LanBypassRemoveCommands(IReadOnlyList<string>? localSubnets) =>
+        [.. Cidrs(localSubnets).Select(c => new NetCommand("ip", LanBypassDeleteCommand(c), Quiet: true))];
+
+    /// <summary>The session-end form (exposed for tests; no execution): the current slot plus an older build's LAN bypass at
+    /// <see cref="Rt.LegacyPrioLanBypass"/> (crash recovery). Only at session end, never on a live flip — that slot now holds the
+    /// session's direct carve-outs.</summary>
+    internal static IReadOnlyList<NetCommand> LanBypassTeardownCommands(IReadOnlyList<string>? localSubnets) =>
+        [.. Cidrs(localSubnets).SelectMany(c => new NetCommand[]
+        {
+            new("ip", LanBypassDeleteCommand(c), Quiet: true),
+            new("ip", $"rule del to {c} priority {Rt.LegacyPrioLanBypass} lookup main", Quiet: true),
+        })];
+
+    /// <summary>Install the LAN bypass; a failing CIDR is logged and skipped — one bad entry must not block the session.</summary>
+    public static void InstallLanBypass(IReadOnlyList<string>? localSubnets)
+    {
+        foreach (var c in LanBypassAddCommands(localSubnets))
+        {
+            try { RunAll([c]); }
+            catch (Exception ex) { Trace.TraceWarning($"local subnet bypass failed: {ex.Message}"); }
         }
     }
 
-    /// <summary>The <c>ip</c> arguments carving one destination OUT of the tunnel (direct exit) — TUN-default mode, for domains whose rule says local. Same priority slot as LAN bypass rules: first match wins over the catch-all.</summary>
-    internal static string DirectRouteCommand(IPAddress ip) => $"rule add to {ip}/32 priority {Rt.PrioMarked - 1} lookup main";
+    /// <summary>The <c>ip</c> arguments carving one destination OUT of the tunnel (direct exit) — TUN-default mode, for domains whose rule says local. Own slot <see cref="Rt.PrioDirect"/>: first match wins over the catch-all, but a selected app's rule (<see cref="Rt.PrioAppTunnel"/>) comes first.</summary>
+    internal static string DirectRouteCommand(IPAddress ip) => $"rule add to {ip}/32 priority {Rt.PrioDirect} lookup main";
+
+    /// <summary>Its delete.</summary>
+    internal static string DirectRouteDeleteCommand(IPAddress ip) => $"rule del to {ip}/32 priority {Rt.PrioDirect} lookup main";
 
     /// <summary>The <c>ip</c> arguments sending one destination INTO the tunnel — LOCAL-default mode, for domains whose rule names a real node.</summary>
     internal static string TunnelRouteCommand(IPAddress ip) => $"rule add to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}";
 
-    public static void AddDirectRoute(IPAddress ip) { RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main"); RunIpc(DirectRouteCommand(ip)); } // delete-then-add: idempotent over stale state
-    public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet($"rule del to {ip}/32 priority {Rt.PrioMarked - 1} lookup main");
+    public static void AddDirectRoute(IPAddress ip) { RunIpcQuiet(DirectRouteDeleteCommand(ip)); RunIpc(DirectRouteCommand(ip)); } // delete-then-add: idempotent over stale state
+    public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet(DirectRouteDeleteCommand(ip));
     /// <summary>Its delete — deliberately WITHOUT a fwmark selector: the kernel compares only the selectors a delete names, so it
     /// also removes the fwmark-scoped app-mode form older builds installed (crash recovery, plan route-mode-selector).</summary>
     internal static string TunnelRouteDeleteCommand(IPAddress ip) => $"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}";
@@ -265,7 +280,8 @@ public static class NetConfig
     /// <summary>The ordered app-mode teardown (exposed for tests; no execution) — all best effort, so it is idempotent and
     /// tolerant of "doesn't exist" (never installed, already removed). The per-scope chains are flushed FIRST: under
     /// iptables-legacy a stale cgroup rule makes every other edit of its table fail, unhooking included (spike finding 2b).
-    /// Fwmark-scoped into-tunnel /32 rules (only older builds installed them — app mode no longer meets local exit, plan
+    /// The app rule goes from its slot AND from an older build's (<see cref="Rt.LegacyPrioAppTunnel"/>, fwmark selector — the
+    /// advertised-subnet rules there survive). Fwmark-scoped into-tunnel /32 rules (only older builds installed them — app mode no longer meets local exit, plan
     /// route-mode-selector) are not listed: <see cref="RemoveTunnelRoute"/> (and the local-exit leftover cleanup built on it)
     /// still deletes them, its delete names no fwmark.</summary>
     public static IReadOnlyList<NetCommand> AppModeTeardownCommands() =>
@@ -282,10 +298,19 @@ public static class NetConfig
         new("ip6tables", $"-D OUTPUT -j {AppV6Chain}", Quiet: true),
         new("ip6tables", $"-X {AppV6Chain}", Quiet: true),
         new("ip", AppTunnelDefaultDeleteCommand(), Quiet: true),
+        new("ip", $"rule del fwmark {AppMarkHex} priority {Rt.LegacyPrioAppTunnel} lookup {Rt.Table}", Quiet: true),
     ];
 
-    /// <summary>What <see cref="CleanupRouting"/> runs on Linux before the full-tunnel teardown (exposed for tests; no execution).</summary>
-    internal static IReadOnlyList<NetCommand> CleanupRoutingCommands() => AppModeTeardownCommands();
+    /// <summary>What <see cref="CleanupRouting"/> runs on Linux before the full-tunnel teardown (exposed for tests; no execution):
+    /// the app-mode teardown (app rule at 97 and at the old 101), then drain the LAN bypass slot (96) and the direct slot (98 —
+    /// also an older build's LAN bypass). After a crash no CIDR or IP is known, so these deletes are selector-less and repeat
+    /// until the slot is empty; both slots are idnet's own, like 99/100 which <see cref="TeardownFullTunnel"/> deletes that way.</summary>
+    internal static IReadOnlyList<NetCommand> CleanupRoutingCommands() =>
+    [
+        .. AppModeTeardownCommands(),
+        new("ip", $"rule del priority {Rt.PrioLanBypass}", Quiet: true, UntilFails: true),
+        new("ip", $"rule del priority {Rt.PrioDirect}", Quiet: true, UntilFails: true),
+    ];
 
     /// <summary>The <c>iptables-restore --noflush</c> input that rewrites <see cref="AppScopeChain"/> atomically: flush, then one
     /// NEW-connection CONNMARK rule per scope (cgroup path relative to the cgroup2 root). Whole-chain rewrites, never per-rule
@@ -331,10 +356,11 @@ public static class NetConfig
         cgroupPaths.Where(p => p.Length > 0 && !p.Any(char.IsControl))
                    .Select(p => "\"" + p.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"");
 
-    /// <summary>The <c>ip</c> arguments of the app-mode catch-all: the selected apps' marked traffic → tunnel table (replaces the global catch-all at <see cref="Rt.PrioTunnel"/>).</summary>
+    /// <summary>The <c>ip</c> arguments of the app rule: the selected apps' marked traffic → tunnel table, whatever the base (it no
+    /// longer replaces the global catch-all at <see cref="Rt.PrioTunnel"/> — plan full-tunnel-app-domain-rules).</summary>
     public static string AppTunnelDefaultCommand() => $"rule add fwmark {AppMarkHex} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
 
-    /// <summary>Its delete — always with the fwmark selector, so the advertised-subnet rules sharing the slot are never touched (see <see cref="Rt.PrioAppTunnel"/>).</summary>
+    /// <summary>Its delete — always with the fwmark selector, so nothing else in the slot is ever touched.</summary>
     public static string AppTunnelDefaultDeleteCommand() => $"rule del fwmark {AppMarkHex} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
 
     /// <summary>Install the app-mode chains (Linux, needs CAP_NET_ADMIN). Throws with the failing command's stderr.</summary>
@@ -369,10 +395,10 @@ public static class NetConfig
         }
     }
 
-    /// <summary>Add the app-mode catch-all (rule <see cref="Rt.PrioAppTunnel"/>); delete-then-add converges over stale state.</summary>
+    /// <summary>Add the app rule (<see cref="Rt.PrioAppTunnel"/>); delete-then-add converges over stale state.</summary>
     public static void InstallAppTunnelDefault() { RunIpcQuiet(AppTunnelDefaultDeleteCommand()); RunIpc(AppTunnelDefaultCommand()); }
 
-    /// <summary>Remove the app-mode catch-all (best effort, never throws).</summary>
+    /// <summary>Remove the app rule (best effort, never throws).</summary>
     public static void RemoveAppTunnelDefault() => RunIpcQuiet(AppTunnelDefaultDeleteCommand());
 
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
@@ -382,7 +408,7 @@ public static class NetConfig
     {
         if (OperatingSystem.IsLinux())
         {
-            RunAll(CleanupRoutingCommands()); // app-mode chains + rule 101 a killed run left behind (plan linux-per-app-split-tunnel); all best effort
+            RunAll(CleanupRoutingCommands()); // app-mode chains, app rule (97, old 101), LAN bypass (96) and direct (98) slots a killed run left behind; all best effort
         }
 
         TeardownFullTunnel();
@@ -442,12 +468,21 @@ public static class NetConfig
             }
 
             var (code, err) = Exec(c.Tool, c.Arguments, c.Stdin);
-            if (code != 0 && !c.Quiet)
+            for (var i = 0; c.UntilFails && code == 0 && i < MaxDrain; i++)
+            {
+                (code, err) = Exec(c.Tool, c.Arguments, c.Stdin); // one rule per successful delete; the failing run (slot empty) ends it
+            }
+
+            if (code != 0 && !c.Quiet && !c.UntilFails)
             {
                 throw new Exception($"`{c}` failed: {err}");
             }
         }
     }
+
+    /// <summary>Upper bound of an <see cref="NetCommand.UntilFails"/> drain — far above any real slot population; it only stops a
+    /// tool that keeps exiting 0 from looping forever.</summary>
+    private const int MaxDrain = 4096;
 
     /// <summary>Run one external command, feeding <paramref name="stdin"/> when given; never throws (-1 when it could not run at all).</summary>
     private static (int Code, string Err) Exec(string tool, string arguments, string? stdin)

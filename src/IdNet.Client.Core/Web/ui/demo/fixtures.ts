@@ -177,7 +177,7 @@ export function createDemoState(): DemoState {
       serverVersion: "2026.10.24-55aa01",
       exitNode: false,
       meshOnly: false,
-      routeMode: "domains", // plan route-mode-selector: the live session's effective mode
+      routeMode: "full", // the live session's effective mode (plan full-tunnel-app-domain-rules: full or mesh)
       transport: "udp",
       requestedTransport: "udp",
       platform: { name: "windows", localExit: true },
@@ -200,7 +200,7 @@ export function createDemoState(): DemoState {
       dnsMode: "direct-doh",
       dohProvider: "cloudflare",
       fullTunnel: true, // derived: routeMode !== "mesh"
-      routeMode: "domains", // plan route-mode-selector: the demo shows the rule editor live
+      routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
       exitNodes: { default: id(0), groups, rules },
     },

@@ -238,7 +238,7 @@ public static class ClientHost
     /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
     /// and gets a fresh reader of the persisted allowlist, gated on the session's route mode (<see cref="DesktopApp.SessionAllowedApps()"/>,
     /// plan route-mode-selector). Unsupported (cgroup v1) or a platform without the capability → Apps stays
-    /// null: 404 + card hidden, exactly as before. Android does not come through here (its AppHost wires its own inventory).</summary>
+    /// null: 404 + Apps sub-tab explains itself. Android does not come through here (its AppHost wires its own inventory).</summary>
     internal static void WireAppSplitTunnel(DesktopApp app, IClientPlatform platform)
     {
         if (platform is not IAppSplitTunnel split)
@@ -249,12 +249,12 @@ public static class ClientHost
         if (split.AppSplitUnsupported is { } reason)
         {
             AppLog.Info($"per-app tunnel selection unavailable: {reason}");
-            app.AppsUnsupported = reason; // plan route-mode-selector: the App split segment's disabled reason (/api/state.platform.appsReason)
+            app.AppsUnsupported = reason; // plan route-mode-selector: why the app list is unavailable (/api/state.platform.appsReason — the Routing → Apps sub-tab, plan full-tunnel-app-domain-rules)
             return;
         }
 
         app.Apps = split.Inventory;
-        split.AllowedAppsProvider = app.SessionAllowedApps; // plan route-mode-selector: the list only while the live session runs App split
+        split.AllowedAppsProvider = app.SessionAllowedApps; // plan full-tunnel-app-domain-rules: the list only while the live session runs full tunnel
     }
 
     /// <summary>What the web-setup block must do with <see cref="ClientHostOptions.TokenFile"/> (pure + tested

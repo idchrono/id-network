@@ -44,15 +44,19 @@ public sealed record ConnectParams(
     // Plan tcp-data-transport: the data-plane transport. Tcp carries every frame over one TCP data-link to the server
     // (relay-only); against a server without data-links the node silently runs on UDP (MeshNode.ActiveTransport).
     DataTransport Transport = DataTransport.Udp,
-    // Plan route-mode-selector: the EFFECTIVE route mode of this session (after DesktopApp's capability degrade). Only
-    // Domains applies exit rules, DNS observation/capture and the local-exit router; Full/Apps always full-tunnel and
-    // ignore them. The default keeps old call sites and tests on today's full-tunnel meaning.
-    RouteMode RouteMode = RouteMode.Full)
+    // Plan route-mode-selector: the EFFECTIVE route mode of this session (after DesktopApp's connect-time fallback). Plan
+    // full-tunnel-app-domain-rules: Full applies the exit rules, DNS observation/capture and the local-exit router (the app
+    // list is a platform concern); Mesh ignores them. The default keeps old call sites and tests on full tunnel.
+    RouteMode RouteMode = RouteMode.Full,
+    // Plan full-tunnel-app-domain-rules: a per-app VPN session — a platform without per-destination routing (Android) whose
+    // unmatched target is this device and whose app list is non-empty: only the selected apps enter the tunnel, the rest goes
+    // direct. Computed by DesktopApp at connect; the engine only words its log by it (the full-tunnel base stays).
+    bool AppsOnlyVpn = false)
 {
-    /// <summary>Whether this session applies the per-domain exit rules (plan route-mode-selector): domain routing only, and
-    /// never for an exit-node or a mesh-only session (they ignore stored routing exactly as before). Gates the rule hooks
-    /// handed to the MeshNode, DNS observation, the LOCAL-default base, the local-exit router and the "local" pick.</summary>
-    internal bool RulesApply => RouteMode == RouteMode.Domains && !ExitNode && !MeshOnly;
+    /// <summary>Whether this session applies the per-domain exit rules (plan route-mode-selector; plan full-tunnel-app-domain-rules:
+    /// every full-tunnel session), never for an exit-node or a mesh-only session (they ignore stored routing exactly as before).
+    /// Gates the rule hooks handed to the MeshNode, DNS observation, the LOCAL-default base, the local-exit router and the "local" pick.</summary>
+    internal bool RulesApply => RouteMode == RouteMode.Full && !ExitNode && !MeshOnly;
 }
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
@@ -74,7 +78,8 @@ public sealed class Engine
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
-        public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (domain routing only) — read by tests via RuleHooksWired
+        public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (full-tunnel sessions only, plan full-tunnel-app-domain-rules) — read by tests via RuleHooksWired
+        public bool ConnectLocalTarget; // plan full-tunnel-app-domain-rules: whether the connect-time unmatched target was this device — on a platform without per-destination routing a live flip across it applies at the next connect
 
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
         // session installed the system-DNS redirection.
@@ -297,7 +302,7 @@ public sealed class Engine
 
         if (!s.Params.RulesApply)
         {
-            return; // plan route-mode-selector: a full/apps/mesh/exit-node session ignores the policy — an edit has nothing to re-apply on
+            return; // plan route-mode-selector: a mesh/exit-node session ignores the policy — an edit has nothing to re-apply on (full tunnel re-applies, plan full-tunnel-app-domain-rules)
         }
 
         AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
@@ -323,12 +328,22 @@ public sealed class Engine
     public bool MeshOnly => _session?.Params.MeshOnly ?? false;
 
     /// <summary>The LIVE session's effective route mode (plan route-mode-selector): what this session actually runs — after the
-    /// capability degrade and the empty-app-list fallback (a mesh-only session reports <see cref="Storage.RouteMode.Mesh"/>).
+    /// connect-time fallback (a mesh-only session reports <see cref="Storage.RouteMode.Mesh"/>).
     /// Null while idle; a settings change applies at the next connect, so this can differ from the stored mode.</summary>
     public RouteMode? RouteMode => _session is { } s ? (s.Params.MeshOnly ? Storage.RouteMode.Mesh : s.Params.RouteMode) : null;
 
+    /// <summary>The LIVE session's per-app VPN flag (plan full-tunnel-app-domain-rules, <see cref="ConnectParams.AppsOnlyVpn"/>);
+    /// false while idle.</summary>
+    public bool AppsOnlyVpn => _session?.Params.AppsOnlyVpn ?? false;
+
+    /// <summary>What <see cref="SelectGateway"/> returns when a pick cannot switch the live session (plan
+    /// full-tunnel-app-domain-rules): on a platform without per-destination routing the VPN's shape (every app vs only the
+    /// selected ones) is baked at connect, so a flip between this device and a node applies at the next connect. The web
+    /// API answers it as a success with <c>appliesAtNextConnect</c>, not as an error.</summary>
+    public const string AppliesAtNextConnect = "this exit target applies at the next connect — reconnect to switch";
+
     /// <summary>Test seam (plan route-mode-selector): whether the live session handed the per-domain rule hooks
-    /// (<c>GatewayCandidatesFor</c> / <c>RuleGatewaysFor</c>) to its MeshNode — only a domain-routing session does.</summary>
+    /// (<c>GatewayCandidatesFor</c> / <c>RuleGatewaysFor</c>) to its MeshNode — every full-tunnel session does (plan full-tunnel-app-domain-rules).</summary>
     internal bool RuleHooksWired => _session?.RuleHooks ?? false;
 
     /// <summary>The data-plane transport actually in use by the live session ("udp" | "tcp", plan tcp-data-transport);
@@ -445,7 +460,7 @@ public sealed class Engine
                 // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
                 // a missing redirection is not. The reason is the one this apply's "exit-rules inert" line quoted — null
                 // when no rule asked to observe, so a deliberately zone-only session reports no fault.
-                ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled, // plan route-mode-selector: a full/apps session's DoH resolver records nothing
+                ObservationActive: s.Params.RulesApply && s.DnsKind != ResolverKind.ZoneOnly && s.DnsRedirectInstalled, // plan route-mode-selector: only a full-tunnel session's DoH resolver records (plan full-tunnel-app-domain-rules)
                 ObservationInertReason: s.DnsInertReason);
         }
     }
@@ -532,12 +547,21 @@ public sealed class Engine
         var isLocal = nodeIdHex == Gateway.Local;
         if (isLocal && !s.Params.RulesApply)
         {
-            return "'this device' is only available in Domain routing"; // plan route-mode-selector: full/apps sessions always full-tunnel — no local-exit router exists to flip
+            return "'this device' is only available in Full tunnel"; // plan full-tunnel-app-domain-rules: every full-tunnel session accepts it — only mesh-only / exit-node sessions (no local-exit router) refuse
         }
 
         if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
         {
             return $"unknown gateway '{nodeIdHex}'";
+        }
+
+        // Plan full-tunnel-app-domain-rules: without per-destination routing (Android) the VPN's shape is baked at connect — every
+        // app (a node / auto target) or only the selected ones (this device). A pick that crosses that boundary cannot switch
+        // live: nothing changes now, the stored target applies at the next connect. Auto-pick falls back to the policy default.
+        if (_platform.LocalExitUnsupported is not null && s.Params.RulesApply
+            && (isLocal || (nodeIdHex is null && ExitRouting?.Default == Gateway.Local)) != s.ConnectLocalTarget)
+        {
+            return AppliesAtNextConnect;
         }
 
         // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched domains follow their rule whatever is selected (MeshNode's RuleGatewaysFor + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
@@ -553,8 +577,8 @@ public sealed class Engine
     }
 
     /// <summary>The effective exit default (plan local-exit-node): a runtime preferred gateway when set, else the persisted policy's. "local" means this machine's own internet.
-    /// Plan route-mode-selector: in a domain-routing session a missing default means "local" (unmatched traffic goes direct).</summary>
-    private string? EffectiveDefault(ConnectParams p, string? preferred) => p.RulesApply ? preferred ?? ExitRouting?.Default ?? Gateway.Local : preferred ?? ExitRouting?.Default;
+    /// Plan full-tunnel-app-domain-rules: one rule for every routed session — a missing default means auto (the first available node).</summary>
+    private string? EffectiveDefault(string? preferred) => preferred ?? ExitRouting?.Default;
 
     /// <summary>Start joining. Returns a human-readable error (state stays Idle) or null once the session is running
     /// (state Connecting — it flips to Connected on its own once the server hands out the overlay IP). All fallible
@@ -648,7 +672,7 @@ public sealed class Engine
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
-            // Plan route-mode-selector: only a domain-routing session hands the rule hooks to the node — full/apps keep the legacy pick order.
+            // Plan route-mode-selector: only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — mesh-only / exit-node keep the legacy pick order.
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
             Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
@@ -900,8 +924,8 @@ public sealed class Engine
         // kind waits for DnsRoutingReady: nothing is redirected before routing exists.
         // Plan client-dns-system-mode: a 'system' session touches no DNS at all — observation is forced off (zone-only,
         // nothing redirected), while the routing wish still feeds the inert diagnosis below.
-        // Plan route-mode-selector: observation (and with it observe-only capture and the inert diagnosis) belongs to domain
-        // routing only — RulesApply already excludes exit-node and mesh-only sessions, so a full/apps session never observes.
+        // Plan route-mode-selector: observation (and with it observe-only capture and the inert diagnosis) belongs to rule-applying
+        // sessions only — plan full-tunnel-app-domain-rules: every full-tunnel session; RulesApply excludes exit-node and mesh-only.
         var wished = s.Params.RulesApply && ExitRouting is { WantsObservation: true };
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
@@ -1270,11 +1294,25 @@ public sealed class Engine
             else if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
                 // Plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel.
-                // Plan route-mode-selector: only a domain-routing session can run LOCAL-default (a missing default there IS local);
-                // full/apps always full-tunnel, whatever default is stored.
-                var wantLocalBase = s.Params.RulesApply && EffectiveDefault(s.Params, s.Params.PreferredExitNodeId) == Gateway.Local;
+                // Plan full-tunnel-app-domain-rules: every full-tunnel session may run LOCAL-default — only when the unmatched target
+                // is explicitly this device (a missing default is auto = TUN-default).
+                var wantLocalBase = s.Params.RulesApply && EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local;
+                s.ConnectLocalTarget = wantLocalBase;
                 if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
-                { AppLog.Warn($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel"); wantLocalBase = false; } // never dead-end this host's internet because the OS lacks per-destination routing
+                {
+                    // Never dead-end this host's internet because the OS lacks per-destination routing: the full-tunnel base stays.
+                    // A per-app VPN session (Android) honours "this device" by restricting the VPN to the selected apps instead.
+                    if (s.Params.AppsOnlyVpn)
+                    {
+                        AppLog.Info("local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)");
+                    }
+                    else
+                    {
+                        AppLog.Warn($"local exit node not supported on {_platform.Name}: {noLe} — falling back to full tunnel");
+                    }
+
+                    wantLocalBase = false;
+                }
 
                 try
                 {
@@ -1309,13 +1347,13 @@ public sealed class Engine
                     }
 
                     // Plan local-exit-node: the per-destination router takes over from here. It re-applies itself on every map change, policy hot-reload and gateway pick; created only where the platform can do it (the fallback above already ruled out unsupported ones).
-                    // Plan route-mode-selector: and only for a domain-routing session — full/apps sessions carry no per-destination routes at all.
+                    // Plan route-mode-selector: and only for a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one).
                     if (s.Params.RulesApply && _platform.LocalExitUnsupported is null)
                     {
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
                             advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList(), // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
-                            missingDefault: Gateway.Local); // plan route-mode-selector: domain routing reads a missing default as direct — the same reading wantLocalBase used above
+                            missingDefault: null); // plan full-tunnel-app-domain-rules: a missing default is auto (TUN-default) — the same reading wantLocalBase used above
                     }
 
                     try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
