@@ -66,7 +66,7 @@ describe("hash routing", () => {
     expect(nav(root, "statistics").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders seven tabs; clicking DNS/Updates switches the page and mirrors #/<page> (plan web-ui-dns-updates-pages)", async () => {
+  it("renders eight tabs; clicking DNS/Updates switches the page and mirrors #/<page> (plan web-ui-dns-updates-pages)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
@@ -77,6 +77,7 @@ describe("hash routing", () => {
       "firewall",
       "statistics",
       "updates",
+      "diagnostics", // plan diagnostics-doctor-page task 08: the doctor tab next to DNS/Updates
       "logs",
     ]);
 

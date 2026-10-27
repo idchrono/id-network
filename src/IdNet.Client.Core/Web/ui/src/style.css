@@ -340,6 +340,25 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   #connect-bar { grid-column: 1 / -1; position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }
 
+/* ---- Diagnostics page (plan diagnostics-doctor-page task 08): layer-grouped checklist + live progress flips ---- */
+.diag-layer { margin-top: var(--s3); }
+.diag-layer-head { font-size: var(--fs-sm); text-transform: uppercase; letter-spacing: .06em; color: var(--dim); margin: var(--s2) 0 var(--s1); border-bottom: 1px solid var(--line); padding-bottom: var(--s1); }
+.diag-row { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s1) 0; }
+.diag-body { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; } /* long details/hints wrap instead of pushing the duration off-card */
+.diag-title { font-weight: 600; }
+.badge.diag-pass { color: var(--accent); } /* green = behaves as expected */
+.badge.diag-warn { color: var(--warn); }   /* yellow = suspicious, never blocks higher layers */
+.badge.diag-fail { color: var(--err); }    /* red = proven broken — the hint line under it says what to do */
+.badge.diag-skip { color: var(--dim); }    /* grey = blocked / not applicable */
+.diag-hint { color: var(--warn); font-size: var(--fs-md); margin: 2px 0 0; }
+.diag-dur { white-space: nowrap; }
+.diag-stale { opacity: .5; }               /* previous verdict shown while this run hasn't re-reported the row yet */
+#diag-live { list-style: none; margin: var(--s2) 0; padding: 0; }
+#diag-live li { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s1) 0; }
+.spinner { width: 11px; height: 11px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; display: inline-block; vertical-align: -1px; margin-right: var(--s1); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
 @media (max-width: 599.98px) {
   .conn-setting { width: auto; flex-wrap: wrap; } /* max-content would keep a long setting line wider than the phone */
@@ -353,6 +372,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   #exit-test-domain { flex: 1 1 100%; } /* its own row; the check button wraps below */
   .stats-speed { gap: var(--s2) var(--s4); }
   #peer-search { min-width: 0; flex-basis: 100%; } /* search on its own row, the filter chips below it */
+  #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
   #modal-card:has(#incident-lines) { width: 100%; } /* the incident window becomes a sheet like every modal (its 940 px rule outranks the shared one) */
   /* header ≈ 48 px only (the nav moves into the ☰ menu) + page/card padding + sub-tabs + the wrapped Log head ≈ 240 px above and below the box */
   #log { height: calc(100vh - 240px); height: calc(100dvh - 240px); }

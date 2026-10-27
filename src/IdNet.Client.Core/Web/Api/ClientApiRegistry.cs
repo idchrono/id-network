@@ -38,10 +38,13 @@ public static class ClientApiRegistry
     /// <summary>Per-app VPN allowlist candidates — android-only capability, 404 wherever none is registered (task 09).</summary>
     public static IReadOnlyList<ApiClientRoute> Apps { get; } = AppsApi.Routes;
 
+    /// <summary>Diagnostics ("doctor") run + last report (plan diagnostics-doctor-page task 06).</summary>
+    public static IReadOnlyList<ApiClientRoute> Diagnostics { get; } = DiagApi.Routes;
+
     /// <summary>Every registered route in registration order — the desktop adapter maps this list verbatim, keeping the historical
-    /// route-table order intact (the one from the original hand-written MapApi calls). The apps area APPENDS at the end so every
-    /// pre-existing route keeps its exact table position.</summary>
-    public static IReadOnlyList<ApiClientRoute> All { get; } = [.. Tunnel, .. Profiles, .. Routing, .. Domains, .. Import, .. StatsLog, .. Peers, .. PortForwards, .. Updates, .. Apps];
+    /// route-table order intact (the one from the original hand-written MapApi calls). New areas APPEND at the end so every
+    /// pre-existing route keeps its exact table position (apps first, then the diagnostics area).</summary>
+    public static IReadOnlyList<ApiClientRoute> All { get; } = [.. Tunnel, .. Profiles, .. Routing, .. Domains, .. Import, .. StatsLog, .. Peers, .. PortForwards, .. Updates, .. Apps, .. Diagnostics];
 
     /// <summary>Resolves a request line to its route (case-insensitive method + literal path, with one optional <c>{id}</c> segment).
     /// Exact-literal matching is all the current table needs; SSE stays hand-mapped on both hosts for now.</summary>

@@ -33,8 +33,9 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
-  Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs
-  Platform/      IClientPlatform.cs                 # the OS seam: TUN, routing, system DNS, exit-node role
+  Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs PortForwardsCommand.cs DiagCommand.cs
+  Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/ (plan diagnostics-doctor-page — layered doctor checks; see features/diagnostics/)
+  Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
   Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs CapturedDomainsFile.cs UpdateSettings.cs
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat

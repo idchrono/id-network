@@ -27,7 +27,7 @@ namespace IdNet.Client.Mac;
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
-public sealed class MacPlatform : IClientPlatform
+public sealed class MacPlatform : IClientPlatform, IClientDiagnostics
 {
     // Per-destination local-exit routing (plan local-exit-node): the session context live mode switches need, captured while it is still resolvable.
     private IPAddress? _physicalGw;  // resolved BEFORE any /1 split exists — afterwards every lookup answers with the utun itself
@@ -137,6 +137,79 @@ public sealed class MacPlatform : IClientPlatform
     public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
+
+    // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
+    // Observation only: ifconfig/route invocations here never mutate anything (all installs live in MacNetConfig). Parsing is
+    // pure and unit-tested off-host in MacProbe — including route(8)'s indented fields, the FM2 trim lesson.
+
+    /// <inheritdoc />
+    public DiagProbeResult TunProbe()
+    {
+        try
+        {
+            var overlay = MacProbe.FindOverlayAddress(MacProbe.ParseUtnAddresses(Capture("ifconfig", "-a")));
+            return overlay is null
+                ? new(false, "no utun interface carries an address in the mesh overlay space")
+                : new(true, $"'{overlay.Iface}' up with {overlay.Ip}");
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"TUN probe failed: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Darwin has no fwmark: loop avoidance is the server's /32 escape route out the physical gateway, so that
+    /// host must resolve via en*, not back through a utun. The server IP comes from <paramref name="active"/> when the caller
+    /// knows it, else from this instance's captured session context (null on both → nothing verifiable).</remarks>
+    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    {
+        if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
+        {
+            return new(true, "host routing untouched by design (mesh-only)"); // no utun default, no escape route expected
+        }
+
+        var serverIp = active?.ServerIp ?? _serverIp;
+        if (serverIp is null)
+        {
+            return new(false, "cannot verify the server escape route — no resolved server IP in hand or in session context");
+        }
+
+        try
+        {
+            var output = Capture("route", $"-n get -inet {serverIp}");
+            var iface = MacProbe.ParseField(output, "interface");
+            if (iface is null)
+            {
+                return new(false, $"`route -n get -inet {serverIp}` answered without an interface field");
+            }
+
+            return MacProbe.EscapeRouteIsPhysical(output)
+                ? new(true, $"escape route to {serverIp} exits via '{iface}' (gateway {MacProbe.ParseField(output, "gateway") ?? "?"})")
+                : new(false, $"traffic to {serverIp} leaves via '{iface}' — the loop-avoidance escape route is gone (FM2 self-DoS signature)");
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"routing probe failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
+    /// same failure shape, but capturing output instead of discarding it).</summary>
+    private static string Capture(string fileName, string arguments)
+    {
+        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        string output = p.StandardOutput.ReadToEnd();
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+        }
+
+        return output;
+    }
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 

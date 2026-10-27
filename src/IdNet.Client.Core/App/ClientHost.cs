@@ -45,6 +45,8 @@ public static class ClientHost
             // file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
 
             case "peers": return await PeersCommand.RunAsync(args, o.Binary);
+            // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
+            case "doctor": return await DiagCommand.RunAsync(args, o.Binary);
             case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
             // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
             case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);

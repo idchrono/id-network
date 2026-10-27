@@ -345,6 +345,14 @@ public sealed class Engine
     public UpdateAnnouncement? Update => _session?.Node.Update;
     public string NodeIdHex => _session?.Node.NodeIdHex ?? "";
 
+    /// <summary>The device hostname the LIVE session registered under (null when idle) — the doctor's own-name projection reads it
+    /// together with <see cref="NetworkId"/> to build the <c>&lt;device&gt;.&lt;network&gt;.idnet</c> FQDN its DNS check queries
+    /// (plan diagnostics-doctor-page #3); same source of truth as the node's self-resolution.</summary>
+    public string? RegisteredName => _session?.Node.RegisteredName;
+
+    /// <summary>The hosted network id the LIVE session registered into (null when idle) — the middle label of every mesh FQDN.</summary>
+    public string? NetworkId => _session?.Params.NetworkId;
+
     /// <summary>The local DNS resolver's loopback port (plan server-controlled-dns): the platform redirection points
     /// the host's udp/tcp 53 at <c>127.0.0.1:&lt;port&gt;</c> while a DNS policy is active. Deliberately NOT 5353 — that
     /// port is commonly taken (on macOS Chrome/mDNS bind it), which made the resolver unbindable and mesh DNS dead.</summary>
@@ -376,6 +384,13 @@ public sealed class Engine
     public string? ActiveGatewayNodeId
     {
         get { var s = _session; return s is null ? null : (s.LocalExit?.IsLocalDefault == true ? Gateway.Local : s.Node.ActiveGatewayNodeId); }
+    }
+
+    /// <summary>Per-peer UDP path state (candidate endpoints / confirmed direct / relay-pinned last rx) for the doctor's
+    /// peer-path check (plan diagnostics-doctor-page #6) — empty while idle. Read-only snapshot, safe from any thread.</summary>
+    public IReadOnlyList<MeshNode.PeerPath> PeerPaths
+    {
+        get { var s = _session; return s is null ? [] : s.Node.GetPeerPaths(); }
     }
 
     /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is

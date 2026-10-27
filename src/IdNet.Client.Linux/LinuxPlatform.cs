@@ -18,8 +18,9 @@ namespace IdNet.Client.Linux;
 /// change: each member forwards to the helper the engine used to call directly. Also the per-app tunnel capability
 /// (<see cref="IAppSplitTunnel"/>, plan linux-per-app-split-tunnel) on hosts with the unified cgroup v2 hierarchy: a non-empty
 /// allowlist switches a full-tunnel setup to app mode (cgroup-marked traffic only, rule 101) — an empty one keeps every step as before.
-/// The provider answers non-empty only in an App split session (plan route-mode-selector), so app mode never meets local exit.</summary>
-public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel
+/// The provider answers non-empty only in an App split session (plan route-mode-selector), so app mode never meets local exit.
+/// And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
+public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IClientDiagnostics
 {
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
     private IReadOnlyList<string>? _localSubnets;
@@ -231,6 +232,61 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel
     }
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes)
+
+    // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
+    // Observation only: `ip` invocations here never mutate anything (all installs live in NetConfig). Parsing is pure and
+    // unit-tested off-host in LinuxProbe; these methods just capture stdout and phrase the verdict for the doctor report.
+
+    /// <inheritdoc />
+    public DiagProbeResult TunProbe()
+    {
+        try
+        {
+            var overlay = LinuxProbe.FindOverlayAddress(LinuxProbe.ParseAddresses(Capture("ip", "-o addr show")));
+            return overlay is null
+                ? new(false, $"no '{LinuxProbe.TunPrefix}*' TUN interface carries an IPv4 address")
+                : new(true, $"'{overlay.Iface}' up with {overlay.Ip}");
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"TUN probe failed: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Linux reads the kernel's rule table directly — <paramref name="active"/> needs no consulting because the idnet
+    /// rules are identified by priority alone; <paramref name="routeMode"/> selects WHICH shape is healthy (plan
+    /// route-mode-selector), an unknown mode judging as full tunnel.</remarks>
+    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    {
+        _ = active; // the rule identities do not depend on session parameters
+        try
+        {
+            var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules(Capture("ip", "rule show")), routeMode);
+            return new(ok, detail);
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"routing probe failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
+    /// same failure shape, but capturing output instead of discarding it).</summary>
+    private static string Capture(string fileName, string arguments)
+    {
+        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        string output = p.StandardOutput.ReadToEnd();
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+        }
+
+        return output;
+    }
 
     // ---- self-update install + restart (plan client-auto-update) --------------------------------------------------
 

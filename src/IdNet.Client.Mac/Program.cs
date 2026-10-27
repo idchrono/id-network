@@ -24,6 +24,10 @@ const string Usage = """
       idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the mesh DNS zone, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
+      idnet-client-mac doctor [--json]        run the layered connectivity checklist on the running instance's
+                                         web ui (--web-port/--web-token as for peers); prints a LAYER/CHECK/STATUS/
+                                         DETAIL table with hints under failures; exit 0 = no failing check, 1 = any
+                                         fail or unreachable; --json prints the raw report body
        idnet-client-mac access-rules …             manage per-peer allow/block rules (~/.config/idnet/access-rules.json):
          list                               show the current rules
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance

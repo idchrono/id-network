@@ -13,7 +13,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "dns", "routing", "firewall", "statistics", "updates", "logs"];
+const PAGES = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"];
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
 const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "capture-table"];
 
@@ -49,6 +49,16 @@ const SEED = {
     txBps: 0,
     ping: null,
     drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "timeout", detail: "no pong", linkUptimeSec: 60, downtimeSec: 2, reconnectAttempt: 1 }],
+  },
+  // the Diagnostics page (plan diagnostics-doctor-page task 08) mirrors GET /api/diag/last on mount — seed one finished run
+  "/api/diag/last": {
+    runId: "r1",
+    startedUtc: "2026-01-01T00:00:00Z",
+    durationMs: 3456,
+    layers: [
+      { layer: "server", checks: [{ id: "server-tcp", layer: "server", title: "Server reachable", status: "pass", detail: "rtt 12 ms", hint: null, durationMs: 12 }] },
+      { layer: "dns", checks: [{ id: "doh-reachability", layer: "dns", title: "DoH reachability", status: "fail", detail: "timed out after 5 s", hint: "provider blocked via tunnel", durationMs: 5000 }] },
+    ],
   },
 };
 

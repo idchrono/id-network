@@ -38,7 +38,7 @@ namespace IdNet.Client.Windows;
 /// </list>
 /// Everything here needs elevation (creating/opening a Wintun adapter, editing routes): run from an administrator
 /// terminal or install as a service (<c>scripts/install-service-windows.ps1</c>, LocalSystem is elevated).</summary>
-public sealed class WinPlatform : IClientPlatform
+public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 {
     /// <summary>The adapter this process opened/created — routing installs on its LUID, which only the open handle
     /// can authoritatively provide (wireguard-go's approach; .NET 10's managed NetworkInterface exposes no numeric
@@ -174,6 +174,73 @@ public sealed class WinPlatform : IClientPlatform
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
     private static string DnsStatePath => ConfigPaths.File("dns-override.json");
+
+    // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
+    // Observation only: netsh reads the interface table, the state file is opened for reading — nothing here mutates routes
+    // or adapters (all installs live in WinNetConfig/WinDnsOverride). Parsing is pure and unit-tested off-host in WinProbe.
+
+    /// <inheritdoc />
+    public DiagProbeResult TunProbe()
+    {
+        try
+        {
+            var adapter = WinProbe.FindTunnelAdapter(WinProbe.ParseInterfaces(Capture("netsh.exe", "interface ipv4 show interfaces")));
+            return adapter is null
+                ? new(false, $"no '{WinProbe.AdapterName}' tunnel adapter exists")
+                : new(true, $"'{adapter.Name}' present (ifindex {adapter.IfIndex}, state {adapter.State})");
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"TUN probe failed: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Windows has no fwmark and its /1 split lives in the IP Helper table; what genuinely breaks on this platform
+    /// is DNS-override half-state (plan windows-exit-rules-dns-observation), so the routing verdict reads the override's own
+    /// crash-recovery file: absent = nothing installed, present must be parseable AND name a recognized resolver target —
+    /// plain 127.0.0.1 or one of the bind-fallback marker aliases 127.0.0.54–58. <paramref name="active"/> plays no part.</remarks>
+    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    {
+        _ = active; // the override state file is self-describing — session parameters add nothing
+        if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
+        {
+            return new(true, "host adapter DNS untouched by design (mesh-only)"); // plan route-mode-selector: mesh installs no override
+        }
+
+        string? json = null;
+        try
+        {
+            if (File.Exists(DnsStatePath))
+            {
+                json = File.ReadAllText(DnsStatePath);
+            }
+        }
+        catch (Exception ex)
+        {
+            return new(false, $"DNS override state at '{DnsStatePath}' could not be read: {ex.Message}");
+        }
+
+        var verdict = WinProbe.ParseDnsOverrideState(json);
+        return new(verdict.Healthy, verdict.Detail);
+    }
+
+    /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunScCommand
+    /// below — same child-process posture, but capturing output instead of discarding it).</summary>
+    private static string Capture(string fileName, string arguments)
+    {
+        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        string output = p.StandardOutput.ReadToEnd();
+        string err = p.StandardError.ReadToEnd();
+        p.WaitForExit(); // .NET 10: WaitForExit() is void — the exit code comes from ExitCode
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {err.Trim()}");
+        }
+
+        return output;
+    }
 
     /// <summary>The LUID of our own adapter, or an actionable error when this platform instance never created one
     /// (the engine always CreateTun()s first; anything else is a wiring bug worth failing loudly on).</summary>

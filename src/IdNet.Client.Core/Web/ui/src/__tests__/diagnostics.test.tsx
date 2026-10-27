@@ -1,0 +1,116 @@
+// The Diagnostics page (plan diagnostics-doctor-page task 08): the finished report renders as a layer-grouped checklist with
+// pass/warn/fail/skip chips and hint lines ONLY under failures; before the first run GET /api/diag/last answers {never:true}
+// and the page shows its empty prompt. Clicking Run disables the button for the whole in-flight POST while "diag-progress" SSE
+// frames flip per-check statuses live; and a run started ELSEWHERE (the CLI) still drives the same disabled+spinner state from
+// its progress frames alone, resolving once a poll of GET /api/diag/last sees the finished report's new runId.
+import { act, cleanup } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { renderAuthed, settle, stubServer } from "./fakeServer";
+
+const REPORT = {
+  runId: "r1",
+  startedUtc: "2026-10-27T10:00:00Z",
+  durationMs: 3456,
+  layers: [
+    { layer: "server", checks: [{ id: "server-tcp", layer: "server", title: "Server reachable", status: "pass", detail: "rtt 12 ms", hint: null, durationMs: 12 }] },
+    {
+      layer: "dns",
+      checks: [
+        { id: "mesh-dns", layer: "dns", title: "Mesh DNS", status: "warn", detail: "peer name stale", hint: "must not render on warn", durationMs: 8 },
+        { id: "doh-reachability", layer: "dns", title: "DoH reachability", status: "fail", detail: "timed out after 5 s", hint: "provider blocked via tunnel — check the exit path", durationMs: 5000 },
+      ],
+    },
+    { layer: "gatewayEgress", checks: [{ id: "gateway-egress", layer: "gatewayEgress", title: "Gateway egress", status: "skip", detail: "skipped — blocked by failed gate 'doh-reachability'", hint: null, durationMs: 0 }] },
+  ],
+};
+
+const REPORT2 = { ...REPORT, runId: "r2", layers: [{ layer: "health", checks: [{ id: "data-plane-health", layer: "health", title: "Data plane health", status: "pass", detail: "rx growing", hint: null, durationMs: 3 }] }] };
+
+const ok = (body: unknown) => ({ status: 200, ok: true, statusText: "OK", json: async () => body });
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  history.replaceState(null, "", "/");
+});
+
+async function openDiagnostics(view: Awaited<ReturnType<typeof renderAuthed>>["view"]) {
+  act(() => (view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click());
+  await settle();
+}
+
+/** stubServer + a diag-aware fetch overlay: GET /api/diag/last answers `state.last` (read per request), POST /api/diag/run
+ *  hangs until releaseRun() answers it with REPORT2. Mutate `.state` between awaits to move the server's answer. */
+function stubDiag(state: { last: unknown }) {
+  const base = stubServer();
+  let releaseRun!: (res: unknown) => void;
+  vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
+    if (path === "/api/diag/run" && (init?.method ?? "GET") === "POST") return new Promise((res) => (releaseRun = res));
+    if (path === "/api/diag/last") return ok(state.last);
+    return base(path, init); // the canned bootstrap endpoints, untouched
+  }));
+  return { state, releaseRun: () => act(async () => void releaseRun(ok(REPORT2))) };
+}
+
+describe("diagnostics page", () => {
+  it("renders the cached report grouped by layer with color-coded chips and hints only under failures", async () => {
+    stubServer({ "/api/diag/last": REPORT });
+    const { view } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+
+    expect([...root.querySelectorAll(".diag-layer-head")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
+    expect(root.querySelectorAll(".diag-row").length).toBe(4);
+    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
+    for (const [cls, status] of [["diag-pass", "pass"], ["diag-warn", "warn"], ["diag-fail", "fail"], ["diag-skip", "skip"]] as const)
+      expect(root.querySelector(`.${cls}`)?.textContent).toBe(status);
+
+    // hint lines appear ONLY on fail rows — the seeded warn row carries one and must not show it
+    const hints = [...root.querySelectorAll(".diag-hint")];
+    expect(hints.length).toBe(1);
+    expect(hints[0].textContent).toContain("provider blocked via tunnel");
+    expect(root.querySelector("#diag-empty")).toBeNull();
+    expect(root.querySelector("#diag-footer")?.textContent).toContain("3.5 s"); // total duration footer
+  });
+
+  it("empty before the first run; Run disables the button while in flight, flips checks live from SSE frames, renders the report when it lands", async () => {
+    const dyn = stubDiag({ last: { never: true } });
+    const { view, es } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+    expect(root.querySelector("#diag-empty")).not.toBeNull(); // {never:true} → prompt, no checklist
+
+    const btn = root.querySelector("#diag-run") as HTMLButtonElement;
+    act(() => btn.click());
+    expect(btn.disabled).toBe(true); // disabled for the whole in-flight POST…
+    expect(btn.textContent).toContain("running");
+
+    act(() => es.emit("diag-progress", { checkId: "server-tcp", status: "pass" })); // …with per-check statuses flipping live as frames land
+    expect([...root.querySelectorAll("#diag-live .badge")].map((b) => b.textContent)).toEqual(["pass"]);
+    expect(btn.disabled).toBe(true);
+
+    await dyn.releaseRun(); // POST answers with the full report
+    await settle();
+    expect(root.querySelectorAll(".diag-row").length).toBe(1); // REPORT2's single health check
+    expect(root.querySelector("#diag-live")).toBeNull();
+    expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false); // re-armed
+  });
+
+  it("a run started elsewhere (SSE progress only) disables Run and resolves when GET /api/diag/last shows the finished report", async () => {
+    const dyn = stubDiag({ last: REPORT }); // a previous report stands rendered while the foreign run progresses
+    const { view, es } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+    const btn = root.querySelector("#diag-run") as HTMLButtonElement;
+    expect(btn.disabled).toBe(false);
+
+    act(() => es.emit("diag-progress", { checkId: "server-tcp", status: "warn" })); // another initiator — this tab never POSTed
+    expect(btn.disabled).toBe(true); // …still flips to the running+spinner state
+    expect(root.querySelector("#diag-run .spinner")).not.toBeNull();
+
+    dyn.state.last = REPORT2; // the foreign run finishes → LastReport gains a new runId
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1400)))); // past the page's 1 s completion poll
+    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
+    expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false);
+  });
+});

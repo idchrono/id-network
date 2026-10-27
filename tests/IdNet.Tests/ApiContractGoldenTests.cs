@@ -341,6 +341,32 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("apps-not-supported", HttpMethod.Get, "/api/apps", fx => fx.SendAsync(HttpMethod.Get, "/api/apps"));
 
 
+    // ---- diagnostics ("doctor") -------------------------------------------------------------------
+    // Idle-state fixture: server-tcp Skips (the default profile has no host), control-session Fails its gate ("not connected (state:
+    // idle)") so every higher layer reports Skip naming the blocker — all detail strings are static. Only run identity and durations
+    // vary per execution; Normalize pins startedUtc to @iso@ and every durationMs to a numeric placeholder (runId collapses via @id@).
+
+    [Fact]
+    public async Task DiagRun_Idle_Golden()
+        => await CaptureAsync("diag-run-idle", HttpMethod.Post, "/api/diag/run", fx => fx.SendAsync(HttpMethod.Post, "/api/diag/run"));
+
+    [Fact]
+    public async Task DiagLast_Never_Golden()
+        => await CaptureAsync("diag-last-never", HttpMethod.Get, "/api/diag/last", fx => fx.SendAsync(HttpMethod.Get, "/api/diag/last"));
+
+    [Fact]
+    public async Task DiagLast_After_Run_Golden()
+        => await CaptureAsync("diag-last-after-run", HttpMethod.Get, "/api/diag/last", async fx =>
+        {
+            await fx.SendAsync(HttpMethod.Post, "/api/diag/run"); // one completed run fills the cache — GET last now answers that very report
+            return await fx.SendAsync(HttpMethod.Get, "/api/diag/last");
+        });
+
+    [Fact]
+    public async Task DiagRun_Unauthorized_Golden()
+        => await CaptureAsync("diag-run-unauthorized", HttpMethod.Post, "/api/diag/run", fx => fx.Http.PostAsync("/api/diag/run", null));
+
+
     // ---- capture / pin ------------------------------------------------------------------------------
 
     /// <summary>Runs one scenario on a fresh fixture and pins its response envelope against goldens/{name}.json (byte-for-byte after the
@@ -373,13 +399,17 @@ public sealed class ApiContractGoldenTests
 
     /// <summary>Volatile fields normalized before pinning so the fixtures stay deterministic across runs while their SHAPES stay pinned:
     /// appVersion/currentVersion drift with every release build; generated ids (profiles, access rules, forwards — 32-hex Guids) are random
-    /// per run (their semantics are covered by the unit suites); download filenames carry the request instant.</summary>
+    /// per run (their semantics are covered by the unit suites); download filenames carry the request instant. The diag report adds two:
+    /// startedUtc pins to @iso@ (run instant) and every durationMs collapses to -1 (probe timings always move — the placeholder keeps the
+    /// "number here" shape pinned). Neither key appears in any pre-existing golden, so these rules never touch older fixtures.</summary>
     private static string Normalize(string body)
     {
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"appVersion\":\"[^\"]+\"", "\"appVersion\":\"@app-version@\"");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"currentVersion\":\"[^\"]+\"", "\"currentVersion\":\"@build-version@\"");
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\b[0-9a-f]{32}\b", "@id@");
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\d{8}T\d{6}Z", "@stamp@");
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"startedUtc\":\"[^\"]*\"", "\"startedUtc\":\"@iso@\"");
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"durationMs\":-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?", "\"durationMs\":-1");
         return body;
     }
 

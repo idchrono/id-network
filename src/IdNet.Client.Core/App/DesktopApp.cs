@@ -5,6 +5,7 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
+using IdNet.Client.Diagnostics;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
@@ -70,6 +71,11 @@ public sealed class DesktopApp
     /// desired profile); ClientHost restores the desire on every interactive start while it stands — across crashes, updates,
     /// reboots and redeploys alike. Not touched by service mode: its unit connects via --config.</summary>
     public ConnectionStateStore ConnectionState { get; }
+
+    /// <summary>The doctor's single-flight diagnostics runner (plan diagnostics-doctor-page task 06): one instance per app so an API
+    /// run started from the SPA and one from the CLI can never overlap (probes ride the connection they diagnose). The suite comes
+    /// from <see cref="DiagSuite"/>; each run carries its own freshly projected <see cref="DiagContext"/> built by the diag API.</summary>
+    public DiagRunner Diagnostics { get; } = new(DiagSuite.Create(DiagContext.Empty));
 
     /// <summary>Host capability for the per-app allowlist surface (plan android-web-ui-parity task 09): Android sets this to a
     /// PackageManager-backed inventory at startup; Linux sets its <c>.desktop</c> inventory when it can split by app (cgroup v2,
@@ -184,6 +190,15 @@ public sealed class DesktopApp
     /// <summary>Peers joining/leaving the mesh.</summary>
     public event Action<MeshPresence>? PresenceChanged;
 
+    /// <summary>Raised once per doctor check reaching a terminal status while a run started through POST /api/diag/run progresses
+    /// (plan diagnostics-doctor-page task 06): <c>Web/Api/EventStreams</c> bridges these onto the SSE channel as tiny "diag-progress"
+    /// frames so the SPA flips rows live. Emitted on runner threads; subscribers must not assume any particular thread.</summary>
+    public event Action<string, DiagStatus>? DiagProgressChanged;
+
+    /// <summary>Fires one <see cref="DiagProgressChanged"/> frame — handed to <c>DiagRunner.TryStart</c> as its progress callback by
+    /// the diag API. Best-effort by contract: the runner already swallows subscriber exceptions.</summary>
+    internal void ReportDiagProgress(string checkId, DiagStatus status) => DiagProgressChanged?.Invoke(checkId, status);
+
     /// <summary>The /api/state payload: everything the UI shows on the main card.</summary>
     public object GetState()
     {
@@ -249,6 +264,19 @@ public sealed class DesktopApp
         lock (_gate)
         {
             return new { profiles = _profiles.ToList(), activeId = _activeId };
+        }
+    }
+
+    /// <summary>The currently selected profile — what a connect without an explicit id would use (null only when the store is empty).
+    /// The diag API resolves the server control endpoint from it (plan diagnostics-doctor-page check #1).</summary>
+    public Profile? ActiveProfile
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _profiles.FirstOrDefault(p => p.Id == _activeId);
+            }
         }
     }
 

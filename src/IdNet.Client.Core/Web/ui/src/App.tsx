@@ -16,6 +16,7 @@ import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import StatisticsPage from "./pages/StatisticsPage";
 import UpdatesPage from "./pages/UpdatesPage";
+import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
 import Toasts, { useToasts } from "./components/Toasts";
 import { ConfirmProvider } from "./components/Confirm";
@@ -47,6 +48,7 @@ const NAV: { page: PageName; label: string }[] = [
   { page: "firewall", label: "Firewall" },
   { page: "statistics", label: "Statistics" },
   { page: "updates", label: "Updates" },
+  { page: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
   { page: "logs", label: "Logs" },
 ];
 const MENU_ITEMS = NAV.map((n) => ({ id: n.page, label: n.label, badge: n.page === "routing" ? <UnsavedDot /> : undefined })); // the compact ☰ menu's items (task 05)
@@ -452,6 +454,13 @@ export default function App() {
       d({ type: "log-line", line: f.line, tsUtc: typeof f.tsUtc === "string" ? f.tsUtc : null, level: f.level === "debug" || f.level === "info" || f.level === "warn" || f.level === "error" ? f.level : null });
     });
     es.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatesCard refetches /api/update now instead of waiting for its 10 s poll
+    es.addEventListener("diag-progress", (e) => {
+      // one doctor check reached a terminal status (plan diagnostics-doctor-page task 08): the frame is the tiny {checkId,status};
+      // it marks a run active wherever it started and flips the Diagnostics page's rows live. Unknown statuses are ignored.
+      const f = JSON.parse((e as MessageEvent).data);
+      if (typeof f?.checkId === "string" && (f.status === "pass" || f.status === "warn" || f.status === "fail" || f.status === "skip"))
+        d({ type: "diag-progress", checkId: f.checkId, status: f.status });
+    });
     es.onopen = () => d({ type: "conn-live", live: true });
     es.onerror = () => d({ type: "conn-live", live: false });
     return () => es.close();
@@ -583,6 +592,7 @@ export default function App() {
               <FirewallPage hidden={s.page !== "firewall"} />
               <StatisticsPage hidden={s.page !== "statistics"} />
               <UpdatesPage hidden={s.page !== "updates"} />
+              <DiagnosticsPage hidden={s.page !== "diagnostics"} />
               <LogsPage hidden={s.page !== "logs"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />
