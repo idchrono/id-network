@@ -1,11 +1,13 @@
 ---
 type: bug
-status: implemented
+status: completed
 created: 2026-10-28
 updated: 2026-10-29
 ---
 
 # Android: reopening from the notification shows disconnected after swipe-close (no desired-state restore) + cold-start NPE in ApplyBarScheme
+
+## Status: Completed (2026-10-29 — 6bc77f6)
 
 ## Summary
 
@@ -86,7 +88,7 @@ Tests: no wire-contract or Client.Core changes, so goldens are untouched. Device
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-29 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-29 · **Commit:** 6bc77f6
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
