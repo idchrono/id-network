@@ -5,6 +5,7 @@ using Android.OS;
 using Android.Views;
 using Android.Webkit;
 using IdNet.Core; // AppVersion
+using IdNet.Client.Tunnel; // TunnelState (desire-restore check below)
 
 namespace IdNet.Client.Droid;
 
@@ -46,6 +47,18 @@ public sealed class MainActivity : Activity
         ApiDispatcher.Init(AppHost.App, this, RequestVpnConsentAsync);
         ApiDispatcher.SetStartupToast(startupToast);
 
+        // An OEM kill takes the whole process down together with the tunnel, but the desire ("wanted connected") stands
+        // on disk — and the desktop contract restores that desire on every interactive start. The shell does the same:
+        // an ACTION-LESS service start lands exactly on IdNetVpnService's systemRestart branch → TryRestoreConnection,
+        // so reopening after a silent death converges to connecting→connected instead of stuck-idle. Safe by existing
+        // guards: the service ignores starts while Engine.State != Idle (no double-connect), and RequestDisconnect
+        // clears the desire synchronously, so user intent still wins. JoinActivity must NOT gain this kick.
+        if (AppHost.App.ConnectionState.ConnectOnStart && AppHost.App.Engine.State == TunnelState.Idle)
+        {
+            Android.Util.Log.Info(ApiDispatcher.LogTag, "shell: desired connection stands, engine idle — starting service to restore");
+            StartForegroundService(new Intent(this, typeof(IdNetVpnService)));
+        }
+
         _web = new WebView(this);
         _web.Settings!.JavaScriptEnabled = true;  // the SPA needs JS; every response still comes from interception only
         _web.Settings.DomStorageEnabled = true;   // localStorage exists for parity even though native mode keeps no token
@@ -57,8 +70,12 @@ public sealed class MainActivity : Activity
         _shell = new Android.Widget.FrameLayout(this);
         _shell.SetOnApplyWindowInsetsListener(new InsetsAsPadding());
         _shell.AddView(_web, new Android.Widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.MatchParent));
-        ApplyBarScheme(Resources?.Configuration);
         SetContentView(_shell);
+        // Must run AFTER SetContentView: on API ≥ 30 ApplyBarScheme touches Window.InsetsController, and
+        // PhoneWindow.getInsetsController() dereferences the not-yet-created DecorView before SetContentView → NPE at
+        // every cold start (dropbox data_app_crash ×4 on SM-A307FN). No visual reordering concern either way: the
+        // _shell background is set here, before the first frame is drawn. OnConfigurationChanged needs no such care.
+        ApplyBarScheme(Resources?.Configuration);
         _web.LoadUrl(ApiDispatcher.Origin);
         Android.Util.Log.Info(ApiDispatcher.LogTag, $"shell opened app v{AppVersion.Current} origin={ApiDispatcher.Origin}");
 

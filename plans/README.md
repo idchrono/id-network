@@ -25,6 +25,7 @@ _None open._
 
 | Item | Description | Blockers |
 |------|-------------|----------|
+| [Android: reopening from the notification shows disconnected after swipe-close (no desired-state restore) + cold-start NPE in ApplyBarScheme](bugs/android-notification-tap-shows-disconnected.md) | Swipe-kill takes the process down with the tunnel; the desire stands but only the service's OnStartCommand restores it, so a reopened shell sits at idle; plus every ≥ Android 10 cold start crashes on `ApplyBarScheme` before `SetContentView` (regression 4541cdd, reproduced ×4 on SM-A307FN). Fix: reorder insets call + restore desire from MainActivity via an action-less service start. Implemented; verification also found and fixed a shared SPA race (stale `/api/state` snapshot clobbering fresher live frames — now guarded by a capture-time `stateSeq`). | Manual device checks left: real recents-swipe + notification tap, process-survives-swipe path, dark+light bar-scheme sign-off |
 | [Android: JNI SIGABRT in WebView request interceptor](bugs/android-webview-interceptor-jni-sigabrt.md) | Native abort from stale/deleted JNI Global in `MainActivity_Interceptor.n_shouldInterceptRequest`; kills the shell and its tunnel; reproduced ×4 incl. idle plain-UI churn. | **Shipping blocker** for the Android release; upstream Mono-bridge corroboration not yet confirmed (search tooling blocked this session) |
 
 ## Archive

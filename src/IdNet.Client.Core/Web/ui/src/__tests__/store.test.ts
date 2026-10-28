@@ -1,7 +1,7 @@
 // Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
 import { beforeEach, describe, expect, it } from "vitest";
 import { initStore, LOG_CAP, reducer, routingSubFromHash, type Store } from "../store";
-import type { AppGroupDraft, ExitGroup, ExitRule } from "../types";
+import type { AppGroupDraft, ExitGroup, ExitRule, PeerInfo, StateFrame } from "../types";
 import { canonicalizeExitRules, isAppGroupsDirty, isTrafficDirty, wireExitNodes } from "../utils";
 
 // uid defaults to one derived from the pattern, so expectations can name a row's uid without knowing the minted value
@@ -377,6 +377,50 @@ describe("stats frame", () => {
     expect(live.stats?.ping).toBe(ping); // the frame is stored as-is — the reducer never rebuilds it
     const idle = reducer(live, { type: "stats", stats: { rxBps: 0, txBps: 0, ping } }); // the session left…
     expect(idle.stats?.ping).toBe(ping); // …but the last ping still rides the idle frame; the badge hides via the selector
+  });
+});
+
+// Plan android-notification-tap-shows-disconnected task 03: every producer of /api/state stamps a capture-time seq; the
+// reducer drops an incoming state-frame whose seq is LOWER than the applied one, so a slow GET that snapshotted the Engine
+// before a transition can no longer resolve after — and clobber — the fresher live SSE/bridge frame it raced with at page boot.
+describe("state-frame staleness guard", () => {
+  const frame = (state: StateFrame["state"], stateSeq?: number): StateFrame => ({ state, status: state, peers: [], ...(stateSeq === undefined ? {} : { stateSeq }) });
+
+  it("a lower-seq frame never overwrites a higher one — returns the SAME store reference (no re-render either)", () => {
+    const s1 = reducer(store(), { type: "state-frame", st: frame("connecting", 7) });
+    expect(s1.st.state).toBe("connecting");
+    const s2 = reducer(s1, { type: "state-frame", st: frame("connected", 9) }); // newer capture wins
+    expect(s2.st).toMatchObject({ state: "connected", stateSeq: 9 });
+    // the exact bug: the bridge pushed connected (:09.200), then the pre-transition GET resolved (:09.189 snapshot)
+    expect(reducer(s2, { type: "state-frame", st: frame("connecting", 8) })).toBe(s2);
+  });
+
+  it("frames without seq stay always-fresh in both directions (old server / old frames)", () => {
+    const withSeq = reducer(store(), { type: "state-frame", st: frame("connected", 5) });
+    expect(reducer(withSeq, { type: "state-frame", st: frame("idle") }).st.state).toBe("idle"); // no incoming seq → accepted
+    const plain = reducer(store(), { type: "state-frame", st: frame("connecting") });
+    expect(reducer(plain, { type: "state-frame", st: frame("connected", 3) }).st.state).toBe("connected"); // no applied seq → accepted
+  });
+
+  it("equal seq is last-write-wins as before; a legacy frame clears the stamp and everything becomes comparable-fresh again", () => {
+    const s1 = reducer(store(), { type: "state-frame", st: frame("connecting", 6) });
+    expect(reducer(s1, { type: "state-frame", st: frame("connected", 6) }).st.state).toBe("connected"); // same capture — not stale
+    const legacy = reducer(s1, { type: "state-frame", st: frame("idle") }); // an old-server frame lands (accepted) — no stamp on st now
+    expect(reducer(legacy, { type: "state-frame", st: frame("connecting", 2) }).st.state).toBe("connecting"); // no applied seq → accepted
+  });
+
+  it("the peers merge preserves stateSeq so the guard stays armed across presence pushes", () => {
+    const peer: PeerInfo = { nodeId: "aa".repeat(16), name: "box", overlayIp: "100.64.0.2", online: true };
+    const s1 = reducer(store(), { type: "state-frame", st: frame("connected", 12) });
+    const merged = reducer(s1, { type: "peers", peers: [peer] });
+    expect(merged.st.stateSeq).toBe(12); // the merge spreads st — the stamp survives
+    expect(reducer(merged, { type: "state-frame", st: frame("connecting", 11) })).toBe(merged);
+  });
+
+  it("a dropped stale frame cannot spend the reconnect banner either (guard runs before the connected transition)", () => {
+    const base = store({ st: frame("connected", 4), pendingReconnect: ["dns"] });
+    const s = reducer(base, { type: "state-frame", st: frame("connecting", 3) });
+    expect(s).toBe(base); // whole action is a no-op — banner reasons untouched
   });
 });
 

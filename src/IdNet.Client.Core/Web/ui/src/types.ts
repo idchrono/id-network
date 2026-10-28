@@ -71,6 +71,7 @@ export interface StateFrame {
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
   overlayIp?: string | null;
   subnet?: string | null;
+  stateSeq?: number | null; // plan android-notification-tap-shows-disconnected task 03: capture-time stamp from DesktopApp.GetState — frames carrying a LOWER seq than the applied one are stale and dropped; absent (older server) = always fresh
 }
 
 // GET /api/update — the client self-update state (plan client-auto-update), mirrored from UpdateService.

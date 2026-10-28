@@ -302,10 +302,18 @@ export function reducer(s: Store, a: Action): Store {
       if (s.restarting && s.restartSawDown && a.live) return { ...s, connLive: "live", restarting: null, restartSawDown: false }; // …and the new one answers
       return { ...s, connLive: a.live ? "live" : "down" };
 
-    case "state-frame":
+    case "state-frame": {
+      // Staleness guard (plan android-notification-tap-shows-disconnected task 03): both sides carry the producer's capture-time
+      // seq → drop an older capture. This is what stops a slow /api/state GET (snapshotted before a transition, resolved after)
+      // from clobbering the fresher live SSE/bridge frame it raced with at page boot. A frame without seq (old server) stays
+      // always-fresh; equal seq is the same capture — last-write-wins as before.
+      const cur = s.st.stateSeq;
+      const next = a.st.stateSeq;
+      if (cur != null && next != null && next < cur) return s;
       // a session that (re)connects picked up every next-connect setting — the reconnect banner's reasons are spent
       if (a.st.state === "connected" && s.st.state !== "connected" && s.pendingReconnect.length) return { ...s, st: a.st, pendingReconnect: [] };
       return { ...s, st: a.st };
+    }
     case "peers":
       return { ...s, st: { ...s.st, peers: a.peers } };
     case "stats":

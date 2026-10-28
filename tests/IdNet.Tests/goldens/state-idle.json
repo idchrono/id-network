@@ -4,6 +4,7 @@
   "status": 200,
   "contentType": "application/json; charset=utf-8",
   "body": {
+    "stateSeq": -1,
     "state": "idle",
     "status": "idle",
     "stealth": true,

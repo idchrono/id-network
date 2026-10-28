@@ -23,6 +23,12 @@ public sealed class DesktopApp
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
 
+    // plan android-notification-tap-shows-disconnected task 03: capture-time stamp for EVERY producer of the /api/state shape.
+    // Both the GET handler and the SSE/bridge "state" frames render through GetState(), so one counter orders them all: the SPA
+    // reducer drops an incoming StateFrame whose seq is LOWER than the applied one — a GET that snapshotted the Engine before a
+    // transition can no longer resolve after (and clobber) the fresher live push it raced with.
+    private long _stateSeq;
+
     // ---- plan startup-connect-self-heal: desired-state supervisor -------------------------------------------------
     // One long-lived task keeps retrying a standing desire while failures are transient — no busy polling. It acts ONLY when
     // the engine is Idle AND not owned by an in-session auto-reconnect loop, so it never fights ArmReconnect mid-budget and takes
@@ -222,6 +228,7 @@ public sealed class DesktopApp
         var appLocalUnsupported = e.Platform.AppLocalUnsupported; // plan macos-app-groups: read once, like the line above
         return new
         {
+            stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
             state = e.State.ToString().ToLowerInvariant(),
             status = e.Status,
             profile = e.ProfileLabel,

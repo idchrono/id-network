@@ -429,6 +429,10 @@ public sealed class ApiContractGoldenTests
         body = System.Text.RegularExpressions.Regex.Replace(body, @"\d{8}T\d{6}Z", "@stamp@");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"startedUtc\":\"[^\"]*\"", "\"startedUtc\":\"@iso@\"");
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"durationMs\":-?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?", "\"durationMs\":-1");
+        // plan android-notification-tap-shows-disconnected task 03: /api/state carries a monotonic per-process capture stamp (stateSeq)
+        // that counts up with every request/frame in ANY run; collapse it to -1 so the "number here" shape stays pinned. The key appears
+        // only in state frames, so no older fixture is touched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, "\"stateSeq\":-?\\d+", "\"stateSeq\":-1");
         return body;
     }
 

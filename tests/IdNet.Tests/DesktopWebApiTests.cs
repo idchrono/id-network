@@ -144,6 +144,18 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task State_Frames_Carry_A_Monotonic_StateSeq()
+    {
+        // Plan android-notification-tap-shows-disconnected task 03: every producer of the /api/state shape (GET handler AND the
+        // SSE/bridge "state" frames via EventStreams.StateJson) stamps an Interlocked capture-order counter; the SPA reducer drops
+        // a lower-seq frame so a slow GET can never clobber a fresher live push. Pin the ordering here at the source.
+        static long SeqOf(string body) => JsonDocument.Parse(body).RootElement.GetProperty("stateSeq").GetInt64();
+        var first = SeqOf(await (await SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
+        var second = SeqOf(await (await SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
+        Assert.True(second > first, $"second /api/state must carry a higher stateSeq ({first} → {second})");
+    }
+
+    [Fact]
     public async Task Logs_Endpoint_Returns_The_Ring()
     {
         AppLog.Info("desktop test line " + Guid.NewGuid().ToString("N")[..8]);
