@@ -47,6 +47,8 @@ import {
   LOCAL_EXIT,
   canonicalizeExitRules,
   capturedFamilies,
+  activeAppGroups,
+  appGroupsEdited,
   isAppGroupsDirty,
   isTrafficDirty,
   nextUid,
@@ -55,6 +57,7 @@ import {
   trafficSavedMessage,
   wireAppGroups,
   wireExitNodes,
+  type WireExitGroup,
 } from "./utils";
 
 const NAV: { page: PageName; label: string }[] = [
@@ -111,12 +114,13 @@ export default function App() {
   const refreshRoutingSettings = useCallback(async () => {
     try {
       const data = await api<RoutingResponse>("/api/routing");
-      const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway })); // [] on pre-groups files — the store omits an empty key
+      // [] on pre-groups files — the store omits an empty key; plan traffic-rules-switches: a group's switch, absent (older backend) = on
+      const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway, enabled: g.enabled !== false }));
       const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
       const canon = canonicalizeExitRules(rules, groups); // display order == match priority; dangling refs from a hand edit become ungrouped rows
       // plan traffic-rules-app-groups: the app groups are the app part's truth (the old flat list's GET mirror is ignored); [] when none,
       // a missing key (an older backend) reads as none; gateway "" = not chosen (a migrated group follows the Connection page target)
-      const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])] }));
+      const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])], enabled: g.enabled !== false }));
       d({
         type: "routing-settings",
         settings: {
@@ -131,6 +135,8 @@ export default function App() {
           exitGroups: canon.groups,
           exitRules: canon.rules,
           appGroups,
+          appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches — a missing key (older backend) reads as on
+          domainRulesEnabled: data.domainRulesEnabled !== false,
         },
       });
     } catch {
@@ -216,29 +222,36 @@ export default function App() {
   // The ONE save path of the Traffic rules sub-tab (plan traffic-rules-app-groups: its single Save bar — domain groups, rules and app
   // groups in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part writes nothing). "add selected to rules"
   // (the capture section) appends rows into the same editor and calls this, so there is no second save endpoint — and it saves pending
-  // app edits with them. exitNodes.appGroups rides along ONLY when the app part is dirty, so a rules-only save never re-validates app
-  // groups the user did not touch. dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
+  // app edits with them. exitNodes.appGroups rides along ONLY when the app groups themselves changed, so a rules-only (or switch-only) save
+  // never re-validates app groups the user did not touch. Plan traffic-rules-switches: each section switch (appRulesEnabled /
+  // domainRulesEnabled, top level) rides along only when it differs from the snapshot (absent = keep), a group's switch through the wire
+  // builders (enabled:false on an off group) — all in the SAME PUT, validated and written together. The toast reads the effective views
+  // (activeAppGroups) before and after. dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
       const { groups, rules } = wireExitNodes(st.exitRules, st.exitGroups); // an explicit wire shape in table order — the client-only uid is never sent
-      const appsDirty = isAppGroupsDirty(st);
+      const appsEdited = appGroupsEdited(st);
       // A host that picks a node per app refuses an app group without a gateway (the server's 400) — say so before sending anything.
-      const unchosen = appsDirty && st.st.platform?.appExitNodes === true ? st.appGroups.find((g) => !g.gateway) : undefined;
+      const unchosen = appsEdited && st.st.platform?.appExitNodes === true ? st.appGroups.find((g) => !g.gateway) : undefined;
       if (unchosen) {
         toast(`app group “${unchosen.name.trim()}” needs an exit node or this device — pick one in its row, then save`, true);
         return false;
       }
-      const exitNodes: { groups: { name: string; gateway: string }[]; rules: WireExitRule[]; appGroups?: WireAppGroup[] } = { groups, rules };
-      if (appsDirty) exitNodes.appGroups = wireAppGroups(st.appGroups);
+      const exitNodes: { groups: WireExitGroup[]; rules: WireExitRule[]; appGroups?: WireAppGroup[] } = { groups, rules };
+      if (appsEdited) exitNodes.appGroups = wireAppGroups(st.appGroups);
+      const body: { exitNodes: typeof exitNodes; appRulesEnabled?: boolean; domainRulesEnabled?: boolean } = { exitNodes };
+      if (st.appRulesEnabled !== (st.exitSaved.appRulesEnabled !== false)) body.appRulesEnabled = st.appRulesEnabled;
+      if (st.domainRulesEnabled !== (st.exitSaved.domainRulesEnabled !== false)) body.domainRulesEnabled = st.domainRulesEnabled;
       try {
         // Plan route-mode-selector: no `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
         // the Connection page's picker only, so nothing on this tab can leak into it through this save.
         await api("/api/routing", {
           method: "PUT",
-          body: JSON.stringify({ exitNodes }),
+          body: JSON.stringify(body),
         });
-        toast(trafficSavedMessage({ platform: st.st.platform, exitDefault: st.exitDefault, savedAppGroups: st.exitSaved.appGroups, sentAppGroups: exitNodes.appGroups ?? null }));
+        const sentAppGroups = isAppGroupsDirty(st) ? activeAppGroups(st) : null; // the app part (groups or switch) changed — the toast speaks of it
+        toast(trafficSavedMessage({ platform: st.st.platform, exitDefault: st.exitDefault, savedAppGroups: activeAppGroups(st.exitSaved), sentAppGroups }));
         await refreshRoutingSettings(); // re-fetch so new rows carry their minted ids (and the snapshot becomes the server truth)
         return true;
       } catch (e) {

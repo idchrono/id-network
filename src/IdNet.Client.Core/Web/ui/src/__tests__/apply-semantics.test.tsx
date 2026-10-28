@@ -71,7 +71,7 @@ describe("traffic rules dirty tracking", () => {
 
   it("routing-settings snapshots exitSaved (app groups included) — a fresh fetch is clean", () => {
     const s = clean();
-    expect(s.exitSaved).toEqual({ groups: savedGroups, rules: savedRules, appGroups: savedApps });
+    expect(s.exitSaved).toEqual({ groups: savedGroups, rules: savedRules, appGroups: savedApps, appRulesEnabled: true, domainRulesEnabled: true }); // plan traffic-rules-switches: the section switches are snapshotted too
     expect(isTrafficDirty(s)).toBe(false);
   });
 
@@ -207,7 +207,8 @@ describe("in the app", () => {
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the app groups section adds its own only where it is active)
     expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs
     expect(badgesIn(c.querySelector("#auto-update-toggle")?.closest("label"))).toEqual(["live"]); // auto-update
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(8); // nothing else carries one (the exit-routing master switch is gone)
+    expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest("label"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(9); // nothing else carries one (the retired exit-routing master switch stays gone)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -313,7 +314,7 @@ describe("in the app", () => {
 
     act(() => (c.querySelector("#discard-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(document.querySelector("#confirm-message")?.textContent).toContain("app groups, domain groups and rules"); // the confirm speaks of the whole sub-tab
+    expect(document.querySelector("#confirm-message")?.textContent).toContain("app rules and the domain rules — every on/off switch, group, app and rule"); // the confirm speaks of the whole sub-tab (plan traffic-rules-switches: the switches too)
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click()); // the confirm dialog
     await settle();
     expect(pattern().value).toBe("a\\.com");

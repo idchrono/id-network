@@ -233,11 +233,12 @@ export function createDemoState(platformKey = "linux"): DemoState {
     // macOS cannot send an app group out this device yet (appLocal false) — its second group is CLI tools by path through a node instead
     macos ? { name: "cli-tools", gateway: id(8), apps: [app(3), "/usr/local/bin/tool", "/opt/homebrew/bin/yt-dlp"] } : { name: "direct", gateway: "local", apps: [app(3)] },
     { name: "Apps", gateway: "", apps: [app(2)] },
+    { name: "paused", gateway: id(14), apps: [app(4)], enabled: false }, // plan traffic-rules-switches: a switched-off group — kept, not applied
   ];
   const groups = [
     { name: "streaming-services-and-video-on-demand-platforms", gateway: id(0) },
     { name: "work", gateway: id(8) },
-    { name: "regional-banking-and-government-portals-poland", gateway: id(14) },
+    { name: "regional-banking-and-government-portals-poland", gateway: id(14), enabled: false }, // plan traffic-rules-switches: switched off — its rules are kept, not applied
   ];
   const rules = [
     ...["netflix.com", "nflxvideo.net", "youtube.com", "googlevideo.com", "disneyplus.com", "primevideo.com"].map((d) => [d, 0] as const),
@@ -273,6 +274,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       localSubnets: ["192.168.1.0/24", "10.20.0.0/16"],
       advertisedSubnets: [],
       exitRulesEnabled: true,
+      appRulesEnabled: true, // plan traffic-rules-switches: both sections on (the groups above carry one switched-off group of each kind)
+      domainRulesEnabled: true,
       observeDns: true,
       dnsMode: "direct-doh",
       dohProvider: "cloudflare",

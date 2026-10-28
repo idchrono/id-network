@@ -14,6 +14,7 @@
 | Name | Description | Blockers |
 |------|-------------|----------|
 | [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via pf `route-to` reflection in app mode. | Code landed (partially-implemented); "this device" for app groups ships disabled until the macOS 26 pf `route-to` spike passes; manual macOS 26 checks, real `pcblist_n` dumps, Safari/WebKit attribution and an android-workload build remain |
+| [Traffic rules: "App groups" → "App rules", section and per-group on/off switches, unmatched-traffic target on top](features/traffic-rules-switches.md) | Rename App groups to App rules; draft (Save-bar) on/off switches for the App rules and Domain rules sections and for every app/domain group — off keeps everything stored and editable but not applied; the read-only "unmatched traffic →" line moves under the Traffic rules bar; new `AppRulesEnabled` / `DomainRulesEnabled` keys + per-group `Enabled`, API fields, `exit-rules on\|off`. | Implemented (uncommitted); manual checks remain: browser pass at 400/768/1280 px dark+light, live Linux/macOS/Windows domain switches without reconnect, Linux cgroup v2 + Android app switches at next connect, Android-workload build |
 
 ## Tasks
 

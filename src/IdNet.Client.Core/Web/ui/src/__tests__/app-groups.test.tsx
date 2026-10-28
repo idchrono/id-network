@@ -105,13 +105,32 @@ describe("Traffic rules → app groups: capability gating", () => {
     ["an old backend without any platform info", null, "app selection is not available on this device"],
   ])("%s: the section is inactive with the reason, no table or buttons, and /api/apps is never fetched", async (_label, platform, reason) => {
     const { c, fetchMock } = await openTraffic(platform);
-    expect(c.querySelector("#app-groups-editor h3")!.textContent).toBe("App groups");
+    expect(c.querySelector("#app-groups-editor h3")!.textContent).toBe("App rules"); // plan traffic-rules-switches: the section is "App rules"
     expect(c.querySelector("#app-groups-unavailable")!.textContent).toBe(reason);
+    // the unmatched-traffic mirror sits above the sections, so a host without an app list still shows it — first under the bar
+    expect(c.querySelector("#traffic-rules-bar")!.nextElementSibling!.querySelector("#exit-default")).not.toBeNull();
+    expect(c.querySelector("#exit-default")!.compareDocumentPosition(c.querySelector("#app-groups-editor")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(c.querySelector("#routing-panel-rules")!.textContent).not.toMatch(/app groups/i); // the unavailable hint line says "App rules" too
     expect(c.querySelector("#app-groups")).toBeNull();
     expect(c.querySelector("#new-app-group")).toBeNull();
     expect(c.querySelector("#add-app")).toBeNull();
     expect(c.querySelectorAll("#app-groups-editor .apply-badge")).toHaveLength(0); // nothing here applies at all
     expect(appsFetches(fetchMock)).toHaveLength(0);
+  });
+
+  // plan traffic-rules-switches: the section is "App rules" everywhere it is named as a whole (head, bar subtitle, hint, empty line);
+  // texts about ONE group keep "app group". MACOS's appLocalReason is the host's own text, so that host only checks the capitalised form.
+  it.each([
+    ["linux", LINUX, /app groups/i],
+    ["android 10", ANDROID10, /app groups/i],
+    ["macos", MACOS, /App groups/],
+  ] as const)("%s: no section-level 'App groups' wording is left on the sub-tab", async (_label, platform, banned) => {
+    const { c } = await openTraffic(platform, routing([]));
+    const panel = c.querySelector("#routing-panel-rules")!;
+    expect(panel.textContent).not.toMatch(banned);
+    expect(c.querySelector("#app-groups-editor h3")!.textContent).toMatch(/^App rules/);
+    expect(c.querySelector("#traffic-rules-bar")!.textContent).toContain("app rules first, then the domain rules");
+    expect(panel.textContent).toContain("App rules come first");
   });
 
   it("/api/apps is fetched once, only when the Traffic rules sub-tab is first shown", async () => {
@@ -206,8 +225,9 @@ describe("Traffic rules → app groups: editing drafts", () => {
     expect(members(c)).toEqual(["firefox.desktop"]); // still unfolded after the refetch
   });
 
-  it("create: '+ new app group' takes a name and a gateway, refuses empty and duplicate names, and appends a draft", async () => {
+  it("create: '+ new group' takes a name and a gateway, refuses empty and duplicate names, and appends a draft", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing());
+    expect(c.querySelector("#new-app-group")!.textContent).toBe("+ new group"); // plan traffic-rules-switches: mirrors Domain rules' button (the id stays)
     act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
     const dlg = dialog()!;
     expect(dlg.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe("gw1"); // the first node (no live pick)
@@ -316,7 +336,7 @@ describe("Traffic rules → app groups: editing drafts", () => {
     const btn = c.querySelector<HTMLButtonElement>("#add-app")!;
     expect(btn.disabled).toBe(true);
     expect(btn.title).toBe("create an app group first");
-    expect(c.querySelector("#app-groups-empty")!.textContent).toContain("no app groups");
+    expect(c.querySelector("#app-groups-empty")!.textContent).toContain("no app rules");
   });
 
   it("remove: the app leaves its group (a draft); the inventory shows it again", async () => {
@@ -390,7 +410,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
         },
       },
     ]); // exactly this body — one request, nothing else in it
-    expect(document.body.textContent).toContain("traffic rules saved — rules apply live; app groups: new connections switch within a few seconds");
+    expect(document.body.textContent).toContain("traffic rules saved — rules apply live; app rules: new connections switch within a few seconds");
   });
 
   it("a domain-only save omits appGroups — the stored app groups are kept as they are", async () => {
@@ -431,7 +451,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(saveBtn(c).disabled).toBe(false); // app edits enable save although the domain rules are inert on this host
     await save(c);
     expect(puts(fetchMock)).toEqual([{ exitNodes: { groups: DOMAIN.groups, rules: DOMAIN.rules, appGroups: [{ name: "Apps", gateway: "", apps: ["firefox.desktop", "chromium.desktop"] }] } }]);
-    expect(document.body.textContent).toContain("traffic rules saved; app groups apply at the next connect");
+    expect(document.body.textContent).toContain("traffic rules saved; app rules apply at the next connect");
   });
 
   it("android: emptying the tunnel with 'this device' as the target toasts the mesh-only next connect", async () => {
@@ -457,7 +477,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
 
     act(() => (c.querySelector("#discard-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(document.querySelector("#confirm-message")!.textContent).toBe("The app groups, domain groups and rules go back to the last saved state; nothing else on this page changes.");
+    expect(document.querySelector("#confirm-message")!.textContent).toBe("The app rules and the domain rules — every on/off switch, group, app and rule — go back to the last saved state; nothing else on this page changes.");
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click());
     await settle();
     expect(groupNames(c)).toEqual(["Browsers", "Local"]);
@@ -605,7 +625,7 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
   it("the macOS host hint (new connections, WebKit / background downloads, CLI tools by path); next-connect AND live badges", async () => {
     const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
     expect(c.querySelector("#traffic-hint-macos")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
-      "App groups apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI tools can be added by path.",
+      "App rules apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI tools can be added by path.",
     );
     expect(c.querySelector("#routing-panel-rules")!.textContent).not.toContain("idnet-client-linux run");
     expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect", "live"]);

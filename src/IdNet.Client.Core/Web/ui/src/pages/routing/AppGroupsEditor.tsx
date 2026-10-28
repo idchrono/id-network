@@ -1,12 +1,13 @@
-// The app groups section of the Routing page's Traffic rules sub-tab (plan traffic-rules-app-groups; the successor of the retired Apps
-// sub-tab's flat app list — plan full-tunnel-app-domain-rules, android-web-ui-parity task 09, linux-per-app-split-tunnel): apps collected into named
+// The "App rules" section of the Routing page's Traffic rules sub-tab (plan traffic-rules-switches renamed it from "App groups" — the
+// section and its texts only: texts about ONE group keep "app group", code and JSON keep appGroups) — the app groups (plan
+// traffic-rules-app-groups; the successor of the retired Apps sub-tab's flat app list — plan full-tunnel-app-domain-rules, android-web-ui-parity task 09, linux-per-app-split-tunnel): apps collected into named
 // groups, each with ONE gateway like a domain group — an exit node, "this device" (direct, outside the tunnel) or, for a group migrated
 // from the old flat app list, "follow the Connection page target" (""). An app group outranks every domain rule: its apps send ALL their
 // internet traffic its way (an offline node falls back to rules › picked target › auto). A table like the domain groups: header rows
 // (AppGroupHeaderRow: fold chevron, name, gateway, app count, delete) with their member apps (label + id + remove) — FOLDED by default,
 // name-keyed local state (uids are re-minted on every refetch/discard, so a save or a discard must not silently fold the table); no ↑/↓.
 // Everything is a DRAFT (store working set): the sub-tab's ONE Save / Discard bar (TrafficRulesPanel) persists or drops it with the
-// domain rules. "+ new app group" opens NewAppGroupModal; "+ add app" opens AddAppModal — the ONLY place the host's whole inventory
+// domain rules. "+ new group" (#new-app-group) opens NewAppGroupModal; "+ add app" opens AddAppModal — the ONLY place the host's whole inventory
 // renders — with a group select defaulting to the last group used. Capability-gated on /api/state.platform: without `apps` the section
 // is inactive, shows the host's reason (appsReason, else a generic line) and fetches NOTHING (/api/apps answers 404 there); with it,
 // /api/apps is fetched once, the first time the Traffic rules sub-tab is actually shown (labels + the picker; a failed enumeration
@@ -14,7 +15,11 @@
 // `appExitNodesReason` (Android 8–9); "this device" needs `appLocal !== false` — else it is disabled and the host's `appLocalReason` shows
 // under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app VPN
 // (Android: no per-destination routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next
-// connect would reach only the mesh — computed from the draft, so the warning shows BEFORE the save that would cause it.
+// connect would reach only the mesh — computed from the draft's EFFECTIVE view (activeAppGroups: the section switch and each group's), so
+// the warning shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badges;
+// disabled while inert; no switch at all on the unavailable variant) switches the whole section, each header row its group
+// (AppGroupHeaderRow) — drafts saved by the bar. Off keeps every group and app stored and editable: #app-rules-off says so, an off
+// group's member rows are dimmed (tr.off).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { appLocalWhy } from "../../components/GatewayOptions";
@@ -23,7 +28,7 @@ import { TrashIcon } from "../../components/icons";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppGroupDraft, AppsResponse } from "../../types";
-import { LOCAL_EXIT, appGatewayOptionIds, gatewayLabel, tunnelApps, unmatchedTarget } from "../../utils";
+import { LOCAL_EXIT, SECTION_OFF_NOTE, activeAppGroups, appGatewayOptionIds, gatewayLabel, tunnelApps, unmatchedTarget } from "../../utils";
 import { MESH_ONLY_HINT } from "../connection/meshOnly";
 import AddAppModal from "./AddAppModal";
 import AppGroupHeaderRow from "./AppGroupHeaderRow";
@@ -48,6 +53,7 @@ export default function AppGroupsEditor() {
       mesh: x.routeMode === "mesh",
       shown: x.page === "routing" && x.routingSub === "rules",
       appGroups: x.appGroups,
+      appRulesEnabled: x.appRulesEnabled, // plan traffic-rules-switches: the section switch (draft)
     }),
     shallowEqual,
   );
@@ -108,7 +114,7 @@ export default function AppGroupsEditor() {
     return (
       <div id="app-groups-editor">
         <div className="net-head sub">
-          <h3>App groups</h3>
+          <h3>App rules</h3>
         </div>
         <p id="app-groups-unavailable" className="dim hint">
           {s.reason}
@@ -126,7 +132,8 @@ export default function AppGroupsEditor() {
   const memberRow = (g: AppGroupDraft, id: string): ReactNode => {
     const label = labels.get(id); // gone from the inventory (uninstalled) or no inventory at all → the id alone
     return (
-      <tr key={g.uid + "/" + id} role="row" data-app={id}>
+      // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — still a member, still removable
+      <tr key={g.uid + "/" + id} role="row" data-app={id} className={g.enabled === false ? "off" : undefined}>
         <td role="cell" data-label="app">
           {label !== undefined && (
             <>
@@ -157,15 +164,26 @@ export default function AppGroupsEditor() {
       {/* a section head inside the Traffic rules sub-tab (the .net-head pattern, .sub = mid-card spacing) — its save / discard live on the sub-tab's bar */}
       <div className="net-head sub">
         <h3>
-          App groups
+          App rules
           {/* when SAVED app-group edits take effect: Android at the next connect; Linux / macOS too for turning app groups on/off, live while on */}
           <ApplyBadge kind="next-connect" />
           {s.live && <ApplyBadge kind="live" />}
         </h3>
+        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's badges */}
+        <label className="toggle-line section-switch">
+          <input
+            type="checkbox"
+            id="app-rules-enabled"
+            checked={s.appRulesEnabled}
+            disabled={inert}
+            onChange={(e) => d({ type: "set-app-rules-enabled", on: e.target.checked })}
+          />{" "}
+          on
+        </label>
         <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device — ahead of the domain rules</span>
         <span className="spacer"></span>
         <button id="new-app-group" className="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
-          + new app group
+          + new group
         </button>
         {/* an app can only join an existing group — with none yet there is nowhere to put one, so the button waits for a group */}
         <button id="add-app" className="ghost" disabled={inert || s.appGroups.length === 0} title={!s.appGroups.length ? "create an app group first" : undefined} onClick={() => setPicking(true)}>
@@ -175,6 +193,11 @@ export default function AppGroupsEditor() {
       {inert && (
         <p id="app-groups-inert" className="dim hint">
           {MESH_ONLY_HINT}
+        </p>
+      )}
+      {!s.appRulesEnabled && (
+        <p id="app-rules-off" className="dim hint">
+          {SECTION_OFF_NOTE}
         </p>
       )}
       {nodesWhy && (
@@ -188,7 +211,7 @@ export default function AppGroupsEditor() {
         </p>
       )}
       {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect falls back to mesh only) */}
-      {s.appsOnlyTarget && tunnelApps(s.appGroups).length === 0 && (
+      {s.appsOnlyTarget && tunnelApps(activeAppGroups(s)).length === 0 && (
         <p id="app-groups-empty-warning" className="warn-text">
           no app group uses the tunnel — only the mesh is reachable, internet goes direct
         </p>
@@ -206,7 +229,7 @@ export default function AppGroupsEditor() {
       </TableWrap>
       {!s.appGroups.length && (
         <p id="app-groups-empty" className="dim">
-          no app groups — every app follows the domain rules and the unmatched-traffic target.
+          no app rules — every app follows the domain rules and the unmatched-traffic target.
         </p>
       )}
       {showNewGroup && <NewAppGroupModal gwOpts={gwOpts} onCreated={(name) => setLastGroup(name)} onClose={() => setShowNewGroup(false)} />}

@@ -36,7 +36,8 @@ const string Usage = """
        idnet-client-mac route-mode [full|apps|domains|mesh] print or set how this machine routes while connected (applies at the next connect):
          full = everything via the exit node · apps = only selected apps · domains = per-domain exit rules · mesh = peers only
        idnet-client-mac exit-rules …              manage per-domain exit-node routing (~/.config/idnet/routing.json):
-         list                             show the default + rules; a running instance hot-reloads this file automatically
+         list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
+         on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases
          add <nodeId> --pattern '…' [--before ruleId]   route matching domains through that gateway (first match wins)
          remove <ruleId|pattern>          drop one rule by id — or every rule with that pattern
          default set <nodeId>|clear       fallback exit-node for unmatched traffic (cleared = auto-pick as before)

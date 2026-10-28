@@ -9,6 +9,8 @@
     ],
     "advertisedSubnets": [],
     "exitRulesEnabled": true,
+    "appRulesEnabled": true,
+    "domainRulesEnabled": true,
     "observeDns": false,
     "fullTunnel": true,
     "routeMode": "full",

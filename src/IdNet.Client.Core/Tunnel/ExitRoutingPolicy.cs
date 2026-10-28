@@ -14,15 +14,32 @@ public static class Gateway
 
 /// <summary>The named group a routing rule belongs to (plan exit-node-rule-groups): one label + ONE gateway for the whole
 /// group — every member pattern leaves through that gateway. Purely organizational: matching still walks the flat file-order
-/// list, so a group's position in the file is its priority relative to other groups.</summary>
-public sealed record ExitNodeGroup(string Name, string Gateway);
+/// list, so a group's position in the file is its priority relative to other groups. <see cref="Enabled"/> (plan
+/// traffic-rules-switches) is the group's on/off switch: null = on (the only form an enabled group is stored in, so an all-enabled
+/// file keeps its exact shape), <c>false</c> = off — the group and its rules stay stored and editable, but none of its rules is
+/// compiled into the live policy. Optional and last so every positional construction keeps compiling.</summary>
+public sealed record ExitNodeGroup(string Name, string Gateway,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null)
+{
+    /// <summary>Whether the group applies (plan traffic-rules-switches): everything but an explicit <c>false</c>. Never serialized.</summary>
+    [JsonIgnore]
+    public bool IsEnabled => Enabled != false;
+}
 
 /// <summary>A named group of apps with ONE gateway for all its members (plan traffic-rules-app-groups) — the app counterpart of
 /// <see cref="ExitNodeGroup"/>. <see cref="Gateway"/> is a node id (the members' internet traffic leaves through that node),
 /// <c>local</c> (<see cref="IdNet.Client.Tunnel.Gateway.Local"/>: this device — the members stay outside the tunnel) or <c>""</c> =
 /// not chosen (the members use the tunnel and follow the Connection page target, like a pre-feature app list). <see cref="Apps"/>
-/// holds Android package names / Linux desktop ids; an app belongs to at most one group. Order carries no priority.</summary>
-public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string> Apps);
+/// holds Android package names / Linux desktop ids; an app belongs to at most one group. Order carries no priority.
+/// <see cref="Enabled"/> (plan traffic-rules-switches): null = on, <c>false</c> = off — the members stay in the group (still "in at
+/// most one group") but route as if they were in none. Optional and last so every positional construction keeps compiling.</summary>
+public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string> Apps,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null)
+{
+    /// <summary>Whether the group applies (plan traffic-rules-switches): everything but an explicit <c>false</c>. Never serialized.</summary>
+    [JsonIgnore]
+    public bool IsEnabled => Enabled != false;
+}
 
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file

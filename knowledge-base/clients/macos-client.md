@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct reflection), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" implemented but disabled), launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T23:26:09Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
 sources:
+  - id: traffic-rules-switches-plan
+    resource: plans/features/traffic-rules-switches.md
+    title: Traffic rules switches — "App rules" rename, App rules / Domain rules section switches and per-group switches; the resolver and ConnectAppMode read only the active app groups
   - id: platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
     title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
@@ -186,8 +189,9 @@ stock file Apple's `anchor "com.apple/*"`) and never between the markers of an i
 
 ## App groups (app identity and reflection)
 
-Routing → Traffic rules → **App groups** work on macOS (plan macos-app-groups) with the Linux cgroup v2 semantics, minus
-"this device" for now. Full mechanics: [route modes — macOS owner lookup and pf reflection](../features/exit-routing/route-modes.md#macos-owner-lookup-and-pf-reflection).
+Routing → Traffic rules → **App rules** (the app groups; the section was named "App groups" before plan
+traffic-rules-switches) work on macOS (plan macos-app-groups) with the Linux cgroup v2 semantics, minus "this device" for
+now. Full mechanics: [route modes — macOS owner lookup and pf reflection](../features/exit-routing/route-modes.md#macos-owner-lookup-and-pf-reflection).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
   that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
@@ -209,6 +213,15 @@ Routing → Traffic rules → **App groups** work on macOS (plan macos-app-group
   WAN with NAT), but `AppLocalUnsupported` = `AppLocalPendingReason` until the spike on a macOS 26 host (plan step 9)
   verifies it. Meanwhile the UI shows "this device" disabled with that reason, `PUT /api/routing` refuses a `local` app
   group, and the engine never starts app mode, so sessions use the usual LOCAL / TUN bases.
+- **Switches** (plan traffic-rules-switches). Only ACTIVE groups route — the App rules section on AND the group on:
+  `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
+  so the apps of a switched-off group, or of every group while App rules is off, get no verdict and follow the domain
+  rules and the target. The resolver reads the routes per new flow, so after Save a switch reaches new flows live; open
+  connections keep their node. The Domain rules section switch and the domain group switches apply live too (policy hot
+  swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and a group `"Enabled": false` in routing.json (missing = on;
+  an older build ignores them, so a downgrade turns every switch back on — [routing settings](../features/exit-routing/routing-settings.md)).
+  The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
+  rules ([route modes](../features/exit-routing/route-modes.md#section-and-group-switches)).
 - **Limits.** IPv4 only; Safari / WebKit and background downloads (`nsurlsessiond`) may not be attributed to their app; a
   pid reused within 30 s can misattribute a new flow; a path id for an interpreter covers every script it runs.
 
@@ -302,6 +315,6 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
   the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — mind the
   pf.conf ordering issue under [Known pitfalls](#known-pitfalls).
-- App groups: node pinning only; "this device" for app groups waits for the macOS 26 verification of the pf reflection.
+- App rules (app groups): node pinning only; "this device" for app groups waits for the macOS 26 verification of the pf reflection.
 - No menu-bar status item; management is the web UI.
 - The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

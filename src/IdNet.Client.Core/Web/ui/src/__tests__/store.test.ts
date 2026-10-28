@@ -279,7 +279,7 @@ describe("app groups editor", () => {
       settings: { ...store(), exitGroups: [grp("g1", "G", "gw1")], exitRules: [rule("a.com", "gw1", "G")], appGroups: saved },
     });
     expect(fetched.appGroups).toBe(saved);
-    expect(fetched.exitSaved).toEqual({ groups: [grp("g1", "G", "gw1")], rules: [rule("a.com", "gw1", "G")], appGroups: saved });
+    expect(fetched.exitSaved).toEqual({ groups: [grp("g1", "G", "gw1")], rules: [rule("a.com", "gw1", "G")], appGroups: saved, appRulesEnabled: true, domainRulesEnabled: true });
     expect(isTrafficDirty(fetched)).toBe(false);
 
     let s = reducer(fetched, { type: "remove-app", groupUid: "a1", app: "firefox.desktop" });
@@ -293,6 +293,70 @@ describe("app groups editor", () => {
     expect(back.appGroups.map((g) => g.uid)).not.toEqual(saved.map((g) => g.uid)); // fresh uids — no row of the dropped draft keeps its DOM
     expect(back.exitGroups.map((g) => g.name)).toEqual(["G"]);
     expect(back.exitRules.map((r) => r.pattern)).toEqual(["a.com"]);
+  });
+});
+
+// Plan traffic-rules-switches: the section switches (App rules / Domain rules) and the per-group switches are drafts like every other
+// Traffic rules edit — the working set flips, the snapshot (exitSaved) keeps the server truth, discard restores both kinds.
+describe("traffic rules switches (plan traffic-rules-switches)", () => {
+  const fetchedWith = (patch: Partial<Store>) =>
+    reducer(store(), { type: "routing-settings", settings: { ...store(), exitGroups: [grp("g1", "G", "gw1")], exitRules: [rule("a.com", "gw1", "G")], appGroups: [ag("a1", "Browsers", "gw1", ["firefox.desktop"])], ...patch } });
+
+  it("both section switches default to on; routing-settings snapshots whatever the server said", () => {
+    expect(initStore()).toMatchObject({ appRulesEnabled: true, domainRulesEnabled: true });
+    const off = fetchedWith({ appRulesEnabled: false, domainRulesEnabled: false });
+    expect(off).toMatchObject({ appRulesEnabled: false, domainRulesEnabled: false });
+    expect(off.exitSaved).toMatchObject({ appRulesEnabled: false, domainRulesEnabled: false });
+    expect(isTrafficDirty(off)).toBe(false);
+  });
+
+  it("set-app-rules-enabled / set-domain-rules-enabled flip the draft only — dirty until discard restores the snapshot", () => {
+    const s0 = fetchedWith({});
+    const a = reducer(s0, { type: "set-app-rules-enabled", on: false });
+    expect(a.appRulesEnabled).toBe(false);
+    expect(a.exitSaved.appRulesEnabled).toBe(true);
+    expect(isTrafficDirty(a)).toBe(true);
+    expect(isAppGroupsDirty(a)).toBe(true); // the app part counts the section switch
+    const dom = reducer(s0, { type: "set-domain-rules-enabled", on: false });
+    expect(dom.domainRulesEnabled).toBe(false);
+    expect(isTrafficDirty(dom)).toBe(true);
+    expect(isAppGroupsDirty(dom)).toBe(false); // a domain switch never drags the app groups into the save
+    const back = reducer(reducer(a, { type: "set-domain-rules-enabled", on: false }), { type: "discard-exit-edits" });
+    expect(back).toMatchObject({ appRulesEnabled: true, domainRulesEnabled: true });
+    expect(isTrafficDirty(back)).toBe(false);
+  });
+
+  it("set-group-enabled / set-app-group-enabled switch one group by uid (unknown uid = no-op); discard restores them", () => {
+    const s0 = fetchedWith({});
+    const g = reducer(s0, { type: "set-group-enabled", uid: "g1", on: false });
+    expect(g.exitGroups[0].enabled).toBe(false);
+    expect(isTrafficDirty(g)).toBe(true);
+    expect(isAppGroupsDirty(g)).toBe(false);
+    const a = reducer(s0, { type: "set-app-group-enabled", uid: "a1", on: false });
+    expect(a.appGroups[0].enabled).toBe(false);
+    expect(a.appGroups[0].apps).toEqual(["firefox.desktop"]); // its apps stay members
+    expect(isAppGroupsDirty(a)).toBe(true);
+    expect(reducer(s0, { type: "set-group-enabled", uid: "nope", on: false })).toBe(s0);
+    expect(reducer(s0, { type: "set-app-group-enabled", uid: "nope", on: false })).toBe(s0);
+    const on = reducer(g, { type: "set-group-enabled", uid: "g1", on: true }); // back on = clean again (absent and true mean the same)
+    expect(isTrafficDirty(on)).toBe(false);
+    const back = reducer(reducer(g, { type: "set-app-group-enabled", uid: "a1", on: false }), { type: "discard-exit-edits" });
+    expect(back.exitGroups[0].enabled).not.toBe(false);
+    expect(back.appGroups[0].enabled).not.toBe(false);
+    expect(isTrafficDirty(back)).toBe(false);
+  });
+
+  it("a switched-off group stays editable: rename, gateway and membership edits keep it off", () => {
+    let s = reducer(fetchedWith({}), { type: "set-group-enabled", uid: "g1", on: false });
+    s = reducer(s, { type: "rename-group", uid: "g1", to: "H" });
+    s = reducer(s, { type: "set-group-gateway", uid: "g1", gateway: "gw2" });
+    s = reducer(s, { type: "add-rule-in-group", groupUid: "g1", pattern: "b.com" });
+    expect(s.exitGroups[0]).toMatchObject({ name: "H", gateway: "gw2", enabled: false });
+    expect(s.exitRules.map((r) => r.group)).toEqual(["H", "H"]);
+    let a = reducer(fetchedWith({}), { type: "set-app-group-enabled", uid: "a1", on: false });
+    a = reducer(a, { type: "add-app", groupUid: "a1", app: "vlc.desktop" });
+    a = reducer(a, { type: "rename-app-group", uid: "a1", to: "Web" });
+    expect(a.appGroups[0]).toMatchObject({ name: "Web", enabled: false, apps: ["firefox.desktop", "vlc.desktop"] });
   });
 });
 

@@ -987,6 +987,81 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("Kept", Assert.Single(reloaded.AppGroups).Name);
     }
 
+    // ---- /api/routing: section + group switches (plan traffic-rules-switches) ---------------------
+
+    /// <summary>GET /api/routing's groups of one kind as "name=on|off, …" — every entry must carry a boolean <c>enabled</c>.</summary>
+    private static string SwitchesText(JsonElement routing, string kind) => string.Join(", ", routing.GetProperty("exitNodes").GetProperty(kind).EnumerateArray()
+        .Select(g => $"{g.GetProperty("name").GetString()}={(g.GetProperty("enabled").GetBoolean() ? "on" : "off")}"));
+
+    private const string SwitchedBody = """{"domainRulesEnabled":false,"appRulesEnabled":true,"exitNodes":{"groups":[{"name":"On","gateway":"gw-1"},{"name":"Off","gateway":"gw-2","enabled":false},{"name":"Yes","gateway":"gw-3","enabled":true}],"rules":[{"pattern":"a[.]","gateway":"gw-2","group":"Off"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":false},{"name":"Play","gateway":"node-b","apps":["steam"]}]}}""";
+
+    [Fact]
+    public async Task Routing_Switches_Read_On_By_Default_Roundtrip_And_Keep_On_Absent_Keys()
+    {
+        var fresh = await GetJsonAsync("/api/routing");
+        Assert.True(fresh.GetProperty("appRulesEnabled").GetBoolean()); // a file without the keys reads as on…
+        Assert.True(fresh.GetProperty("domainRulesEnabled").GetBoolean());
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: SwitchedBody)).StatusCode);
+        var routing = await GetJsonAsync("/api/routing");
+        Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
+        Assert.True(routing.GetProperty("appRulesEnabled").GetBoolean());
+        Assert.Equal("On=on, Off=off, Yes=on", SwitchesText(routing, "groups"));     // absent enabled = on; false round-trips
+        Assert.Equal("Work=off, Play=on", SwitchesText(routing, "appGroups"));
+        Assert.True(routing.GetProperty("exitRulesEnabled").GetBoolean());           // the retired key is independent of the new ones
+        using (var stored = new RoutingSettings(_routingPath))                         // and on disk, through the store
+        {
+            Assert.False(stored.DomainRulesEnabled);
+            Assert.False(stored.ExitGroups.Single(g => g.Name == "Off").IsEnabled);
+            Assert.False(stored.AppGroups.Single(g => g.Name == "Work").IsEnabled);
+            Assert.Equal(["Play"], stored.ActiveAppGroups.Select(g => g.Name).ToArray());
+        }
+
+        // Absent section keys keep the stored values — an unrelated slot and an exit-block save without them change nothing.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp","domainRulesEnabled":null}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"b[.]","gateway":"gw-2","group":"Off"}]}}""")).StatusCode);
+        routing = await GetJsonAsync("/api/routing");
+        Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
+        Assert.Equal("On=on, Off=off, Yes=on", SwitchesText(routing, "groups")); // a rules-only save keeps the stored group switches too
+
+        // A switches-only save (no exitNodes at all) lands on its own and keeps the other switch.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"appRulesEnabled":false}""")).StatusCode);
+        routing = await GetJsonAsync("/api/routing");
+        Assert.False(routing.GetProperty("appRulesEnabled").GetBoolean());
+        Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
+
+        // A present groups array is the whole truth: a group sent without `enabled` is on again; both sections back on.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"appRulesEnabled":true,"domainRulesEnabled":true,"exitNodes":{"groups":[{"name":"Off","gateway":"gw-2"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":null}]}}""")).StatusCode);
+        routing = await GetJsonAsync("/api/routing");
+        Assert.True(routing.GetProperty("appRulesEnabled").GetBoolean());
+        Assert.True(routing.GetProperty("domainRulesEnabled").GetBoolean());
+        Assert.Equal("Off=on", SwitchesText(routing, "groups"));
+        Assert.Equal("Work=on", SwitchesText(routing, "appGroups"));
+        var file = File.ReadAllText(_routingPath);
+        Assert.DoesNotContain("AppRulesEnabled", file);    // all on → neither section key is written…
+        Assert.DoesNotContain("DomainRulesEnabled", file);
+        Assert.DoesNotContain("\"Enabled\"", file);                                       // …nor any group field
+    }
+
+    [Theory]
+    [InlineData("""{"appRulesEnabled":"false"}""", "appRulesEnabled must be true or false")]
+    [InlineData("""{"localSubnets":["10.9.0.0/16"],"domainRulesEnabled":0}""", "domainRulesEnabled must be true or false")]
+    [InlineData("""{"transport":"tcp","exitNodes":{"groups":[{"name":"G","gateway":"gw","enabled":"no"}]}}""", "exitNodes.groups[0].enabled must be true or false")]
+    [InlineData("""{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":[]},{"name":"B","gateway":"node-b","apps":["x"],"enabled":1}]}}""", "exitNodes.appGroups[1].enabled must be true or false")]
+    public async Task Routing_A_Non_Boolean_Switch_Is_400_And_Saves_Nothing(string body, string message)
+    {
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: SwitchedBody)).StatusCode);
+        var before = (await GetJsonAsync("/api/routing")).GetRawText();
+        var fileBefore = File.ReadAllText(_routingPath);
+
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        Assert.Equal(message, await ErrorAsync(bad));
+
+        Assert.Equal(before, (await GetJsonAsync("/api/routing")).GetRawText()); // not one slot of the body landed…
+        Assert.Equal(fileBefore, File.ReadAllText(_routingPath));               // …in memory or on disk
+    }
+
     [Fact]
     public async Task State_Platform_App_Exit_Nodes_Follow_The_App_List_And_The_Platform()
     {
@@ -1302,6 +1377,39 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(JsonValueKind.Null, match.GetProperty("ruleIndex").ValueKind);
         Assert.Equal(JsonValueKind.Null, match.GetProperty("gateway").ValueKind);
         Assert.Equal(new string?[] { "gw-def" }, match.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()).ToArray());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Skips_Rules_Of_Switched_Off_Groups() // plan traffic-rules-switches
+    {
+        // Rule #0 (group Off, matched case-insensitively) would win, but its group is switched off: rule #1 wins, and Off's gateway
+        // is not a candidate either. A group listed without `enabled`, or not listed at all, is on.
+        var root = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-off","group":"Off"},{"pattern":"youtube","gateway":"gw-on","group":"On"},{"pattern":"tube","gateway":"gw-free","group":"Unlisted"}],"groups":[{"name":"off","enabled":false},{"name":"On"}],"default":"gw-def","domain":"www.youtube.com"}""");
+        var match = root.GetProperty("match");
+        Assert.Equal(1, match.GetProperty("ruleIndex").GetInt32());
+        Assert.Equal("gw-on", match.GetProperty("gateway").GetString());
+        Assert.Equal(new string?[] { "gw-on", "gw-free", "gw-def" }, match.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()).ToArray());
+        Assert.False(root.TryGetProperty("rulesOff", out _)); // no section key → omitted
+
+        // A switched-off group's rules are still validated: errors report on every index.
+        var errs = await CheckAsync("""{"rules":[{"pattern":"(","group":"Off"}],"groups":[{"name":"Off","enabled":false}]}""");
+        Assert.Equal(0, Assert.Single(errs.GetProperty("errors").EnumerateArray()).GetProperty("index").GetInt32());
+    }
+
+    [Fact]
+    public async Task Routing_Check_Reports_Rules_Off_Only_When_The_Draft_Section_Is_Off() // plan traffic-rules-switches
+    {
+        var off = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-1","group":"G"}],"domainRulesEnabled":false,"domain":"youtube.com"}""");
+        Assert.True(off.GetProperty("rulesOff").GetBoolean());
+        Assert.Equal(0, off.GetProperty("match").GetProperty("ruleIndex").GetInt32()); // the match is still shown — the UI adds the "off" suffix
+        Assert.True((await CheckAsync("""{"rules":[],"domainRulesEnabled":false}""")).GetProperty("rulesOff").GetBoolean()); // without a domain too
+
+        var on = await CheckAsync("""{"rules":[],"domainRulesEnabled":true,"domain":"youtube.com"}""");
+        Assert.False(on.TryGetProperty("rulesOff", out _));
+
+        // A non-boolean switch in the dry run is a 400 like any other wrong type.
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[],"domainRulesEnabled":"no"}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[],"groups":[{"name":"G","enabled":"no"}]}""")).StatusCode);
     }
 
     [Fact]

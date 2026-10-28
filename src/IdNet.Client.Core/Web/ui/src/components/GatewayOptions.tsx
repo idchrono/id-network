@@ -38,7 +38,7 @@ export function LocalExitOption({
 
 // Why an app group cannot take "this device" on this host (platform.appLocal === false): the host's reason, else a generic line.
 export function appLocalWhy(platform?: PlatformInfo | null): string {
-  return platform?.appLocalReason?.trim() || "this device is not available for app groups here";
+  return platform?.appLocalReason?.trim() || "this device is not available for app rules here";
 }
 
 // "this device" for an app group on a per-app VPN (no per-destination routing: Android): its apps stay OUTSIDE the VPN — no mesh either.

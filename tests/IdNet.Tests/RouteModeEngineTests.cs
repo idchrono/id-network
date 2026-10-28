@@ -331,6 +331,41 @@ public sealed class RouteModeEngineTests
         Assert.False(desktop.App.ConnectAppsOnlyVpn());
     }
 
+    [Fact]
+    public void Switched_Off_App_Groups_Count_As_Absent_For_The_Connect_Time_Decisions()
+    {
+        // Plan traffic-rules-switches: a disabled app group, or every group while the App rules section is off, behaves as if it
+        // were in no group — ConnectRouteMode / ConnectAppsOnlyVpn / SessionAppRoutes read the ACTIVE groups.
+        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
+        AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
+        using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
+        Assert.Null(android.App.Routing.MergeExitBlock(true, Gateway.Local, [], [], [direct, video]));
+        Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
+        Assert.True(android.App.ConnectAppsOnlyVpn());
+        Assert.Equal(["org.example.video"], android.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored Full answers
+
+        // The tunnel group off: only "this device" apps remain — exactly the "no tunnel app → mesh" fallback.
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video with { Enabled = false }]));
+        Assert.Equal((RouteMode.Mesh, true), android.App.ConnectRouteMode());
+        Assert.False(android.App.ConnectAppsOnlyVpn());
+        Assert.Empty(android.App.SessionAppRoutes().TunnelApps);
+        Assert.Equal(["org.example.maps"], android.App.SessionAppRoutes().LocalApps.ToList());
+
+        // Every group on, the section off: as if there were no app groups at all.
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], appRulesEnabled: false));
+        Assert.Equal((RouteMode.Mesh, true), android.App.ConnectRouteMode());
+        Assert.False(android.App.ConnectAppsOnlyVpn());
+        Assert.True(android.App.SessionAppRoutes().IsEmpty);
+        var membership = AppVpnMembership.For(android.App.AppsOnlyVpn, android.App.SessionAppRoutes());
+        Assert.Null(membership.Allowed);    // every app in the VPN…
+        Assert.Null(membership.Disallowed); // …the "this device" group no longer carves its app out
+        Assert.Equal(2, android.App.Routing.AppGroups.Count); // the stored groups are untouched
+
+        Assert.Null(android.App.Routing.SetAppRulesEnabled(true)); // re-enabling restores them
+        Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
+        Assert.True(android.App.ConnectAppsOnlyVpn());
+    }
+
     // ---- DesktopApp: the platforms' app routes ------------------------------------------------------------------------------
 
     [Fact]
@@ -625,6 +660,28 @@ public sealed class RouteModeEngineTests
         using var linux = new AppFixture(new RecordingPlatform());
         Assert.Null(linux.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
         Assert.False(linux.App.ConnectAppMode());
+    }
+
+    [Fact]
+    public void App_Mode_Ignores_Switched_Off_App_Groups()
+    {
+        // Plan traffic-rules-switches: ConnectAppMode reads the ACTIVE groups — a disabled group or an off section routes no app.
+        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
+        using var mac = new AppFixture(new ReflectingPlatform());
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.True(mac.App.ConnectAppMode());
+
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct with { Enabled = false }]));
+        Assert.False(mac.App.ConnectAppMode());
+        Assert.True(mac.App.SessionAppRoutes().IsEmpty);
+
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.Null(mac.App.Routing.SetAppRulesEnabled(false));
+        Assert.False(mac.App.ConnectAppMode());
+        Assert.True(mac.App.SessionAppRoutes().IsEmpty);
+
+        Assert.Null(mac.App.Routing.SetAppRulesEnabled(true));
+        Assert.True(mac.App.ConnectAppMode());
     }
 
     /// <summary>A recording platform that can reflect direct verdicts (plan macos-app-groups — what <c>MacPlatform</c> implements);

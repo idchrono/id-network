@@ -96,9 +96,11 @@ public sealed class DesktopApp
     /// session ignores apps. Connect-time semantics: a stored-mode switch mid-session never flips a live session (the Linux scope
     /// watcher re-reads this every ≤ 5 s), while app-group edits inside full tunnel still land live. Setup runs after the session
     /// exists, so the connect-time read already sees the mode being connected; only while idle (the pre-session connect note) does
-    /// the stored mode answer.</summary>
+    /// the stored mode answer. Plan traffic-rules-switches: only the ACTIVE groups (<see cref="RoutingSettings.ActiveAppGroups"/> —
+    /// App rules on, group on) count, so the apps of a switched-off group route as if they were in no group; the existing live /
+    /// next-connect timing is unchanged.</summary>
     public AppRoutes SessionAppRoutes() =>
-        SessionAppRoutes(Engine.RouteMode, Engine.ExitNode, () => Routing.RouteMode, Routing.AppGroups);
+        SessionAppRoutes(Engine.RouteMode, Engine.ExitNode, () => Routing.RouteMode, Routing.ActiveAppGroups);
 
     /// <summary>Pure half of <see cref="SessionAppRoutes()"/>: the routes of <paramref name="appGroups"/> when the session's mode (the
     /// stored one, read lazily, only while no session is live) is full tunnel and the live session is no exit node
@@ -537,7 +539,8 @@ public sealed class DesktopApp
     /// <summary>The route mode a connect starting NOW runs with (plan route-mode-selector), from the stored mode. Plan
     /// full-tunnel-app-domain-rules: mesh stays mesh; full stays full — except on a platform without per-destination routing
     /// (Android) whose unmatched-traffic target is this device and where no app group uses the tunnel (plan
-    /// traffic-rules-app-groups: <see cref="RoutingSettings.TunnelApps"/> is empty — "this device" groups don't count, their apps
+    /// traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/> is empty — switched-off groups, plan
+    /// traffic-rules-switches, and "this device" groups don't count, their apps
     /// go direct anyway): nothing would enter the tunnel, so the session runs mesh-only (logged) and the effective mode is
     /// <see cref="RouteMode.Mesh"/>. An exit-node session ignores apps/domains exactly as before, so the fallback never applies to
     /// it; a stored Mesh still conflicts with the exit role (the engine refuses).</summary>
@@ -554,7 +557,7 @@ public sealed class DesktopApp
             return (mode, false);
         }
 
-        if (UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.TunnelApps.Count == 0)
+        if (UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.ActiveTunnelApps.Count == 0)
         {
             AppLog.Warn("route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)");
             return (RouteMode.Mesh, true);
@@ -565,19 +568,19 @@ public sealed class DesktopApp
 
     /// <summary>Whether a connect starting NOW runs a per-app VPN (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
     /// a full-tunnel, non-exit-node session on a platform without per-destination routing whose unmatched-traffic target is
-    /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.TunnelApps"/>
-    /// non-empty).</summary>
+    /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/>
+    /// non-empty — plan traffic-rules-switches: switched-off groups don't count).</summary>
     internal bool ConnectAppsOnlyVpn() =>
-        !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.TunnelApps.Count > 0;
+        !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.ActiveTunnelApps.Count > 0;
 
     /// <summary>Whether a connect starting NOW runs app mode (plan macos-app-groups, <see cref="ConnectParams.AppMode"/>): a full-tunnel,
     /// non-exit-node session on a platform that reflects direct verdicts (<see cref="IAppLocalEgress"/>) and allows "this device" for
-    /// app groups (<see cref="IClientPlatform.AppLocalUnsupported"/> null), whose app groups route at least one app — the routes
+    /// app groups (<see cref="IClientPlatform.AppLocalUnsupported"/> null), whose ACTIVE app groups (plan traffic-rules-switches) route at least one app — the routes
     /// <see cref="SessionAppRoutes()"/> hands the platform once the session is live. Without app routes the session runs today's
     /// LOCAL / TUN base with carve-outs; entering or leaving app mode applies at the next connect.</summary>
     internal bool ConnectAppMode() =>
         !ExitNode && Routing.RouteMode == RouteMode.Full && Engine.Platform is IAppLocalEgress && Engine.Platform.AppLocalUnsupported is null
-        && !AppRoutes.From(Routing.AppGroups).IsEmpty;
+        && !AppRoutes.From(Routing.ActiveAppGroups).IsEmpty;
 
     /// <summary>The platform cannot route per destination (<see cref="IClientPlatform.LocalExitUnsupported"/>) and the effective
     /// unmatched-traffic target is this device: the stored <c>ExitNodes.Default</c> is <c>local</c> (missing = auto; the desktop

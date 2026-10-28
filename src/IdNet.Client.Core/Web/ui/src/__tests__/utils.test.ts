@@ -16,6 +16,8 @@ import {
   fmtBytes,
   fmtDur,
   groupRefResolves,
+  activeAppGroups,
+  appliedRuleCount,
   isAppGroupsDirty,
   isTrafficDirty,
   nextConnectRouteMode,
@@ -232,7 +234,7 @@ describe("routing check (POST /api/routing/check)", () => {
   it("routingCheckBody inherits the drop — legacy ungrouped rows never reach /api/routing/check either, while default and domain still ride along", () => {
     expect(routingCheckBody({ exitRules: rules, exitGroups: groups, exitDefault: "gwD", activeGateway: "gwLive" }, " www.yt.com ")).toEqual({
       // exactly the wireExitNodes list (filtered) — no second copy of the rule list feeds the check endpoint
-      rules: [{ pattern: "yt\\.com", gateway: "gwV" }],
+      rules: [{ pattern: "yt\\.com", gateway: "gwV", group: "Video" }], // plan traffic-rules-switches: the group rides along so the server can skip off groups
       default: "gwLive", // the live pick first, like the save
       domain: "www.yt.com",
     });
@@ -355,28 +357,124 @@ describe("trafficSavedMessage (the one toast after a Traffic rules save)", () =>
 
   it("linux: edits while app groups are on switch new connections live; turning them on / off waits for the next connect", () => {
     const msg = (saved: AppGroupDraft[], sent: AppGroupDraft[]) => trafficSavedMessage({ platform: linux, exitDefault: "", savedAppGroups: saved, sentAppGroups: sent });
-    expect(msg(one, [ag("A", "gw2", ["x"])])).toBe("traffic rules saved — rules apply live; app groups: new connections switch within a few seconds (open ones stay where they are)");
-    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app groups turn on at the next connect");
-    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app groups turn off at the next connect");
+    expect(msg(one, [ag("A", "gw2", ["x"])])).toBe("traffic rules saved — rules apply live; app rules: new connections switch within a few seconds (open ones stay where they are)");
+    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app rules turn on at the next connect");
+    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app rules turn off at the next connect");
     expect(msg([], [ag("Empty", "gw1", [])])).toBe("traffic rules saved — rules apply live"); // no app anywhere: nothing changes for any connection
   });
 
   it("macOS (plan macos-app-groups): the Linux live wording — edits switch new connections, on / off waits for the next connect", () => {
     const macos = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: "r", appPaths: true };
     const msg = (saved: AppGroupDraft[], sent: AppGroupDraft[]) => trafficSavedMessage({ platform: macos, exitDefault: "", savedAppGroups: saved, sentAppGroups: sent });
-    expect(msg(one, [ag("A", "gw2", ["x", "/usr/bin/curl"])])).toBe("traffic rules saved — rules apply live; app groups: new connections switch within a few seconds (open ones stay where they are)");
-    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app groups turn on at the next connect");
-    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app groups turn off at the next connect");
+    expect(msg(one, [ag("A", "gw2", ["x", "/usr/bin/curl"])])).toBe("traffic rules saved — rules apply live; app rules: new connections switch within a few seconds (open ones stay where they are)");
+    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app rules turn on at the next connect");
+    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app rules turn off at the next connect");
   });
 
   it("android: membership at the next connect, node switches live on 10+; this device + no tunnel app reaches only the mesh", () => {
     expect(trafficSavedMessage({ platform: android10, exitDefault: "", savedAppGroups: [], sentAppGroups: one })).toBe(
-      "traffic rules saved; app groups apply at the next connect (a group's exit-node change switches new connections live)",
+      "traffic rules saved; app rules apply at the next connect (a group's exit-node change switches new connections live)",
     );
-    expect(trafficSavedMessage({ platform: android9, exitDefault: "gw1", savedAppGroups: [], sentAppGroups: [ag("A", "", ["x"])] })).toBe("traffic rules saved; app groups apply at the next connect");
+    expect(trafficSavedMessage({ platform: android9, exitDefault: "gw1", savedAppGroups: [], sentAppGroups: [ag("A", "", ["x"])] })).toBe("traffic rules saved; app rules apply at the next connect");
     expect(trafficSavedMessage({ platform: android10, exitDefault: "local", savedAppGroups: one, sentAppGroups: [ag("L", "local", ["x"])] })).toBe(
       "traffic rules saved; no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct",
     );
+  });
+});
+
+// ---- plan traffic-rules-switches ------------------------------------------------------------------------------------------
+describe("traffic rules switches: dirty tracking, wire shapes, the effective view", () => {
+  const savedApps = [ag("Browsers", "gw1", ["firefox"]), ag("Local", "local", ["steam"])];
+  const savedGroups: ExitGroup[] = [{ uid: "g1", name: "G", gateway: "gw1", enabled: true }];
+  const base = (): Store => ({
+    ...initStore(),
+    exitGroups: savedGroups,
+    appGroups: savedApps,
+    exitSaved: { groups: savedGroups, rules: [], appGroups: savedApps, appRulesEnabled: true, domainRulesEnabled: true },
+  });
+
+  it("a section switch differing from the snapshot is dirty — even with every array reference unchanged (the memo key covers it)", () => {
+    const s = base();
+    expect(isTrafficDirty(s)).toBe(false);
+    expect(isTrafficDirty({ ...s, appRulesEnabled: false })).toBe(true); // same four references as the call above — must not hit the memo
+    expect(isTrafficDirty({ ...s, domainRulesEnabled: false })).toBe(true);
+    expect(isTrafficDirty(s)).toBe(false);
+    expect(isAppGroupsDirty({ ...s, appRulesEnabled: false })).toBe(true);
+    const domainOff: Store = { ...s, domainRulesEnabled: false };
+    expect(isAppGroupsDirty(domainOff)).toBe(false);
+    // a snapshot without the flags (absent = on) equals a draft that is on
+    expect(isTrafficDirty({ ...s, exitSaved: { groups: savedGroups, rules: [], appGroups: savedApps } })).toBe(false);
+  });
+
+  it("a group's switch is part of its identity for dirty tracking — absent and true are the same", () => {
+    const s = base();
+    expect(isTrafficDirty({ ...s, exitGroups: [{ ...savedGroups[0], enabled: false }] })).toBe(true);
+    expect(isTrafficDirty({ ...s, exitGroups: [{ uid: "g1", name: "G", gateway: "gw1" }] })).toBe(false);
+    const offApps = [{ ...savedApps[0], enabled: false }, savedApps[1]];
+    expect(isTrafficDirty({ ...s, appGroups: offApps }) && isAppGroupsDirty({ ...s, appGroups: offApps })).toBe(true);
+  });
+
+  it("wire builders emit enabled:false only for a switched-off group (an on group keeps its old shape)", () => {
+    const groups: ExitGroup[] = [{ uid: "a", name: "On", gateway: "gw1", enabled: true }, { uid: "b", name: "Off", gateway: "gw2", enabled: false }, { uid: "c", name: "Plain", gateway: "gw3" }];
+    const rules: ExitRule[] = [{ uid: "r1", id: "", pattern: "x", gateway: "", group: "Off" }];
+    expect(wireExitNodes(rules, groups)).toEqual({
+      groups: [{ name: "On", gateway: "gw1" }, { name: "Off", gateway: "gw2", enabled: false }, { name: "Plain", gateway: "gw3" }],
+      rules: [{ id: "", pattern: "x", gateway: "gw2", group: "Off" }], // a member of an off group still saves — it is kept, not applied
+    });
+    expect(wireAppGroups([{ ...ag("A", "gw1", ["x"]), enabled: false }, ag("B", "local", [])])).toEqual([
+      { name: "A", gateway: "gw1", apps: ["x"], enabled: false },
+      { name: "B", gateway: "local", apps: [] },
+    ]);
+  });
+
+  it("routingCheckBody: rules carry their group, off groups are listed with enabled:false, an off draft section adds domainRulesEnabled:false", () => {
+    const groups: ExitGroup[] = [{ uid: "a", name: "On", gateway: "gw1" }, { uid: "b", name: " Off ", gateway: "gw2", enabled: false }];
+    const rules: ExitRule[] = [{ uid: "r1", id: "", pattern: "a", gateway: "", group: "On" }, { uid: "r2", id: "", pattern: "b", gateway: "", group: "off" }];
+    expect(routingCheckBody({ exitRules: rules, exitGroups: groups, exitDefault: "" })).toEqual({
+      rules: [{ pattern: "a", gateway: "gw1", group: "On" }, { pattern: "b", gateway: "gw2", group: "Off" }],
+      groups: [{ name: "Off", enabled: false }],
+    });
+    expect(routingCheckBody({ exitRules: rules, exitGroups: [groups[0]], exitDefault: "", domainRulesEnabled: false }, "x.com")).toEqual({
+      rules: [{ pattern: "a", gateway: "gw1", group: "On" }],
+      domainRulesEnabled: false,
+      domain: "x.com",
+    });
+    expect(routingCheckBody({ exitRules: [], exitGroups: [], exitDefault: "", domainRulesEnabled: true })).toEqual({ rules: [] }); // on = the old body
+  });
+
+  it("activeAppGroups: section on AND group on — section off leaves none", () => {
+    const groups = [ag("A", "gw1", ["x"]), { ...ag("B", "gw2", ["y"]), enabled: false }, { ...ag("C", "local", ["z"]), enabled: true }];
+    expect(activeAppGroups({ appGroups: groups, appRulesEnabled: true }).map((g) => g.name)).toEqual(["A", "C"]);
+    expect(activeAppGroups({ appGroups: groups }).map((g) => g.name)).toEqual(["A", "C"]); // a snapshot without the flag = on
+    expect(activeAppGroups({ appGroups: groups, appRulesEnabled: false })).toEqual([]);
+  });
+
+  it("appliedRuleCount: only SAVED rules of on groups that resolve, none while the saved section is off", () => {
+    const groups: ExitGroup[] = [{ uid: "a", name: "On", gateway: "gw1" }, { uid: "b", name: "Off", gateway: "gw2", enabled: false }];
+    const rules: ExitRule[] = [
+      { uid: "1", id: "", pattern: "a", gateway: "", group: "on" },
+      { uid: "2", id: "", pattern: "b", gateway: "", group: "On" },
+      { uid: "3", id: "", pattern: "c", gateway: "", group: "Off" },
+      { uid: "4", id: "", pattern: "d", gateway: "", group: null }, // legacy ungrouped — never compiled
+    ];
+    expect(appliedRuleCount({ groups, rules })).toBe(2);
+    expect(appliedRuleCount({ groups, rules, domainRulesEnabled: true })).toBe(2);
+    expect(appliedRuleCount({ groups, rules, domainRulesEnabled: false })).toBe(0);
+  });
+
+  it("the next connect and the toast use the effective SAVED view: an off section or group carries no tunnel app", () => {
+    const android = { name: "Android", apps: true, localExit: false, appExitNodes: true };
+    const st = { state: "connected" as const, platform: android, routeMode: "full" as const };
+    const next = (saved: Partial<Store["exitSaved"]>) =>
+      nextConnectRouteMode({ ...initStore(), st, routeMode: "full", exitDefault: "local", exitSaved: { groups: [], rules: [], appGroups: [], ...saved } });
+    const tunnel = [ag("A", "gw1", ["x"])];
+    expect(next({ appGroups: tunnel })).toBe("full");
+    expect(next({ appGroups: tunnel, appRulesEnabled: false })).toBe("mesh"); // the section is off: no app uses the VPN
+    expect(next({ appGroups: [{ ...tunnel[0], enabled: false }] })).toBe("mesh"); // the only tunnel group is off
+    // the toast is fed the effective views by its caller — an off group's apps count as none
+    const linux = { name: "Linux", apps: true, localExit: true, appExitNodes: true };
+    const msg = trafficSavedMessage({ platform: linux, exitDefault: "", savedAppGroups: activeAppGroups({ appGroups: tunnel }), sentAppGroups: activeAppGroups({ appGroups: tunnel, appRulesEnabled: false }) });
+    expect(msg).toBe("traffic rules saved — rules apply live; app rules turn off at the next connect");
   });
 });
 

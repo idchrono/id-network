@@ -84,11 +84,12 @@ export function parseRouteMode(data: { routeMode?: string | null; fullTunnel?: b
 // routing (Android: platform.localExit !== true) the "this device" target with NO tunnel app (RoutingSettings.TunnelApps: the apps of
 // app groups whose gateway is not "this device") leaves nothing for the VPN to carry, so that connect runs mesh only; an exit-node
 // session keeps the stored mode (it ignores apps and domains either way). Plan traffic-rules-app-groups: it reads the SAVED app groups
-// (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab.
+// (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab. Plan traffic-rules-switches: only
+// the ACTIVE saved groups count (RoutingSettings.ActiveTunnelApps — App rules on AND the group on), so an off section or group carries no app.
 export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): RouteMode {
   const mode = s.routeMode;
   if (mode === "mesh" || s.st.exitNode) return mode;
-  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && tunnelApps(s.exitSaved.appGroups).length === 0) return "mesh";
+  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && tunnelApps(activeAppGroups(s.exitSaved)).length === 0) return "mesh";
   return mode;
 }
 
@@ -185,9 +186,22 @@ export function tunnelApps(groups: readonly { gateway: string; apps: readonly st
   return out;
 }
 
-// The app groups as the server takes them (PUT exitNodes.appGroups): names trimmed, the client uid never sent.
+// The dim line under a switched-off Traffic rules section (#app-rules-off / #domain-rules-off, plan traffic-rules-switches): the section's
+// groups stay stored and editable, nothing of it applies until it is switched on and saved.
+export const SECTION_OFF_NOTE = "off — kept, not applied; switch on and save to apply";
+
+// The app groups that APPLY (plan traffic-rules-switches — RoutingSettings.ActiveAppGroups mirrored): the App rules section on AND the
+// group's own switch on; an off section leaves none. Takes either the draft (the Store: appGroups + appRulesEnabled) or the saved snapshot
+// (exitSaved, whose flag may be absent = on). Every "any app in any group" phrasing goes through it — the toast, the next-connect mode,
+// the Android "only the mesh" warning — and callers that need "has apps" ask tunnelApps / apps.length of the result.
+export function activeAppGroups<T extends { enabled?: boolean }>(s: { appGroups: readonly T[]; appRulesEnabled?: boolean }): T[] {
+  return s.appRulesEnabled === false ? [] : s.appGroups.filter((g) => g.enabled !== false);
+}
+
+// The app groups as the server takes them (PUT exitNodes.appGroups): names trimmed, the client uid never sent; `enabled: false` only on a
+// switched-off group (plan traffic-rules-switches — absent = on, so an on group keeps the old wire shape).
 export function wireAppGroups(groups: readonly AppGroupDraft[]): WireAppGroup[] {
-  return groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, apps: [...g.apps] }));
+  return groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, apps: [...g.apps], ...(g.enabled === false ? { enabled: false } : {}) }));
 }
 
 // The gateway a NEW app group starts with. A host that picks a node per app (platform.appExitNodes) starts on the live pick when it
@@ -246,10 +260,12 @@ export function groupRefResolves(ref: string | null | undefined, groups: ExitGro
 // grouped members carrying their group's gateway (first header wins for a duplicate name — the store rejects those with
 // a message anyway), the client uid never sent. Ungrouped and dangling-ref rows are DROPPED outright: they would be rejected by
 // server validation now that membership is mandatory, so keeping them out of every save/check body also keeps legacy file lines inert.
-// The ONE mapping behind both the save PUT and the dry-run check (which inherits this drop).
-export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups: { name: string; gateway: string }[]; rules: WireExitRule[] } {
-  const wireGroups = groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway }));
-  const nameToGw = new Map<string, { name: string; gateway: string }>();
+// The ONE mapping behind both the save PUT and the dry-run check (which inherits this drop). Plan traffic-rules-switches: a switched-off
+// group carries `enabled: false` (an on group keeps the old {name, gateway} shape); its members are written like any other — kept, not applied.
+export type WireExitGroup = { name: string; gateway: string; enabled?: false };
+export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups: WireExitGroup[]; rules: WireExitRule[] } {
+  const wireGroups: WireExitGroup[] = groups.map((g) => ({ name: g.name.trim(), gateway: g.gateway, ...(g.enabled === false ? { enabled: false as const } : {}) }));
+  const nameToGw = new Map<string, WireExitGroup>();
   for (const g of wireGroups) if (!nameToGw.has(g.name.toLowerCase())) nameToGw.set(g.name.toLowerCase(), g);
   const wireRules: WireExitRule[] = [];
   for (const r of rules) {
@@ -266,8 +282,12 @@ export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups:
 }
 
 // ---- dry-run check (POST /api/routing/check) -------------------------------------------------
+// Plan traffic-rules-switches: each rule names its group, `groups` lists the draft's switched-off groups (the server never matches their
+// rules, still validates them), and `domainRulesEnabled: false` while the draft's Domain rules switch is off (the answer then says rulesOff).
 export interface RoutingCheckBody {
-  rules: { pattern: string; gateway: string }[];
+  rules: { pattern: string; gateway: string; group: string }[];
+  groups?: { name: string; enabled: false }[];
+  domainRulesEnabled?: false;
   default?: string;
   domain?: string;
 }
@@ -281,15 +301,21 @@ export interface RoutingCheckMatch {
 export interface RoutingCheckResponse {
   errors?: { index: number; message: string }[] | null;
   match?: RoutingCheckMatch | null;
+  rulesOff?: boolean | null; // plan traffic-rules-switches: the body switched Domain rules off — the match is computed anyway, the UI says "not applied"
 }
 
-// The check body for the editor's working set: the effective {pattern, gateway} list in table order (the save mapping),
-// the default the save would store (the live Connection-page pick first), and the test domain when there is one.
+// The check body for the editor's working set: the effective {pattern, gateway, group} list in table order (the save mapping),
+// the draft's switched-off groups and Domain rules switch (plan traffic-rules-switches — only when off, so an all-on body keeps its old
+// shape plus the group names), the default the save would store (the live Connection-page pick first), and the test domain when there is one.
 export function routingCheckBody(
-  s: Pick<Store, "exitRules" | "exitGroups" | "exitDefault"> & { activeGateway?: string | null },
+  s: Pick<Store, "exitRules" | "exitGroups" | "exitDefault"> & { activeGateway?: string | null; domainRulesEnabled?: boolean },
   domain = "",
 ): RoutingCheckBody {
-  const body: RoutingCheckBody = { rules: wireExitNodes(s.exitRules, s.exitGroups).rules.map((r) => ({ pattern: r.pattern, gateway: r.gateway })) };
+  const wire = wireExitNodes(s.exitRules, s.exitGroups);
+  const body: RoutingCheckBody = { rules: wire.rules.map((r) => ({ pattern: r.pattern, gateway: r.gateway, group: r.group ?? "" })) };
+  const off = wire.groups.filter((g) => g.enabled === false).map((g) => ({ name: g.name, enabled: false as const }));
+  if (off.length) body.groups = off;
+  if (s.domainRulesEnabled === false) body.domainRulesEnabled = false;
   const def = s.activeGateway || s.exitDefault;
   if (def) body.default = def;
   if (domain.trim()) body.domain = domain.trim();
@@ -316,10 +342,13 @@ export function checkResultLine(
 // Is the Traffic rules working set different from the last saved snapshot (plan traffic-rules-app-groups: domain groups, rules AND
 // app groups — one Save covers all three)? Client uids never count (a discard or a re-fetch mints fresh ones); groups of both kinds
 // compare by name + gateway + order, rules by id + pattern + gateway + group + order, an app group's members as a SET (the order apps
-// were added in means nothing). Memoized on the four references, so the 1 Hz stats frame (which leaves them alone) costs one
-// comparison of pointers.
-type TrafficDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "appGroups" | "exitSaved">;
-let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; saved: Store["exitSaved"]; v: boolean } | null = null;
+// were added in means nothing). Plan traffic-rules-switches: a group's `enabled` counts (absent = on) and so do the two section switches.
+// Memoized on the four references plus the two switch values, so the 1 Hz stats frame (which leaves them alone) costs one comparison of
+// pointers.
+type TrafficDirtyInput = Pick<Store, "exitGroups" | "exitRules" | "appGroups" | "exitSaved" | "appRulesEnabled" | "domainRulesEnabled">;
+let dirtyMemo: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; saved: Store["exitSaved"]; appOn: boolean; domainOn: boolean; v: boolean } | null = null;
+
+const isOn = (g: { enabled?: boolean }): boolean => g.enabled !== false;
 
 const sameAppSet = (a: readonly string[], b: readonly string[]): boolean => {
   const sb = new Set(b);
@@ -328,34 +357,57 @@ const sameAppSet = (a: readonly string[], b: readonly string[]): boolean => {
 };
 
 const sameAppGroups = (a: readonly AppGroupDraft[], b: readonly AppGroupDraft[]): boolean =>
-  a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && sameAppSet(g.apps, b[i].apps));
+  a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && isOn(g) === isOn(b[i]) && sameAppSet(g.apps, b[i].apps));
 
 export function isTrafficDirty(s: TrafficDirtyInput): boolean {
   const m = dirtyMemo;
-  if (m && m.groups === s.exitGroups && m.rules === s.exitRules && m.appGroups === s.appGroups && m.saved === s.exitSaved) return m.v;
-  const sameGroups = (a: ExitGroup[], b: ExitGroup[]) => a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway);
+  if (
+    m && m.groups === s.exitGroups && m.rules === s.exitRules && m.appGroups === s.appGroups && m.saved === s.exitSaved &&
+    m.appOn === s.appRulesEnabled && m.domainOn === s.domainRulesEnabled
+  ) return m.v;
+  const sameGroups = (a: ExitGroup[], b: ExitGroup[]) => a.length === b.length && a.every((g, i) => g.name === b[i].name && g.gateway === b[i].gateway && isOn(g) === isOn(b[i]));
   const sameRules = (a: ExitRule[], b: ExitRule[]) =>
     a.length === b.length &&
     a.every((r, i) => r.id === b[i].id && r.pattern === b[i].pattern && r.gateway === b[i].gateway && (r.group ?? null) === (b[i].group ?? null));
-  const v = !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules) || !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
-  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, appGroups: s.appGroups, saved: s.exitSaved, v };
+  const v =
+    !sameGroups(s.exitGroups, s.exitSaved.groups) || !sameRules(s.exitRules, s.exitSaved.rules) || isAppGroupsDirty(s) ||
+    s.domainRulesEnabled !== (s.exitSaved.domainRulesEnabled !== false);
+  dirtyMemo = { groups: s.exitGroups, rules: s.exitRules, appGroups: s.appGroups, saved: s.exitSaved, appOn: s.appRulesEnabled, domainOn: s.domainRulesEnabled, v };
   return v;
 }
 
-// The app part alone — the save sends exitNodes.appGroups ONLY when this is true, so a domain-rules save never re-validates (or
-// rewrites) app groups the user did not touch (e.g. a migrated "not chosen" group on a host that would now refuse it).
-export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved">): boolean {
+// The app part alone (the groups OR the App rules switch — plan traffic-rules-switches): decides whether the save's toast speaks of app
+// rules. Its groups half (appGroupsEdited) decides whether exitNodes.appGroups rides along — a domain-rules save, or a save that only
+// flips the App rules switch, never re-validates (or rewrites) app groups the user did not touch (e.g. a migrated "not chosen" group on a
+// host that would now refuse it).
+export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved" | "appRulesEnabled">): boolean {
+  return appGroupsEdited(s) || s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false);
+}
+
+export function appGroupsEdited(s: Pick<Store, "appGroups" | "exitSaved">): boolean {
   return !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
 }
 
-// The ONE toast after a Traffic rules save (plan traffic-rules-app-groups). Domain rules apply to the live session at once — except on
+// The SAVED domain rules that apply (plan traffic-rules-switches — RoutingSettings.AppliedRules mirrored): none while the saved Domain
+// rules switch is off, else the rules whose group ref resolves (case-insensitive, like groupRefResolves) to a group that is on. Feeds the
+// DNS-observation panel's "active rules" count — the engine observes for applied rules, not for kept ones.
+export function appliedRuleCount(saved: { groups: ExitGroup[]; rules: ExitRule[]; domainRulesEnabled?: boolean }): number {
+  if (saved.domainRulesEnabled === false) return 0;
+  const on = new Set(saved.groups.filter(isOn).map((g) => g.name.trim().toLowerCase()));
+  return saved.rules.filter((r) => on.has(String(r.group ?? "").toLowerCase())).length;
+}
+
+// The ONE toast after a Traffic rules save (plan traffic-rules-app-groups; plan traffic-rules-switches: the app part speaks of "app rules",
+// the section's name). Domain rules apply to the live session at once — except on
 // a host without per-destination routing (localExit false: Android, Windows without WFP), where they are kept, not applied. The app
 // part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app VPN (apps, no per-destination
 // routing: Android) bakes which apps are inside at connect, while a group's node switch reaches new connections at once where the host
 // picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
 // mesh; Linux (and macOS — plan macos-app-groups: per-flow owner lookup, localExit true, so the same branch) re-reads the app groups
 // while app mode is on (any app in any group), so edits reach NEW connections within seconds and
-// only turning app mode on or off waits for the next connect. `savedAppGroups` is the snapshot BEFORE this save.
+// only turning app mode on or off waits for the next connect. `savedAppGroups` is the snapshot BEFORE this save. Plan traffic-rules-switches:
+// both lists are the EFFECTIVE views (activeAppGroups — section on AND group on), so switching App rules or a group off reads as removing
+// its apps; `sentAppGroups` is null when the app part (groups and switch) was not touched.
 export function trafficSavedMessage(o: {
   platform?: PlatformInfo | null;
   exitDefault: string;
@@ -369,13 +421,13 @@ export function trafficSavedMessage(o: {
   let apps: string;
   if (p?.apps === true && p.localExit !== true) {
     if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct";
-    else apps = "app groups apply at the next connect" + (p.appExitNodes === true ? " (a group's exit-node change switches new connections live)" : "");
+    else apps = "app rules apply at the next connect" + (p.appExitNodes === true ? " (a group's exit-node change switches new connections live)" : "");
   } else {
     const before = o.savedAppGroups.some((g) => g.apps.length > 0);
     const after = sent.some((g) => g.apps.length > 0);
-    if (before && after) apps = "app groups: new connections switch within a few seconds (open ones stay where they are)";
-    else if (after) apps = "app groups turn on at the next connect";
-    else if (before) apps = "app groups turn off at the next connect";
+    if (before && after) apps = "app rules: new connections switch within a few seconds (open ones stay where they are)";
+    else if (after) apps = "app rules turn on at the next connect";
+    else if (before) apps = "app rules turn off at the next connect";
     else return head; // no app in any group before or after (an empty group was added, renamed…) — nothing changes for any connection
   }
   return `${head}; ${apps}`;

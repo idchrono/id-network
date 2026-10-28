@@ -1,0 +1,65 @@
+{
+  "method": "GET",
+  "path": "/api/routing",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "localSubnets": [
+      "192.168.1.0/24"
+    ],
+    "advertisedSubnets": [],
+    "exitRulesEnabled": true,
+    "appRulesEnabled": false,
+    "domainRulesEnabled": true,
+    "observeDns": false,
+    "fullTunnel": true,
+    "routeMode": "full",
+    "transport": "udp",
+    "allowedApps": [
+      "firefox",
+      "steam"
+    ],
+    "dnsMode": "system",
+    "dohProvider": "cloudflare",
+    "exitNodes": {
+      "groups": [
+        {
+          "name": "On",
+          "gateway": "gw-1",
+          "enabled": true
+        },
+        {
+          "name": "Off",
+          "gateway": "gw-2",
+          "enabled": false
+        }
+      ],
+      "rules": [
+        {
+          "id": "@id@",
+          "pattern": "a[.]",
+          "gateway": "gw-2",
+          "group": "Off"
+        }
+      ],
+      "appGroups": [
+        {
+          "name": "Work",
+          "gateway": "node-a",
+          "apps": [
+            "firefox"
+          ],
+          "enabled": false
+        },
+        {
+          "name": "Play",
+          "gateway": "node-b",
+          "apps": [
+            "steam"
+          ],
+          "enabled": true
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,6 @@
 // Shared jsdom fakes for the App-level tests: a fetch that answers /api/* from a canned table (method-agnostic — a PUT
-// gets the same body as the GET, which is all the UI reads back) and an EventSource whose frames the test pushes.
+// gets the same body as the GET, which is all the UI reads back) and an EventSource whose frames the test pushes. POST
+// /api/routing/check answers its canned row plus rulesOff:true when the body switches Domain rules off (plan traffic-rules-switches).
 // Exact-table lookup wins first; unmatched GET /api/logs?<filters> requests are answered FROM the seeded entries of
 // LOG_SEED_KEY by a small mirror of task-04's contract (levels/q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor
 // → {entries[, truncated][, nextCursor]}), so Search-console paging can be tested without a real server. The legacy
@@ -130,6 +131,12 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
           : { status: res.status, ok: false, statusText: "Bad Request", json: async () => ({ error: res.error }) };
       }
     }
+    if (path === "/api/routing/check") {
+      // plan traffic-rules-switches: RoutingApi answers rulesOff:true when the body's Domain rules switch is off (the match is still computed)
+      const req = JSON.parse(String(_init?.body ?? "{}")) as { domainRulesEnabled?: boolean };
+      const canned = (table[path] ?? {}) as Record<string, unknown>;
+      return { status: 200, ok: true, statusText: "OK", json: async () => (req.domainRulesEnabled === false ? { ...canned, rulesOff: true } : canned) };
+    }
     return { status: 200, ok: true, statusText: "OK", json: async () => table[path] ?? {} };
   });
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -139,7 +146,8 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
 
 /** Makes PUT /api/routing stateful the way RoutingApi merges it (plan traffic-rules-app-groups' save → re-fetch round trip): top-level
  *  keys replace, `exitNodes` merges PER KEY (a present key replaces, an absent one keeps — so a save without `appGroups` keeps the
- *  stored app groups), and the next GET reads back what was saved. Everything else still answers from the stubServer table. Returns a
+ *  stored app groups), and the next GET reads back what was saved — with the section switches and the group `enabled` flags filled in
+ *  as booleans (plan traffic-rules-switches, see readBack). Everything else still answers from the stubServer table. Returns a
  *  getter for the stored routing document. Install it AFTER stubServer (it wraps the table-backed implementation). */
 export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>): () => Record<string, unknown> {
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -149,12 +157,27 @@ export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, ini
     if (path !== "/api/routing") return passthrough(path, init);
     if (init?.method === "PUT") {
       const { exitNodes, ...rest } = JSON.parse(String(init.body)) as Record<string, unknown>;
+      for (const k of Object.keys(rest)) if (rest[k] === null) delete rest[k]; // plan traffic-rules-switches: a null section switch keeps, like absent
       current = { ...current, ...rest, ...(exitNodes ? { exitNodes: { ...(current.exitNodes as object | undefined), ...(exitNodes as object) } } : {}) };
     }
-    const body = clone(current);
+    const body = readBack(clone(current));
     return { status: 200, ok: true, statusText: "OK", json: async () => body };
   });
   return () => current;
+}
+
+// GET /api/routing as RoutingApi answers it since plan traffic-rules-switches: both section switches and every group's `enabled` are
+// always booleans (a missing key / field = on), so a stored "absent" and a stored `true` read back the same.
+function readBack(doc: Record<string, unknown>): Record<string, unknown> {
+  const on = (v: unknown) => v !== false;
+  const en = doc.exitNodes as { groups?: { enabled?: boolean }[] | null; appGroups?: { enabled?: boolean }[] | null } | null | undefined;
+  const flag = <T extends { enabled?: boolean }>(gs: T[] | null | undefined) => gs?.map((g) => ({ ...g, enabled: on(g.enabled) }));
+  return {
+    ...doc,
+    appRulesEnabled: on(doc.appRulesEnabled),
+    domainRulesEnabled: on(doc.domainRulesEnabled),
+    ...(en ? { exitNodes: { ...en, ...(en.groups ? { groups: flag(en.groups) } : {}), ...(en.appGroups ? { appGroups: flag(en.appGroups) } : {}) } } : {}),
+  };
 }
 
 export const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 20))));

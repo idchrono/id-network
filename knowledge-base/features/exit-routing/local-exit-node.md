@@ -4,7 +4,7 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
 sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
@@ -54,7 +54,7 @@ sources:
 
 Make "this machine's own internet" a selectable exit destination, on equal footing with mesh gateways — in Routing rules and default AND the Connection-page picker. Traffic for domains whose effective gateway is `local` leaves directly through this host's physical connection; when the *default* itself is `local`, everything unmapped goes direct too and only real-gateway-routed domains enter the tunnel. The kernel decides per destination IP — no userspace proxying, no protocol or server changes (plan [local-exit-node](../../../plans/archive/features/local-exit-node.md)).
 
-All of this runs in the **Full tunnel** [route mode](route-modes.md) — every non-exit-node, non-mesh session (`RulesApply`) on a platform with per-destination routing. A mesh-only or exit-node session never creates the router, and `SelectGateway("local")` fails there with `'this device' is only available in Full tunnel`. A **missing default means auto** (TUN-default via the first available exit-node); the user picks "this device (direct)" as the Full-tunnel target on the Connection page to make unmatched traffic go direct. App groups (Routing → Traffic rules) beat `local` rules ([rule order](route-modes.md#the-rule-order-in-full-tunnel)): on Linux the apps of a group with a node — or with none chosen — hit the tunnel-app rule at prio 97 before the direct carve-outs at 98, and the apps of a "this device" group leave by their own rule at 98 (`fwmark 0x4946/0xffff lookup main`), direct in either base.
+All of this runs in the **Full tunnel** [route mode](route-modes.md) — every non-exit-node, non-mesh session (`RulesApply`) on a platform with per-destination routing. A mesh-only or exit-node session never creates the router, and `SelectGateway("local")` fails there with `'this device' is only available in Full tunnel`. A **missing default means auto** (TUN-default via the first available exit-node); the user picks "this device (direct)" as the Full-tunnel target on the Connection page to make unmatched traffic go direct. App rules (the app groups of Routing → Traffic rules, while switched on) beat `local` rules ([rule order](route-modes.md#the-rule-order-in-full-tunnel)): on Linux the apps of a group with a node — or with none chosen — hit the tunnel-app rule at prio 97 before the direct carve-outs at 98, and the apps of a "this device" group leave by their own rule at 98 (`fwmark 0x4946/0xffff lookup main`), direct in either base.
 
 # Semantics
 

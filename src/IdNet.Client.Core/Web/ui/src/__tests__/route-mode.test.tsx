@@ -399,16 +399,35 @@ describe("Routing page gating", () => {
     const panel = c.querySelector("#routing-panel-rules")!;
     expect(panel.querySelectorAll("details.hint")).toHaveLength(1);
     expect(panel.textContent).toContain("Traffic rules apply in Full tunnel");
-    expect(panel.textContent).toContain("App groups come first");
+    expect(panel.textContent).toContain("App rules come first");
     expect(panel.textContent).toContain("Then the domain rules");
   });
 
   it.each([
-    ["gw1", "frankfurt"],
-    ["local", "this device (direct)"],
-  ])("full with a stored default %s mirrors it as %s", async (def, shown) => {
+    ["gw1", "frankfurt", "node gw1"],
+    ["local", "this device (direct)", "this device's own internet — direct, outside the mesh"],
+  ])("full with a stored default %s mirrors it as %s", async (def, shown, title) => {
     const { c } = await openRouting(routing({ routeMode: "full" }, def));
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe(shown);
+    expect(c.querySelector<HTMLInputElement>("#exit-default")!.title).toBe(title);
+  });
+
+  // plan traffic-rules-switches: the unmatched-traffic target is the fallback of BOTH sections, so its read-only mirror is the first
+  // block under the Traffic rules bar — above App rules, no longer inside Domain rules — and it shows in every mode
+  it.each(["full", "mesh"] as const)("%s: #exit-default is the first block under the bar, above App rules, not inside Domain rules", async (mode) => {
+    const { c } = await openRouting(withApps({ routeMode: mode }));
+    const def = c.querySelectorAll("#exit-default");
+    expect(def).toHaveLength(1);
+    const first = c.querySelector("#traffic-rules-bar")!.nextElementSibling!;
+    expect(first.contains(def[0])).toBe(true);
+    expect(first.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
+    expect(first.nextElementSibling!.id).toBe("app-groups-editor");
+    // the Domain rules section starts at its head (h3) — the mirror precedes it, so nothing of the section holds it
+    const domainHead = [...c.querySelectorAll("#routing-panel-rules h3")].find((h) => h.textContent === "Domain rules")!;
+    expect(def[0].compareDocumentPosition(domainHead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto");
+    expect(c.querySelector<HTMLInputElement>("#exit-default")!.title).toBe("auto — the first available exit-node");
+    expect(c.querySelector("#traffic-rules-bar")!.textContent).toContain("app rules first, then the domain rules");
   });
 
   it("mesh: everything disabled with the mesh-only hint (app groups and DNS observation included)", async () => {

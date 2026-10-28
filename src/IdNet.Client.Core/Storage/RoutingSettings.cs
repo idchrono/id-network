@@ -38,6 +38,8 @@ public sealed class RoutingSettings : IDisposable
     private RouteMode? _routeMode; // plan route-mode-selector: the mode as stored in the file — null = no key (pre-feature file, or full, which is written as no key); reads via InferRouteMode. Plan full-tunnel-app-domain-rules: a present but unknown value (incl. the removed apps/domains) loads as Mesh
     private string? _warnedRouteMode; // plan full-tunnel-app-domain-rules: the unknown stored value already warned about — one warning per distinct value, not one per watcher event
     private List<AppGroup> _appGroups; // plan traffic-rules-app-groups: the app groups in file order (ExitNodes.AppGroups) — the truth for selected apps since the flat per-app allowlist (plan android-web-ui-parity task 09) became one migrated group. Empty = no app selected; only a non-empty list lands in the file, so files without apps keep their exact old shape.
+    private bool? _appRulesEnabled;    // plan traffic-rules-switches: the App rules section switch — null = on (missing key), false = off; only false lands in the file
+    private bool? _domainRulesEnabled; // plan traffic-rules-switches: the Domain rules section switch — same encoding; deliberately NOT the retired ExitRulesEnabled key (a stale false there must not switch an upgraded profile off)
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -72,7 +74,7 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _appGroups, _routeMode) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _defaultExitNode, _exitRules, _exitGroups, _fullTunnel, _transport, _appGroups, _routeMode, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -107,6 +109,43 @@ public sealed class RoutingSettings : IDisposable
         lock (_gate)
         {
             _observeDns = on;
+            PersistLocked();
+            ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
+        }
+        return null;
+    }
+
+    /// <summary>The App rules section switch (plan traffic-rules-switches; key <c>AppRulesEnabled</c>, a missing key reads as on). Off
+    /// keeps every app group stored, listed and editable (<see cref="AppGroups"/>), but none applies: <see cref="ActiveAppGroups"/> is
+    /// empty, so every app routes as if it were in no group.</summary>
+    public bool AppRulesEnabled { get { lock (_gate) { return _appRulesEnabled != false; } } }
+
+    /// <summary>The Domain rules section switch (plan traffic-rules-switches; key <c>DomainRulesEnabled</c>, a missing key reads as on).
+    /// Off keeps every rule and group stored, but none is compiled into the shared <see cref="Policy"/>: no rule matches and the rules
+    /// no longer ask for DNS observation (only <see cref="ObserveDns"/> still does); the unmatched-traffic <c>Default</c> is unaffected.
+    /// Independent of the retired <see cref="ExitRoutingEnabled"/>.</summary>
+    public bool DomainRulesEnabled { get { lock (_gate) { return _domainRulesEnabled != false; } } }
+
+    /// <summary>Sets the App rules section switch and persists it (on is written as NO key — the pre-feature shape). No policy re-apply:
+    /// the app readers go through <see cref="ActiveAppGroups"/> (see <c>DesktopApp.SessionAppRoutes</c>) with their existing timing.
+    /// Returns null when persisted.</summary>
+    public string? SetAppRulesEnabled(bool on)
+    {
+        lock (_gate)
+        {
+            _appRulesEnabled = on ? null : false;
+            PersistLocked(); // also rewrites the AllowedApps mirror to the now-active tunnel apps
+        }
+        return null;
+    }
+
+    /// <summary>Sets the Domain rules section switch, persists it (on is written as NO key) and re-applies the shared policy in place —
+    /// a live full-tunnel session drops or restores the rules hot, like any rule edit. Returns null when persisted.</summary>
+    public string? SetDomainRulesEnabled(bool on)
+    {
+        lock (_gate)
+        {
+            _domainRulesEnabled = on ? null : false;
             PersistLocked();
             ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
         }
@@ -358,6 +397,21 @@ public sealed class RoutingSettings : IDisposable
     /// the NEXT connect, not the live session.</summary>
     public IReadOnlyList<string> AllowedApps => TunnelApps;
 
+    /// <summary>The app groups that APPLY (plan traffic-rules-switches): the enabled groups while the App rules section is on, none
+    /// while it is off — what every routing-deciding reader uses (<c>DesktopApp.SessionAppRoutes</c> and the connect-time helpers),
+    /// so the apps of a switched-off group route as if they were in no group. <see cref="AppGroups"/> / <see cref="TunnelApps"/> /
+    /// <see cref="LocalApps"/> stay the STORED values the API and the UI edit. A copy, safe to iterate off this object.</summary>
+    public IReadOnlyList<AppGroup> ActiveAppGroups { get { lock (_gate) { return ActiveAppGroupsOf(_appGroups, _appRulesEnabled); } } }
+
+    /// <summary>The tunnel apps of <see cref="ActiveAppGroups"/> (plan traffic-rules-switches): what the connect-time "any app uses the
+    /// tunnel" decisions read, and what the file's top-level <c>AllowedApps</c> mirror carries.</summary>
+    public IReadOnlyList<string> ActiveTunnelApps { get { lock (_gate) { return TunnelAppsOf(ActiveAppGroupsOf(_appGroups, _appRulesEnabled)); } } }
+
+    /// <summary>The applying subset of <paramref name="groups"/> (plan traffic-rules-switches): none while the section switch
+    /// <paramref name="sectionEnabled"/> is off (<c>false</c>; null = on), else the groups whose own switch is on, in file order.</summary>
+    private static List<AppGroup> ActiveAppGroupsOf(IReadOnlyList<AppGroup> groups, bool? sectionEnabled) =>
+        sectionEnabled == false ? [] : [.. groups.Where(g => g.IsEnabled)];
+
     /// <summary>Replaces the app groups with the ONE group a plain app list becomes (plan traffic-rules-app-groups — kept for the Android
     /// legacy landing <c>AppHost.LandLegacyAllowedApps</c> and tests): named "Apps", its gateway the stored default when that is a node
     /// id, else not chosen; entries trimmed, empties dropped, duplicates removed in order. An empty/null list clears every app group,
@@ -378,8 +432,11 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>The file projection of the top-level <c>AllowedApps</c> key (plan traffic-rules-app-groups): a mirror of the tunnel apps —
     /// an older build that reads the file keeps routing them, and the next upgrade migrates them back into one group. An actual null
-    /// when there are none, so WhenWritingNull drops the key.</summary>
-    private static List<string>? AllowedAppsForFile(IReadOnlyList<AppGroup> groups) => TunnelAppsOf(groups) is { Count: > 0 } a ? a : null;
+    /// when there are none, so WhenWritingNull drops the key. Plan traffic-rules-switches: the ACTIVE tunnel apps (section on, group on),
+    /// so a downgraded build honours the off states for the apps it knows — safe, because <see cref="ReadAppGroups"/> migrates
+    /// <c>AllowedApps</c> only when <c>ExitNodes.AppGroups</c> is absent.</summary>
+    private static List<string>? AllowedAppsForFile(IReadOnlyList<AppGroup> groups, bool? appRulesEnabled) =>
+        TunnelAppsOf(ActiveAppGroupsOf(groups, appRulesEnabled)) is { Count: > 0 } a ? a : null;
 
     /// <summary>The one group a plain app list becomes (plan traffic-rules-app-groups): named "Apps", its gateway
     /// <paramref name="defaultGateway"/> when that is a node id (not empty, not <c>local</c>) — the target those apps followed — else
@@ -416,20 +473,30 @@ public sealed class RoutingSettings : IDisposable
     /// observation wish is "≥1 APPLIED rule OR observe flag" — so a bare observe-on with zero applied rules still turns on the
     /// plumbing while expressing NO routing opinion at all, and a file holding ONLY legacy rows starts no DNS observation. Called with <c>_gate</c> held from every mutation and reload.
     /// Plan route-mode-selector: the policy is ALWAYS built — the old <c>ExitRulesEnabled</c> master switch no longer empties it; the Engine
-    /// decides per session (only a domain-routing session applies it). The key is still read/written verbatim (downgrade + mode inference).</summary>
+    /// decides per session (only a domain-routing session applies it). The key is still read/written verbatim (downgrade only).
+    /// Plan traffic-rules-switches: the NEW Domain rules switch (<see cref="DomainRulesEnabled"/>) does gate it — off applies no rule at
+    /// all (so the observation wish comes from <see cref="ObserveDns"/> alone) while the <c>Default</c> stays; a disabled group's rules
+    /// are skipped by <see cref="AppliedRules"/>.</summary>
     private void ApplyPolicyLocked()
     {
-        // Ungrouped rows (legacy/hand-edited) stay in _exitRules untouched — they just never reach the policy, and observation follows the APPLIED count.
-        var applied = AppliedRules(_exitRules, _exitGroups);
+        // Ungrouped rows (legacy/hand-edited) and rows of switched-off groups stay in _exitRules untouched — they just never reach the policy, and observation follows the APPLIED count.
+        var applied = _domainRulesEnabled != false ? AppliedRules(_exitRules, _exitGroups) : [];
         Policy.Set(_defaultExitNode, applied, applied.Count > 0 || _observeDns == true);
     }
 
     /// <summary>The rules that actually compile into the policy: those whose group ref resolves against <paramref name="groups"/>
-    /// (trimmed, case-insensitive). Shared by <see cref="ApplyPolicyLocked"/> and the route-mode inference.</summary>
+    /// (trimmed, case-insensitive) to a group that is switched on (plan traffic-rules-switches — a repeated name resolves to its first
+    /// group, like a load keeps the first). Used by <see cref="ApplyPolicyLocked"/> only: the route-mode inference no longer reads rules
+    /// (plan full-tunnel-app-domain-rules), so it is unaffected by the group switches.</summary>
     private static List<ExitNodeRule> AppliedRules(IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<ExitNodeGroup> groups)
     {
-        var groupNames = new HashSet<string>(groups.Select(g => g.Name.Trim()), StringComparer.OrdinalIgnoreCase);
-        return rules.Where(r => { var group = (r.Group ?? "").Trim(); return group.Length > 0 && groupNames.Contains(group); }).ToList();
+        var enabled = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var g in groups)
+        {
+            enabled.TryAdd(g.Name.Trim(), g.IsEnabled);
+        }
+
+        return rules.Where(r => { var group = (r.Group ?? "").Trim(); return group.Length > 0 && enabled.TryGetValue(group, out var on) && on; }).ToList();
     }
 
     private sealed record FileShape(
@@ -451,7 +518,11 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? AllowedApps = null,
         // Route mode (plan route-mode-selector): a wire name; omitted for full while the state would infer full anyway — a machine
         // that never picks a mode keeps the exact old file shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RouteMode = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RouteMode = null,
+        // Section switches (plan traffic-rules-switches): written only when off (false) — on is NO key, so every pre-feature and
+        // all-on file keeps its exact shape. New keys, not the retired ExitRulesEnabled (a stale false there must not switch anything off).
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AppRulesEnabled = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DomainRulesEnabled = null);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any
     /// group nor any app group is set — pre-feature files (and machines that never configure this) keep their exact old shape.</summary>
@@ -463,8 +534,14 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<AppGroupDto?>? AppGroups = null);
 
     /// <summary>One stored app group (plan traffic-rules-app-groups): <c>{ "Name", "Gateway", "Apps": [...] }</c>. Every member is
-    /// nullable so a hand-edited entry missing a key still loads (leniently, see <see cref="ReadAppGroups"/>).</summary>
-    private sealed record AppGroupDto(string? Name, string? Gateway, List<string?>? Apps);
+    /// nullable so a hand-edited entry missing a key still loads (leniently, see <see cref="ReadAppGroups"/>). <c>Enabled</c> (plan
+    /// traffic-rules-switches) is written only as <c>false</c> — an enabled group keeps its exact pre-feature shape.</summary>
+    private sealed record AppGroupDto(string? Name, string? Gateway, List<string?>? Apps,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null);
+
+    /// <summary>A group switch in its stored form (plan traffic-rules-switches): only an explicit off survives as <c>false</c>; on and
+    /// absent are null, so an all-enabled profile never writes the field.</summary>
+    private static bool? StoredEnabled(bool? enabled) => enabled == false ? false : null;
 
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
@@ -544,15 +621,18 @@ public sealed class RoutingSettings : IDisposable
     /// present list replaces the app groups after <see cref="ValidateAppGroups"/> passed (<paramref name="requireAppGateway"/>: this host
     /// can pick a node per app, so every group must name a gateway); EVERY slot is validated before any is written, so one error
     /// writes nothing. A null list keeps the stored app groups unvalidated — a hand edit over the node limit or a migrated group
-    /// without a gateway must not block a domain-rules save. Returns an error message or null when persisted.</summary>
+    /// without a gateway must not block a domain-rules save. Plan traffic-rules-switches: the group switches ride in the group lists
+    /// (<c>Enabled</c>, stored as <c>false</c> or nothing), and <paramref name="appRulesEnabled"/> / <paramref name="domainRulesEnabled"/>
+    /// set the section switches in the SAME validated write (null = keep the stored value) — a rejected write changes neither.
+    /// Returns an error message or null when persisted.</summary>
     public string? MergeExitBlock(bool setDefault, string? defaultGateway, List<ExitNodeRule>? rules, List<ExitNodeGroup>? groups,
-        List<AppGroup>? appGroups = null, bool requireAppGateway = false)
+        List<AppGroup>? appGroups = null, bool requireAppGateway = false, bool? appRulesEnabled = null, bool? domainRulesEnabled = null)
     {
         lock (_gate)
         {
             var def = setDefault ? CleanId(defaultGateway) : _defaultExitNode; // absent key keeps the stored pick — an explicit null/"" still clears (the UI sends it to clear)
-            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous; group names/gateways are trimmed like rules'.
-            var groupList = groups is { } g ? [.. g.Select(x => x with { Name = x.Name.Trim(), Gateway = x.Gateway.Trim() })] : _exitGroups.ToList();
+            // New rows arrive without an id (the UI mints nothing): give them one so remove-by-id stays unambiguous; group names/gateways are trimmed like rules', the switch normalized (on = null).
+            var groupList = groups is { } g ? [.. g.Select(x => x with { Name = x.Name.Trim(), Gateway = x.Gateway.Trim(), Enabled = StoredEnabled(x.Enabled) })] : _exitGroups.ToList();
             // A blank membership ref normalizes to null and is then rejected by Validate below — ungrouped rows are no longer writable through this path (legacy ones still load from disk untouched).
             var cleanRef = (string? g) => { g = (g ?? "").Trim(); return g.Length > 0 ? g : null; };
             var ruleList = rules is { } rl ? [.. rl.Select(r => r with
@@ -575,6 +655,16 @@ public sealed class RoutingSettings : IDisposable
             _exitRules = ruleList;
             _exitGroups = groupList;
             _appGroups = appGroupList;
+            if (appRulesEnabled is { } appOn)
+            {
+                _appRulesEnabled = appOn ? null : false;
+            }
+
+            if (domainRulesEnabled is { } domainOn)
+            {
+                _domainRulesEnabled = domainOn ? null : false;
+            }
+
             PersistLocked();
             ApplyPolicyLocked(); // swap BEFORE returning: a packet racing this call already sees the new policy
         }
@@ -725,6 +815,8 @@ public sealed class RoutingSettings : IDisposable
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _exitGroups = fresh.Value.Groups; // a hand edit / CLI write that drops the key clears groups — same last-good-state rule as rules themselves
+            _appRulesEnabled = fresh.Value.AppRulesEnabled;       // plan traffic-rules-switches: a hand edit / CLI write that drops the key turns the section back on
+            _domainRulesEnabled = fresh.Value.DomainRulesEnabled; // likewise — re-applied into the policy just below
             ApplyPolicyLocked();
         }
     }
@@ -733,12 +825,13 @@ public sealed class RoutingSettings : IDisposable
     /// file simply yields an empty group list — every old shape still parses. DNS values are normalized here: an unknown
     /// mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never reaches connect.
     /// App groups (plan traffic-rules-app-groups, <see cref="ReadAppGroups"/>): <c>ExitNodes.AppGroups</c> when present, else a
-    /// non-empty pre-feature <c>AllowedApps</c> migrated in memory into one group — persisted only by the next write.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<AppGroup> AppGroups, RouteMode? RouteMode)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
+    /// non-empty pre-feature <c>AllowedApps</c> migrated in memory into one group — persisted only by the next write. The switches (plan
+    /// traffic-rules-switches) load normalized: a section key or a group <c>Enabled</c> reads as off only when it is <c>false</c>.</summary>
+    private static (List<string> Subnets, List<string> Advertised, bool? Enabled, bool? Observe, string? Dns, string? Provider, string? Default, List<ExitNodeRule> Rules, List<ExitNodeGroup> Groups, bool? FullTunnel, string? Transport, List<AppGroup> AppGroups, RouteMode? RouteMode, bool? AppRulesEnabled, bool? DomainRulesEnabled)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null);
+            return ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null, null, null);
         }
 
         try
@@ -754,7 +847,7 @@ public sealed class RoutingSettings : IDisposable
                 CleanId(shape?.ExitNodes?.Default),
                 shape?.ExitNodes?.Rules is { } rules && rules.Count > 0 ? new List<ExitNodeRule>(rules.Where(r => r is not null)) : [],
                 // Trim on read so a hand-edited file with stray whitespace still resolves its rule refs (matched case-insensitively).
-                shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim() })] : [],
+                shape?.ExitNodes?.Groups is { } groups && groups.Count > 0 ? [.. groups.Where(g => g is not null).Select(g => g with { Name = g.Name.Trim(), Gateway = g.Gateway.Trim(), Enabled = StoredEnabled(g.Enabled) })] : [],
                 shape?.FullTunnel,
                 // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
@@ -763,13 +856,16 @@ public sealed class RoutingSettings : IDisposable
                 ReadAppGroups(shape?.ExitNodes?.AppGroups, shape?.AllowedApps, shape?.ExitNodes?.Default),
                 // Route mode: parsed tolerantly (trimmed, case-insensitive); absent = inference; an unknown value (plan
                 // full-tunnel-app-domain-rules: incl. the removed apps/domains) reads as mesh, rewritten canonically on the next save.
-                ReadRouteMode(shape?.RouteMode, onUnknownRouteMode));
+                ReadRouteMode(shape?.RouteMode, onUnknownRouteMode),
+                // Section switches (plan traffic-rules-switches): only an explicit false is off; true is normalized to "no key".
+                StoredEnabled(shape?.AppRulesEnabled),
+                StoredEnabled(shape?.DomainRulesEnabled));
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start and the static API.</summary>
-    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<AppGroup>, RouteMode?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null);
+    private static (List<string>, List<string>, bool?, bool?, string?, string?, string?, List<ExitNodeRule>, List<ExitNodeGroup>, bool?, string?, List<AppGroup>, RouteMode?, bool?, bool?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, null, [], [], null, null, [], null, null, null);
 
     /// <summary>The app groups as loaded (plan traffic-rules-app-groups). <paramref name="stored"/> (<c>ExitNodes.AppGroups</c>) present →
     /// the truth, read leniently: names, gateways and app ids trimmed, empty ids dropped; an app already in an earlier group and a
@@ -808,7 +904,7 @@ public sealed class RoutingSettings : IDisposable
                 apps.Add(app);
             }
 
-            groups.Add(new AppGroup(name, (dto.Gateway ?? "").Trim(), apps));
+            groups.Add(new AppGroup(name, (dto.Gateway ?? "").Trim(), apps, StoredEnabled(dto.Enabled))); // plan traffic-rules-switches: a disabled group keeps its members (they still count for "in at most one group")
         }
 
         return groups;
@@ -827,8 +923,9 @@ public sealed class RoutingSettings : IDisposable
             existing?.RouteMode == RouteMode.Mesh ? false : existing?.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key — incl. an unknown value read as mesh — keeps its mirror)
             BuildBlock(existing?.Default ?? null, existing is not null ? existing.Value.Groups : [], existing is not null && existing.Value.Rules.Count > 0 ? existing!.Value.Rules : [], existing?.AppGroups ?? []),
             existing?.Transport, // a migration must never flip a stored tcp choice back to udp
-            AllowedAppsForFile(existing?.AppGroups ?? []), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
-            existing?.RouteMode?.ToWire())); // …nor a stored route mode (the subnets/DNS it writes are no inference inputs)
+            AllowedAppsForFile(existing?.AppGroups ?? [], existing?.AppRulesEnabled), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
+            existing?.RouteMode?.ToWire(), // …nor a stored route mode (the subnets/DNS it writes are no inference inputs)
+            existing?.AppRulesEnabled, existing?.DomainRulesEnabled)); // …nor the section switches (plan traffic-rules-switches)
     }
 
     /// <summary>Atomic tmp+move so an external reader (the CLI, a hand edit) never sees a half-written file.</summary>
@@ -846,7 +943,8 @@ public sealed class RoutingSettings : IDisposable
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
                 var routeMode = RouteModeForFileLocked(); // first: it also rewrites the FullTunnel mirror the shape carries
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules, _appGroups), _transport, AllowedAppsForFile(_appGroups), routeMode);
+                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _exitEnabled, _observeDns, _dnsMode, _dohProvider, _fullTunnel, BuildBlock(_defaultExitNode, _exitGroups, _exitRules, _appGroups), _transport, AllowedAppsForFile(_appGroups, _appRulesEnabled), routeMode,
+                    _appRulesEnabled, _domainRulesEnabled);
             }
 
             WriteFile(_path, shape);
@@ -858,7 +956,7 @@ public sealed class RoutingSettings : IDisposable
     private static ExitNodesBlock? BuildBlock(string? defaultGateway, IReadOnlyList<ExitNodeGroup> groups, IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<AppGroup> appGroups) =>
         string.IsNullOrEmpty(defaultGateway) && groups.Count == 0 && rules.Count == 0 && appGroups.Count == 0 ? null
             : new ExitNodesBlock(CleanId(defaultGateway), groups.Count > 0 ? [.. groups] : null, [.. rules],
-                appGroups.Count > 0 ? [.. appGroups.Select(g => new AppGroupDto(g.Name, g.Gateway, [.. g.Apps]))] : null);
+                appGroups.Count > 0 ? [.. appGroups.Select(g => new AppGroupDto(g.Name, g.Gateway, [.. g.Apps], StoredEnabled(g.Enabled)))] : null);
 
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)
@@ -965,9 +1063,10 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>An incoming app-group list in its stored form (plan traffic-rules-app-groups): names and gateways trimmed, app ids
-    /// cleaned like <see cref="CleanApps"/>. An app listed by two groups is left for <see cref="ValidateAppGroups"/> to reject.</summary>
+    /// cleaned like <see cref="CleanApps"/>, the switch normalized (plan traffic-rules-switches: on = null). An app listed by two groups is
+    /// left for <see cref="ValidateAppGroups"/> to reject — a disabled group's apps still count.</summary>
     private static List<AppGroup> CleanAppGroups(IEnumerable<AppGroup> groups) =>
-        [.. groups.Select(g => new AppGroup((g.Name ?? "").Trim(), (g.Gateway ?? "").Trim(), CleanApps(g.Apps)))];
+        [.. groups.Select(g => new AppGroup((g.Name ?? "").Trim(), (g.Gateway ?? "").Trim(), CleanApps(g.Apps), StoredEnabled(g.Enabled)))];
 
     /// <summary>Save-time validation of a whole (cleaned) app-group list (plan traffic-rules-app-groups): names non-empty and unique
     /// among the app groups (case-insensitive); every app in at most one group; with <paramref name="requireGateway"/> (the host can
@@ -1162,8 +1261,9 @@ public sealed class RoutingSettings : IDisposable
                 existing.Value.RouteMode == RouteMode.Mesh ? false : existing.Value.FullTunnel, // a migration must never flip a stored mesh-only choice back to full tunnel (a mesh key keeps its mirror)
                 BuildBlock(existing.Value.Default, existing.Value.Groups, existing.Value.Rules, existing.Value.AppGroups),
                 existing.Value.Transport, // a migration must never flip a stored tcp choice back to udp
-                AllowedAppsForFile(existing.Value.AppGroups), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
-                existing.Value.RouteMode?.ToWire())); // …nor a stored route mode
+                AllowedAppsForFile(existing.Value.AppGroups, existing.Value.AppRulesEnabled), // …nor drop the app groups (plan traffic-rules-app-groups: kept in the block above, their tunnel-app mirror here)
+                existing.Value.RouteMode?.ToWire(), // …nor a stored route mode
+                existing.Value.AppRulesEnabled, existing.Value.DomainRulesEnabled)); // …nor the section switches (plan traffic-rules-switches)
         }
         catch (Exception) { /* missing/corrupt profiles.json — best effort */ }
     }

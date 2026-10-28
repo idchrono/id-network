@@ -1,13 +1,15 @@
 // The DNS-observation panel inside the "Exit nodes" card: a health dot + headline, the resolver counters and the last few
 // observed names. Rendered from the live 1 Hz stats frame — the one routing card that subscribes to stats. Plan
-// full-tunnel-app-domain-rules: observation runs in Full tunnel; in Mesh only the panel shows the mesh-only hint instead.
+// full-tunnel-app-domain-rules: observation runs in Full tunnel; in Mesh only the panel shows the mesh-only hint instead. Plan
+// traffic-rules-switches: the "active rules" count is what the engine observes for — the SAVED rules that apply (appliedRuleCount: Domain
+// rules on, the rule's group on), never the draft and never a kept-but-off rule.
 import { useMemo } from "react";
 import { shallowEqual, useStore } from "../../store";
-import { dnsObsView } from "../../utils";
+import { appliedRuleCount, dnsObsView } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 
 export default function DnsObservationPanel() {
-  const s = useStore((x) => ({ dns: x.stats?.dns, observeDns: x.observeDns, ruleCount: x.exitRules.length, routeMode: x.routeMode, platform: x.st.platform }), shallowEqual);
+  const s = useStore((x) => ({ dns: x.stats?.dns, observeDns: x.observeDns, ruleCount: appliedRuleCount(x.exitSaved), routeMode: x.routeMode, platform: x.st.platform }), shallowEqual);
   const inertHint = routingInertHint(s.routeMode, s.platform);
 
   const { obs, recentText } = useMemo(() => {

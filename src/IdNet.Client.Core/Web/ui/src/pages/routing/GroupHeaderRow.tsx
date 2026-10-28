@@ -5,6 +5,8 @@
 // with its whole member block (first/last: the header's place among the groups — disabled at the edges). The chevron on
 // the left toggles this block's member rows (plan exit-rules-mandatory-groups-collapse): visibility is LOCAL state owned
 // by ExitRulesEditor, default all folded; deleting a group takes its members with it (ungrouped is no longer a valid state).
+// Plan traffic-rules-switches: a checkbox before the name ("enable group <name>", id minted on the uid) is the group's own switch — a
+// draft like the rename; off dims the row (tr.off) and tags it "off", the group and its rules stay editable. Disabled while inert.
 import { useEffect, useState } from "react";
 import { LocalExitOption, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
@@ -50,7 +52,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
 
   return (
     // a section header in the compact card layout (.rt-section) — the member rows below it are the cards
-    <tr className="er-group rt-section" role="row">
+    <tr className={"er-group rt-section" + (g.enabled === false ? " off" : "")} role="row">
       <td role="cell" data-label="" colSpan={3}>
         <div className="er-group-cell">
           {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
@@ -66,6 +68,16 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             <span className="btn-label">{(collapsed ? "expand group " : "collapse group ") + g.name}</span>
           </button>
           <input
+            type="checkbox"
+            id={"group-enabled-" + g.uid}
+            className="group-switch"
+            aria-label={"enable group " + g.name}
+            title={g.enabled === false ? "off — its rules are kept, not applied" : "on — its rules apply"}
+            checked={g.enabled !== false}
+            disabled={inert}
+            onChange={(e) => d({ type: "set-group-enabled", uid: g.uid, on: e.target.checked })}
+          />
+          <input
             className="er-gname mono"
             aria-label="group name"
             value={nameDraft}
@@ -78,6 +90,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
               if (e.key === "Enter") e.currentTarget.blur(); // Enter commits, like the DOM "change" event
             }}
           />
+          {g.enabled === false && <span className="badge group-off">off</span>}
           <span className="dim">→</span>
           <select
             className="er-gateway er-ggw"

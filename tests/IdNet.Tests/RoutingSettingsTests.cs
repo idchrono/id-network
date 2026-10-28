@@ -2398,6 +2398,344 @@ public class RoutingSettingsTests
         }
     }
 
+    // ---- section + group on/off switches (plan traffic-rules-switches) ----------------------------------------------------
+
+    private static IdNet.Client.Tunnel.ExitNodeGroup Group(string name, string gateway, bool? enabled = null) => new(name, gateway, enabled);
+
+    private static IdNet.Client.Tunnel.ExitNodeRule Rule(string pattern, string gateway, string group) => new("", pattern, gateway, group);
+
+    [Fact]
+    public void Section_Flags_Default_On_Roundtrip_And_Are_Written_Only_When_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            const string json = """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"gw-1","Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""";
+            File.WriteAllText(path, json);
+            using var r = new RoutingSettings(path);
+            Assert.True(r.AppRulesEnabled);    // absent keys read as on — every upgraded profile keeps applying
+            Assert.True(r.DomainRulesEnabled);
+
+            Assert.Null(r.SetAppRulesEnabled(true));    // on is written as NO key: the file shape is unchanged
+            Assert.Null(r.SetDomainRulesEnabled(true));
+            Assert.Equal(json, File.ReadAllText(path));
+
+            Assert.Null(r.SetAppRulesEnabled(false));
+            Assert.Null(r.SetDomainRulesEnabled(false));
+            Assert.False(r.AppRulesEnabled);
+            Assert.False(r.DomainRulesEnabled);
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"AppRulesEnabled\":false", raw);
+            Assert.Contains("\"DomainRulesEnabled\":false", raw);
+            Assert.Single(r.ExitRules); // off keeps every rule and group stored
+            Assert.Single(r.ExitGroups);
+
+            using (var reloaded = new RoutingSettings(path)) // a fresh process sees the off values
+            {
+                Assert.False(reloaded.AppRulesEnabled);
+                Assert.False(reloaded.DomainRulesEnabled);
+                Assert.Equal(0, reloaded.Policy.RuleCount);
+            }
+
+            Assert.Null(r.SetAppRulesEnabled(true));
+            Assert.Null(r.SetDomainRulesEnabled(true));
+            Assert.Equal(json, File.ReadAllText(path)); // back on: the keys are gone again
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void A_Stale_Legacy_ExitRulesEnabled_False_Does_Not_Turn_Domain_Rules_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            const string json = """{"LocalSubnets":[],"ExitRulesEnabled":false,"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"example\\.ru$","Gateway":"n1","Group":"G"}]}}""";
+            File.WriteAllText(path, json);
+            using var r = new RoutingSettings(path);
+            Assert.False(r.ExitRoutingEnabled);  // the retired key is still read verbatim…
+            Assert.True(r.DomainRulesEnabled);   // …but it is NOT the new switch
+            Assert.Equal(1, r.Policy.RuleCount); // the rule applies
+            Assert.Contains("n1", r.Policy.Candidates(["example.ru"]));
+
+            r.SetLocalSubnets([]); // a rewrite keeps the retired key verbatim and adds no new one
+            Assert.Equal(json, File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Group_Enabled_Roundtrips_And_Only_A_Disabled_Group_Carries_The_Field()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, [Rule("a\\.", "n1", "Work"), Rule("b\\.", "n2", "Other")], [Group(" Work ", " n1 ", false), Group("Other", "n2", true)],
+                [new AppGroup("Video", "n3", ["org.video"], false), new AppGroup("Chat", "", ["org.chat"], true)]));
+
+            // Stored normalised: off stays false, on (true) becomes null — so an all-enabled profile's file shape is unchanged.
+            Assert.Equal([Group("Work", "n1", false), Group("Other", "n2")], r.ExitGroups);
+            Assert.False(r.ExitGroups[0].IsEnabled);
+            Assert.True(r.ExitGroups[1].IsEnabled);
+            Assert.Equal([false, null], r.AppGroups.Select(g => g.Enabled));
+            Assert.Equal([false, true], r.AppGroups.Select(g => g.IsEnabled));
+
+            var raw = File.ReadAllText(path);
+            Assert.Contains("""Groups":[{"Name":"Work","Gateway":"n1","Enabled":false},{"Name":"Other","Gateway":"n2"}]""", raw);
+            Assert.Contains("""AppGroups":[{"Name":"Video","Gateway":"n3","Apps":["org.video"],"Enabled":false},{"Name":"Chat","Gateway":"","Apps":["org.chat"]}]""", raw);
+            Assert.DoesNotContain("IsEnabled", raw);
+
+            using var reloaded = new RoutingSettings(path); // a fresh process reads the flags back
+            Assert.Equal(r.ExitGroups, reloaded.ExitGroups);
+            Assert.Equal([false, null], reloaded.AppGroups.Select(g => g.Enabled));
+
+            // A hand edit spelling "Enabled":true loads as on and is rewritten without the field.
+            File.WriteAllText(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":true}],"Rules":[],"AppGroups":[{"Name":"A","Gateway":"","Apps":["x"],"Enabled":true}]},"AllowedApps":["x"]}""");
+            using var edited = new RoutingSettings(path);
+            Assert.Null(Assert.Single(edited.ExitGroups).Enabled);
+            Assert.Null(Assert.Single(edited.AppGroups).Enabled);
+            edited.SetLocalSubnets([]);
+            Assert.DoesNotContain("Enabled", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Disabled_Domain_Groups_And_The_Domain_Section_Switch_Shape_The_Applied_Policy()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(true, "gw-default", [Rule("example\\.ru$", "n1", "Work"), Rule("example\\.", "n2", "Other")], [Group("Work", "n1"), Group("Other", "n2")]));
+            Assert.Equal(["n1", "n2", "gw-default"], r.Policy.Candidates(["example.ru"]));
+            Assert.True(r.Policy.WantsObservation);
+
+            var changed = 0;
+            r.Policy.Changed += () => Interlocked.Increment(ref changed);
+
+            // A disabled group's rules never match: its domains fall to the next matching rule, then the unmatched target.
+            Assert.Null(r.MergeExitBlock(false, null, null, [Group("Work", "n1", false), Group("Other", "n2")]));
+            Assert.Equal(1, r.Policy.RuleCount);
+            Assert.Equal(["n2", "gw-default"], r.Policy.Candidates(["example.ru"]));
+            Assert.Equal("n2", r.Policy.FirstRuleMatch(["example.ru"]));
+            Assert.Equal(1, changed); // applied live through Policy.Changed
+            Assert.Equal(2, r.ExitRules.Count); // the rules stay stored
+
+            // Every group off: no rule applies, and the rules no longer ask for observation.
+            Assert.Null(r.MergeExitBlock(false, null, null, [Group("Work", "n1", false), Group("Other", "n2", false)]));
+            Assert.Equal(0, r.Policy.RuleCount);
+            Assert.False(r.Policy.WantsObservation);
+            Assert.Equal("gw-default", r.Policy.Default);
+
+            // Groups back on, the Domain rules section off: no rule at all, Default kept, observation only from ObserveDns.
+            Assert.Null(r.MergeExitBlock(false, null, null, [Group("Work", "n1"), Group("Other", "n2")]));
+            Assert.Equal(2, r.Policy.RuleCount);
+            var before = changed;
+            Assert.Null(r.SetDomainRulesEnabled(false));
+            Assert.Equal(0, r.Policy.RuleCount);
+            Assert.Equal("gw-default", r.Policy.Default);
+            Assert.Equal(["gw-default"], r.Policy.Candidates(["example.ru"]));
+            Assert.False(r.Policy.WantsObservation);
+            Assert.True(changed > before, "the Domain rules switch must re-apply the shared policy live");
+            Assert.Null(r.SetObserveDns(true));
+            Assert.True(r.Policy.WantsObservation); // the observe flag still asks on its own
+            Assert.Equal(0, r.Policy.RuleCount);
+
+            // Editing rules while the section is off keeps them out of the policy; switching on restores them live.
+            Assert.Null(r.AddExitRule("n3", "other\\.net$", "Other"));
+            Assert.Equal(0, r.Policy.RuleCount);
+            Assert.Null(r.SetDomainRulesEnabled(true));
+            Assert.Equal(3, r.Policy.RuleCount);
+            Assert.Equal(["n1", "n2", "gw-default"], r.Policy.Candidates(["example.ru"]));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true, true, "Video,Direct", "org.video")]   // everything on: both groups active
+    [InlineData(true, false, true, "Direct", "")]                 // the tunnel group off: only the "this device" group
+    [InlineData(true, true, false, "Video", "org.video")]         // the "this device" group off
+    [InlineData(true, false, false, "", "")]                      // every group off
+    [InlineData(false, true, true, "", "")]                       // the App rules section off: none, whatever the groups
+    [InlineData(false, false, false, "", "")]
+    public void Active_App_Groups_Follow_The_Section_And_Group_Switches(bool section, bool video, bool direct, string activeNames, string activeTunnel)
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, null, null,
+                [new AppGroup("Video", "n1", ["org.video"], video), new AppGroup("Direct", "local", ["org.maps"], direct)]));
+            Assert.Null(r.SetAppRulesEnabled(section));
+
+            Assert.Equal(activeNames, string.Join(",", r.ActiveAppGroups.Select(g => g.Name)));
+            Assert.Equal(activeTunnel, string.Join(",", r.ActiveTunnelApps));
+
+            // The stored views stay whole (the API and the UI edit them) — off never drops an app.
+            Assert.Equal(["Video", "Direct"], r.AppGroups.Select(g => g.Name));
+            Assert.Equal(["org.video"], r.TunnelApps);
+            Assert.Equal(["org.maps"], r.LocalApps);
+            Assert.Equal(["org.video"], r.AllowedApps); // the stored tunnel apps: the Android legacy landing must not re-migrate an all-off profile
+
+            // The top-level AllowedApps FILE mirror carries the ACTIVE tunnel apps: an older build honours the off states for apps.
+            var raw = File.ReadAllText(path);
+            if (activeTunnel.Length > 0)
+            {
+                Assert.Contains($"\"AllowedApps\":[\"{activeTunnel}\"]", raw);
+            }
+            else
+            {
+                Assert.DoesNotContain("AllowedApps", raw);
+            }
+
+            using var reloaded = new RoutingSettings(path); // ExitNodes.AppGroups is present, so a missing mirror never re-migrates
+            Assert.Equal(["Video", "Direct"], reloaded.AppGroups.Select(g => g.Name));
+            Assert.Equal(activeNames, string.Join(",", reloaded.ActiveAppGroups.Select(g => g.Name)));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Merge_Writes_The_Section_Flags_In_The_Same_Validated_Write_And_Null_Keeps_Them()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, [Rule("a\\.", "n1", "G")], [Group("G", "n1")], appRulesEnabled: false, domainRulesEnabled: false));
+            Assert.False(r.AppRulesEnabled);
+            Assert.False(r.DomainRulesEnabled);
+            Assert.Equal(0, r.Policy.RuleCount); // applied in the same write
+
+            Assert.Null(r.MergeExitBlock(false, null, null, null)); // absent (null) keeps both
+            Assert.False(r.AppRulesEnabled);
+            Assert.False(r.DomainRulesEnabled);
+
+            // A rejected write (unknown group) changes nothing — not even the flags it carried.
+            Assert.NotNull(r.MergeExitBlock(false, null, [Rule("b\\.", "n1", "Nope")], null, appRulesEnabled: true, domainRulesEnabled: true));
+            Assert.False(r.AppRulesEnabled);
+            Assert.False(r.DomainRulesEnabled);
+            Assert.Contains("\"DomainRulesEnabled\":false", File.ReadAllText(path));
+
+            Assert.Null(r.MergeExitBlock(false, null, null, null, appRulesEnabled: true, domainRulesEnabled: true));
+            Assert.True(r.AppRulesEnabled);
+            Assert.True(r.DomainRulesEnabled);
+            Assert.Equal(1, r.Policy.RuleCount);
+            Assert.DoesNotContain("RulesEnabled", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void The_Static_Rewrite_Paths_Keep_The_Switches()
+    {
+        var routing = TempPath();
+        var profiles = TempPath("profiles");
+        try
+        {
+            const string block = """ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":false}],"Rules":[],"AppGroups":[{"Name":"A","Gateway":"n1","Apps":["com.a"],"Enabled":false}]}""";
+            File.WriteAllText(routing, $$"""{"LocalSubnets":["10.1.0.0/16"],"{{block}},"AppRulesEnabled":false,"DomainRulesEnabled":false}""");
+
+            RoutingSettings.Save(routing, ["10.2.0.0/16"]); // the first-start seed path rewrites the whole file…
+            var raw = File.ReadAllText(routing);
+            Assert.Contains(block, raw);                          // …keeping the group flags…
+            Assert.Contains("\"AppRulesEnabled\":false", raw);    // …and the section flags
+            Assert.Contains("\"DomainRulesEnabled\":false", raw);
+            Assert.DoesNotContain("AllowedApps", raw);            // the only app group is off: no active tunnel app to mirror
+
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DohProvider":"google"}],"Active":"p1"}""");
+            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
+            raw = File.ReadAllText(routing);
+            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.Contains(block, raw);
+            Assert.Contains("\"AppRulesEnabled\":false", raw);
+            Assert.Contains("\"DomainRulesEnabled\":false", raw);
+        }
+        finally
+        {
+            foreach (var f in new[] { routing, profiles })
+            {
+                if (File.Exists(f))
+                {
+                    File.Delete(f);
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Hand_Edited_Switches_Hot_Reload_Memory_And_The_Policy()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.MergeExitBlock(false, null, [Rule("a\\.", "n1", "G")], [Group("G", "n1")], [new AppGroup("A", "n1", ["com.a"])]));
+            Assert.Equal(1, r.Policy.RuleCount);
+
+            await HandEditAsync(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"a\\.","Gateway":"n1","Group":"G"}],"AppGroups":[{"Name":"A","Gateway":"n1","Apps":["com.a"]}]},"AppRulesEnabled":false,"DomainRulesEnabled":false}""",
+                () => !r.DomainRulesEnabled && !r.AppRulesEnabled);
+            Assert.Equal(0, r.Policy.RuleCount);
+            Assert.Empty(r.ActiveAppGroups);
+
+            await HandEditAsync(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":false}],"Rules":[{"Id":"1","Pattern":"a\\.","Gateway":"n1","Group":"G"}],"AppGroups":[{"Name":"A","Gateway":"n1","Apps":["com.a"],"Enabled":false}]}}""",
+                () => r.DomainRulesEnabled && r.AppRulesEnabled);
+            Assert.False(Assert.Single(r.ExitGroups).IsEnabled);
+            Assert.Equal(0, r.Policy.RuleCount); // the group is off now
+            Assert.Empty(r.ActiveAppGroups);
+            Assert.Single(r.AppGroups);
+
+            await HandEditAsync(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"a\\.","Gateway":"n1","Group":"G"}],"AppGroups":[{"Name":"A","Gateway":"n1","Apps":["com.a"]}]}}""",
+                () => r.Policy.RuleCount == 1);
+            Assert.Equal(["com.a"], r.ActiveTunnelApps);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
     private static async Task HandEditAsync(string path, string json, Func<bool> reloaded)
     {
         File.WriteAllText(path + ".tmp", json);

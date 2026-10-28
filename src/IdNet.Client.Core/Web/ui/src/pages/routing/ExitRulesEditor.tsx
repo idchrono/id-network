@@ -1,9 +1,16 @@
-// The per-domain exit-node rule editor (plan exit-node-rule-groups): the section head with its actions, the readonly unmatched-traffic
-// mirror and the rules table with its group header rows. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
+// The per-domain exit-node rule editor (plan exit-node-rule-groups): the section head with its actions and the rules table with its
+// group header rows. Plan traffic-rules-switches: the readonly unmatched-traffic mirror (#exit-default) moved out of this section to the
+// top of the sub-tab (TrafficRulesPanel's UnmatchedTargetLine) — it is the fallback of App rules too; the target still feeds the test
+// field's dry-run check here. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
 // page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing); the old master
-// switch is gone (the mode replaced it). Plan traffic-rules-app-groups: this is the "Domain rules" section of the Traffic rules sub-tab,
-// under the app groups — save / discard moved to that sub-tab's ONE bar (TrafficRulesPanel), which covers app groups, domain groups and
-// rules together (isTrafficDirty); the nav dot + beforeunload guard live in UnsavedDot. The DNS-observation panel and the capture section
+// switch (ExitRulesEnabled) stays retired — the mode replaced it. Plan traffic-rules-switches brought an on/off back under a NEW key, as a
+// DRAFT like everything else here: the head's #domain-rules-enabled ("on", applies live once saved; disabled while inert) switches the
+// whole section, and every group header row has its own switch (GroupHeaderRow). Off keeps the groups and rules stored, visible and
+// editable — #domain-rules-off says so, an off group's member rows are dimmed (tr.off) — but none of them matches once saved (the
+// dry-run check skips off groups and, with the section off, the test result says "domain rules are off — not applied").
+// Plan traffic-rules-app-groups: this is the "Domain rules" section of the Traffic rules sub-tab,
+// under App rules (the app groups) — save / discard moved to that sub-tab's ONE bar (TrafficRulesPanel), which covers app groups, domain
+// groups and rules together (isTrafficDirty); the nav dot + beforeunload guard live in UnsavedDot. The DNS-observation panel and the capture section
 // are other sub-tabs (RoutingPage), so a 1 Hz stats frame or a capture poll never re-renders this table.
 // Group blocks are FOLDED by default: member rows appear only while their header's chevron says open, and that state is
 // local React (nothing persisted) keyed on group NAME because uids are re-minted on every refetch/discard — a save or a
@@ -13,6 +20,7 @@
 // blocks (groups); a debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field.
 import { useMemo, useState, type ReactNode } from "react";
+import ApplyBadge from "../../components/ApplyBadge";
 import { gatewayOptions } from "../../components/GatewayOptions";
 import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../../components/icons";
 import TableWrap from "../../components/TableWrap";
@@ -20,7 +28,7 @@ import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
-import { AUTO_TARGET, LOCAL_EXIT, checkResultLine, gatewayLabel, groupRefResolves, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
+import { SECTION_OFF_NOTE, checkResultLine, gatewayLabel, groupRefResolves, unmatchedTarget } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 import AddRuleModal from "./AddRuleModal";
 import GroupHeaderRow from "./GroupHeaderRow";
@@ -31,12 +39,13 @@ export default function ExitRulesEditor() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      target: unmatchedTarget(x.exitDefault), // the unmatched-traffic target picked on the Connection page: "" = auto, "local", a node id
+      target: unmatchedTarget(x.exitDefault), // the unmatched-traffic target picked on the Connection page ("" = auto, "local", a node id) — the dry-run check's default
       routeMode: x.routeMode,
       platform: x.st.platform,
       exitDefault: x.exitDefault,
       exitGroups: x.exitGroups,
       exitRules: x.exitRules,
+      domainOn: x.domainRulesEnabled, // plan traffic-rules-switches: the section switch (draft)
     }),
     shallowEqual,
   );
@@ -64,7 +73,7 @@ export default function ExitRulesEditor() {
   const gateways = s.gateways;
   const gwOpts = useMemo(() => gatewayOptions(gateways, s.exitRules, s.exitDefault), [gateways, s.exitRules, s.exitDefault]);
   const defaultId = s.target;
-  const check = useRoutingCheck(s.exitRules, s.exitGroups, defaultId, testDomain);
+  const check = useRoutingCheck(s.exitRules, s.exitGroups, defaultId, testDomain, s.domainOn);
   const errors = check.errors;
 
   // One walk over the canonical order (group blocks in file order): each header row is immediately followed by its members'
@@ -80,7 +89,8 @@ export default function ExitRulesEditor() {
       const r = exitRules[idx];
       const err = errors[r.uid];
       return (
-        <tr key={r.uid} role="row">
+        // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — kept, editable, not applied
+        <tr key={r.uid} role="row" className={g.enabled === false ? "off" : undefined}>
           <td role="cell" data-label="pattern (regex, case-insensitive)">
             <input
               className={"er-pattern mono" + (err ? " input-error" : "")}
@@ -135,6 +145,17 @@ export default function ExitRulesEditor() {
       {/* a section head inside the Traffic rules sub-tab (the .net-head pattern, .sub = mid-card spacing) — its save / discard live on the sub-tab's bar */}
       <div className="net-head sub">
         <h3>Domain rules</h3>
+        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved */}
+        <label className="toggle-line section-switch">
+          <input
+            type="checkbox"
+            id="domain-rules-enabled"
+            checked={s.domainOn}
+            disabled={inert}
+            onChange={(e) => d({ type: "set-domain-rules-enabled", on: e.target.checked })}
+          />{" "}
+          on <ApplyBadge kind="live" />
+        </label>
         <span className="dim">
           Per-domain exit-node routing — regex rules (first matching rule wins); unmatched traffic goes to the target picked
           on the Connection page
@@ -154,18 +175,11 @@ export default function ExitRulesEditor() {
           {inertHint}
         </p>
       )}
-
-      {/* the read-only mirror of Full tunnel's unmatched-traffic target — picked (and stored) on the Connection page */}
-      <label htmlFor="exit-default" className="dim">
-        unmatched traffic → <span>(picked on the Connection page)</span>
-      </label>
-      <input
-        id="exit-default"
-        readOnly
-        spellCheck="false"
-        value={unmatchedTargetLabel(defaultId, gateways)}
-        title={defaultId === AUTO_TARGET ? "auto — the first available exit-node" : defaultId === LOCAL_EXIT ? "this device's own internet — direct, outside the mesh" : `node ${defaultId}`}
-      />
+      {!s.domainOn && (
+        <p id="domain-rules-off" className="dim hint">
+          {SECTION_OFF_NOTE}
+        </p>
+      )}
 
       <TableWrap>
         <table id="exit-rules" className="rt" role="table">
@@ -199,6 +213,7 @@ export default function ExitRulesEditor() {
         {test && testDomain.trim() && (
           <span id="exit-test-result" className="mono">
             {checkResultLine(test.match, test.rules, test.def, gateways)}
+            {test.rulesOff && " (domain rules are off — not applied)"}
           </span>
         )}
         {test && testDomain.trim() && test.match.candidates.length > 0 && (

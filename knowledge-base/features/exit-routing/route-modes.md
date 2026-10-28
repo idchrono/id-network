@@ -1,11 +1,14 @@
 ---
 type: Domain
 title: Route modes (Full tunnel / Mesh only)
-description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app groups (each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" by pf reflection in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
+description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app rules (app groups, each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — each section and each group with its own on/off switch (off = kept, not applied) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" by pf reflection in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T23:26:09Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
 sources:
+  - id: plan-switches
+    resource: plans/features/traffic-rules-switches.md
+    title: Traffic rules switches — "App groups" → "App rules", section switches (AppRulesEnabled / DomainRulesEnabled) and per-group Enabled, ActiveAppGroups / ActiveTunnelApps for every app-route reader, the unmatched-traffic line above App rules
   - id: plan-macos
     resource: plans/features/macos-app-groups.md
     title: Feature plan macos-app-groups (owner lookup + node pinning; app mode with pf reflection of direct verdicts, gated on the macOS 26 spike)
@@ -107,7 +110,7 @@ sources:
     title: route-mode [full|mesh]; removed names exit 2 with the "was removed" message
   - id: cli-exit-rules
     resource: src/IdNet.Client.Core/Cli/ExitRulesCommand.cs
-    title: exit-rules enable|disable retired (exit 2, points to route-mode full), list banner only in mesh
+    title: exit-rules on|off (aliases enable|disable) set the Domain rules switch; list shows it and the (off) groups; list banner only in mesh
   - id: ui-selector
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: '"Routing mode" native select (#route-mode) with two options, #route-mode-desc, #route-mode-pending'
@@ -116,10 +119,10 @@ sources:
     title: Full-tunnel target picker (auto / nodes / this device) — the Connection card's "Exit node" line under Transport — persisting ExitNodes.Default and live-selecting
   - id: ui-traffic-rules
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/TrafficRulesPanel.tsx
-    title: Routing → Traffic rules sub-tab — ONE Save / Discard bar, the app groups above the domain rules, one hint
+    title: Routing → Traffic rules sub-tab — ONE Save / Discard bar, the unmatched-traffic line (UnmatchedTargetLine), App rules above Domain rules, one hint
   - id: ui-app-groups
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppGroupsEditor.tsx
-    title: App groups table (AppGroupHeaderRow, NewAppGroupModal), capability gates, drafts
+    title: App rules section — app groups table (AppGroupHeaderRow with its group switch, NewAppGroupModal), the section switch, capability gates, drafts
   - id: ui-add-app
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
     title: '"+ add app" modal — group select, search over the inventory minus the apps already in a group, the "add by path" row with platform.appPaths'
@@ -155,24 +158,29 @@ full-tunnel-app-domain-rules removed the two middle ones, the former "apps" and 
 rules now apply inside Full tunnel. A stored `apps` / `domains` value now reads as Mesh only (see [Storage](#storage)). Plan
 traffic-rules-app-groups turned the flat app list into **app groups** — a name plus ONE gateway, like the domain groups — so
 an app can leave through its own exit node, and merged the Routing page's Rules and Apps sub-tabs into one **Traffic rules**
-sub-tab with one Save.
+sub-tab with one Save. Plan traffic-rules-switches renamed its "App groups" section **App rules** (code identifiers and JSON
+keys keep "app groups"), gave App rules and Domain rules each an on/off switch and every app group and domain group its own
+switch (see [Section and group switches](#section-and-group-switches)), and moved the read-only "unmatched traffic →" line
+to the top of the sub-tab.
 
-Switching modes never clears anything: the app groups, the rules, the domain groups and `ExitNodes.Default` all stay
-stored. The mode applies at **connect time only**. A live session keeps the mode it connected with, and a change applies
+Switching modes never clears anything: the app groups, the rules, the domain groups, the on/off switches and
+`ExitNodes.Default` all stay stored. The mode applies at **connect time only**. A live session keeps the mode it connected with, and a change applies
 at the next connect.
 
 # The rule order in Full tunnel
 
 For internet-bound traffic of a Full-tunnel session, the first match wins:
 
-1. **An app in an app group** (routing.json `ExitNodes.AppGroups`, edited in Routing → Traffic rules) → the group's
+1. **An app in an active app group** (routing.json `ExitNodes.AppGroups`, edited in Routing → Traffic rules → App rules;
+   active = the App rules section on AND the group on — an app of an off group counts as in no group) → the group's
    gateway, for ALL of that app's internet traffic — even to a domain whose rule says otherwise:
    - **an exit node** → through that node. While it is offline (not advertised) the app's flows fall through to step 2,
      then the picked node, then auto;
    - **this device** (`local`) → direct, outside the tunnel;
    - **not chosen** (`""` — a group migrated from the old flat app list, or one saved on a host that cannot pick a node per
      app) → the tunnel, through a matching node rule › the picked node › auto (the old "selected app" behaviour).
-2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md)) → a node rule sends it through the
+2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md); only while the Domain rules section
+   is on AND the rule's group is on) → a node rule sends it through the
    tunnel via that node; a `local` rule sends it direct ([local exit node](local-exit-node.md)).
 3. **Everything unmatched** → the **target** picked on the Connection page, stored as `ExitNodes.Default`:
 
@@ -214,7 +222,7 @@ A platform that can do only part of the order applies that part:
 
 | | Linux (cgroup v2) | Linux (cgroup v1) | macOS | Windows | Android 10+ | Android 8–9 |
 |---|---|---|---|---|---|---|
-| App groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | ✅ `.app` bundles + CLI tools by path (`platform.appPaths`), per new flow | — (no app inventory) | ✅ VPN membership, next connect | ✅ VPN membership, next connect |
+| App rules — app groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | ✅ `.app` bundles + CLI tools by path (`platform.appPaths`), per new flow | — (no app inventory) | ✅ VPN membership, next connect | ✅ VPN membership, next connect |
 | A group's own exit node (`platform.appExitNodes`) | ✅ SNAT port-range slot | — | ✅ socket-owner (pid) lookup per new flow | — | ✅ owner-uid lookup per new flow | — (`appExitNodesReason`) |
 | Group gateway "this device" (`platform.appLocal`) | ✅ direct; mesh + advertised LANs stay reachable | — | ⏸ implemented (app mode + pf reflection) but **disabled** — `appLocalReason` until the macOS 26 spike passes | — | ✅ outside the VPN, no mesh | ✅ outside the VPN, no mesh |
 | Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | ✅ | — (`localExitReason`) | — (`localExitReason`) |
@@ -224,7 +232,7 @@ A platform that can do only part of the order applies that part:
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Saving the app groups
   requires a gateway on every group (a node or this device); a migrated not-chosen group keeps working until its app part
   is saved again.
-- **Linux (cgroup v1), Windows**: no app list, so the App groups section is inactive (`appsReason` on cgroup v1, else
+- **Linux (cgroup v1), Windows**: no app list, so the App rules section is inactive (`appsReason` on cgroup v1, else
   "app selection is not available on this device") and Full tunnel = domain rules + target. On Windows Full tunnel
   behaves like the former domain mode — target "this device" → LOCAL base, auto/node → TUN base with direct carve-outs.
   The interface default of `AppExitNodesUnsupported` ("choosing an exit node per app is not available on this platform")
@@ -273,7 +281,10 @@ route mode; Mesh only still forces zone-only DNS.
 - **`SetFullTunnel` shim.** Unchanged signature and contract, so the Android legacy migration and the web API's
   `fullTunnel` alias still call it: `false` selects `mesh`; `true` selects `full` only from `mesh`, a no-op otherwise.
 - **`ExitRulesEnabled`** is round-tripped verbatim and read by nothing. The exit-routing policy is always compiled
-  (`ApplyPolicyLocked`); the engine decides per session.
+  (`ApplyPolicyLocked`); the engine decides per session. It does not drive the Domain rules switch below (a stale `false`
+  from an old file never switches domain rules off).
+- **`AppRulesEnabled` / `DomainRulesEnabled`** and the per-group `Enabled` — the switches of
+  [Section and group switches](#section-and-group-switches); missing = on, only `false` is written.
 - **`ExitNodes.Default`** is the Full-tunnel target: missing = auto, `"local"` = this device, a node id = that node.
 - **`ExitNodes.AppGroups`** holds the app groups (`[{ "Name", "Gateway", "Apps" }]`), with the top-level `AllowedApps`
   written as a mirror of the tunnel apps; a pre-app-groups `AllowedApps` list loads as one group "Apps" — file shape,
@@ -292,7 +303,33 @@ Upgrade consequences, by design (plan Risks):
 - a flat `AllowedApps` list (plan full-tunnel-app-domain-rules) becomes ONE app group "Apps" whose gateway is
   `ExitNodes.Default` when that is a node id, else not chosen — its apps keep using the tunnel exactly as before; on hosts
   that pick a node per app the next save of the app groups asks for a gateway. An older build rewriting the file drops
-  `ExitNodes.AppGroups`, but the `AllowedApps` mirror keeps the tunnel apps, so the next upgrade migrates them back.
+  `ExitNodes.AppGroups`, but the `AllowedApps` mirror keeps the tunnel apps, so the next upgrade migrates them back;
+- downgrading from plan traffic-rules-switches: an older build ignores `AppRulesEnabled` / `DomainRulesEnabled` and the
+  group `Enabled` field and drops them on its next write, so every switched-off section and group comes back on. Because
+  `AllowedApps` mirrors only the ACTIVE tunnel apps, the apps of off groups are not routed by the older build.
+
+## Section and group switches
+
+Plan traffic-rules-switches. A rule or an app applies only when its **section** is on AND its **group** is on; off keeps
+everything stored, listed and editable.
+
+| switch | storage ([routing.json](routing-settings.md)) | API (`/api/routing`) | CLI | effect when off | applies |
+|---|---|---|---|---|---|
+| App rules section | `AppRulesEnabled` (missing = on) | `appRulesEnabled` | — | every app counts as in no group | like any app-group edit (below) |
+| one app group | `ExitNodes.AppGroups[].Enabled` | `exitNodes.appGroups[].enabled` | — | that group's apps count as in no group | like any app-group edit |
+| Domain rules section | `DomainRulesEnabled` (missing = on) | `domainRulesEnabled` | `exit-rules on\|off` | no rule matches; observation only from `ObserveDns` | live, no reconnect |
+| one domain group | `ExitNodes.Groups[].Enabled` | `exitNodes.groups[].enabled` | — (`list` shows `(off)`) | its rules never match | live, no reconnect |
+
+- **Domain side**: `RoutingSettings.AppliedRules` skips the rules of off groups and `ApplyPolicyLocked` applies none while
+  Domain rules is off; `Default` (the target) is untouched. The usual `Policy.Changed` hot swap carries it into a live
+  Full-tunnel session — the rule hooks, the observation wish and the `LocalExitRouter` "this device" carve-outs all follow.
+- **App side**: `RoutingSettings.ActiveAppGroups` (App rules on → the enabled groups; off → none) and `ActiveTunnelApps`
+  feed every app-route reader — `DesktopApp.SessionAppRoutes()` (Linux scope watcher, macOS resolver, Android VPN
+  membership), `ConnectRouteMode`, `ConnectAppsOnlyVpn` and `ConnectAppMode`. `AppGroups` / `TunnelApps` stay the stored
+  values the API and the UI show. Timing is today's app-group timing: "any active tunnel app vs none" applies at the next
+  connect; other changes reach a live Linux / macOS session within seconds; Android bakes membership at the next connect.
+- The Android "this device + no tunnel app → mesh" fallback counts only ACTIVE tunnel apps, so switching the last tunnel
+  group (or App rules) off there makes the next connect mesh only, with the same UI warning.
 
 # Connect: the effective mode
 
@@ -302,11 +339,11 @@ Upgrade consequences, by design (plan Risks):
 |---|---|---|---|
 | `mesh` | — | `mesh` (`MeshOnly = true`) | — |
 | `full` | exit-node session | `full` (it ignores apps/domains anyway) | — |
-| `full` | `Platform.LocalExitUnsupported` set (Android), `ExitNodes.Default == "local"`, no tunnel app (`RoutingSettings.TunnelApps` empty — "this device" groups do not count, their apps go direct anyway) | `mesh` (`MeshOnly = true`) | `route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
+| `full` | `Platform.LocalExitUnsupported` set (Android), `ExitNodes.Default == "local"`, no active tunnel app (`RoutingSettings.ActiveTunnelApps` empty — "this device" groups do not count, their apps go direct anyway, and neither do switched-off groups or a switched-off App rules section) | `mesh` (`MeshOnly = true`) | `route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)` |
 | `full` | otherwise | `full` | — |
 
 `DesktopApp.ConnectAppsOnlyVpn()` computes the session's **`AppsOnlyVpn`** flag: a non-exit-node Full session on a
-platform with `LocalExitUnsupported` whose stored default is `local` and where an app group uses the tunnel (`TunnelApps`
+platform with `LocalExitUnsupported` whose stored default is `local` and where an active app group uses the tunnel (`ActiveTunnelApps`
 non-empty). Both travel in `ConnectParams` (`RouteMode` default `Full`, `MeshOnly`, `AppsOnlyVpn`). `Engine.RouteMode`
 reports the live session's effective mode (`Mesh` for any mesh-only session, null while idle); `Engine.AppsOnlyVpn` /
 `DesktopApp.AppsOnlyVpn` the live flag (false while idle).
@@ -325,7 +362,7 @@ of `PumpAsync` is not touched.
   device" apps never enter the TUN), and without a wired `LocalEgress` a `local` answer falls through like an offline node.
 - **App mode** (plan macos-app-groups; only a platform implementing `IAppLocalEgress`, i.e. macOS, and only once its
   `AppLocalUnsupported` is null — not yet). `DesktopApp.ConnectAppMode()` (non-exit-node, stored mode Full, an
-  `IAppLocalEgress` platform, `AppLocalUnsupported` null, `AppRoutes.From(Routing.AppGroups)` non-empty) sets
+  `IAppLocalEgress` platform, `AppLocalUnsupported` null, `AppRoutes.From(Routing.ActiveAppGroups)` non-empty) sets
   `ConnectParams.AppMode`; `Engine.AppModeFor(p, platform)` re-checks `AppMode && RulesApply` plus the platform half at
   connect and `Engine.AppMode` reports the live flag (false while idle). An app-mode session always takes the TUN base,
   builds `LocalExitRouter(…, noCarveOuts: true)` (it tracks the effective default for `ActiveGatewayNodeId` but never installs
@@ -379,7 +416,8 @@ of `PumpAsync` is not touched.
 ## App routes, VPN membership and the flow hook
 
 Both hosts read the app groups through `DesktopApp.SessionAppRoutes()` (the successor of the flat-list
-`SessionAllowedApps`): `AppRoutes.From(Routing.AppGroups)` — `TunnelApps` (app → its group's node id, or `""` when not
+`SessionAllowedApps`): `AppRoutes.From(Routing.ActiveAppGroups)` (only the groups that apply — App rules on AND the group
+on) — `TunnelApps` (app → its group's node id, or `""` when not
 chosen, in group order) and `LocalApps` (the "this device" apps), an app in at most one of them (the first group wins) —
 while the **live session's** effective mode is `Full` (the stored mode answers only while idle), `AppRoutes.Empty` for
 mesh and exit-node sessions. A pure static half, `SessionAppRoutes(live, exitNode, stored, groups)`, is what the tests pin.
@@ -558,8 +596,13 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 # Interface
 
 - **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`), a derived `fullTunnel` (`mode != mesh`),
-  `exitNodes.appGroups` (`[{ name, gateway, apps }]`, `[]` when none; gateway `""` = not chosen) and `allowedApps`, a
-  read-only mirror of the tunnel apps (omitted while empty). `PUT` accepts:
+  `exitNodes.appGroups` (`[{ name, gateway, apps, enabled }]`, `[]` when none; gateway `""` = not chosen; the STORED
+  groups, off ones included), `appRulesEnabled` / `domainRulesEnabled` (always booleans) and `allowedApps`, a read-only
+  mirror of the stored tunnel apps (omitted while empty). `PUT` accepts:
+  - `appRulesEnabled` / `domainRulesEnabled` and every group's `enabled`: present boolean sets, absent / null keeps (a
+    group without `enabled` is on); any other type is a 400 (`<key> must be true or false`,
+    `exitNodes.groups[i].enabled must be true or false`) before anything is written. They land in the same
+    `MergeExitBlock` write as the exit block; a switches-only body goes through the section setters;
   - `routeMode`: a non-string is a 400 (`routeMode must be a string — use full or mesh`); `apps` / `domains` are a 400
     (`route mode '<x>' was removed — use full or mesh`); any other unknown name is a 400
     (`unknown route mode '<x>' — use full or mesh`);
@@ -595,10 +638,14 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   - `route-mode apps|domains` exits 2 with `error: route mode '<x>' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'`;
     another unknown name exits 2 with the error plus usage; extra arguments exit 2 with usage. Validation runs before the
     store is opened, so nothing is written;
-  - `exit-rules enable|disable` exits 2 with `error: the exit-rules switch was replaced by route modes — use 'route-mode full' (rules apply in full tunnel)`;
+  - `exit-rules on|off` (aliases `enable|disable`, plan traffic-rules-switches; before it they exited 2 with "replaced by
+    route modes") set the Domain rules switch — applied live by a running Full-tunnel client — and add a
+    `(route mode is mesh — 'route-mode full' applies the rules)` line in mesh;
   - `exit-rules list` prints `(not applied — route mode is mesh; the settings below are kept, 'route-mode full' applies them)`
-    only in mesh;
-  - the CLI never edits app groups (`exit-rules` edits the domain groups and rules only).
+    only in mesh, then the Domain rules state (`domain rules: on` / `(off — kept, not applied; …)`) and `(off)` on
+    switched-off groups;
+  - the CLI never edits app groups or the App rules switch, and switches no single group (`exit-rules` edits the domain
+    groups and rules and the Domain rules switch only).
 - **Web UI — Connection page** (shared SPA):
   - "Routing mode": a native `<select id="route-mode">` inside `label.conn-setting` with a next-connect badge and two
     options, "Full tunnel" and "Mesh only" (`ROUTE_MODES`). A pick is saved optimistically with `PUT {routeMode}` and
@@ -608,7 +655,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     rendered.
   - `#route-mode-pending` appears while the live session runs another mode than the next connect would. The comparison uses
     the effective next-connect mode (`nextConnectRouteMode`: mesh for a host without local exit + target `local` + no tunnel
-    app in the SAVED app groups — " (unmatched traffic goes direct and no app group uses the tunnel)"), so the Android
+    app in the SAVED active app groups (`activeAppGroups(exitSaved)`) — " (unmatched traffic goes direct and no app group
+    uses the tunnel)"), so the Android
     fallback never reads as pending and an unsaved app-group draft never changes it. The reconnect banner reason is
     "routing mode".
   - The **target picker** (`ExitNodeSetting`, `#gateway-select`) is the Connection card's third setting line, "Exit node",
@@ -623,19 +671,28 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation | Capture**
   (`RoutingSub = "rules" | "dns" | "capture"`; bare `#/routing` is Traffic rules; an old `#/routing/apps` link opens
   Traffic rules and is rewritten to `#/routing` in place, without a dead Back step).
-  - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` — h2 "Traffic rules" with the on-save badge,
+  - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` (subtitle "app rules first, then the domain rules —
+    the rest goes to the target picked on the Connection page") — h2 "Traffic rules" with the on-save badge,
     `#discard-traffic-rules` (confirmed; shown while dirty) and `#save-traffic-rules`, enabled while anything is dirty and
-    the stored mode is not Mesh only (on Android that means app-group edits, since the domain rules are inert there) — then
-    the **App groups** section, then the **Domain rules** section (`ExitRulesEditor`, without a save of its own —
+    the stored mode is not Mesh only (on Android that means app-rule edits, since the domain rules are inert there) — then
+    the read-only **unmatched-traffic line** (`UnmatchedTargetLine`: `div#unmatched-target` with `label[for=exit-default]` +
+    readonly `input#exit-default`, "unmatched traffic → auto | <node> | this device (direct)", picked on the Connection
+    page; the fallback of both sections, shown in every state including Mesh only and hosts without apps), then
+    the **App rules** section, then the **Domain rules** section (`ExitRulesEditor`, without a save of its own —
     [exit-node domain routing](exit-node-domain-routing.md#interface)), then one hint that follows the host (Linux menu
-    apps and the `run` helper; macOS `#traffic-hint-macos` — "App groups apply to new connections; Safari/WebKit and system
+    apps and the `run` helper; "App rules come first"; one sentence that each section and each group has its own "on"
+    switch; macOS `#traffic-hint-macos` — "App rules apply to new connections; Safari/WebKit and system
     background downloads may not be attributed to their app; CLI tools can be added by path." plus the next-connect / live
     wording written for app mode; Android next connect and "outside the VPN"; no app list).
-  - **App groups** (`AppGroupsEditor`, table `#app-groups`): like the domain groups — header rows (`AppGroupHeaderRow`:
-    fold chevron, all folded by default and name-keyed; the name committed on blur / Enter, empty reverts, a duplicate
+  - **App rules** (`AppGroupsEditor`, `<h3>App rules`, table `#app-groups`): the section switch `input#app-rules-enabled`
+    (a checkbox in `label.toggle-line.section-switch` labelled "on", after the h3 with its next-connect / live badges;
+    disabled in Mesh only; absent in the unavailable variant); while off a dim `#app-rules-off` reads "off — kept, not
+    applied; switch on and save to apply" and everything stays editable. Like the domain groups — header rows
+    (`AppGroupHeaderRow`: the group switch `app-group-enabled-<uid>` first ("enable group <name>"; off → `tr.off` on the
+    header and its member rows plus an "off" badge), fold chevron, all folded by default and name-keyed; the name committed on blur / Enter, empty reverts, a duplicate
     toasts + reverts; the gateway select; the app count; delete, confirmed when non-empty, the members go with it) and
     member rows (label + id + `#app-remove-<id>`; the id alone when the inventory lacks it); no ↑/↓, the order means
-    nothing. `#new-app-group` opens `NewAppGroupModal` (name + gateway; it starts on the live pick when that is a node,
+    nothing. `#new-app-group` ("+ new group") opens `NewAppGroupModal` (name + gateway; it starts on the live pick when that is a node,
     else the first node, else this device — on a host without `appExitNodes` on "follow the Connection page target").
     `#add-app` (disabled until a group exists) opens `AddAppModal`: a group select `#add-app-group` (the last group used,
     else the first), a search box `#add-app-search` (case-insensitive substring on label and id) over `/api/apps` minus the
@@ -656,26 +713,33 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     rules sub-tab is first shown. `#app-groups-nodes-unavailable` gives the node reason ("… — a group can send its apps out
     this device or follow the Connection page target"). In Mesh only `#app-groups-inert` shows `MESH_ONLY_HINT` and the
     controls are disabled. `#app-groups-empty-warning` ("no app group uses the tunnel — only the mesh is reachable, internet
-    goes direct") appears on a host without local exit whose target is `local` and whose DRAFT has no tunnel app.
+    goes direct") appears on a host without local exit whose target is `local` and whose DRAFT has no active tunnel app
+    (`activeAppGroups(draft)` — switching the section or the last tunnel group off raises it).
     `#app-groups-local-unavailable` shows the `appLocalReason` ("… — a group sends its apps through an exit node for now")
     while `appLocal === false`, and a new group then defaults to the first node, else `""` (`defaultAppGateway` never picks
     `local` there). Apply badges: next connect, plus live on Linux and macOS.
   - **Save** (`saveTrafficRules` in `App.tsx`; Capture's "add selected to rules" runs it too, so it saves pending app edits
-    as well): ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? } }`, with `appGroups` only when the app part
-    is dirty (`isAppGroupsDirty`), so a rules-only save never re-validates app groups the user did not touch. A dirty app
+    as well): ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?, domainRulesEnabled? }`,
+    with `appGroups` only when the groups themselves changed (`appGroupsEdited`) and each section flag only when it differs
+    from the saved one, so a rules-only save — or an App-rules-switch-only save — never re-validates app groups the user
+    did not touch. Off groups go out as `enabled: false`; on groups carry no field. A dirty app
     part with a `""` group on an `appExitNodes` host toasts "app group “X” needs an exit node or this device — pick one in
     its row, then save" and sends nothing. One toast (`trafficSavedMessage`): "traffic rules saved — rules apply live"
-    ("traffic rules saved" where `localExit === false`), plus, when the app part was sent, on Linux and macOS (which has
-    `localExit: true`, so it takes the same branch) "app groups: new
-    connections switch within a few seconds (open ones stay where they are)" / "app groups turn on at the next connect" /
-    "app groups turn off at the next connect", on Android "app groups apply at the next connect" (+ " (a group's exit-node
+    ("traffic rules saved" where `localExit === false`), plus, when the app part (groups or the App rules switch) changed —
+    comparing the EFFECTIVE views `activeAppGroups(exitSaved)` → `activeAppGroups(draft)`, so switching App rules or a group
+    off reads like removing its apps — on Linux and macOS (which has
+    `localExit: true`, so it takes the same branch) "app rules: new
+    connections switch within a few seconds (open ones stay where they are)" / "app rules turn on at the next connect" /
+    "app rules turn off at the next connect", on Android "app rules apply at the next connect" (+ " (a group's exit-node
     change switches new connections live)" with `appExitNodes`) or, target "this device" without a tunnel app, "no app group
     uses the tunnel — the next connect reaches only the mesh, internet goes direct".
-  - **Unsaved.** `isTrafficDirty` (domain groups and rules as before; app groups by name + gateway in order, apps as sets)
-    drives the bar, the Routing nav dot ("unsaved traffic rules") and the `beforeunload` guard; Discard restores app
-    groups, domain groups and rules together. The reconnect banner, `nextConnectRouteMode` and `routeModePending` read the
-    SAVED app groups (`tunnelApps(exitSaved.appGroups)`), never the draft.
-  - Domain rules, groups, DNS observation and Capture are enabled in Full tunnel. `routingInertHint` disables them with
+  - **Unsaved.** `isTrafficDirty` (domain groups and rules as before, now with each group's `enabled`; app groups by name
+    + gateway + `enabled` in order, apps as sets; both section switches) drives the bar, the Routing nav dot ("unsaved
+    traffic rules") and the `beforeunload` guard; Discard (its confirm names "every on/off switch, group, app and rule")
+    restores the switches, app groups, domain groups and rules together. The reconnect banner, `nextConnectRouteMode` and
+    `routeModePending` read the SAVED active app groups (`activeAppGroups(exitSaved)`), never the draft.
+  - Domain rules, groups, their switches (`#domain-rules-enabled`, `group-enabled-<uid>`), DNS observation and Capture are
+    enabled in Full tunnel. `routingInertHint` disables them with
     `MESH_ONLY_HINT` in mesh, and with "domain rules are not available on <platform> — <reason>; rules are kept, not
     applied" on a host with `platform.localExit === false` (Android). The read-only mirror reads "unmatched traffic →
     auto | <node> | this device (direct)" (`unmatchedTargetLabel`), picked on the Connection page.
@@ -713,7 +777,13 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, never reflected
   destinations, live wiring), `RouteModeEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
   install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, `ReportLocal`).
-- Vitest: `route-mode.test.tsx` (the banner ignores an unsaved draft), `app-groups.test.tsx`, `exit-rules.test.tsx`,
+- Switches (plan traffic-rules-switches): `RoutingSettingsTests` (section and group round-trip, keys omitted when on, a
+  legacy `ExitRulesEnabled:false` keeps Domain rules on, `AppliedRules` / Domain off / observe-only, `ActiveAppGroups`
+  under every combination, the active `AllowedApps` mirror, hot reload), `RouteModeEngineTests` (switched-off app groups
+  count as absent for `ConnectRouteMode` / `ConnectAppsOnlyVpn` / `SessionAppRoutes` / `ConnectAppMode`),
+  `DesktopWebApiTests` + goldens (`routing-switches`, `routing-bad-switch`, `routing-check-rules-off`), `RouteModeCliTests`
+  (`on|off`, aliases, list markers, add into an off group), Vitest `traffic-switches.test.tsx`.
+- Vitest: `route-mode.test.tsx` (the banner ignores an unsaved draft; `#exit-default` is the first block under the bar), `app-groups.test.tsx`, `exit-rules.test.tsx`,
   `hash-a11y.test.tsx` (labels and `#/routing/apps`), `apply-semantics.test.tsx`, `store.test.ts`, `utils.test.ts`.
 - Still manual (plans): on a real Linux cgroup v2 host each app group's apps show their node's exit IP, "this device" apps
   the host's own IP while still reaching the mesh and advertised LANs, open connections stay on their old node after a

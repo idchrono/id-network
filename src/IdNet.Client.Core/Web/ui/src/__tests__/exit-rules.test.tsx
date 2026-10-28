@@ -65,6 +65,18 @@ describe("exit-rules editor", () => {
     expect(c.querySelector("#exit-rules-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
   });
 
+  // plan traffic-rules-switches: the read-only unmatched-traffic mirror left this section for the top of the sub-tab (above App rules) —
+  // nothing between the Domain rules head and the end of the panel holds it any more
+  it("the unmatched-traffic mirror (#exit-default) is not part of the Domain rules section", async () => {
+    const { view } = await openRouting();
+    const c = view.container;
+    const head = [...c.querySelectorAll("#routing-panel-rules h3")].find((h) => h.textContent === "Domain rules")!.closest(".net-head")!;
+    const after: Element[] = [];
+    for (let el = head.nextElementSibling; el; el = el.nextElementSibling) after.push(el);
+    expect(after.some((el) => el.matches('#exit-default, label[for="exit-default"]') || el.querySelector("#exit-default"))).toBe(false);
+    expect(c.querySelectorAll("#exit-default")).toHaveLength(1); // still there — once, above the sections
+  });
+
   it("save / discard live on the Traffic rules bar: enabled by an edit, never in Mesh only; discard stays available there", async () => {
     const { view, patterns, toggles } = await openRouting();
     const c = view.container;
@@ -206,7 +218,8 @@ describe("exit-rules editor: reorder + dry-run check", () => {
     expect(calls).toHaveLength(1);
     // both rows are G members, so the sent list carries GROUP's gateway for each (the stale per-row picks never reach it) — and index 1 below maps onto exactly this second row
     // plan full-tunnel-app-domain-rules: an unset ExitNodes.Default is auto — the dry run carries no default at all (the engine's auto-pick)
-    expect(calls[0]).toEqual({ rules: [{ pattern: "a\\.com", gateway: "gw2" }, { pattern: "b(", gateway: "gw2" }] });
+    // plan traffic-rules-switches: each rule names its group (the server skips switched-off groups); all groups on → no groups list, no section key
+    expect(calls[0]).toEqual({ rules: [{ pattern: "a\\.com", gateway: "gw2", group: "G" }, { pattern: "b(", gateway: "gw2", group: "G" }] });
     const bad = patterns()[1];
     expect(bad.classList.contains("input-error")).toBe(true);
     expect(bad.title).toBe("bad regex: ( unclosed");

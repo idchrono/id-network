@@ -50,7 +50,8 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
         </div>
 
         {/* all three panels stay mounted; only .hidden moves — drafts and DOM identity survive every switch. Traffic rules: the one
-            Save / Discard bar, the app groups (whose /api/apps fetch waits for this panel's first show), the domain rules, one hint */}
+            Save / Discard bar, the unmatched-traffic line, App rules (the app groups, whose /api/apps fetch waits for this panel's
+            first show), the domain rules, one hint */}
         <div id="routing-panel-rules" role="tabpanel" data-routing-panel="rules" aria-labelledby="subtab-rules" className={routingSub === "rules" ? undefined : " hidden"}>
           <TrafficRulesPanel />
         </div>

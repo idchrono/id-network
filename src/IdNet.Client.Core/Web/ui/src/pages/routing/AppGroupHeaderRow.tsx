@@ -7,6 +7,8 @@
 // group asks first. The gateway select is AppGatewayOptions: a "not chosen" group (migrated from the old flat app list) on a host that
 // picks a node per app is highlighted with "pick an exit node" — the save refuses it until one is picked; on a per-app VPN (Android) a
 // "this device" group says that its apps stay outside the VPN, without mesh access. Everything is disabled in Mesh only (inert).
+// Plan traffic-rules-switches: a checkbox before the name ("enable group <name>", id minted on the uid) is the group's own switch — a
+// draft; off dims the row (tr.off) and tags it "off": its apps stay members and editable but act as if in no group once saved.
 import { useEffect, useState } from "react";
 import { APP_LOCAL_OUTSIDE_VPN, AppGatewayOptions, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
@@ -70,7 +72,7 @@ export default function AppGroupHeaderRow({
 
   return (
     // a section header in the compact card layout (.rt-section) — the member rows below it are the cards
-    <tr className="er-group rt-section" role="row" data-app-group={g.name}>
+    <tr className={"er-group rt-section" + (g.enabled === false ? " off" : "")} role="row" data-app-group={g.name}>
       <td role="cell" data-label="" colSpan={2}>
         <div className="er-group-cell">
           {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
@@ -86,6 +88,16 @@ export default function AppGroupHeaderRow({
             <span className="btn-label">{(collapsed ? "expand app group " : "collapse app group ") + g.name}</span>
           </button>
           <input
+            type="checkbox"
+            id={"app-group-enabled-" + g.uid}
+            className="group-switch"
+            aria-label={"enable group " + g.name}
+            title={g.enabled === false ? "off — its apps are kept, not applied" : "on — its apps follow this group"}
+            checked={g.enabled !== false}
+            disabled={inert}
+            onChange={(e) => d({ type: "set-app-group-enabled", uid: g.uid, on: e.target.checked })}
+          />
+          <input
             className="er-gname mono"
             aria-label="app group name"
             value={nameDraft}
@@ -98,6 +110,7 @@ export default function AppGroupHeaderRow({
               if (e.key === "Enter") e.currentTarget.blur(); // Enter commits, like the DOM "change" event
             }}
           />
+          {g.enabled === false && <span className="badge group-off">off</span>}
           <span className="dim">→</span>
           <select
             className={"er-gateway er-ggw" + (needsPick ? " needs-gateway" : "")}

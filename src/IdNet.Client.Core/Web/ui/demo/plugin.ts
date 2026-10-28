@@ -11,6 +11,10 @@
 // copy that resets on restart. The app groups (plan traffic-rules-app-groups) follow RoutingApi: GET /api/apps answers only on a
 // platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation, any allowedApps key is a 400;
 // plan macos-app-groups: a "local" group where platform.appLocal is false and a path id without platform.appPaths are 400s too.
+// Plan traffic-rules-switches: GET always answers appRulesEnabled / domainRulesEnabled and every group's `enabled` as booleans (missing =
+// on); PUT takes the section switches as optional booleans (absent / null keeps, another type is a 400 that writes nothing) and a
+// group's `enabled` with its group; the check skips rules of groups listed `enabled:false` and answers rulesOff:true when the body
+// switches Domain rules off.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
@@ -81,9 +85,12 @@ function pagedLogs(q: URLSearchParams, logs: DemoLogEntry[]): Reply {
   return [200, { entries: page, ...(more && { truncated: true }), ...(more && newest && { nextCursor: btoa(`n:${offset + page.length}`) }) }];
 }
 
-// POST /api/routing/check — validate each pattern as a JS regex and report the first rule matching the test domain.
+// POST /api/routing/check — validate each pattern as a JS regex and report the first rule matching the test domain (rules of a group the
+// body lists as enabled:false are validated but never match; domainRulesEnabled:false adds rulesOff — plan traffic-rules-switches).
 function routingCheck(s: DemoState, b: Body): Reply {
-  const rules = (b.rules as { pattern: string; gateway: string }[] | undefined) ?? [];
+  const rules = (b.rules as { pattern: string; gateway: string; group?: string }[] | undefined) ?? [];
+  const off = new Set(((b.groups as { name?: string; enabled?: boolean }[] | undefined) ?? []).filter((g) => g.enabled === false).map((g) => (g.name ?? "").trim().toLowerCase()));
+  const rulesOff = b.domainRulesEnabled === false ? { rulesOff: true } : {};
   const errors: { index: number; message: string }[] = [];
   const res = rules.map((r, index) => {
     try {
@@ -94,10 +101,22 @@ function routingCheck(s: DemoState, b: Body): Reply {
     }
   });
   const domain = typeof b.domain === "string" ? b.domain : "";
-  if (!domain) return [200, { errors }];
-  const hit = res.findIndex((re) => re?.test(domain));
+  if (!domain) return [200, { errors, ...rulesOff }];
+  const hit = res.findIndex((re, i) => !off.has((rules[i].group ?? "").trim().toLowerCase()) && re?.test(domain));
   const fallback = (b.default as string | undefined) ?? s.st.activeGateway ?? null;
-  return [200, { errors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) } }];
+  return [200, { errors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) }, ...rulesOff }];
+}
+
+// GET /api/routing as RoutingApi answers it since plan traffic-rules-switches: the section switches and every group's `enabled` always
+// booleans (a stored missing key / field = on).
+function routingView(r: DemoState["routing"]): DemoState["routing"] {
+  const en = r.exitNodes;
+  return {
+    ...r,
+    appRulesEnabled: r.appRulesEnabled !== false,
+    domainRulesEnabled: r.domainRulesEnabled !== false,
+    exitNodes: en ? { ...en, groups: en.groups?.map((g) => ({ ...g, enabled: g.enabled !== false })), appGroups: en.appGroups?.map((g) => ({ ...g, enabled: g.enabled !== false })) } : en,
+  };
 }
 
 // PUT exitNodes.appGroups — RoutingSettings.ValidateAppGroups mirrored with the server's words (names trimmed, non-empty, unique
@@ -178,13 +197,18 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       broadcastState();
       return [200, {}];
     case "GET /api/routing":
-      return [200, s.routing];
+      return [200, routingView(s.routing)];
     case "PUT /api/routing": {
       // plan traffic-rules-app-groups: the flat app list is gone — a stale client's allowedApps key is refused before anything is written
       if ("allowedApps" in b) return [400, { error: "allowedApps was replaced by exitNodes.appGroups" }];
       const appGroups = (b.exitNodes as { appGroups?: WireAppGroup[] | null } | undefined)?.appGroups;
       const appErr = appGroups ? appGroupsError(appGroups, s.st.platform) : null;
       if (appErr) return [400, { error: appErr }];
+      // plan traffic-rules-switches: the section switches are optional booleans — absent / null keeps, any other type writes nothing
+      for (const key of ["appRulesEnabled", "domainRulesEnabled"] as const) {
+        if (b[key] === null) delete b[key];
+        else if (key in b && typeof b[key] !== "boolean") return [400, { error: `${key} must be true or false` }];
+      }
       // per-key like RoutingApi: the exit block merges (an absent default/groups/rules/appGroups keeps the stored one), fullTunnel follows routeMode
       const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };
       if (typeof b.routeMode === "string") next.fullTunnel = b.routeMode !== "mesh";
@@ -192,7 +216,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       const rules = (next.exitNodes?.rules ?? []) as WireExitRule[];
       if (next.exitNodes) next.exitNodes = { ...next.exitNodes, rules: rules.map((r) => ({ ...r, id: r.id || mint("r") })) }; // new rows get ids, like the store
       s.routing = next;
-      return [200, s.routing];
+      return [200, routingView(s.routing)];
     }
     case "POST /api/routing/:id": // /api/routing/check
       return routingCheck(s, b);

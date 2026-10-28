@@ -197,19 +197,25 @@ export interface ExitRule extends WireExitRule {
 }
 
 // A named rule group: one label + ONE gateway for a set of patterns (plan exit-node-rule-groups). uid is client-side only.
+// enabled (plan traffic-rules-switches): the group's own on/off switch — false keeps the group and its rules (stored, editable) but none
+// of them match; absent (a group built before the field, a pre-feature backend) reads as on, a load sets it explicitly.
 export interface ExitGroup {
   uid: string;
   name: string;
   gateway: string;
+  enabled?: boolean;
 }
 
 // One app group as the server stores it (GET/PUT /api/routing exitNodes.appGroups, plan traffic-rules-app-groups): a name, ONE gateway
 // for every member app — a node id, the "local" sentinel (this device: direct, outside the tunnel) or "" (not chosen: a group migrated
 // from the old flat app list follows the Connection page target) — and the member app ids (Android packages, Linux .desktop ids).
+// enabled (plan traffic-rules-switches): the group's on/off switch — false keeps its apps as members (one group per app still holds)
+// but they behave as if in no group; absent = on (GET always sends a boolean, PUT sends only `false`).
 export interface WireAppGroup {
   name: string;
   gateway: string;
   apps: string[];
+  enabled?: boolean;
 }
 
 // Working-set row of the app-groups editor (Routing → Traffic rules). Nothing is persisted until save; uid is client-side only (like
@@ -224,6 +230,8 @@ export interface RoutingResponse {
   localSubnets?: string[] | null;
   advertisedSubnets?: string[] | null; // plan exit-node-lan-access; [] on pre-feature files
   exitRulesEnabled?: boolean | null; // the retired master switch (plan route-mode-selector replaced it with routeMode) — read by nothing here, never written
+  appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing (older backend) reads as on
+  domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch (a NEW key — never the retired one above); missing = on
   observeDns?: boolean | null; // missing key (pre-feature file) reads as off
   dnsMode?: "direct-doh" | "system" | string | null; // missing key (pre-move file) reads as "system"
   dohProvider?: string | null;
@@ -234,7 +242,7 @@ export interface RoutingResponse {
   // tunnel apps for older clients — this UI never reads it (exitNodes.appGroups is the truth) and PUT answers 400 to the key.
   exitNodes?: {
     default?: string | null;
-    groups?: { name: string; gateway: string }[] | null; // [] on pre-groups files
+    groups?: { name: string; gateway: string; enabled?: boolean | null }[] | null; // [] on pre-groups files; enabled: plan traffic-rules-switches (missing = on)
     rules?: WireExitRule[] | null;
     appGroups?: WireAppGroup[] | null; // plan traffic-rules-app-groups: [] when none; missing on an older backend (read as none)
   } | null;
