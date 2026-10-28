@@ -3,22 +3,29 @@ using IdNet.Core.Mesh;
 
 namespace IdNet.Client.App;
 
-/// <summary>Android 10+'s answer to "which exit node is this flow's app pinned to" (plan traffic-rules-app-groups step 6.4) — the
-/// <see cref="IAppFlowGateways"/> behind <c>AndroidPlatform</c>, kept pure so it is tested off-device: the platform injects the two
-/// system lookups (<c>ConnectivityManager.getConnectionOwnerUid</c>: a flow's owner uid; <c>PackageManager.getPackagesForUid</c>: that
-/// uid's packages) and a live reader of the session's <see cref="AppRoutes"/>.
+/// <summary>The answer to "which exit node is this flow's app pinned to" for hosts that identify an app per flow, on the packet that
+/// already reached the TUN (plan traffic-rules-app-groups step 6.4; generalised to an OWNER KEY by plan macos-app-groups) — the
+/// <see cref="IAppFlowGateways"/> behind <c>AndroidPlatform</c> (10+) and, later, <c>MacPlatform</c>, kept pure so it is tested
+/// off-device: the platform injects the two system lookups and a live reader of the session's <see cref="AppRoutes"/>. The owner key is
+/// whatever the host's socket-owner lookup yields: on Android a uid (<c>ConnectivityManager.getConnectionOwnerUid</c>, its app ids via
+/// <c>PackageManager.getPackagesForUid</c>); on macOS a pid (the kernel's PCB list, its app id via <c>proc_pidpath</c> → bundle id or
+/// executable path).
 /// <para/>
 /// A NEW flow is resolved once: the routes are read live; when no tunnel app's group names a node nothing is asked (the answer is null
-/// whoever owns the flow); otherwise owner uid → its packages → the FIRST of them that is a tunnel app → its group's node. A group that
-/// names no node (<c>""</c>), a "this device" app (it never enters the VPN anyway), an app in no group, an unknown owner, a uid without
-/// packages and a failed lookup all answer null — no opinion: the flow takes the usual exit pick. Never <c>"local"</c>.
+/// whoever owns the flow); otherwise owner key → its app ids → the FIRST of them that is a tunnel app → its group's node. A group that
+/// names no node (<c>""</c>), a "this device" app (it never enters the VPN anyway), an app in no group, an unknown owner, an owner
+/// without app ids and a failed lookup all answer null — no opinion: the flow takes the usual exit pick. Never <c>"local"</c> — unless
+/// <see cref="ReportLocal"/> is on (plan macos-app-groups: macOS app mode, where "this device" apps DO enter the TUN): then an owner app
+/// in <see cref="AppRoutes.LocalApps"/> answers <see cref="Gateway.Local"/>, and a flow is resolved whenever some group names a node OR
+/// lists a "this device" app.
 /// <para/>
 /// The answer, null included, is cached per flow — protocol + source port + destination + destination port (the source address is
 /// always this session's VPN address) — so a flow costs one lookup, and a routes change reaches NEW flows only: open connections keep
 /// their node. A flow is forgotten after <see cref="UdpIdleMs"/> (UDP) / <see cref="TcpIdleMs"/> (TCP) without a packet; at most
 /// <see cref="MaxFlows"/> are kept — inserting into a full cache first drops every expired flow, then, when every flow is still live,
-/// the least recently seen one (it is resolved anew on its next packet). A uid's packages are trusted for <see cref="UidTtlMs"/> (uids
-/// are reused after an uninstall); that cache is bounded by the device's uids. Any exception from the lookups answers null and is
+/// the least recently seen one (it is resolved anew on its next packet). An owner's app ids are trusted for the owner TTL — a
+/// constructor parameter, default <see cref="DefaultOwnerTtlMs"/> (Android uids are reused after an uninstall; macOS passes a shorter
+/// TTL because pids are reused far sooner); that cache is bounded by the host's owners. Any exception from the lookups answers null and is
 /// logged at most once per <see cref="WarnIntervalMs"/>. Thread-safe; the packet path's cache hit is one lock and one dictionary
 /// lookup, and the lookups themselves run outside the lock.</summary>
 public sealed class AppFlowGatewayResolver : IAppFlowGateways
@@ -38,20 +45,24 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
     /// <summary>A TCP flow is forgotten after this long without a packet (30 min), in milliseconds.</summary>
     public const long TcpIdleMs = 30 * 60_000;
 
-    /// <summary>How long a uid's package list is trusted (10 min), in milliseconds.</summary>
-    public const long UidTtlMs = 10 * 60_000;
+    /// <summary>How long an owner's app ids are trusted unless the constructor says otherwise (10 min — Android's uid → packages; plan
+    /// macos-app-groups), in milliseconds.</summary>
+    public const long DefaultOwnerTtlMs = 10 * 60_000;
 
     /// <summary>The minimum spacing of two "lookup failed" warnings (1 min), in milliseconds.</summary>
     public const long WarnIntervalMs = 60_000;
 
     private readonly object _gate = new();
-    private readonly Func<FlowKey, int?> _ownerUid;
-    private readonly Func<int, IReadOnlyList<string>> _packagesForUid;
+    private readonly Func<FlowKey, int?> _ownerOf;
+    private readonly Func<int, IReadOnlyList<string>> _appsOf;
+    private readonly long _ownerTtlMs;
     private readonly Func<AppRoutes> _routes;
     private readonly Func<long> _nowMs;
     private readonly Action<string> _warn;
     private readonly Dictionary<FlowCacheKey, FlowEntry> _flows = [];
-    private readonly Dictionary<int, UidEntry> _uids = [];
+    private readonly Dictionary<int, OwnerEntry> _owners = [];
+    private volatile bool _reportLocal;
+    private int _generation;         // bumped (under the lock) by every ReportLocal change: an answer resolved across one is not cached
     private long? _lastWarnMs;       // null until the first warning
     private int _suppressedWarnings; // failures since the last warning, reported with the next one
 
@@ -65,19 +76,27 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
         public long LastSeenMs = lastSeenMs;
     }
 
-    /// <summary>A uid's packages as the system listed them, and when.</summary>
-    private readonly record struct UidEntry(IReadOnlyList<string> Packages, long FetchedMs);
+    /// <summary>An owner's app ids as the system listed them, and when.</summary>
+    private readonly record struct OwnerEntry(IReadOnlyList<string> Apps, long FetchedMs);
 
-    /// <param name="ownerUid">The uid owning the flow's socket, or null when the system knows none (<c>Process.INVALID_UID</c>).</param>
-    /// <param name="packagesForUid">The packages sharing a uid (empty when none).</param>
+    /// <param name="ownerOf">The owner key of the flow's socket (Android: its uid; macOS: its pid), or null when the system knows none
+    /// (<c>Process.INVALID_UID</c>, no matching socket).</param>
+    /// <param name="appsOf">An owner's app ids (Android: the packages sharing the uid; macOS: the pid's bundle id or executable path) —
+    /// empty when none.</param>
     /// <param name="routes">A FRESH read of the live session's app routes (<c>DesktopApp.SessionAppRoutes()</c>), called on every miss.</param>
     /// <param name="nowMs">Monotonic clock in milliseconds (default <see cref="Environment.TickCount64"/>; test seam).</param>
     /// <param name="warn">Where the rate-limited "lookup failed" warning goes (default <see cref="AppLog.Warn"/>; test seam).</param>
-    public AppFlowGatewayResolver(Func<FlowKey, int?> ownerUid, Func<int, IReadOnlyList<string>> packagesForUid, Func<AppRoutes> routes,
-        Func<long>? nowMs = null, Action<string>? warn = null)
+    /// <param name="ownerTtlMs">How long an owner's app ids are trusted, in milliseconds (default <see cref="DefaultOwnerTtlMs"/>; plan
+    /// macos-app-groups: macOS passes 30 s because pids are reused).</param>
+    /// <param name="reportLocal">The initial <see cref="ReportLocal"/> (default false — Android and every host whose "this device" apps
+    /// never enter the TUN).</param>
+    public AppFlowGatewayResolver(Func<FlowKey, int?> ownerOf, Func<int, IReadOnlyList<string>> appsOf, Func<AppRoutes> routes,
+        Func<long>? nowMs = null, Action<string>? warn = null, long ownerTtlMs = DefaultOwnerTtlMs, bool reportLocal = false)
     {
-        _ownerUid = ownerUid;
-        _packagesForUid = packagesForUid;
+        _reportLocal = reportLocal;
+        _ownerOf = ownerOf;
+        _appsOf = appsOf;
+        _ownerTtlMs = ownerTtlMs;
         _routes = routes;
         _nowMs = nowMs ?? (() => Environment.TickCount64);
         _warn = warn ?? (m => AppLog.Warn(m));
@@ -90,6 +109,29 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
         get { lock (_gate) { return _flows.Count; } }
     }
 
+    /// <summary>Whether a "this device" app answers <see cref="Gateway.Local"/> instead of null (plan macos-app-groups). A platform turns
+    /// it on for a session whose node reflects local verdicts (<c>MeshNode.Options.LocalEgress</c>, macOS app mode) and off again when
+    /// that session ends. A change forgets every cached flow — answers given under the other setting must not outlive it — so open
+    /// flows are resolved anew on their next packet; setting the current value again changes nothing.</summary>
+    public bool ReportLocal
+    {
+        get => _reportLocal;
+        set
+        {
+            lock (_gate)
+            {
+                if (_reportLocal == value)
+                {
+                    return;
+                }
+
+                _reportLocal = value;
+                _generation++;
+                _flows.Clear();
+            }
+        }
+    }
+
     /// <inheritdoc />
     public string? GatewayFor(FlowKey flow)
     {
@@ -100,6 +142,7 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
 
         var key = new FlowCacheKey(flow.Protocol, flow.SrcPort, flow.DstIp, flow.DstPort);
         var now = _nowMs();
+        int generation;
         lock (_gate)
         {
             if (_flows.TryGetValue(key, out var hit) && now - hit.LastSeenMs < IdleMs(flow.Protocol))
@@ -107,43 +150,56 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
                 hit.LastSeenMs = now;
                 return hit.Node;
             }
+
+            generation = _generation;
         }
 
-        var node = Resolve(flow, now); // outside the lock: binder calls on Android
+        var node = Resolve(flow, now); // outside the lock: binder calls on Android, sysctl / proc_pidpath on macOS
         lock (_gate)
         {
-            Remember(key, node, now);
+            if (generation == _generation)
+            {
+                Remember(key, node, now); // a ReportLocal flip meanwhile: answer this packet, cache nothing (the next one resolves anew)
+            }
         }
 
         return node;
     }
 
-    /// <summary>A cache miss: the live routes; then — only when some tunnel app's group names a node — owner uid → its packages → the
-    /// first of them that is a tunnel app → its node. Never throws: a failing lookup answers null and warns (rate-limited).</summary>
+    /// <summary>A cache miss: the live routes; then — only when some tunnel app's group names a node (or, with <see cref="ReportLocal"/>,
+    /// some app is a "this device" app) — owner key → its app ids → the first of them that is a tunnel app → its node, or with
+    /// <see cref="ReportLocal"/> the first that is a "this device" app → <see cref="Gateway.Local"/>. Never throws: a failing lookup
+    /// answers null and warns (rate-limited).</summary>
     private string? Resolve(FlowKey flow, long now)
     {
         try
         {
             var routes = _routes();
-            if (!AnyNode(routes))
+            var reportLocal = _reportLocal;
+            if (!AnyNode(routes) && !(reportLocal && routes.LocalApps.Count > 0))
             {
                 return null; // null whoever owns the flow — ask the system nothing
             }
 
-            if (_ownerUid(flow) is not { } uid)
+            if (_ownerOf(flow) is not { } owner)
             {
                 return null; // the system knows no owner
             }
 
-            foreach (var package in PackagesOf(uid, now))
+            foreach (var app in AppsOf(owner, now))
             {
-                if (routes.TunnelApps.TryGetValue(package, out var gateway))
+                if (routes.TunnelApps.TryGetValue(app, out var gateway))
                 {
-                    return NodeOf(gateway); // the FIRST tunnel app of a (shared) uid decides — "" = no node chosen
+                    return NodeOf(gateway); // the FIRST tunnel app of an owner (an Android shared uid) decides — "" = no node chosen
+                }
+
+                if (reportLocal && routes.LocalApps.Contains(app))
+                {
+                    return Gateway.Local; // plan macos-app-groups: a "this device" app inside the TUN — reflected by the node
                 }
             }
 
-            return null; // none of the uid's packages is a tunnel app ("this device" apps included)
+            return null; // none of the owner's app ids is a tunnel app ("this device" apps included)
         }
         catch (Exception ex)
         {
@@ -152,25 +208,25 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
         }
     }
 
-    /// <summary>The packages of <paramref name="uid"/>: cached for <see cref="UidTtlMs"/>, otherwise listed by the system anew (outside
-    /// the lock). A failing listing is not cached.</summary>
-    private IReadOnlyList<string> PackagesOf(int uid, long now)
+    /// <summary>The app ids of <paramref name="owner"/>: cached for the owner TTL, otherwise listed by the system anew (outside the
+    /// lock). A failing listing is not cached.</summary>
+    private IReadOnlyList<string> AppsOf(int owner, long now)
     {
         lock (_gate)
         {
-            if (_uids.TryGetValue(uid, out var cached) && now - cached.FetchedMs < UidTtlMs)
+            if (_owners.TryGetValue(owner, out var cached) && now - cached.FetchedMs < _ownerTtlMs)
             {
-                return cached.Packages;
+                return cached.Apps;
             }
         }
 
-        var packages = _packagesForUid(uid);
+        var apps = _appsOf(owner);
         lock (_gate)
         {
-            _uids[uid] = new UidEntry(packages, now);
+            _owners[owner] = new OwnerEntry(apps, now);
         }
 
-        return packages;
+        return apps;
     }
 
     /// <summary>Caches <paramref name="node"/> for <paramref name="key"/> (caller holds the lock). A known key — an expired flow resolved

@@ -217,6 +217,7 @@ public sealed class DesktopApp
     {
         var e = Engine;
         var appExitNodesUnsupported = e.Platform.AppExitNodesUnsupported; // plan traffic-rules-app-groups: read once (Linux probes the cgroup tree)
+        var appLocalUnsupported = e.Platform.AppLocalUnsupported; // plan macos-app-groups: read once, like the line above
         return new
         {
             state = e.State.ToString().ToLowerInvariant(),
@@ -245,6 +246,9 @@ public sealed class DesktopApp
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
                 appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?
                 appExitNodesReason = Apps is not null ? appExitNodesUnsupported : null, // …why not while the app list itself works (Android 8–9); null otherwise
+                appLocal = Apps is not null && appLocalUnsupported is null, // plan macos-app-groups: can an app group take "this device" (not on macOS phase 1)?
+                appLocalReason = Apps is not null ? appLocalUnsupported : null, // …why not while the app list itself works; null otherwise
+                appPaths = Apps is not null && e.Platform.AppPaths, // plan macos-app-groups: may an app id be an absolute executable path (macOS CLI tools)?
             },
             peers = e.Peers.Select(PeerView).ToList(),
             gateways = e.AvailableGateways.Select(g => new
@@ -517,7 +521,9 @@ public sealed class DesktopApp
             Transport: TransportOverride ?? Routing.Transport,
             RouteMode: routeMode,
             // Plan full-tunnel-app-domain-rules: a per-app VPN session (Android, direct target, tunnel apps) — read by AppHost's VPN membership provider.
-            AppsOnlyVpn: !meshOnly && ConnectAppsOnlyVpn()));
+            AppsOnlyVpn: !meshOnly && ConnectAppsOnlyVpn(),
+            // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
+            AppMode: !meshOnly && routeMode == RouteMode.Full && ConnectAppMode()));
         if (err is null)
         {
             PersistSelection(p.Id);
@@ -563,6 +569,15 @@ public sealed class DesktopApp
     /// non-empty).</summary>
     internal bool ConnectAppsOnlyVpn() =>
         !ExitNode && Routing.RouteMode == RouteMode.Full && UnmatchedGoesDirectWithoutPerDestinationRouting() && Routing.TunnelApps.Count > 0;
+
+    /// <summary>Whether a connect starting NOW runs app mode (plan macos-app-groups, <see cref="ConnectParams.AppMode"/>): a full-tunnel,
+    /// non-exit-node session on a platform that reflects direct verdicts (<see cref="IAppLocalEgress"/>) and allows "this device" for
+    /// app groups (<see cref="IClientPlatform.AppLocalUnsupported"/> null), whose app groups route at least one app — the routes
+    /// <see cref="SessionAppRoutes()"/> hands the platform once the session is live. Without app routes the session runs today's
+    /// LOCAL / TUN base with carve-outs; entering or leaving app mode applies at the next connect.</summary>
+    internal bool ConnectAppMode() =>
+        !ExitNode && Routing.RouteMode == RouteMode.Full && Engine.Platform is IAppLocalEgress && Engine.Platform.AppLocalUnsupported is null
+        && !AppRoutes.From(Routing.AppGroups).IsEmpty;
 
     /// <summary>The platform cannot route per destination (<see cref="IClientPlatform.LocalExitUnsupported"/>) and the effective
     /// unmatched-traffic target is this device: the stored <c>ExitNodes.Default</c> is <c>local</c> (missing = auto; the desktop

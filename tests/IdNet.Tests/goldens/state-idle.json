@@ -16,7 +16,9 @@
       "exitNode": true,
       "localExit": true,
       "apps": false,
-      "appExitNodes": false
+      "appExitNodes": false,
+      "appLocal": false,
+      "appPaths": false
     },
     "peers": [],
     "gateways": []

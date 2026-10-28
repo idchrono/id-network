@@ -58,10 +58,18 @@ function TrafficRulesBar() {
 }
 
 // The one "how it works" for both sections (it replaced the Rules tab's hint and the Apps tab's per-OS hints); the app paragraph
-// follows the host: Linux (menu apps, live edits while app groups are on), a per-app VPN (Android: next connect, outside the VPN), or none.
+// follows the host: Linux (menu apps, live edits while app groups are on), macOS (plan macos-app-groups: per-connection attribution — new
+// connections only, WebKit / background downloads may escape it, CLI tools by path), a per-app VPN (Android: next connect, outside the
+// VPN), or none.
 function TrafficRulesHint() {
   const p = useStore(
-    (x) => ({ apps: x.st.platform?.apps === true, localExit: x.st.platform?.localExit, linux: String(x.st.platform?.name || "").toLowerCase() === "linux" }),
+    (x) => ({
+      apps: x.st.platform?.apps === true,
+      localExit: x.st.platform?.localExit,
+      linux: String(x.st.platform?.name || "").toLowerCase() === "linux",
+      macos: x.st.platform?.name === "macOS" && x.st.platform?.apps === true,
+      appLocal: x.st.platform?.appLocal === true,
+    }),
     shallowEqual,
   );
   return (
@@ -81,6 +89,15 @@ function TrafficRulesHint() {
           recognised. “This device” apps leave directly but still reach the mesh. Turning app groups on or off (any app in any group vs
           none) applies at the next connect; changing them while on applies within a few seconds to new connections — open connections
           stay where they are.{" "}
+        </>
+      ) : p.macos ? (
+        <>
+          <span id="traffic-hint-macos">
+            App groups apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI
+            tools can be added by path.
+          </span>{" "}
+          Apps come from the Applications folders. Changes apply within a few seconds to new connections — open connections stay where
+          they are{p.appLocal ? "; turning app groups on or off (any app in any group vs none) applies at the next connect" : ""}.{" "}
         </>
       ) : p.apps && p.localExit !== true ? (
         <>

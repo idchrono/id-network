@@ -4,7 +4,7 @@ title: macOS exit-node NAT (pf)
 description: The macOS form of the exit-node role — a marker block in /etc/pf.conf that NATs the overlay space out the WAN interface and passes its flows, plus ip forwarding on. The pf twin of Linux' iptables MASQUERADE; no kernel development.
 tags: [core, net, nat, macos]
 status: stable
-generated: { by: agent/Qwen3.8-27B-BF16, at: 2026-10-04T00:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T23:26:09Z }
 sources:
   - id: plan
     resource: plans/archive/features/desktop-platform-parity.md
@@ -31,7 +31,11 @@ A mesh member running `--exit-node` forwards other members' packets out its phys
 
 # Teardown & crash recovery
 
-`Remove()` never throws: strips only this client's exit-node block from /etc/pf.conf and reloads pf when it actually owned something (the running ruleset keeps a stale NAT rule until reloaded — harmless but cleaned). `MacPlatform.CleanupRouting()` runs both pf-block removals unconditionally, so `idnet-client-mac cleanup-routing` recovers a killed run.
+`Remove()` never throws: strips only this client's exit-node block from /etc/pf.conf and reloads pf when it actually owned something (the running ruleset keeps a stale NAT rule until reloaded — harmless but cleaned). `MacPlatform.CleanupRouting()` runs all three pf-block removals (DNS redirect, exit NAT and the app-direct reflection block `PfAppDirect` — see [macOS client](../../clients/macos-client.md#the-three-pf-blocks)) unconditionally, so `idnet-client-mac cleanup-routing` recovers a killed run.
+
+# Known issue (not fixed)
+
+`BuildFileContent` appends the whole block — the `nat` line included — at the END of /etc/pf.conf. On the stock macOS file that puts it after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules ("Rules must be in order"), so `pfctl -f` may reject the file on a real exit node. Found while building `PfAppDirect` (plan macos-app-groups), which puts its own `nat` half into the translation section through `PfDnsRedirect.InsertInTranslationSection` for exactly this reason; `PfNat` was not changed and has not been verified on a stock macOS 26 pf.conf.
 
 # Dependencies & scope
 

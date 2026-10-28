@@ -9,7 +9,9 @@ internal readonly record struct FragmentKey(uint SrcIp, uint DstIp, byte Protoco
 /// under the datagram's <see cref="FragmentKey"/> and the fragments after it follow — otherwise they would take the unchanged pick
 /// order, and a datagram split across two exits is lost. Bounded: at most <see cref="Capacity"/> datagrams, the oldest remembered one
 /// evicted first, each answered for <see cref="LifetimeMs"/> (fragments of one datagram leave back to back; this only bounds a lost
-/// tail). Allocation-free once built (a fixed ring + a pre-sized index); a node creates it only while a flow hook is wired.</summary>
+/// tail). Allocation-free once built (a fixed ring + a pre-sized index); a node creates it only while a flow hook or a
+/// <c>LocalEgress</c> sink is wired. The stored value is a node id or <see cref="MeshNode.LocalGatewayId"/> (plan macos-app-groups: the
+/// first fragment left through this device, so the later ones are reflected too) — never confused, node ids are hex.</summary>
 internal sealed class FragmentAffinity
 {
     /// <summary>Datagrams remembered at most — the oldest goes first when a new one arrives.</summary>

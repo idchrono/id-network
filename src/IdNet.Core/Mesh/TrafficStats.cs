@@ -24,6 +24,7 @@ internal sealed class TrafficCounters
     private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
     private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
+    private long _reflected;                           // full-tunnel packets handed to Options.LocalEgress (plan macos-app-groups) — delivered, not dropped
 
     /// <summary>One IP packet left the TUN toward the mesh (bytes + one packet).</summary>
     public void TunPacketSent(int bytes) { Interlocked.Add(ref _tunTxBytes, bytes); Interlocked.Increment(ref _tunTxPackets); }
@@ -69,6 +70,14 @@ internal sealed class TrafficCounters
 
     /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
     public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
+
+    /// <summary>A full-tunnel packet got a "this device" verdict and was handed to <c>MeshNode.Options.LocalEgress</c> (plan
+    /// macos-app-groups) — delivered outside the mesh, not a drop.</summary>
+    public void Reflected() => Interlocked.Increment(ref _reflected);
+
+    /// <summary>Packets handed to <c>LocalEgress</c> since start — the minute <c>stats:</c> line only, deliberately not part of
+    /// <see cref="TrafficStats"/> (the /api/stats shape stays unchanged, like <see cref="DataLinkDrops"/>).</summary>
+    public long ReflectedPackets => Interlocked.Read(ref _reflected);
 
     /// <summary>Frames sent over the TCP data-link since start.</summary>
     public long LinkFramesSent => Interlocked.Read(ref _linkFramesSent);

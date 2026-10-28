@@ -4,7 +4,9 @@
 // goes; a search box narrows the candidates (case-insensitive substring on label AND id); apps already in ANY group are left out, since
 // an app lives in at most one group. Clicking an entry hands (group, id) to the editor, which adds it to the DRAFT — nothing is saved
 // here: the status line says "added — press Save". The modal stays open so several apps can be picked in a row; "close" (or Escape /
-// a backdrop click, the shared Modal's behaviour) ends it.
+// a backdrop click, the shared Modal's behaviour) ends it. With `appPaths` (macOS: CLI tools have no bundle) an "add by path" row takes
+// an absolute executable path (it must start with "/"; the server resolves symlinks and refuses a missing file at save) and adds it to
+// the draft exactly like a pick — same note, and a path already in ANY group is refused with the group's name.
 import { useRef, useState } from "react";
 import Modal from "../../components/Modal";
 import type { AppEntry, AppGroupDraft } from "../../types";
@@ -20,6 +22,7 @@ export default function AddAppModal({
   groups,
   defaultGroupUid,
   failed,
+  appPaths = false,
   onAdd,
   onClose,
 }: {
@@ -27,16 +30,32 @@ export default function AddAppModal({
   groups: readonly AppGroupDraft[]; // the working set — the targets, and (all their members) the apps left out
   defaultGroupUid: string; // the editor's pick: the last group used, else the first
   failed: boolean; // the enumeration failed — nothing to pick from
+  appPaths?: boolean; // platform.appPaths: offer the "add by path" row
   onAdd: (groupUid: string, id: string) => void;
   onClose: () => void;
 }) {
   const [groupUid, setGroupUid] = useState(defaultGroupUid);
   const [query, setQuery] = useState("");
   const [added, setAdded] = useState("");
+  const [path, setPath] = useState("");
   const searchRef = useRef<HTMLInputElement>(null); // a picked entry leaves the list — focus returns to the search box, not <body>
   const target = groups.find((g) => g.uid === groupUid) ?? groups[0];
   const taken = new Set(groups.flatMap((g) => g.apps));
   const candidates = (inventory ?? []).filter((a) => !taken.has(a.package) && matchesAppQuery(a, query));
+  const pathId = path.trim();
+  const pathOk = pathId.startsWith("/");
+
+  const addPath = () => {
+    if (!target || !pathOk) return;
+    const owner = groups.find((g) => g.apps.includes(pathId)); // an app lives in at most one group — like the picker leaving taken apps out
+    if (owner) {
+      setAdded(`${pathId} is already in “${owner.name}”`);
+      return;
+    }
+    onAdd(target.uid, pathId);
+    setAdded(`${pathId} added to “${target.name}” — press Save to keep it`);
+    setPath("");
+  };
 
   let empty: string | null = null;
   if (failed) empty = "the app list could not be loaded";
@@ -84,6 +103,36 @@ export default function AddAppModal({
             </li>
           ))}
         </ul>
+      )}
+      {appPaths && (
+        <div className="field">
+          <label htmlFor="add-app-path">
+            or a program by path <span className="dim">(command-line tools have no app bundle)</span>
+          </label>
+          <div className="add-app-path-row">
+            <input
+              id="add-app-path"
+              className="mono"
+              placeholder="/usr/local/bin/tool"
+              spellCheck="false"
+              autoCapitalize="off"
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") addPath();
+              }}
+            />
+            <button
+              id="add-app-path-add"
+              className="ghost"
+              disabled={!target || !pathOk}
+              title={pathOk ? `add ${pathId} to ${target?.name ?? "the group"}` : "an absolute path, starting with /"}
+              onClick={addPath}
+            >
+              add
+            </button>
+          </div>
+        </div>
       )}
       <p id="add-app-added" className="dim hint" role="status">
         {added}

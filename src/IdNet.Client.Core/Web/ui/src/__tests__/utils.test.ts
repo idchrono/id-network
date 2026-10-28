@@ -315,6 +315,11 @@ describe("app group helpers", () => {
     expect(defaultAppGateway(linux, ["gw1", "gw2"], "local")).toBe("gw1");
     expect(defaultAppGateway(linux, [], null)).toBe("local");
     expect(defaultAppGateway({ name: "Android", apps: true, localExit: false, appExitNodes: false }, ["gw1"], "gw1")).toBe("");
+    // plan macos-app-groups: never "this device" while the host disables it for app groups — no node either → "" (the save asks for one)
+    const macos = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: "awaiting verification" };
+    expect(defaultAppGateway(macos, ["gw1", "gw2"], "local")).toBe("gw1");
+    expect(defaultAppGateway(macos, [], "local")).toBe("");
+    expect(defaultAppGateway({ ...linux, appLocal: true }, [], null)).toBe("local");
   });
 });
 
@@ -354,6 +359,14 @@ describe("trafficSavedMessage (the one toast after a Traffic rules save)", () =>
     expect(msg([], one)).toBe("traffic rules saved — rules apply live; app groups turn on at the next connect");
     expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app groups turn off at the next connect");
     expect(msg([], [ag("Empty", "gw1", [])])).toBe("traffic rules saved — rules apply live"); // no app anywhere: nothing changes for any connection
+  });
+
+  it("macOS (plan macos-app-groups): the Linux live wording — edits switch new connections, on / off waits for the next connect", () => {
+    const macos = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: "r", appPaths: true };
+    const msg = (saved: AppGroupDraft[], sent: AppGroupDraft[]) => trafficSavedMessage({ platform: macos, exitDefault: "", savedAppGroups: saved, sentAppGroups: sent });
+    expect(msg(one, [ag("A", "gw2", ["x", "/usr/bin/curl"])])).toBe("traffic rules saved — rules apply live; app groups: new connections switch within a few seconds (open ones stay where they are)");
+    expect(msg([], one)).toBe("traffic rules saved — rules apply live; app groups turn on at the next connect");
+    expect(msg(one, [ag("A", "gw1", [])])).toBe("traffic rules saved — rules apply live; app groups turn off at the next connect");
   });
 
   it("android: membership at the next connect, node switches live on 10+; this device + no tunnel app reaches only the mesh", () => {

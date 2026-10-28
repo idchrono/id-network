@@ -45,6 +45,9 @@ export interface PlatformInfo {
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
   appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
   appExitNodesReason?: string | null; // why not while the app list itself works (Android 8–9); null otherwise
+  appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships) — ABSENT (older backend) = as before: apps decides
+  appLocalReason?: string | null; // why not while the app list itself works (macOS phase 1); null otherwise
+  appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
 }
 
 /** How this machine routes while connected (routing.json RouteMode). Plan full-tunnel-app-domain-rules: only two modes — Full tunnel applies

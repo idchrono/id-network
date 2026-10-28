@@ -36,6 +36,11 @@ export function LocalExitOption({
   );
 }
 
+// Why an app group cannot take "this device" on this host (platform.appLocal === false): the host's reason, else a generic line.
+export function appLocalWhy(platform?: PlatformInfo | null): string {
+  return platform?.appLocalReason?.trim() || "this device is not available for app groups here";
+}
+
 // "this device" for an app group on a per-app VPN (no per-destination routing: Android): its apps stay OUTSIDE the VPN — no mesh either.
 export const APP_LOCAL_OUTSIDE_VPN = "outside the VPN — no mesh access";
 
@@ -43,12 +48,18 @@ export const APP_LOCAL_OUTSIDE_VPN = "outside the VPN — no mesh access";
 // "follow the Connection page target" (gateway "" — a group migrated from the old app list that never chose) is listed while it is the
 // current value and stays SELECTABLE only on a host that cannot pick a node per app (Android 8–9: the one way to put apps into the
 // tunnel there); where nodes can be picked it shows disabled — the row highlights "pick an exit node" and the save refuses it. "this
-// device" needs the app list (platform.apps); on a per-app VPN its apps are outside the VPN, without mesh access (said in the tooltip,
-// and next to the select by the row). The nodes need platform.appExitNodes — else they stay listed (a stored pick still renders) but
-// disabled with the host's reason.
+// device" needs the app list (platform.apps) and a host that can send an app group's traffic out directly (platform.appLocal — false on
+// macOS until its reflection ships: listed, so a stored pick still renders, but disabled with appLocalReason; ABSENT — an older backend —
+// keeps the old apps-only gate); on a per-app VPN its apps are outside the VPN, without mesh access (said in the tooltip, and next to
+// the select by the row). The nodes need platform.appExitNodes — else they stay listed (a stored pick still renders) but disabled with
+// the host's reason.
 export function AppGatewayOptions({ platform, gwOpts, current }: { platform?: PlatformInfo | null; gwOpts: GatewayOption[]; current: string }) {
   const nodesOk = platform?.appExitNodes === true;
   const nodesWhy = platform?.appExitNodesReason?.trim() || "choosing an exit node per app is not available on this device";
+  const localOff = platform?.appLocal === false; // the host lists apps but cannot send a group out this device (macOS phase 1)
+  let localTitle = "this device's own internet — direct, outside the tunnel";
+  if (localOff) localTitle = appLocalWhy(platform);
+  else if (platform?.localExit !== true) localTitle = APP_LOCAL_OUTSIDE_VPN;
   return (
     <>
       {(current === "" || !nodesOk) && (
@@ -56,12 +67,8 @@ export function AppGatewayOptions({ platform, gwOpts, current }: { platform?: Pl
           follow the Connection page target
         </option>
       )}
-      <option
-        value={LOCAL_EXIT}
-        disabled={platform?.apps !== true}
-        title={platform?.localExit !== true ? APP_LOCAL_OUTSIDE_VPN : "this device's own internet — direct, outside the tunnel"}
-      >
-        this device (own internet)
+      <option value={LOCAL_EXIT} disabled={platform?.apps !== true || localOff} title={localTitle}>
+        {localOff ? "this device (own internet) — not available here" : "this device (own internet)"}
       </option>
       {gwOpts.map((o) => (
         <option key={o.id} value={o.id} disabled={!nodesOk} title={nodesOk ? undefined : nodesWhy}>

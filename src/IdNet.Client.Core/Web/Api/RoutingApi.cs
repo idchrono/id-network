@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 
@@ -122,6 +123,18 @@ internal static class RoutingApi
                     }
                 }
 
+                // Plan macos-app-groups: the host's app-group capabilities ("this device", path ids) and its canonical app ids are checked
+                // here, before the first slot below is written, so such a 400 writes nothing; the normalized ids are what MergeExitBlock
+                // stores and validates (duplicates included).
+                List<AppGroup>? appGroups = null;
+                if (appGroupDtos is not null)
+                {
+                    if (HostAppGroups(appGroupDtos, app.Engine.Platform, out appGroups) is { } hostErr)
+                    {
+                        return ApiResponse.Err(hostErr, ApiStatus.BadRequest);
+                    }
+                }
+
                 // Advertised LAN subnets (plan exit-node-lan-access): a present array replaces ([] clears), absent/null keeps. It can FAIL validation like the exit block below, so it lands first — a 400 must never leave a partial save.
                 if (body.TryGetPropertyValue("advertisedSubnets", out var asn) && asn is not null)
                 {
@@ -136,7 +149,6 @@ internal static class RoutingApi
                 // A host that can pick a node per app requires every app group to name a gateway (a node or this device).
                 if (defPresent || rules is not null || groupDtos is not null || appGroupDtos is not null)
                 {
-                    var appGroups = appGroupDtos?.Select(g => new AppGroup(g?.Name ?? "", g?.Gateway ?? "", [.. (g?.Apps ?? []).Select(a => a ?? "")])).ToList();
                     if (app.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "")).ToList(),
                             appGroups, requireAppGateway: app.Engine.Platform.AppExitNodesUnsupported is null) is { } err)
                     {
@@ -254,4 +266,53 @@ internal static class RoutingApi
         })
         { ConsumesJson = true },
     ];
+
+    /// <summary>The incoming <c>exitNodes.appGroups</c> checked against what THIS host can do and turned into the list
+    /// <see cref="RoutingSettings.MergeExitBlock"/> stores (plan macos-app-groups): a group whose gateway is <c>local</c> on a host with
+    /// <see cref="IClientPlatform.AppLocalUnsupported"/> is refused; an app id starting with <c>/</c> on a host without
+    /// <see cref="IClientPlatform.AppPaths"/> is refused; every other (trimmed, non-empty) app id passes through
+    /// <see cref="IClientPlatform.NormalizeAppId"/> and its canonical form is what <paramref name="groups"/> carries — so duplicate
+    /// detection in the store runs on normalized ids. Names, gateways and the store's own rules (names, duplicates, node limit) are left
+    /// to <c>MergeExitBlock</c>. Returns the first error (the PUT's 400 message, nothing written), or null.</summary>
+    private static string? HostAppGroups(IReadOnlyList<AppGroupDto?> dtos, IClientPlatform platform, out List<AppGroup> groups)
+    {
+        groups = new List<AppGroup>(dtos.Count);
+        var localUnsupported = platform.AppLocalUnsupported; // read once, like DesktopApp.GetState
+        foreach (var dto in dtos)
+        {
+            var name = dto?.Name ?? "";
+            var gateway = dto?.Gateway ?? "";
+            if (localUnsupported is not null && gateway.Trim() == Gateway.Local)
+            {
+                return $"app group “{name.Trim()}”: this device is not available on {platform.Name} — {localUnsupported}";
+            }
+
+            var apps = new List<string>();
+            foreach (var raw in dto?.Apps ?? [])
+            {
+                var id = (raw ?? "").Trim();
+                if (id.Length == 0)
+                {
+                    continue; // the store drops empty ids anyway
+                }
+
+                if (id.StartsWith('/') && !platform.AppPaths)
+                {
+                    return $"app “{id}”: paths are not supported on this platform";
+                }
+
+                var (normalized, error) = platform.NormalizeAppId(id);
+                if (error is not null)
+                {
+                    return error;
+                }
+
+                apps.Add(normalized ?? id); // no canonical form offered: the id as given
+            }
+
+            groups.Add(new AppGroup(name, gateway, apps));
+        }
+
+        return null;
+    }
 }

@@ -6,6 +6,7 @@ using IdNet.Client.Platform;
 using IdNet.Client.Updates;
 using IdNet.Client.Tunnel;
 using IdNet.Core;
+using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Tun;
 
@@ -24,10 +25,17 @@ namespace IdNet.Client.Mac;
 /// <item>DNS redirection (per-domain exit routing) — a marker block in /etc/pf.conf (<see cref="PfDnsRedirect"/>): one rdr rule
 ///   capturing apps' loopback-bound DNS, excluded by the resolver's dedicated forward source since Darwin has no SO_MARK. Stub-resolver
 ///   hosts only; needs root (the client already is).</item>
+/// <item>App identity (traffic-rule app groups, plan macos-app-groups) — no cgroups, no fwmark and pf cannot match a process, so the
+///   app is named per flow on the packet that already reached the utun: the kernel's PCB list gives the socket's owner pid
+///   (<see cref="MacSocketOwner"/>), <c>proc_pidpath</c> its executable, the outermost <c>.app</c> its bundle id (else the real
+///   executable path — CLI tools are added by path), and the shared <see cref="AppFlowGatewayResolver"/> pins the flow to its app
+///   group's exit node. The picker lists the <c>.app</c> bundles (<see cref="MacAppInventory"/>). "This device" for app groups is the
+///   pf reflection of phase 2 (<see cref="IAppLocalEgress"/>: a direct verdict is written back into the utun and <see cref="PfAppDirect"/>
+///   routes it out the uplink) — shipped disabled until the macOS 26 spike passes (<see cref="AppLocalPendingReason"/>).</item>
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
-public sealed class MacPlatform : IClientPlatform, IClientDiagnostics
+public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IAppLocalEgress, IClientDiagnostics
 {
     // Per-destination local-exit routing (plan local-exit-node): the session context live mode switches need, captured while it is still resolvable.
     private IPAddress? _physicalGw;  // resolved BEFORE any /1 split exists — afterwards every lookup answers with the utun itself
@@ -39,7 +47,12 @@ public sealed class MacPlatform : IClientPlatform, IClientDiagnostics
 
     public ITun CreateTun()
     {
-        try { return new MacTun(); }
+        try
+        {
+            var tun = new MacTun();
+            Tun = tun; // plan macos-app-groups: Reflect writes into the session's own utun
+            return tun;
+        }
         catch (Exception ex) { throw new Exception($"{ex.Message} (run as root — creating a utun needs it)", ex); }
     }
 
@@ -136,7 +149,252 @@ public sealed class MacPlatform : IClientPlatform, IClientDiagnostics
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
     public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); both pf marker blocks a killed run left behind (DNS redirection + exit-node NAT) and per-destination host routes (plan local-exit-node)
+    // ---- traffic-rule app groups (plan macos-app-groups, phase 1: identity + node pinning) -----------------------
+
+    /// <summary>Why an app group cannot take "this device" on macOS yet: the direct verdict needs the pf reflection of phase 2
+    /// (<see cref="IAppLocalEgress"/> below — implemented, but unverified on a real host), which waits for the spike on a macOS 26 host.
+    /// One named constant so enabling it is a one-line change (<see cref="AppLocalUnsupported"/> → null).</summary>
+    internal const string AppLocalPendingReason = "this device for app groups on macOS is awaiting verification on macOS 26";
+
+    /// <summary>How long a pid's app id is trusted (30 s — pids are reused far sooner than Android uids; plan macos-app-groups).</summary>
+    internal const long OwnerTtlMs = 30_000;
+
+    private const int MaxSymlinkDepth = 32; // MAXSYMLINKS (sys/param.h)
+
+    private MacAppInventory? _inventory;
+    private Func<AppRoutes>? _appRoutesProvider;   // set by ClientHost.WireAppSplitTunnel; read fresh on every new flow
+    private AppFlowGatewayResolver? _flowGateways; // built on the first flow (nothing touches the PCB list before)
+
+    /// <summary>The socket-owner lookup behind <see cref="GatewayFor"/> — test seam (house style, cf. <see cref="ExecutablePathProvider"/>):
+    /// tests inject recorded PCB lists and fake pids; production builds the real sysctl + <c>proc_pidpath</c> reader on first use.</summary>
+    internal MacSocketOwner? SocketOwner { get; init; }
+
+    /// <summary>Always available: the PCB list and <c>proc_pidpath</c> need no entitlement, kext or Full Disk Access — root suffices,
+    /// which the daemon already is.</summary>
+    public string? AppSplitUnsupported => null;
+
+    /// <inheritdoc />
+    public IAppInventory Inventory => _inventory ??= new MacAppInventory();
+
+    /// <inheritdoc />
+    public Func<AppRoutes>? AppRoutesProvider { set => _appRoutesProvider = value; }
+
+    /// <summary>The app groups' routes right now — empty until wired (every app follows the base).</summary>
+    internal AppRoutes CurrentAppRoutes() => _appRoutesProvider?.Invoke() ?? AppRoutes.Empty;
+
+    /// <summary>An app group can name its own exit node: the flow's owner is looked up per flow (<see cref="GatewayFor"/>).</summary>
+    public string? AppExitNodesUnsupported => null;
+
+    /// <summary>"This device" for app groups is refused (the UI disables it, <c>PUT /api/routing</c> answers 400, and the engine never
+    /// starts app mode) until the pf reflection is verified on a real host.</summary>
+    public string? AppLocalUnsupported => AppLocalPendingReason; // set to null once the spike in plans/features/macos-app-groups.md step 9 passes
+
+    /// <summary>CLI tools have no bundle id — they are app group members by their (symlink-resolved) absolute executable path.</summary>
+    public bool AppPaths => true;
+
+    /// <inheritdoc />
+    /// <remarks>A bundle id passes through; an absolute path is stored as its real path (every symlink resolved — what
+    /// <c>proc_pidpath</c> + <c>realpath</c> report for the running process, so the stored id matches the flow's) and must name an
+    /// existing file.</remarks>
+    public (string? Id, string? Error) NormalizeAppId(string id) => NormalizeAppId(id, RealPath, File.Exists);
+
+    /// <summary>Pure half of <see cref="NormalizeAppId(string)"/> (tests inject the resolver and the existence probe): ids not starting
+    /// with <c>/</c> (bundle ids) pass through; a path → <paramref name="realPath"/>, which must name a file per
+    /// <paramref name="isFile"/> → the canonical path; otherwise the PUT's 400 message.</summary>
+    internal static (string? Id, string? Error) NormalizeAppId(string id, Func<string, string> realPath, Func<string, bool> isFile)
+    {
+        if (!id.StartsWith('/'))
+        {
+            return (id, null);
+        }
+
+        string resolved;
+        try
+        {
+            resolved = realPath(id);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return (null, $"app “{id}” cannot be resolved on this Mac ({ex.Message})"); // a symlink loop, an unreadable directory
+        }
+
+        return isFile(resolved) ? (resolved, null) : (null, $"app “{id}” does not exist on this Mac");
+    }
+
+    /// <summary>The real path of <paramref name="path"/>: absolute, with EVERY symlink on it resolved — component by component
+    /// (<see cref="FileSystemInfo.ResolveLinkTarget"/> to the final target, whose own directories are resolved again), so
+    /// <c>/usr/local/bin/tool</c> → <c>/opt/…/tool</c> and <c>/tmp/x</c> → <c>/private/tmp/x</c> both come out as the kernel names
+    /// them. A missing component ends the walk (the rest is kept verbatim — the existence probe then refuses it). Throws
+    /// <see cref="IOException"/> on a symlink loop.</summary>
+    internal static string RealPath(string path) => RealPath(path, depth: 0);
+
+    private static string RealPath(string path, int depth)
+    {
+        if (depth > MaxSymlinkDepth)
+        {
+            throw new IOException($"too many levels of symbolic links resolving {path}");
+        }
+
+        var full = Path.GetFullPath(path);
+        var root = Path.GetPathRoot(full) ?? "/";
+        var current = root;
+        var parts = full[root.Length..].Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            current = Path.Combine(current, parts[i]);
+            FileSystemInfo info = Directory.Exists(current) ? new DirectoryInfo(current) : new FileInfo(current);
+            if (!info.Exists && info.LinkTarget is null)
+            {
+                return Path.Combine([current, .. parts[(i + 1)..]]); // nothing more to resolve — the caller's existence probe decides
+            }
+
+            if (info.LinkTarget is not null && info.ResolveLinkTarget(returnFinalTarget: true) is { } target)
+            {
+                current = RealPath(target.FullName, depth + 1); // the target's own directories may be symlinks too (/tmp → /private/tmp)
+            }
+        }
+
+        return current;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Plan macos-app-groups: the flow's owner pid from the kernel's PCB list (<see cref="MacSocketOwner.OwnerPid"/>), its app
+    /// id (<see cref="MacSocketOwner.AppsOf"/>: bundle id or real executable path), then the app group's node — all inside the shared
+    /// <see cref="AppFlowGatewayResolver"/> (per-flow cache, owner TTL <see cref="OwnerTtlMs"/>, no lookup at all while no group names a
+    /// node). Never throws into the packet path: the resolver turns a failing sysctl or an unknown PCB layout into null + at most one
+    /// warning per minute.</remarks>
+    public string? GatewayFor(FlowKey flow) => FlowGateways.GatewayFor(flow);
+
+    private AppFlowGatewayResolver NewFlowGatewayResolver()
+    {
+        var owner = SocketOwner ?? new MacSocketOwner();
+        return new AppFlowGatewayResolver(ownerOf: owner.OwnerPid, appsOf: owner.AppsOf, routes: CurrentAppRoutes, ownerTtlMs: OwnerTtlMs);
+    }
+
+    /// <summary>The flow resolver, built on demand (cheap: nothing touches the PCB list before the first lookup). Every caller gets the
+    /// ONE published instance — so a <see cref="AppFlowGatewayResolver.ReportLocal"/> flip can never land on a losing racer's copy.</summary>
+    internal AppFlowGatewayResolver FlowGateways => LazyInitializer.EnsureInitialized(ref _flowGateways, NewFlowGatewayResolver);
+
+    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — gated off by AppLocalUnsupported) ----
+
+    private const long ReflectWarnIntervalMs = 60_000;
+    private ITun? _tun;
+    private long _lastReflectWarnMs = -ReflectWarnIntervalMs; // the first failure always logs (TickCount64 - (-60 s) ≥ 60 s)
+    private volatile bool _appDirectInstalled;
+
+    /// <summary>The session's utun — set by <see cref="CreateTun"/>, the target of <see cref="Reflect"/>. Test seam: tests inject a
+    /// recording <see cref="ITun"/> (a real utun needs root on a Mac).</summary>
+    internal ITun? Tun
+    {
+        get => Volatile.Read(ref _tun);
+        set => Volatile.Write(ref _tun, value);
+    }
+
+    /// <summary>Whether <see cref="InstallAppDirect"/> succeeded and <see cref="RemoveAppDirect"/> has not run since — the doctor expects
+    /// the pf block exactly then.</summary>
+    internal bool AppDirectInstalled => _appDirectInstalled;
+
+    // Test seams (house style, cf. SocketOwner): production resolves the WAN from the server escape route, writes /etc/pf.conf and
+    // reads it back for the doctor; tests record the calls instead (pfctl and route(8) need root on a Mac).
+    internal Func<IPAddress, string>? WanResolver { get; init; }
+    internal Action<string, IPAddress, string, IPAddress>? AppDirectInstaller { get; init; }
+    internal Action? AppDirectRemover { get; init; }
+    internal Func<string>? PfConfReader { get; init; }
+
+    /// <summary>Test seam: the physical gateway <see cref="SetupFullTunnel"/> captures (a test cannot run route(8)).</summary>
+    internal IPAddress? PhysicalGateway
+    {
+        get => _physicalGw;
+        init => _physicalGw = value;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The WAN is the interface the server escape route uses RIGHT NOW (<c>route -n get -inet &lt;server&gt;</c> — app mode
+    /// always runs the full-tunnel base, so that host route exists and names the uplink), the gateway the one
+    /// <see cref="SetupFullTunnel"/> captured before the /1 split. Then the <see cref="PfAppDirect"/> block, and only then does the
+    /// resolver answer <c>local</c> for "this device" apps. Idempotent (strip-first install) — the engine calls it again on an overlay-IP
+    /// change.</remarks>
+    public void InstallAppDirect(TunnelRouting r)
+    {
+        if (r.ServerIp is not { } server || r.OverlayIp is not { } overlay)
+        {
+            throw new Exception("app-direct reflection needs the resolved server IP and the overlay IP");
+        }
+
+        if (_physicalGw is not { } gw)
+        {
+            throw new Exception("app-direct reflection needs an active full-tunnel session first (the physical gateway is captured at setup)");
+        }
+
+        var wan = (WanResolver ?? ResolveWanInterface)(server);
+        (AppDirectInstaller ?? PfAppDirect.Install)(r.Interface, overlay, wan, gw);
+        _appDirectInstalled = true;
+        FlowGateways.ReportLocal = true; // only now: a "local" answer before the block exists would be reflected into nothing and dropped
+    }
+
+    /// <inheritdoc />
+    public void RemoveAppDirect()
+    {
+        try { FlowGateways.ReportLocal = false; } catch { /* best effort by contract */ } // first: no new flow is reflected while the block goes
+        _appDirectInstalled = false;
+        try { (AppDirectRemover ?? PfAppDirect.Remove)(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>The same write path every inbound mesh packet takes (<see cref="MacTun.Write"/>: <c>UtunFraming</c>'s AF header + one
+    /// <c>write(2)</c>, no allocation beyond that write's own) — the kernel sees the packet arrive IN on the utun, where the pass rule's
+    /// <c>route-to</c> catches it. Never throws: no TUN or a failed write drops the packet, logged at most once per minute.</remarks>
+    public void Reflect(ReadOnlySpan<byte> packet)
+    {
+        var tun = Tun;
+        if (tun is null)
+        {
+            WarnReflect("no TUN in this session");
+            return;
+        }
+
+        try
+        {
+            tun.Write(packet);
+        }
+        catch (Exception ex)
+        {
+            WarnReflect(ex.Message);
+        }
+    }
+
+    private void WarnReflect(string reason)
+    {
+        try
+        {
+            var now = Environment.TickCount64;
+            var last = Interlocked.Read(ref _lastReflectWarnMs);
+            if (now - last < ReflectWarnIntervalMs || Interlocked.CompareExchange(ref _lastReflectWarnMs, now, last) != last)
+            {
+                return; // one line a minute — a dead utun under load must not flood the log
+            }
+
+            AppLog.Warn($"app direct: could not reflect a packet into the utun ({reason}) — \"this device\" app flows are dropped meanwhile");
+        }
+        catch { /* never into the packet path */ }
+    }
+
+    /// <summary>The interface the server escape route leaves through (<c>route -n get -inet &lt;server&gt;</c>); throws when it is
+    /// missing or names a utun (the escape route is gone — reflecting out of it would loop).</summary>
+    private static string ResolveWanInterface(IPAddress server)
+    {
+        if (!OperatingSystem.IsMacOS())
+        {
+            throw new PlatformNotSupportedException("app-direct reflection needs macOS (pf) — run it on a Mac");
+        }
+
+        var output = Capture("route", $"-n get -inet {server}");
+        return MacProbe.EscapeRouteIsPhysical(output) && MacProbe.ParseField(output, "interface") is { } wan
+            ? wan
+            : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot reflect direct flows");
+    }
+
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct reflection — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: ifconfig/route invocations here never mutate anything (all installs live in MacNetConfig). Parsing is
@@ -161,8 +419,29 @@ public sealed class MacPlatform : IClientPlatform, IClientDiagnostics
     /// <inheritdoc />
     /// <remarks>Darwin has no fwmark: loop avoidance is the server's /32 escape route out the physical gateway, so that
     /// host must resolve via en*, not back through a utun. The server IP comes from <paramref name="active"/> when the caller
-    /// knows it, else from this instance's captured session context (null on both → nothing verifiable).</remarks>
+    /// knows it, else from this instance's captured session context (null on both → nothing verifiable). Plan macos-app-groups:
+    /// the <see cref="PfAppDirect"/> block in /etc/pf.conf is expected while this platform reflects for an app-mode session and a
+    /// leftover otherwise (<see cref="MacProbe.AppDirectVerdict"/>) — either mismatch fails the probe.</remarks>
     public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    {
+        var escape = EscapeRouteProbe(active, routeMode);
+        string pfConf;
+        try
+        {
+            pfConf = (PfConfReader ?? ReadPfConf)();
+        }
+        catch (Exception ex)
+        {
+            return _appDirectInstalled ? new(false, $"{escape.Detail}; cannot read {PfDnsRedirect.PfConfPath}: {ex.Message}") : escape; // only app mode depends on it
+        }
+
+        var (ok, note) = MacProbe.AppDirectVerdict(MacProbe.HasAppDirectBlock(pfConf), _appDirectInstalled);
+        return note is null ? escape : new(escape.Ok && ok, $"{escape.Detail}; {note}");
+    }
+
+    private static string ReadPfConf() => File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";
+
+    private DiagProbeResult EscapeRouteProbe(TunnelRouting? active, string? routeMode)
     {
         if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
         {

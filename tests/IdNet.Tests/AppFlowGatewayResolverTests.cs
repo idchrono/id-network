@@ -12,7 +12,8 @@ namespace IdNet.Tests;
 /// node; every other outcome (no node chosen, a "this device" app, an app in no group, an unknown owner, no packages, a failed lookup) is
 /// null — no opinion, the usual exit pick decides. One lookup per flow (protocol + source port + destination + destination port),
 /// forgotten after 2 idle minutes (UDP) / 30 (TCP), at most 8 192 flows; a routes change reaches new flows only; a failing lookup warns
-/// at most once a minute. Fake system lookups and a fake clock — no device.</summary>
+/// at most once a minute. Fake system lookups and a fake clock — no device. Plan macos-app-groups generalised the uid to an owner key
+/// (macOS: a pid) with a constructor-set owner TTL; these Android-shaped tests run on the defaults.
 public sealed class AppFlowGatewayResolverTests
 {
     private const int VideoUid = 10_101;   // org.example.video — group "Video" → gw-eu
@@ -344,12 +345,97 @@ public sealed class AppFlowGatewayResolverTests
         Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001)));
 
         _packages[VideoUid] = ["org.example.music"]; // the video app was uninstalled, the music app got its uid
-        _now += AppFlowGatewayResolver.UidTtlMs - 1;
+        _now += AppFlowGatewayResolver.DefaultOwnerTtlMs - 1;
         Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002))); // the cached package list still answers
         Assert.Equal(1, _packageLookups);
 
         _now += 1;
         Assert.Equal("gw-us", resolver.GatewayFor(Flow(VideoUid, 40_003))); // ten minutes on: read again
         Assert.Equal(2, _packageLookups);
+    }
+
+    [Fact]
+    public void The_Default_Owner_Ttl_Is_Androids_Ten_Minutes()
+    {
+        Assert.Equal(10 * 60_000, AppFlowGatewayResolver.DefaultOwnerTtlMs); // plan macos-app-groups: Android's behaviour is unchanged
+    }
+
+    [Fact]
+    public void A_Shorter_Owner_Ttl_Rereads_The_Owners_Apps_Sooner_Macos_Pids_Are_Reused()
+    {
+        // Plan macos-app-groups: the owner key is a pid on macOS, reused far sooner than an Android uid — the host passes a 30 s TTL.
+        const long ttl = 30_000;
+        var resolver = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, ownerTtlMs: ttl);
+        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001)));
+
+        _packages[VideoUid] = ["org.example.music"]; // the pid exited and was reused by the music app
+        _now += ttl - 1;
+        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002))); // within the TTL: the cached app ids still answer
+        Assert.Equal(1, _packageLookups);
+
+        _now += 1;
+        Assert.Equal("gw-us", resolver.GatewayFor(Flow(VideoUid, 40_003))); // the TTL is over: the owner's apps are read again
+        Assert.Equal(2, _packageLookups);
+        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_001))); // an open flow keeps its node — only new flows re-resolve
+        Assert.Empty(_warnings);
+    }
+
+    // ---- plan macos-app-groups: ReportLocal (macOS app mode, where "this device" apps enter the TUN) -------------------------------
+
+    [Fact]
+    public void Report_Local_Is_Off_By_Default_A_This_Device_App_Has_No_Opinion()
+    {
+        var resolver = NewResolver();
+
+        Assert.False(resolver.ReportLocal);
+        Assert.Null(resolver.GatewayFor(Flow(MapsUid, 40_001))); // Android / Linux: unchanged
+        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002)));
+    }
+
+    [Fact]
+    public void With_Report_Local_A_This_Device_App_Answers_Local_And_Node_Apps_Keep_Their_Node()
+    {
+        var resolver = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, reportLocal: true);
+
+        Assert.True(resolver.ReportLocal);
+        Assert.Equal(Gateway.Local, resolver.GatewayFor(Flow(MapsUid, 40_001)));
+        Assert.Equal("gw-eu", resolver.GatewayFor(Flow(VideoUid, 40_002)));
+        Assert.Null(resolver.GatewayFor(Flow(BrowserUid, 40_003))); // "" = follow the target: still no opinion
+        Assert.Null(resolver.GatewayFor(Flow(OtherUid, 40_004)));   // in no group
+        Assert.Empty(_warnings);
+    }
+
+    [Fact]
+    public void With_Report_Local_Only_This_Device_Groups_Are_Enough_To_Ask_The_System()
+    {
+        _routes = AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["org.example.maps"])]); // no group names a node
+        var off = NewResolver();
+        Assert.Null(off.GatewayFor(Flow(MapsUid, 40_001)));
+        Assert.Equal(0, _ownerLookups); // off: nothing to answer — the system is not even asked
+
+        var on = new AppFlowGatewayResolver(OwnerOf, PackagesOf, RoutesNow, () => _now, _warnings.Add, reportLocal: true);
+        Assert.Equal(Gateway.Local, on.GatewayFor(Flow(MapsUid, 40_002)));
+        Assert.Equal(1, _ownerLookups);
+    }
+
+    [Fact]
+    public void Flipping_Report_Local_Forgets_The_Cached_Flows_Setting_The_Same_Value_Does_Not()
+    {
+        var resolver = NewResolver();
+        var maps = Flow(MapsUid, 40_001);
+        Assert.Null(resolver.GatewayFor(maps));
+        Assert.Equal(1, resolver.FlowCount);
+
+        resolver.ReportLocal = false; // unchanged: the cache stays
+        Assert.Equal(1, resolver.FlowCount);
+
+        resolver.ReportLocal = true; // an app-mode session starts: answers given without it must not outlive the flip
+        Assert.Equal(0, resolver.FlowCount);
+        Assert.Equal(Gateway.Local, resolver.GatewayFor(maps));
+
+        resolver.ReportLocal = false; // the session ends: "local" is never answered again
+        Assert.Equal(0, resolver.FlowCount);
+        Assert.Null(resolver.GatewayFor(maps));
+        Assert.Equal(3, _ownerLookups);
     }
 }

@@ -8,7 +8,9 @@
 //   keeps every draft; a "not chosen" ("") gateway blocks the save on a host that picks a node per app (message, no request);
 // - capability gating: no platform.apps (Windows-like, Linux cgroup v1, an old backend) → inactive with the reason and /api/apps never
 //   fetched; Android 8–9-like (apps, no appExitNodes) → app groups work, node options disabled with the reason; Mesh only → inert;
-//   /api/apps is fetched once, when the Traffic rules sub-tab is first shown on a capable host.
+//   /api/apps is fetched once, when the Traffic rules sub-tab is first shown on a capable host;
+// - macOS (plan macos-app-groups): appLocal false → "this device" disabled with appLocalReason (a new group never starts on it), appLocal
+//   absent (older backend) → as before; appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
@@ -27,6 +29,8 @@ const GATEWAYS = [
 const LINUX = { name: "Linux", apps: true, localExit: true, appExitNodes: true }; // cgroup v2: apps + a node per app group
 const ANDROID10 = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect", appExitNodes: true };
 const ANDROID9 = { ...ANDROID10, appExitNodes: false, appExitNodesReason: "choosing an exit node per app needs Android 10 or newer" };
+const MAC_LOCAL_WHY = "this device for app groups on macOS is awaiting verification on macOS 26";
+const MACOS = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: MAC_LOCAL_WHY, appPaths: true };
 const INVENTORY = [
   { label: "Firefox", package: "firefox.desktop" },
   { label: "Chromium", package: "chromium.desktop" },
@@ -500,5 +504,110 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(body[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", "(?:^|\\.)example\\.com$"]);
     expect(body[0].exitNodes.appGroups[0]).toEqual({ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] });
     expect(dot(c)).toBeNull();
+  });
+});
+
+describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => {
+  const MAC_GROUPS = [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }];
+  const pathInput = () => dialog()!.querySelector<HTMLInputElement>("#add-app-path")!;
+  const pathAdd = () => dialog()!.querySelector<HTMLButtonElement>("#add-app-path-add")!;
+
+  it("appLocal false: 'this device' is listed but disabled with the host's reason, the reason shows under the head", async () => {
+    const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
+    const sel = gwSelect(c, "Browsers");
+    expect(options(sel)).toEqual([
+      ["local", "this device (own internet) — not available here", true],
+      ["gw1", "frankfurt", false],
+      ["gw2", "amsterdam", false],
+    ]);
+    expect(sel.querySelector<HTMLOptionElement>('option[value="local"]')!.title).toBe(MAC_LOCAL_WHY);
+    expect(c.querySelector("#app-groups-local-unavailable")!.textContent).toContain(MAC_LOCAL_WHY);
+    expect(c.querySelector("#app-groups-nodes-unavailable")).toBeNull(); // nodes per group work on macOS
+  });
+
+  it("appLocal false: a stored 'this device' group still renders its pick (disabled option), a new group starts on a node", async () => {
+    const { c } = await openTraffic(MACOS, routing([{ name: "Old", gateway: "local", apps: [] }]));
+    expect(gwSelect(c, "Old").value).toBe("local");
+    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
+    const gw = dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!;
+    expect(gw.value).toBe("gw1"); // the first node — never the disabled "this device"
+    expect(gw.querySelector<HTMLOptionElement>('option[value="local"]')!.disabled).toBe(true);
+  });
+
+  it("appLocal false with no node online: a new group starts on the (disabled) 'follow the target', not on 'this device'", async () => {
+    const noNodes = routing([], { exitNodes: { default: "", groups: [], rules: [], appGroups: [] } }); // no rule names a node either
+    const { c } = await openTraffic(MACOS, noNodes, { state: { gateways: [] } });
+    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
+    const gw = dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!;
+    expect(gw.value).toBe("");
+    expect(options(gw)).toEqual([
+      ["", "follow the Connection page target", true],
+      ["local", "this device (own internet) — not available here", true],
+    ]);
+  });
+
+  it("appLocal absent (an older backend): 'this device' behaves as before — enabled, plain label, no reason line", async () => {
+    const older = { name: "macOS", apps: true, localExit: true, appExitNodes: true };
+    const { c } = await openTraffic(older, routing(MAC_GROUPS));
+    expect(options(gwSelect(c, "Browsers"))[0]).toEqual(["local", "this device (own internet)", false]);
+    expect(gwSelect(c, "Browsers").querySelector<HTMLOptionElement>('option[value="local"]')!.title).toBe("this device's own internet — direct, outside the tunnel");
+    expect(c.querySelector("#app-groups-local-unavailable")).toBeNull();
+    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
+    expect(options(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!)[0]).toEqual(["local", "this device (own internet)", false]);
+  });
+
+  it("appPaths: 'add by path' (labelled, absolute paths only) adds to the chosen group's draft like a pick; the member row shows the path", async () => {
+    const { c, fetchMock } = await openTraffic(MACOS, routing(MAC_GROUPS), { persist: true });
+    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    expect(pathInput().labels?.length).toBe(1);
+    expect(pathInput().placeholder).toBe("/usr/local/bin/tool");
+    expect(pathAdd().disabled).toBe(true); // empty
+    fireEvent.change(pathInput(), { target: { value: "usr/local/bin/tool" } });
+    expect(pathAdd().disabled).toBe(true); // relative — refused
+    fireEvent.change(pathInput(), { target: { value: " /usr/local/bin/tool " } });
+    expect(pathAdd().disabled).toBe(false);
+    act(() => pathAdd().click());
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/local/bin/tool added to “Browsers” — press Save to keep it");
+    expect(pathInput().value).toBe(""); // cleared for the next one
+    fireEvent.change(pathInput(), { target: { value: "/usr/bin/curl" } });
+    fireEvent.keyDown(pathInput(), { key: "Enter" }); // Enter adds too
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl added to “Browsers” — press Save to keep it");
+    act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
+    expect(members(c)).toEqual(["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"]); // the group unfolded to show them
+    expect(c.querySelector('#app-groups tr[data-app="/usr/local/bin/tool"] td')!.textContent).toBe("/usr/local/bin/tool"); // no inventory label — the path alone
+    expect(document.getElementById("app-remove-/usr/local/bin/tool")!.getAttribute("aria-label")).toBe("remove /usr/local/bin/tool");
+    expect(puts(fetchMock)).toEqual([]); // a draft until save
+    await save(c);
+    expect(puts(fetchMock)[0].exitNodes.appGroups).toEqual([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"] }]);
+  });
+
+  it("appPaths: a path already in ANY group is refused with that group's name", async () => {
+    const { c } = await openTraffic(MACOS, routing([{ name: "Tools", gateway: "gw2", apps: ["/usr/bin/curl"] }, ...MAC_GROUPS]));
+    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    const groupSel = dialog()!.querySelector<HTMLSelectElement>("#add-app-group")!;
+    fireEvent.change(groupSel, { target: { value: [...groupSel.options].find((o) => o.textContent === "Browsers")!.value } });
+    fireEvent.change(pathInput(), { target: { value: "/usr/bin/curl" } });
+    act(() => pathAdd().click());
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl is already in “Tools”");
+    expect(pathInput().value).toBe("/usr/bin/curl"); // kept, so it can be corrected
+    act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
+    expect(row(c, "Browsers").textContent).toContain("1 app");
+    expect(row(c, "Tools").textContent).toContain("1 app");
+  });
+
+  it("without appPaths (linux) there is no 'add by path' row", async () => {
+    const { c } = await openTraffic(LINUX, routing());
+    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    expect(dialog()!.querySelector("#add-app-path")).toBeNull();
+    expect(dialog()!.querySelector("#add-app-path-add")).toBeNull();
+  });
+
+  it("the macOS host hint (new connections, WebKit / background downloads, CLI tools by path); next-connect AND live badges", async () => {
+    const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
+    expect(c.querySelector("#traffic-hint-macos")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
+      "App groups apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI tools can be added by path.",
+    );
+    expect(c.querySelector("#routing-panel-rules")!.textContent).not.toContain("idnet-client-linux run");
+    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect", "live"]);
   });
 });

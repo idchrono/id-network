@@ -449,6 +449,203 @@ public sealed class RouteModeEngineTests
         Assert.Equal((mode, meshOnly), app.App.ConnectRouteMode());
     }
 
+    // ---- engine: macOS app mode (plan macos-app-groups) ---------------------------------------------------------------------
+
+    private const string AppModeLine = "app mode: direct traffic is reflected through pf (target ";
+    private const string AppModeFailedLine = "app mode: could not install the direct-traffic reflection";
+
+    [Theory]
+    [InlineData(null, "auto")]                // a target flip to "this device" and back
+    [InlineData(Gateway.Local, "this device")] // target "this device": still the TUN base — the node reflects unmatched traffic
+    public async Task App_Mode_Runs_The_Tun_Base_Without_Carve_Outs_And_Wires_The_Reflection(string? target, string targetWord)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new ReflectingPlatform();
+        var engine = NewEngine(platform, TempFile());
+        var rules = new[] { new ExitNodeRule("r1", "^direct\\.", Gateway.Local), new ExitNodeRule("r2", "^mail\\.", "gw-mail") };
+        var policy = new ExitRoutingPolicy(target, rules);
+        engine.ExitRouting = policy;
+        var logBefore = CountLog($"{AppModeLine}{targetWord})");
+        try
+        {
+            Assert.False(engine.AppMode); // idle
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh, appMode: true));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+
+            Assert.True(engine.AppMode);
+            Assert.True(engine.RuleHooksWired);
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));     // the TUN base, even for target "this device"…
+            Assert.Equal(0, platform.Count("setup-local-exit-base"));
+            Assert.Equal(1, platform.Count("install-app-direct"));    // …with the reflection installed after it…
+            Assert.True(engine.LocalEgressWired);                     // …and wired as the node's sink
+            Assert.Equal(logBefore + 1, CountLog($"{AppModeLine}{targetWord})"));
+            Assert.Equal(target == Gateway.Local, engine.ActiveGatewayNodeId == Gateway.Local); // the router still tracks the effective default
+            Assert.True(engine.DnsStatus!.ObservationActive);          // DNS observation still feeds the policy
+
+            // Observed names under a local rule and a node rule: no per-destination carve-out either way — the node decides per flow.
+            await QueryAsync(engine.DnsStatus.Port, "direct.example");
+            await QueryAsync(engine.DnsStatus.Port, "mail.example");
+            await WaitUntilAsync(() => engine.CapturedDomains.Any(d => d.Domain == "direct.example") && engine.CapturedDomains.Any(d => d.Domain == "mail.example"), cts.Token);
+            await Task.Delay(300, cts.Token); // the router applies on the map's Changed event — give a wrong add the chance to happen
+            Assert.Equal(0, platform.Count("add-direct"));
+            Assert.Equal(0, platform.Count("add-tunnel"));
+            Assert.Equal(0, platform.Count("add-subnet"));
+
+            // A live target flip only changes the default verdict: no global-default toggling, no routes.
+            if (target is null)
+            {
+                Assert.Null(engine.SelectGateway(Gateway.Local));
+                await WaitUntilAsync(() => engine.ActiveGatewayNodeId == Gateway.Local, cts.Token);
+                Assert.Null(engine.SelectGateway(null));
+                await WaitUntilAsync(() => engine.ActiveGatewayNodeId != Gateway.Local, cts.Token);
+            }
+            else
+            {
+                policy.Set(null, rules, wantsObservation: true); // a hot reload of the default to auto
+                await WaitUntilAsync(() => engine.ActiveGatewayNodeId != Gateway.Local, cts.Token);
+                Assert.Null(engine.SelectGateway(Gateway.Local));
+                await WaitUntilAsync(() => engine.ActiveGatewayNodeId == Gateway.Local, cts.Token);
+            }
+
+            Assert.Equal(0, platform.Count("install-global"));
+            Assert.Equal(0, platform.Count("remove-global"));
+            Assert.Equal(0, platform.Count("add-direct"));
+            Assert.True(engine.LocalEgressWired);
+            Assert.Equal(0, platform.Count("remove-app-direct"));
+
+            await engine.DisconnectAsync();
+            Assert.Equal(1, platform.Count("remove-app-direct")); // teardown removes the reflection
+            Assert.False(engine.AppMode);
+            Assert.False(engine.LocalEgressWired);
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    public enum NoAppModeCase { NoAppRoutes, AppLocalUnsupported, NoReflection }
+
+    [Theory]
+    [InlineData(NoAppModeCase.NoAppRoutes)]         // DesktopApp passes AppMode false: the app groups route no app
+    [InlineData(NoAppModeCase.AppLocalUnsupported)] // the platform refuses "this device" for app groups: the engine ignores the request
+    [InlineData(NoAppModeCase.NoReflection)]        // Linux / Windows: no IAppLocalEgress — the engine ignores the request
+    public async Task Without_App_Mode_The_Session_Keeps_Todays_Base_And_Carve_Outs(NoAppModeCase which)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        RecordingPlatform platform = which switch
+        {
+            NoAppModeCase.NoAppRoutes => new ReflectingPlatform(),
+            NoAppModeCase.AppLocalUnsupported => new ReflectingPlatform { AppLocalReason = "not yet" },
+            _ => new RecordingPlatform(),
+        };
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
+        try
+        {
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh, appMode: which != NoAppModeCase.NoAppRoutes));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
+
+            Assert.False(engine.AppMode);
+            Assert.Equal(1, platform.Count("setup-local-exit-base")); // target "this device": the LOCAL base as today
+            Assert.Equal(0, platform.Count("setup-full-tunnel"));
+            Assert.Equal(0, platform.Count("install-app-direct"));
+            Assert.False(engine.LocalEgressWired);
+
+            await QueryAsync(engine.DnsStatus!.Port, "mail.example");
+            await WaitUntilAsync(() => platform.Count($"add-tunnel {Answer}") == 1, cts.Token); // the carve-in as today
+
+            await engine.DisconnectAsync();
+            Assert.Equal(0, platform.Count("remove-app-direct"));
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task App_Mode_Survives_A_Failed_Reflection_Install_Without_Wiring_The_Sink()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new ReflectingPlatform { InstallFails = true };
+        var engine = NewEngine(platform, TempFile());
+        engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, []);
+        var failedBefore = CountLog(AppModeFailedLine);
+        var reflectedBefore = CountLog(AppModeLine);
+        try
+        {
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.System, appMode: true));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
+
+            Assert.True(engine.AppMode);
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));
+            Assert.Equal(1, platform.Count("install-app-direct"));
+            Assert.Equal(1, platform.Count("remove-app-direct"));     // the half-installed plumbing is rolled back…
+            Assert.False(engine.LocalEgressWired);                    // …local verdicts fall through to the tunnel's pick
+            Assert.Equal(failedBefore + 1, CountLog(AppModeFailedLine));
+            Assert.Equal(reflectedBefore, CountLog(AppModeLine));
+            Assert.Equal(0, platform.Count("teardown-full-tunnel"));  // the base stays: the session is not taken down
+            Assert.Equal(TunnelState.Connected, engine.State);
+
+            var removesBeforeDisconnect = platform.Count("remove-app-direct"); // read here, not assumed: under a loaded suite the control link may re-establish the session in between, and every session start rolls back its failed install once more
+            await engine.DisconnectAsync();
+            Assert.True(platform.Count("remove-app-direct") > removesBeforeDisconnect, "teardown still removes (best effort)");
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Desktop_App_Asks_For_App_Mode_Only_With_App_Routes_On_A_Reflecting_Platform()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
+        AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
+
+        using var mac = new AppFixture(new ReflectingPlatform());
+        Assert.False(mac.App.ConnectAppMode()); // no app groups: today's session
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.True(mac.App.ConnectAppMode());
+        Assert.Null(mac.App.Routing.SetRouteMode(RouteMode.Mesh));
+        Assert.False(mac.App.ConnectAppMode()); // mesh only ignores apps
+        Assert.Null(mac.App.Routing.SetRouteMode(RouteMode.Full));
+        mac.App.ExitNode = true;
+        Assert.False(mac.App.ConnectAppMode()); // so does an exit node
+        mac.App.ExitNode = false;
+
+        // The connect carries it: the live session runs app mode.
+        Assert.Null(mac.App.RequestConnect(mac.AddProfile(fx)));
+        await WaitUntilAsync(() => mac.App.Engine.State == TunnelState.Connected, cts.Token, 15_000);
+        Assert.True(mac.App.Engine.AppMode);
+        Assert.Equal(1, mac.Platform.Count("install-app-direct"));
+        await mac.App.Engine.DisconnectAsync();
+
+        using var refused = new AppFixture(new ReflectingPlatform { AppLocalReason = "not yet" });
+        Assert.Null(refused.App.Routing.MergeExitBlock(false, null, null, null, [video]));
+        Assert.False(refused.App.ConnectAppMode());
+
+        using var linux = new AppFixture(new RecordingPlatform());
+        Assert.Null(linux.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
+        Assert.False(linux.App.ConnectAppMode());
+    }
+
+    /// <summary>A recording platform that can reflect direct verdicts (plan macos-app-groups — what <c>MacPlatform</c> implements);
+    /// <see cref="InstallFails"/> makes <see cref="InstallAppDirect"/> throw.</summary>
+    private sealed class ReflectingPlatform : RecordingPlatform, IAppLocalEgress
+    {
+        public bool InstallFails { get; init; }
+
+        public void InstallAppDirect(TunnelRouting routing)
+        {
+            Log("install-app-direct");
+            if (InstallFails)
+            {
+                throw new InvalidOperationException("pfctl: no such anchor");
+            }
+        }
+
+        public void RemoveAppDirect() => Log("remove-app-direct");
+        public void Reflect(ReadOnlySpan<byte> packet) => Log("reflect");
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------------------------
 
     private static Engine NewEngine(RecordingPlatform platform, string localExitState) => new(platform)
@@ -462,11 +659,11 @@ public sealed class RouteModeEngineTests
         DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
     };
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, RouteMode mode, ClientDnsMode dns, bool meshOnly = false)
+    private static string? Connect(Engine engine, MeshServerFixture fx, RouteMode mode, ClientDnsMode dns, bool meshOnly = false, bool appMode = false)
     {
         var (cfg, _) = fx.Mint();
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null,
-            DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode, MeshOnly: meshOnly));
+            DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode, MeshOnly: meshOnly, AppMode: appMode));
     }
 
     /// <summary>The <c>/api/state</c> <c>routeMode</c> slot (null while idle — the web serializer then omits it).</summary>
@@ -599,6 +796,10 @@ public sealed class RouteModeEngineTests
 
         public string? LocalExitReason { get; init; }
 
+        /// <summary>Plan macos-app-groups: why "this device" is refused for app groups (<see cref="IClientPlatform.AppLocalUnsupported"/>);
+        /// null = allowed, the interface default.</summary>
+        public string? AppLocalReason { get; init; }
+
         /// <summary>The routing of the last base setup (plan traffic-rules-app-groups: it carries the live advertised-LAN reader).</summary>
         public TunnelRouting? LastRouting
         {
@@ -618,6 +819,7 @@ public sealed class RouteModeEngineTests
         public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => Log($"dns-redirect :{localPort}");
         public void TeardownDnsRedirect() => Log("teardown-dns-redirect");
         public string? LocalExitUnsupported => LocalExitReason;
+        public string? AppLocalUnsupported => AppLocalReason;
         public void SetupLocalExitBase(TunnelRouting r) { LastRouting = r; Log("setup-local-exit-base"); }
         public void InstallGlobalTunnelDefault() => Log("install-global");
         public void RemoveGlobalTunnelDefault() => Log("remove-global");
@@ -631,7 +833,7 @@ public sealed class RouteModeEngineTests
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
-        private void Log(string what)
+        protected void Log(string what)
         {
             lock (_gate)
             {

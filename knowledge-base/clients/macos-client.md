@@ -1,10 +1,35 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, pf-based DNS redirection for the direct-doh mode, launchd service mode, and the same web UI as the Linux client.
+description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct reflection), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" implemented but disabled), launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-27T23:26:09Z }
+sources:
+  - id: platform
+    resource: src/IdNet.Client.Mac/MacPlatform.cs
+    title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
+  - id: socket-owner
+    resource: src/IdNet.Client.Mac/MacSocketOwner.cs
+    title: MacSocketOwner — pcblist_n parser, OwnerPid, AppsOf / AppIdForExecutable
+  - id: inventory
+    resource: src/IdNet.Client.Mac/MacAppInventory.cs
+    title: MacAppInventory — the .app bundles of the Applications folders
+  - id: bplist
+    resource: src/IdNet.Client.Mac/BinaryPlist.cs
+    title: BinaryPlist — pure bplist00 reader for Info.plist
+  - id: pf-app-direct
+    resource: src/IdNet.Core/Net/PfAppDirect.cs
+    title: PfAppDirect — the app-direct reflection block (nat + pass route-to)
+  - id: pf-nat
+    resource: src/IdNet.Core/Net/PfNat.cs
+    title: PfNat — the exit-node NAT block
+  - id: pf-dns
+    resource: src/IdNet.Core/Net/PfDnsRedirect.cs
+    title: PfDnsRedirect — the DNS rdr block, InsertInTranslationSection, EnsurePfEnabled
+  - id: plan-app-groups
+    resource: plans/features/macos-app-groups.md
+    title: Feature plan macos-app-groups
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -37,7 +62,8 @@ shared host.
 
 ## The platform layer (`MacPlatform`)
 
- `IClientPlatform` has nine members; macOS answers each one differently from Linux:
+`MacPlatform` implements `IClientPlatform` plus the optional capabilities `IAppSplitTunnel`, `IAppFlowGateways`,
+`IAppLocalEgress` (`App/HostCapabilities.cs`) and `IClientDiagnostics`. The members that shape macOS:
 
 | member | macOS |
 |---|---|
@@ -45,12 +71,18 @@ shared host.
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
-| `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Darwin has no equivalent of |
-| `CleanupRouting()` | flushes the `/1` defaults, strips both pf marker blocks (DNS redirect + exit NAT) and removes any legacy resolver file |
+| `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
+| `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
+| `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-reflection)) |
+| `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
+| `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
+| `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the `PfAppDirect` reflection (implemented; not reached while `AppLocalUnsupported` is set) |
+| `CleanupRouting()` | flushes the `/1` defaults, strips all three pf marker blocks (DNS redirect, exit NAT, app direct), the per-destination host routes and DoH provider routes a killed run left, and removes any legacy resolver file |
+| `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; the app-direct block must be present exactly while it is installed (`MacProbe.AppDirectVerdict`) |
 
-Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
-`platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. This is the one
-place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
+Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
+`localExitReason`, `appLocalReason`, …), so the shared SPA can explain itself instead of silently doing nothing. This is
+the one place the shared UI has to know which binary it is talking to, and it asks rather than assumes.
 
 ## The TUN device (`MacTun`)
 
@@ -137,6 +169,49 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
 Legacy: pre-pf versions wrote `/etc/resolver/idnet` (the only macOS form naming a non-53 port); nothing writes it
 anymore, but `MacNetConfig.RemoveResolver()` still deletes any leftover file during teardown and crash recovery.
 
+## The three pf blocks
+
+`/etc/pf.conf` carries up to three marker-delimited blocks, each with its own marker pair, each stripped without touching
+the others (byte-for-byte) and each removed by `cleanup-routing`; pf is enabled through the shared
+`PfDnsRedirect.EnsurePfEnabled()`:
+
+| block | markers | when | content |
+|---|---|---|---|
+| `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
+| `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) — appended at the end of the file (see [Known pitfalls](#known-pitfalls)) |
+| `PfAppDirect` | `# idnet app direct begin/end` | app mode only (disabled today) | a `nat` half in the translation section + a `pass in quick on <utun> route-to (<wan> <gw>)` half at the end ([below](#app-groups-app-identity-and-reflection)) |
+
+`PfDnsRedirect.InsertInTranslationSection` places a translation rule before the first top-level filter statement (on the
+stock file Apple's `anchor "com.apple/*"`) and never between the markers of an idnet-managed block.
+
+## App groups (app identity and reflection)
+
+Routing → Traffic rules → **App groups** work on macOS (plan macos-app-groups) with the Linux cgroup v2 semantics, minus
+"this device" for now. Full mechanics: [route modes — macOS owner lookup and pf reflection](../features/exit-routing/route-modes.md#macos-owner-lookup-and-pf-reflection).
+
+- **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
+  that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
+  to the flow's source address and port, and takes its owner pid (`so_e_pid` for a delegated socket, else `so_last_pid`);
+  `proc_pidpath` + `realpath` give the executable, and the **outermost** `.app` on that path gives the bundle id
+  (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
+  So group app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
+  entitlement, kext, NetworkExtension or Full Disk Access.
+- **Picker.** `/api/apps` lists the `.app` bundles of `/Applications`, `/Applications/Utilities`, `/System/Applications`,
+  `/System/Applications/Utilities` and `/Users/*/Applications` (`MacAppInventory`; Info.plist as XML or binary via
+  `BinaryPlist`). CLI tools are added by path in the "+ add app" modal (`platform.appPaths`); the stored id is the
+  symlink-resolved real path, and a missing file is a 400.
+- **Node pinning.** `MacPlatform.GatewayFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
+  `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
+  app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
+  warning a minute.
+- **"This device" — reflection, disabled.** The whole path is in the tree (`IAppLocalEgress`, the engine's app mode, the
+  `MeshNode` `LocalEgress` sink, `PfAppDirect`, `Reflect` writing the packet back into the utun for pf to `route-to` out the
+  WAN with NAT), but `AppLocalUnsupported` = `AppLocalPendingReason` until the spike on a macOS 26 host (plan step 9)
+  verifies it. Meanwhile the UI shows "this device" disabled with that reason, `PUT /api/routing` refuses a `local` app
+  group, and the engine never starts app mode, so sessions use the usual LOCAL / TUN bases.
+- **Limits.** IPv4 only; Safari / WebKit and background downloads (`nsurlsessiond`) may not be attributed to their app; a
+  pid reused within 30 s can misattribute a new flow; a path id for an interpreter covers every script it runs.
+
 ## Configuration storage
 
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
@@ -150,10 +225,14 @@ is `/var/root/.config/idnet`. Missing/corrupt profile file → reseeded with one
 The shared `ClientWebServer` on **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`,
 `--web-token CODE`; the token is random and printed at start). Bearer token with a `?token=` query fallback for
 the SSE stream. **The endpoints and the SPA are the desktop client's, byte-for-byte** — see the
-[Linux desktop client doc](desktop-client.md#the-local-web-api) for the full contract. The only macOS-visible
+[Linux desktop client doc](desktop-client.md#the-local-web-api-token-gated) for the full contract. The only macOS-visible
 differences are in the payloads, not the shape:
 
-- `GET /api/state` carries `platform: {name:"macOS", exitNode:false, exitNodeReason}`
+- `GET /api/state` carries `platform: {name:"macOS", exitNode:true, localExit:true, apps:true, appExitNodes:true,
+  appLocal:false, appLocalReason:"this device for app groups on macOS is awaiting verification on macOS 26", appPaths:true, …}`
+- `GET /api/apps` answers the `.app` inventory (`{label, package}` with `package` = bundle id)
+- `PUT /api/routing` refuses a `local` app group (`app group “X”: this device is not available on macOS — …`) and stores a
+  path app id as its real path (`app “/x” does not exist on this Mac` otherwise)
 
 ## Service mode (launchd)
 
@@ -207,6 +286,11 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   pages intermittently leaves pages non-executable) — dotnet/runtime#132627 / #132710, fixed in the
   **.NET 10.0.13** runtime. Until the binary is built with that runtime: run with `DOTNET_TieredCompilation=0`,
   or rebuild with `scripts/build.sh --no-compress` (disables `EnableCompressionInSingleFile`).
+- **Exit-node NAT after Apple's filter anchor (known issue, NOT fixed)**: `PfNat` appends its block — `nat` line
+  included — at the END of `/etc/pf.conf`. In the stock file that is after Apple's `anchor "com.apple/*"` filter
+  statement, and pf requires translation rules before filter rules, so `pfctl -f` may reject the file ("Rules must be in
+  order") on a real exit node. Found while building `PfAppDirect` (which places its own `nat` half in the translation
+  section for this reason); `PfNat` itself was left unchanged.
 
 ## MVP limits
 
@@ -214,8 +298,10 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
-- Member-only: this client joins and full-tunnels its own traffic (the default — [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out); it does not act as a mesh exit
-  gateway (no NAT/forwarding) — that is the Linux node agent / server's job. `--exit-node` is refused with that
-  reason and `state.exitNode` stays `false`.
+- This client joins and full-tunnels its own traffic by default ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)
+  opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
+  the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — mind the
+  pf.conf ordering issue under [Known pitfalls](#known-pitfalls).
+- App groups: node pinning only; "this device" for app groups waits for the macOS 26 verification of the pf reflection.
 - No menu-bar status item; management is the web UI.
 - The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

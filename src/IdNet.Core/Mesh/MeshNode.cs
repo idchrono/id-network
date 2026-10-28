@@ -68,17 +68,32 @@ public sealed class MeshNode : IAsyncDisposable
     /// offline / unknown id, or a destination inside a live advertised LAN subnet, leaves the unchanged order in charge. Runs on
     /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, Mesh only, hosts without app
     /// identity) = one null check per packet, nothing parsed.</param>
+    /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
+    /// app mode, where a direct verdict is reflected back into the utun for pf to <c>route-to</c> out the physical interface). When wired,
+    /// a non-DNS packet that is not addressed to a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a
+    /// <see cref="LocalGatewayId"/> verdict from the flow's app (<see cref="FlowGatewayFor"/>), else from its first live matching rule,
+    /// else from the effective default (the runtime preference, else the policy default) — and is handed here instead of to a peer
+    /// (counted as <c>reflected</c> in the minute <c>stats:</c> line, never as a drop). An <see cref="Action{T}"/> over the packet span
+    /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
+    /// the sink must consume it synchronously (write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
+    /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = true,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null)
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null)
     {
         /// <summary>Test seam: which path <see cref="SendFrameAsync"/> took for each non-Data frame (handshakes, pings…) — the
         /// structured replacement for the per-frame route diag lines, which are no longer logged. Null in production.</summary>
         internal Action<UdpType, string, SendRoute, IPEndPoint?>? SendRouteTrace { get; init; }
     }
+
+    /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
+    /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
+    /// <see cref="Options.LocalEgress"/> it falls through the pick like an offline node; with it, it is a <b>local</b> verdict (plan
+    /// macos-app-groups).</summary>
+    public const string LocalGatewayId = "local";
 
     /// <summary>The path a frame left by (<see cref="Options.SendRouteTrace"/>).</summary>
     internal enum SendRoute
@@ -136,7 +151,11 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>The first fragments the flow hook routed, remembered for their datagram's later fragments (plan traffic-rules-app-groups);
     /// null without a hook — such a node never allocates it.</summary>
-    private readonly FragmentAffinity? _fragmentAffinity;
+    private FragmentAffinity? _fragmentAffinity; // plan macos-app-groups: also allocated by the first non-null LocalEgress set after construction
+
+    /// <summary>The live <see cref="Options.LocalEgress"/> sink (plan macos-app-groups): seeded from the options, replaced by
+    /// <see cref="LocalEgress"/>. Read once per full-tunnel packet.</summary>
+    private Action<ReadOnlySpan<byte>>? _localEgress;
 
     /// <summary>Test hook — datagrams the fragment affinity remembers right now; null when the node has no flow hook (no table at all).</summary>
     internal int? FragmentAffinityCount => _fragmentAffinity?.Count;
@@ -417,7 +436,8 @@ public sealed class MeshNode : IAsyncDisposable
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
-        _fragmentAffinity = opt.FlowGatewayFor is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups: only a hooked node can route a fragment by app
+        _fragmentAffinity = opt.FlowGatewayFor is null && opt.LocalEgress is null ? null : new FragmentAffinity(); // plan traffic-rules-app-groups: only a hooked node can route a fragment by app (plan macos-app-groups: or reflect one)
+        _localEgress = opt.LocalEgress;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
         NodeIdHex = Identity.Display(kp.Id);
@@ -706,9 +726,25 @@ public sealed class MeshNode : IAsyncDisposable
             // Plan traffic-rules-app-groups: a full-tunnel (non-DNS) TCP/UDP packet hands its flow to the pick so the host can name
             // the exit node its app is pinned to, and the fragments of a datagram whose first fragment it routed follow that one — only
             // while a hook is wired; without one this is a single null check, nothing parsed.
-            peer = _opt.FlowGatewayFor is not null && !isDns
-                ? PickFlowExitPeer(span, ip)
-                : PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+            // Plan macos-app-groups: with a LocalEgress sink wired, a "local" verdict (app, rule or default) leaves through this device
+            // instead of a peer; not wired = one more null check, then today's order.
+            if (Volatile.Read(ref _localEgress) is { } localEgress && !isDns)
+            {
+                peer = PickEgressPeer(span, ip, out var reflect);
+                if (reflect)
+                {
+                    _stats.Reflected(); // not a drop: the minute `stats:` heartbeat counts it separately
+                    localEgress(span);
+                    return;
+                }
+            }
+            else
+            {
+                peer = _opt.FlowGatewayFor is not null && !isDns
+                    ? PickFlowExitPeer(span, ip)
+                    : PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+            }
+
             if (peer is null)
             {
                 if (IpV4.IsOverlaySpace(ip))
@@ -882,6 +918,132 @@ public sealed class MeshNode : IAsyncDisposable
             : PickExitPeer(ip);
     }
 
+    /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan macos-app-groups):
+    /// a peer, or <paramref name="local"/> = true (the packet leaves through this device; the result is then null). A destination in the
+    /// overlay space or inside a live advertised LAN subnet is never local — it takes exactly today's pick. Otherwise: the flow's app
+    /// answer (<see cref="Options.FlowGatewayFor"/>) — a live node, or <see cref="LocalGatewayId"/> → local, so a local app beats a node
+    /// rule and a node app beats a local rule — then <see cref="RuleOrDefaultEgress"/>. A first fragment's local verdict, and its
+    /// app's node, are remembered in <see cref="FragmentAffinity"/> (local as <see cref="LocalGatewayId"/>) so the later fragments of
+    /// the datagram follow it; a later fragment without a remembered verdict takes the rule / default order.</summary>
+    private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local)
+    {
+        local = false;
+        if (IpV4.IsOverlaySpace(ip) || InAdvertisedSubnet(LanCidr.ToUInt32(ip)))
+        {
+            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip) : PickExitPeer(ip); // mesh space / an advertised LAN: never reflected
+        }
+
+        if (!IpV4.TryFlow(pkt, out var flow))
+        {
+            // No ports: another protocol, or a later fragment — which follows its first fragment's verdict while one is remembered.
+            if (IpV4.TryFragment(pkt, out var tail, out var first) && !first && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } pinned)
+            {
+                if (pinned == LocalGatewayId)
+                {
+                    local = true;
+                    return null;
+                }
+
+                if (TryGetAdvertisedGateway(pinned, out var node))
+                {
+                    return node;
+                }
+            }
+
+            return RuleOrDefaultEgress(ip, out local);
+        }
+
+        Peer? app = null;
+        var answer = _opt.FlowGatewayFor?.Invoke(flow);
+        local = answer == LocalGatewayId;
+        if (!local && answer is not null)
+        {
+            TryGetAdvertisedGateway(answer, out app); // an offline / unknown node: no opinion
+        }
+
+        var peer = local || app is not null ? app : RuleOrDefaultEgress(ip, out local);
+        if ((local || app is not null) && IpV4.TryFragment(pkt, out var key, out _)) // a FIRST fragment (it carries ports): remember the verdict
+        {
+            _fragmentAffinity?.Remember(key, local ? LocalGatewayId : app!.NodeIdHex, Environment.TickCount64);
+        }
+
+        return peer;
+    }
+
+    /// <summary>The rule / selection / default part of <see cref="PickExitPeer"/> with local verdicts (plan macos-app-groups), for a
+    /// destination outside the overlay space and every live advertised LAN subnet (so <see cref="PickExitPeer"/>'s subnet step cannot
+    /// match and is skipped): the first matching rule that is live or <see cref="LocalGatewayId"/> (a dead rule node falls through to the
+    /// next, as today) → the preferred gateway (<see cref="LocalGatewayId"/> → local; a live node → it) → the policy candidates, whose
+    /// <see cref="LocalGatewayId"/> is the policy default and counts only while no runtime preference is set (a real pick replaces the
+    /// default, exactly as <c>LocalExitRouter</c> reads the effective default) → anchored gateway → first available → null.</summary>
+    private Peer? RuleOrDefaultEgress(IPAddress ip, out bool local)
+    {
+        local = false;
+        if (_opt.RuleGatewaysFor is { } ruleGateways)
+        {
+            foreach (var id in ruleGateways(ip))
+            {
+                if (id == LocalGatewayId)
+                {
+                    local = true;
+                    return null;
+                }
+
+                if (TryGetAdvertisedGateway(id, out var r))
+                {
+                    return r;
+                }
+            }
+        }
+
+        var preferred = _preferredGatewayNodeId;
+        if (preferred == LocalGatewayId)
+        {
+            local = true; // target "this device"
+            return null;
+        }
+
+        if (preferred is not null && TryGetAdvertisedGateway(preferred, out var pref))
+        {
+            return pref;
+        }
+
+        if (_opt.GatewayCandidatesFor is { } candidates && candidates(ip) is { } ids)
+        {
+            foreach (var id in ids)
+            {
+                if (id == LocalGatewayId)
+                {
+                    if (preferred is null)
+                    {
+                        local = true; // the policy default is "this device"
+                        return null;
+                    }
+
+                    continue;
+                }
+
+                if (TryGetAdvertisedGateway(id, out var p))
+                {
+                    return p;
+                }
+            }
+        }
+
+        // The tail of PickExitPeer, unchanged.
+        if (_gatewayNodeId is not null && TryGetAdvertisedGateway(_gatewayNodeId, out var anchor))
+        {
+            return anchor;
+        }
+
+        foreach (var p in _gateways.Values)
+        {
+            return p;
+        }
+
+        return null;
+    }
+
     /// <summary>True when a CURRENTLY advertised gateway's LAN subnet contains the destination — exactly when the advertised-subnet
     /// step of <see cref="PickExitPeer"/> answers, so an app gateway must not pre-empt it (plan traffic-rules-app-groups). Takes the
     /// flow's raw big-endian address (<see cref="FlowKey"/>, the form <see cref="LanCidr.Contains"/> matches) and walks one snapshot
@@ -907,6 +1069,25 @@ public sealed class MeshNode : IAsyncDisposable
         var hit = _peers.TryGetValue(nodeIdHex, out var p);
         peer = hit && p!.IsGateway ? p : null;
         return peer is not null;
+    }
+
+    /// <summary>The "leave through this device" sink, live (plan macos-app-groups): starts as <see cref="Options.LocalEgress"/> and may be
+    /// wired or cleared at any time — the macOS app mode wires it only once its pf reflection block is installed, which needs the overlay
+    /// IP the node learns at registration, long after the options were fixed. Same contract as the option: null = a <c>local</c> verdict
+    /// falls through to today's pick order; non-null = such a packet is handed to the sink. Wiring a sink on a node built without a flow
+    /// hook allocates its fragment table on the spot.</summary>
+    public Action<ReadOnlySpan<byte>>? LocalEgress
+    {
+        get => Volatile.Read(ref _localEgress);
+        set
+        {
+            if (value is not null && Volatile.Read(ref _fragmentAffinity) is null)
+            {
+                Interlocked.CompareExchange(ref _fragmentAffinity, new FragmentAffinity(), null);
+            }
+
+            Volatile.Write(ref _localEgress, value);
+        }
     }
 
     /// <summary>The currently configured preferred gateway id (null = auto-pick). May be a non-node sentinel the client layer
@@ -1709,14 +1890,15 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>The minute data-plane heartbeat line (<see cref="WhoAmILoopAsync"/>): frame counters, the data-link state on the tcp
-    /// transport, and the local drop counters that replaced the per-packet drop lines (no-peer, no-exit, auth-failed, spoofed,
-    /// data-link).</summary>
+    /// transport, the local drop counters that replaced the per-packet drop lines (no-peer, no-exit, auth-failed, spoofed,
+    /// data-link), and the packets handed to <see cref="Options.LocalEgress"/> (reflected, plan macos-app-groups).</summary>
     internal string FormatStatsHeartbeat(bool tcp)
     {
         var linkPart = tcp ? $", link tx={_stats.LinkFramesSent} rx={_stats.LinkFramesReceived} {(_link is not null ? "up" : "down")}" : "";
         var t = _stats.Snapshot();
         return $"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
-            + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}";
+            + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}"
+            + $", reflected={_stats.ReflectedPackets}"; // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
     }
 
     // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------

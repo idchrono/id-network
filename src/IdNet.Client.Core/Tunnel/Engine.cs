@@ -52,7 +52,12 @@ public sealed record ConnectParams(
     // Plan full-tunnel-app-domain-rules: a per-app VPN session — a platform without per-destination routing (Android) whose
     // unmatched target is this device and whose app list is non-empty: only the selected apps enter the tunnel, the rest goes
     // direct. Computed by DesktopApp at connect; the engine only words its log by it (the full-tunnel base stays).
-    bool AppsOnlyVpn = false)
+    bool AppsOnlyVpn = false,
+    // Plan macos-app-groups: an app-mode session — rule-applying, on a platform that reflects direct verdicts (IAppLocalEgress) and can
+    // send app groups to "this device" (AppLocalUnsupported null), with app routes at connect. Computed by DesktopApp at connect (a
+    // mid-session edit applies at the next connect); the engine re-checks the platform half (Engine.AppModeFor). Default off: old call
+    // sites and every non-macOS host keep today's bases and carve-outs.
+    bool AppMode = false)
 {
     /// <summary>Whether this session applies the per-domain exit rules (plan route-mode-selector; plan full-tunnel-app-domain-rules:
     /// every full-tunnel session), never for an exit-node or a mesh-only session (they ignore stored routing exactly as before).
@@ -80,6 +85,8 @@ public sealed class Engine
         public IPAddress? ConfiguredIp;
         public bool TornDown; // TeardownAsync can be reached twice (error path + finally); only the first counts
         public bool RuleHooks; // plan route-mode-selector: whether the node got the per-domain rule hooks (full-tunnel sessions only, plan full-tunnel-app-domain-rules) — read by tests via RuleHooksWired
+        public bool AppMode; // plan macos-app-groups: this session runs app mode (Engine.AppModeFor at connect) — TUN base, no carve-outs, direct verdicts reflected
+        public bool AppDirectInstalled; // plan macos-app-groups: InstallAppDirect succeeded — LocalEgress is wired, an overlay-IP change re-installs
         public bool ConnectLocalTarget; // plan full-tunnel-app-domain-rules: whether the connect-time unmatched target was this device — on a platform without per-destination routing a live flip across it applies at the next connect
 
         // Per-domain exit routing (plan exit-node-domain-rules): the session's IP→domain observation and whether this
@@ -340,6 +347,20 @@ public sealed class Engine
     /// false while idle.</summary>
     public bool AppsOnlyVpn => _session?.Params.AppsOnlyVpn ?? false;
 
+    /// <summary>Whether the LIVE session runs app mode (plan macos-app-groups, <see cref="ConnectParams.AppMode"/> as
+    /// <see cref="AppModeFor"/> confirmed it at connect); false while idle.</summary>
+    public bool AppMode => _session?.AppMode ?? false;
+
+    /// <summary>Whether a session connected with <paramref name="p"/> runs app mode on <paramref name="platform"/> (plan macos-app-groups):
+    /// the caller asked for it (<see cref="ConnectParams.AppMode"/> — DesktopApp checked that the app groups route an app), the session
+    /// applies the rules, and the platform can reflect a direct verdict (<see cref="IAppLocalEgress"/>) and allows "this device" for app
+    /// groups (<see cref="IClientPlatform.AppLocalUnsupported"/> null). Anything else is today's session.</summary>
+    internal static bool AppModeFor(ConnectParams p, IClientPlatform platform) =>
+        p.AppMode && p.RulesApply && platform is IAppLocalEgress && platform.AppLocalUnsupported is null;
+
+    /// <summary>Test seam (plan macos-app-groups): whether the live session's MeshNode has a <c>LocalEgress</c> sink wired.</summary>
+    internal bool LocalEgressWired => _session?.Node.LocalEgress is not null;
+
     /// <summary>What <see cref="SelectGateway"/> returns when a pick cannot switch the live session (plan
     /// full-tunnel-app-domain-rules): on a platform without per-destination routing the VPN's shape (every app vs only the
     /// selected ones) is baked at connect, so a flip between this device and a node applies at the next connect. The web
@@ -575,6 +596,8 @@ public sealed class Engine
             return AppliesAtNextConnect;
         }
 
+        // Plan macos-app-groups: in app mode the router below only tracks the effective default (no carve-outs, no base switch) — the
+        // flip changes the node's default verdict, nothing else.
         // Plan rules-override-gateway-pick: the pick is the fallback for traffic NO rule matches — matched domains follow their rule whatever is selected (MeshNode's RuleGatewaysFor + the router's per-IP routes); a real pick replaces the policy default, "local" and auto-pick leave it in charge. Either way the effective default may have flipped — re-derive per-destination routes on a worker thread so route commands never block this call.
         s.Node.SetPreferredGateway(nodeIdHex, notifyServer: !isLocal);
         AppLog.Info(isLocal ? "gateway: local exit node selected (this machine's own internet)" : nodeIdHex is null ? "gateway: preference cleared (auto-pick)" : $"gateway: selected exit-node {nodeIdHex}");
@@ -729,7 +752,7 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohUrl = dohUrl, DohPins = dohPins };
                     _session = session;
                 }
             }
@@ -1325,7 +1348,12 @@ public sealed class Engine
                 // is explicitly this device (a missing default is auto = TUN-default).
                 var wantLocalBase = s.Params.RulesApply && EffectiveDefault(s.Params.PreferredExitNodeId) == Gateway.Local;
                 s.ConnectLocalTarget = wantLocalBase;
-                if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
+                var localTarget = wantLocalBase; // plan macos-app-groups: the effective default at connect, for app mode's router
+                if (s.AppMode)
+                {
+                    wantLocalBase = false; // plan macos-app-groups: app mode always runs the TUN base — direct verdicts are reflected per flow
+                }
+                else if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
                 {
                     // Never dead-end this host's internet because the OS lacks per-destination routing: the full-tunnel base stays.
                     // A per-app VPN session (Android) honours "this device" by restricting the VPN to the selected apps instead.
@@ -1352,7 +1380,9 @@ public sealed class Engine
                         _platform.SetupFullTunnel(s.Routing);
                     }
 
-                    AppLog.Info(wantLocalBase
+                    AppLog.Info(s.AppMode
+                        ? "full-tunnel ON (app mode): default route via the tunnel — direct verdicts leave through this device per flow"
+                        : wantLocalBase
                         ? "local exit node ON: default route stays on the physical interface — only domains routed to a mesh node enter the tunnel"
                         : s.Node.HasGateway
                             ? "full-tunnel ON: default route via exit gateway"
@@ -1377,10 +1407,16 @@ public sealed class Engine
                     // Plan route-mode-selector: and only for a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one).
                     if (s.Params.RulesApply && _platform.LocalExitUnsupported is null)
                     {
-                        s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), wantLocalBase,
+                        s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), s.AppMode ? localTarget : wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
                             advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList(), // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
-                            missingDefault: null); // plan full-tunnel-app-domain-rules: a missing default is auto (TUN-default) — the same reading wantLocalBase used above
+                            missingDefault: null, // plan full-tunnel-app-domain-rules: a missing default is auto (TUN-default) — the same reading wantLocalBase used above
+                            noCarveOuts: s.AppMode); // plan macos-app-groups: app mode tracks the effective default only — the node decides per flow
+                    }
+
+                    if (s.AppMode)
+                    {
+                        InstallAppDirect(s);
                     }
 
                     try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
@@ -1423,6 +1459,18 @@ public sealed class Engine
                     _platform.ConfigureInterface(s.Tun.Name, cur, s.Node.OverlaySubnet);
                     s.ConfiguredIp = cur;
                     s.Forwards?.Apply(); // plan port-forwarding: the bind-IP provider now returns the new overlay IP — Apply rebinds the listeners (no additional timer: this loop already exists)
+                    if (s.AppDirectInstalled && _platform is IAppLocalEgress ale)
+                    {
+                        try { ale.InstallAppDirect(s.Routing); } // plan macos-app-groups: the reflection block matches the overlay source — follow the new one
+                        catch (Exception e)
+                        {
+                            s.Node.LocalEgress = null;
+                            s.AppDirectInstalled = false;
+                            ale.RemoveAppDirect();
+                            AppLog.Error($"app mode: could not re-install the direct-traffic reflection for {cur}: {e.Message} — direct verdicts now go through the tunnel");
+                        }
+                    }
+
                     AppLog.Info($"overlay IP reassigned: {s.Tun.Name} = {cur}/{NetConfig.Prefix(s.Node.OverlaySubnet)}");
 
                     if (State == TunnelState.Connected) { Status = $"connected — {cur}"; FireStateChanged(); }
@@ -1658,6 +1706,36 @@ public sealed class Engine
         try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
+    /// <summary>App mode's reflection (plan macos-app-groups): once the TUN base is up, the platform installs its reflection plumbing
+    /// (macOS: the <c>PfAppDirect</c> block; its flow resolver starts answering <c>local</c>) and only then is
+    /// <see cref="IAppLocalEgress.Reflect"/> wired as the node's <see cref="MeshNode.LocalEgress"/> — a packet reflected without the
+    /// block would loop back into the TUN. A failure never takes the session down: it is logged, the half-installed plumbing is
+    /// removed, and the sink stays unwired, so local verdicts fall through to the tunnel's pick.</summary>
+    private void InstallAppDirect(Session s)
+    {
+        var egress = (IAppLocalEgress)_platform; // AppModeFor checked it
+        try
+        {
+            egress.InstallAppDirect(s.Routing);
+        }
+        catch (Exception ex)
+        {
+            egress.RemoveAppDirect(); // best effort by contract: switch the resolver back, drop any half-installed block
+            AppLog.Error($"app mode: could not install the direct-traffic reflection: {ex.Message} (the session stays up — direct verdicts go through the tunnel until the next connect)");
+            return;
+        }
+
+        s.Node.LocalEgress = egress.Reflect;
+        s.AppDirectInstalled = true;
+        var target = EffectiveDefault(s.Node.PreferredGatewayNodeId) switch
+        {
+            null => "auto",
+            Gateway.Local => "this device",
+            _ => "node",
+        };
+        AppLog.Info($"app mode: direct traffic is reflected through pf (target {target})");
+    }
+
     private async Task TeardownAsync(Session s, string finalStatus, bool logFinal = true)
     {
         if (s.TornDown)
@@ -1696,6 +1774,13 @@ public sealed class Engine
                 }
                 if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
             }
+            if (s.AppMode && _platform is IAppLocalEgress appEgress)
+            {
+                s.Node.LocalEgress = null; // plan macos-app-groups: stop reflecting before the block goes
+                s.AppDirectInstalled = false;
+                try { appEgress.RemoveAppDirect(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
+            }
+
             try { s.LocalExit?.Dispose(); s.LocalExit = null; } catch { /* already gone */ } // per-destination routes go BEFORE the global rule/table flush (plan local-exit-node) — and it unsubscribes from the map first, so a racing Record cannot re-apply mid-teardown
             try { if (Forwards is { } f && s.ForwardsChangedHandler is { } fh) { f.Changed -= fh; } } catch { /* never subscribed */ } // plan port-forwarding: exact-delegate rule, BEFORE the dispose — a racing Changed event must not apply onto a disposed relay
             try { s.Forwards?.Dispose(); s.Forwards = null; } catch { /* already gone */ } // plan port-forwarding: the listeners close with the session — FailAsync, Disconnect, Stop, the reconnect unwind and the pump's finally all reach THIS single point

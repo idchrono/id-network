@@ -98,4 +98,30 @@ public static class MacProbe
     /// ride its own tunnel (the FM2 self-DoS signature).</summary>
     public static bool EscapeRouteIsPhysical(string routeGetOutput)
         => ParseField(routeGetOutput, "interface") is { } iface && !iface.StartsWith(TunPrefix, StringComparison.Ordinal);
+
+    /// <summary>Whether a pf-config body carries the app-direct reflection block (<see cref="PfAppDirect"/>, plan macos-app-groups):
+    /// its begin marker on a line of its own (indentation tolerated, like the strip).</summary>
+    public static bool HasAppDirectBlock(string pfConf)
+    {
+        foreach (var raw in pfConf.Split('\n'))
+        {
+            if (raw.TrimStart().StartsWith(PfAppDirect.MarkerBegin, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The doctor's reading of the app-direct block (plan macos-app-groups): expected while the session runs app mode (its
+    /// absence means direct verdicts are written into the utun and dropped), a leftover otherwise (a killed run — <c>cleanup-routing</c>
+    /// removes it). Null note = nothing to say (no app mode, no block).</summary>
+    public static (bool Ok, string? Note) AppDirectVerdict(bool hasBlock, bool appMode) => (hasBlock, appMode) switch
+    {
+        (true, true) => (true, "app-direct pf block installed"),
+        (false, true) => (false, $"app mode is on but /etc/pf.conf has no app-direct block — \"this device\" app flows are dropped"),
+        (true, false) => (false, "leftover app-direct pf block in /etc/pf.conf while not in app mode — run cleanup-routing"),
+        _ => (true, null),
+    };
 }

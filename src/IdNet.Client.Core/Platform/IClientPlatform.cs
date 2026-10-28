@@ -126,6 +126,25 @@ public interface IClientPlatform
     /// macOS and test fakes select no apps at all. Mirrored to <c>/api/state.platform.appExitNodes</c> / <c>appExitNodesReason</c>.</summary>
     string? AppExitNodesUnsupported => "choosing an exit node per app is not available on this platform";
 
+    /// <summary>Why an app group cannot send its apps directly out "this device" (<c>local</c>) on this host, or null when it can
+    /// (plan macos-app-groups). Default null — Linux (cgroup v2: the group's apps never enter the TUN) and Android (excluded from the
+    /// VPN) are unchanged; macOS phase 1 names what is missing. A host whose app list works mirrors it to
+    /// <c>/api/state.platform.appLocal</c> / <c>appLocalReason</c>, and <c>PUT /api/routing</c> refuses an app group whose gateway is
+    /// <c>local</c> while it is set. Lives here next to <see cref="AppExitNodesUnsupported"/> for the same reason: Android is not an
+    /// <c>IAppSplitTunnel</c>.</summary>
+    string? AppLocalUnsupported => null;
+
+    /// <summary>Whether an app id may be an absolute executable path (plan macos-app-groups: macOS CLI tools have no bundle id). Default
+    /// false — Linux and Android ids are desktop-file / package names; <c>PUT /api/routing</c> refuses an app id starting with
+    /// <c>/</c> on such a host. Mirrored to <c>/api/state.platform.appPaths</c> while the app list works.</summary>
+    bool AppPaths => false;
+
+    /// <summary>This host's canonical form of an app id (plan macos-app-groups — macOS resolves an executable path with
+    /// <c>realpath</c>, so a symlinked tool and its target are one app). Called for every (trimmed, non-empty) app id of an incoming
+    /// <c>exitNodes.appGroups</c> PUT before anything is written: the returned <c>Id</c> is what is stored (and what duplicates are
+    /// detected on); a non-null <c>Error</c> is the PUT's 400 message and nothing is saved. Default: the id unchanged.</summary>
+    (string? Id, string? Error) NormalizeAppId(string id) => (id, null);
+
     // ---- self-update: install a verified artifact over this process's own executable (plan client-auto-update) ---
 
     /// <summary>The install + restart half of a self-update (plan client-auto-update): replace this process's own executable with the hash-verified artifact at <paramref name="stagedFile"/> and bring the new version back up. Linux/macOS write `<exe>.new` next to the install path, chmod it 0755 and rename over the original — atomic on one filesystem, so a crash never leaves a half-written binary; Windows renames the running exe aside to `<exe>.old` (deleted at the next start) and copies under the original name. The restart goes through the service manager when this machine runs as one — systemd `restart <basename>.service`, launchd `kickstart -k system/network.idnet.mac`, or a stop/start of the <c>idnet-client-win</c> service — otherwise the new binary is re-exec'd/relaunched with exactly the args that started this process. Returns null once installed and the restart triggered (the old instance exits itself, so nothing must follow a successful call); non-null = human-readable actionable error when the install path cannot be written by this user (names what's missing + points at the server's public /downloads page) — surfaced verbatim by the web layer.</summary>

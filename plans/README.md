@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via pf `route-to` reflection in app mode. | Code landed (partially-implemented); "this device" for app groups ships disabled until the macOS 26 pf `route-to` spike passes; manual macOS 26 checks, real `pcblist_n` dumps, Safari/WebKit attribution and an android-workload build remain |
 
 ## Tasks
 

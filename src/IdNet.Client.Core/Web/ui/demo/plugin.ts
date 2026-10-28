@@ -9,11 +9,12 @@
 // /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz and a `log` line every 5 s.
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. The app groups (plan traffic-rules-app-groups) follow RoutingApi: GET /api/apps answers only on a
-// platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation, any allowedApps key is a 400.
+// platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation, any allowedApps key is a 400;
+// plan macos-app-groups: a "local" group where platform.appLocal is false and a path id without platform.appPaths are 400s too.
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PortForward, Profile, RouteMode, WireAppGroup, WireExitRule } from "../src/types";
+import type { AccessRule, PlatformInfo, PortForward, Profile, RouteMode, WireAppGroup, WireExitRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -100,8 +101,15 @@ function routingCheck(s: DemoState, b: Body): Reply {
 }
 
 // PUT exitNodes.appGroups — RoutingSettings.ValidateAppGroups mirrored with the server's words (names trimmed, non-empty, unique
-// case-insensitively; one group per app; a gateway on a host that picks a node per app; at most 8 distinct nodes). null = valid.
-function appGroupsError(groups: WireAppGroup[], requireGateway: boolean): string | null {
+// case-insensitively; one group per app; a gateway on a host that picks a node per app; at most 8 distinct nodes) plus RoutingApi's
+// host checks (plan macos-app-groups: "this device" where the host refuses it, path ids where it has none). null = valid.
+function appGroupsError(groups: WireAppGroup[], platform: PlatformInfo | null | undefined): string | null {
+  const requireGateway = platform?.appExitNodes === true;
+  for (const g of groups) {
+    if (platform?.appLocal === false && String(g.gateway ?? "").trim() === "local")
+      return `app group “${String(g.name ?? "").trim()}”: this device is not available on ${platform.name ?? "this platform"} — ${platform.appLocalReason ?? ""}`;
+    for (const app of g.apps ?? []) if (app.trim().startsWith("/") && platform?.appPaths !== true) return `app “${app.trim()}”: paths are not supported on this platform`;
+  }
   const names = new Set<string>();
   const owners = new Map<string, string>();
   const nodes = new Set<string>();
@@ -175,7 +183,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       // plan traffic-rules-app-groups: the flat app list is gone — a stale client's allowedApps key is refused before anything is written
       if ("allowedApps" in b) return [400, { error: "allowedApps was replaced by exitNodes.appGroups" }];
       const appGroups = (b.exitNodes as { appGroups?: WireAppGroup[] | null } | undefined)?.appGroups;
-      const appErr = appGroups ? appGroupsError(appGroups, s.st.platform?.appExitNodes === true) : null;
+      const appErr = appGroups ? appGroupsError(appGroups, s.st.platform) : null;
       if (appErr) return [400, { error: appErr }];
       // per-key like RoutingApi: the exit block merges (an absent default/groups/rules/appGroups keeps the stored one), fullTunnel follows routeMode
       const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };

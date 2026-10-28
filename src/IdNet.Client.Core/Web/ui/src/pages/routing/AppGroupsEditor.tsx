@@ -11,11 +11,13 @@
 // is inactive, shows the host's reason (appsReason, else a generic line) and fetches NOTHING (/api/apps answers 404 there); with it,
 // /api/apps is fetched once, the first time the Traffic rules sub-tab is actually shown (labels + the picker; a failed enumeration
 // leaves the ids without labels). Node options need `appExitNodes` (Linux cgroup v2, Android 10+) — else they are disabled with
-// `appExitNodesReason` (Android 8–9). Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app VPN
+// `appExitNodesReason` (Android 8–9); "this device" needs `appLocal !== false` — else it is disabled and the host's `appLocalReason` shows
+// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app VPN
 // (Android: no per-destination routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next
 // connect would reach only the mesh — computed from the draft, so the warning shows BEFORE the save that would cause it.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
+import { appLocalWhy } from "../../components/GatewayOptions";
 import TableWrap from "../../components/TableWrap";
 import { TrashIcon } from "../../components/icons";
 import { useClient } from "../../client";
@@ -39,8 +41,8 @@ export default function AppGroupsEditor() {
       reason: x.st.platform?.appsReason?.trim() || NO_APPS_REASON,
       platform: x.st.platform,
       gateways: x.st.gateways,
-      // Wording only: Linux re-reads the app groups while app mode is on (edits reach new connections live); Android bakes them at connect.
-      isLinux: String(x.st.platform?.name || "").toLowerCase() === "linux",
+      // Wording only: Linux and macOS re-read the app groups while app mode is on (edits reach new connections live); Android bakes them at connect.
+      live: ["linux", "macos"].includes(String(x.st.platform?.name || "").toLowerCase()),
       // A per-app VPN (no per-destination routing: Android) with "this device" as the unmatched target: only tunnel apps use the VPN at all.
       appsOnlyTarget: x.st.platform?.localExit !== true && unmatchedTarget(x.exitDefault) === LOCAL_EXIT,
       mesh: x.routeMode === "mesh",
@@ -118,6 +120,7 @@ export default function AppGroupsEditor() {
   const inert = s.mesh;
   const labels = new Map((inventory ?? []).map((a) => [a.package, a.label]));
   const nodesWhy = s.platform?.appExitNodes === true ? null : s.platform?.appExitNodesReason?.trim() || NO_APP_NODES_REASON;
+  const localWhy = s.platform?.appLocal === false ? appLocalWhy(s.platform) : null; // absent (older backend) = "this device" as before
   const defaultGroup = s.appGroups.find((g) => g.name === lastGroup) ?? s.appGroups[0];
 
   const memberRow = (g: AppGroupDraft, id: string): ReactNode => {
@@ -155,9 +158,9 @@ export default function AppGroupsEditor() {
       <div className="net-head sub">
         <h3>
           App groups
-          {/* when SAVED app-group edits take effect: Android at the next connect; Linux too for turning app groups on/off, live while on */}
+          {/* when SAVED app-group edits take effect: Android at the next connect; Linux / macOS too for turning app groups on/off, live while on */}
           <ApplyBadge kind="next-connect" />
-          {s.isLinux && <ApplyBadge kind="live" />}
+          {s.live && <ApplyBadge kind="live" />}
         </h3>
         <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device — ahead of the domain rules</span>
         <span className="spacer"></span>
@@ -177,6 +180,11 @@ export default function AppGroupsEditor() {
       {nodesWhy && (
         <p id="app-groups-nodes-unavailable" className="dim hint">
           {nodesWhy} — a group can send its apps out this device or follow the Connection page target
+        </p>
+      )}
+      {localWhy && (
+        <p id="app-groups-local-unavailable" className="dim hint">
+          {localWhy} — a group sends its apps through an exit node for now
         </p>
       )}
       {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect falls back to mesh only) */}
@@ -203,7 +211,7 @@ export default function AppGroupsEditor() {
       )}
       {showNewGroup && <NewAppGroupModal gwOpts={gwOpts} onCreated={(name) => setLastGroup(name)} onClose={() => setShowNewGroup(false)} />}
       {picking && defaultGroup && (
-        <AddAppModal inventory={inventory} groups={s.appGroups} defaultGroupUid={defaultGroup.uid} failed={failed} onAdd={addApp} onClose={() => setPicking(false)} />
+        <AddAppModal inventory={inventory} groups={s.appGroups} defaultGroupUid={defaultGroup.uid} failed={failed} appPaths={s.platform?.appPaths === true} onAdd={addApp} onClose={() => setPicking(false)} />
       )}
     </div>
   );

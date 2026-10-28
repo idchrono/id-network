@@ -1033,6 +1033,111 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("Apps@:firefox", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
     }
 
+    private const string MacLocalReason = "this device for app groups on macOS needs the reflection path";
+
+    [Fact]
+    public async Task State_Platform_App_Local_And_App_Paths_Follow_The_App_List_And_The_Platform()
+    {
+        // Plan macos-app-groups. No app list (this fixture's platformless app): neither capability, and no reason.
+        var platform = (await GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.False(platform.GetProperty("appLocal").GetBoolean());
+        Assert.False(platform.TryGetProperty("appLocalReason", out _)); // null = omitted
+        Assert.False(platform.GetProperty("appPaths").GetBoolean());
+
+        // An app list on a host with the interface defaults (Linux / Android shape): "this device" works, no path ids.
+        _app.Apps = new FakeInventory();
+        platform = (await GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.True(platform.GetProperty("appLocal").GetBoolean());
+        Assert.False(platform.TryGetProperty("appLocalReason", out _));
+        Assert.False(platform.GetProperty("appPaths").GetBoolean());
+
+        // macOS phase 1 shape: no "this device" for app groups (with the reason), path ids allowed.
+        await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
+        platform = (await mac.GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.True(platform.GetProperty("appExitNodes").GetBoolean());
+        Assert.False(platform.GetProperty("appLocal").GetBoolean());
+        Assert.Equal(MacLocalReason, platform.GetProperty("appLocalReason").GetString());
+        Assert.True(platform.GetProperty("appPaths").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Routing_App_Group_On_This_Device_Is_Refused_When_The_Host_Cannot_And_Nothing_Is_Written()
+    {
+        // Plan macos-app-groups: the refusal runs before the first slot is written — the advertised subnets and domain rules of the
+        // same body are not saved either.
+        await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
+        var res = await mac.PutRoutingAsync("""
+            {"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}],
+             "appGroups":[{"name":"Work","gateway":"node-a","apps":["com.example.work"]},{"name":" Direct ","gateway":" local ","apps":["com.example.steam"]}]}}
+            """);
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal($"app group “Direct”: this device is not available on app-nodes — {MacLocalReason}", await ErrorAsync(res));
+        Assert.Empty(mac.App.Routing.AppGroups);
+        Assert.Empty(mac.App.Routing.AdvertisedSubnets);
+        Assert.Empty(mac.App.Routing.ExitRules);
+
+        // A node or "not chosen" is fine there.
+        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["com.example.work"]}]}}""")).StatusCode);
+        Assert.Equal("Work@node-a:com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+
+        // The interface default (Linux / Android) keeps "this device".
+        await using var linux = new PlatformWeb(new AppNodesPlatform(null));
+        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Direct","gateway":"local","apps":["steam"]}]}}""")).StatusCode);
+        Assert.Equal("Direct@local:steam", AppGroupsText(await linux.GetJsonAsync("/api/routing")));
+    }
+
+    [Fact]
+    public async Task Routing_Path_App_Id_Is_Refused_Without_App_Paths_And_Nothing_Is_Written()
+    {
+        // Plan macos-app-groups: the interface default (Linux / Android) has no path ids.
+        await using var linux = new PlatformWeb(new AppNodesPlatform(null));
+        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync(KeptAppGroup)).StatusCode);
+
+        var res = await linux.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":["firefox"," /usr/bin/curl "]}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        Assert.Equal("app “/usr/bin/curl”: paths are not supported on this platform", await ErrorAsync(res));
+        Assert.Equal("Kept@local:com.kept", AppGroupsText(await linux.GetJsonAsync("/api/routing"))); // the stored groups stay
+        Assert.Empty(linux.App.Routing.AdvertisedSubnets);
+
+        // A host with path ids takes it.
+        await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
+        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":["/usr/bin/curl"]}]}}""")).StatusCode);
+        Assert.Equal("Tools@node-a:/usr/bin/curl", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+    }
+
+    [Fact]
+    public async Task Routing_App_Ids_Are_Stored_Normalized_And_A_Normalize_Error_Is_A_400_That_Writes_Nothing()
+    {
+        // Plan macos-app-groups: the host's canonical form (macOS realpath) is what is stored, and duplicates are found on it.
+        static (string? Id, string? Error) Realpath(string id) => id switch
+        {
+            "/usr/local/bin/tool" => ("/opt/tool/bin/tool", null), // a symlink to its target
+            "/missing" => (null, "app “/missing” does not exist"),
+            _ => (id, null),
+        };
+
+        await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true, Realpath));
+        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync(
+            """{"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":[" /usr/local/bin/tool ","com.example.work"]}]}}""")).StatusCode);
+        Assert.Equal("Tools@node-a:/opt/tool/bin/tool,com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+        using (var reloaded = new RoutingSettings(mac.RoutingPath))
+        {
+            Assert.Equal(new[] { "/opt/tool/bin/tool", "com.example.work" }, Assert.Single(reloaded.AppGroups).Apps); // and on disk
+        }
+
+        var missing = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"appGroups":[{"name":"Other","gateway":"node-b","apps":["/missing"]}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
+        Assert.Equal("app “/missing” does not exist", await ErrorAsync(missing));
+        Assert.Equal("Tools@node-a:/opt/tool/bin/tool,com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing"))); // nothing written
+        Assert.Empty(mac.App.Routing.AdvertisedSubnets);
+
+        // The link and its target are one app: listing both in two groups is a duplicate.
+        var twice = await mac.PutRoutingAsync(
+            """{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":["/usr/local/bin/tool"]},{"name":"B","gateway":"node-b","apps":["/opt/tool/bin/tool"]}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, twice.StatusCode);
+        Assert.Equal("app “/opt/tool/bin/tool” is in two groups: “A” and “B”", await ErrorAsync(twice));
+    }
+
     /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
     private sealed class FakeInventory : IAppInventory
     {
@@ -1048,6 +1153,9 @@ public class DesktopWebApiTests : IAsyncLifetime
         private readonly HttpClient _http;
 
         public DesktopApp App { get; }
+
+        /// <summary>The routing store's file — for "and on disk" checks.</summary>
+        public string RoutingPath => Path.Combine(_dir, "routing.json");
 
         public PlatformWeb(IClientPlatform platform)
         {
@@ -1094,12 +1202,17 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    /// <summary>A platform that only answers the per-app exit-node capability (plan traffic-rules-app-groups); nothing here connects,
-    /// so every kernel-touching member refuses.</summary>
-    private sealed class AppNodesPlatform(string? appExitNodesUnsupported) : IClientPlatform
+    /// <summary>A platform that only answers the per-app capabilities — exit node per app (plan traffic-rules-app-groups); "this
+    /// device", path ids and the app-id normalizer (plan macos-app-groups, default = the interface defaults); nothing here connects, so
+    /// every kernel-touching member refuses.</summary>
+    private sealed class AppNodesPlatform(string? appExitNodesUnsupported, string? appLocalUnsupported = null, bool appPaths = false,
+        Func<string, (string? Id, string? Error)>? normalizeAppId = null) : IClientPlatform
     {
         public string Name => "app-nodes";
         public string? AppExitNodesUnsupported => appExitNodesUnsupported;
+        public string? AppLocalUnsupported => appLocalUnsupported;
+        public bool AppPaths => appPaths;
+        public (string? Id, string? Error) NormalizeAppId(string id) => normalizeAppId?.Invoke(id) ?? (id, null);
         public ITun CreateTun() => throw new NotSupportedException();
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();

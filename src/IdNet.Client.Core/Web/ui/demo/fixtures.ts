@@ -40,7 +40,8 @@ export interface DemoState {
 
 // The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
 // capability-gated states (plan traffic-rules-app-groups): linux (cgroup v2: app groups + a node per group), android (10+: app groups +
-// nodes, domain rules inert), android9 (app groups without nodes), linux-v1 and windows (no app list: the section is inactive).
+// nodes, domain rules inert), android9 (app groups without nodes), macos (plan macos-app-groups: bundle ids + CLI tools by path, nodes per
+// group, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
@@ -53,10 +54,20 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
   },
+  macos: {
+    name: "macOS",
+    localExit: true,
+    apps: true,
+    appExitNodes: true,
+    appLocal: false,
+    appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26",
+    appPaths: true,
+  },
   windows: { name: "Windows", localExit: true, appExitNodes: false },
 };
 
-// The app inventory per kind of host: Linux application-menu entries (.desktop ids) or Android launchable packages — long labels on purpose.
+// The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
+// (bundle ids) — long labels on purpose.
 const LINUX_APPS: AppEntry[] = [
   ["Firefox Web Browser", "firefox.desktop"],
   ["Chromium", "chromium.desktop"],
@@ -74,6 +85,16 @@ const ANDROID_APPS: AppEntry[] = [
   ["YouTube", "com.google.android.youtube"],
   ["Banking app of a regional bank with a remarkably long launcher label", "pl.example.bank.mobile.retail"],
   ["Spotify", "com.spotify.music"],
+].map(([label, pkg]) => ({ label, package: pkg }));
+const MAC_APPS: AppEntry[] = [
+  ["Safari", "com.apple.Safari"],
+  ["Google Chrome", "com.google.Chrome"],
+  ["Telegram", "ru.keepcoder.Telegram"],
+  ["Steam", "com.valvesoftware.steam"],
+  ["Visual Studio Code — Insiders Edition with a very long application name", "com.microsoft.VSCodeInsiders"],
+  ["Mail", "com.apple.mail"],
+  ["VLC", "org.videolan.vlc"],
+  ["Spotify", "com.spotify.client"],
 ].map(([label, pkg]) => ({ label, package: pkg }));
 
 const T0 = Date.now();
@@ -202,13 +223,15 @@ export function createDemoState(platformKey = "linux"): DemoState {
   const id = (i: number) => peers[i].nodeId;
   const platform = DEMO_PLATFORMS[platformKey] ?? DEMO_PLATFORMS.linux;
   const android = platform.name === "Android";
-  const inventory = android ? ANDROID_APPS : LINUX_APPS;
+  const macos = platform.name === "macOS";
+  const inventory = android ? ANDROID_APPS : macos ? MAC_APPS : LINUX_APPS;
   const app = (i: number) => inventory[i].package;
   // plan traffic-rules-app-groups: a node group, a "this device" group and a group migrated from the old flat app list ("" = not
   // chosen — on a host that picks a node per app its row asks to "pick an exit node", and a save of the app part waits for one)
   const appGroups: WireAppGroup[] = [
     { name: "browsers-and-everything-that-should-look-like-the-frankfurt-office", gateway: id(0), apps: [app(0), app(1)] },
-    { name: "direct", gateway: "local", apps: [app(3)] },
+    // macOS cannot send an app group out this device yet (appLocal false) — its second group is CLI tools by path through a node instead
+    macos ? { name: "cli-tools", gateway: id(8), apps: [app(3), "/usr/local/bin/tool", "/opt/homebrew/bin/yt-dlp"] } : { name: "direct", gateway: "local", apps: [app(3)] },
     { name: "Apps", gateway: "", apps: [app(2)] },
   ];
   const groups = [

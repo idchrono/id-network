@@ -126,6 +126,8 @@ header {
 .apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the add-app picker (plan full-tunnel-app-domain-rules, traffic-rules-app-groups): a launcher list can be long — scroll inside instead of stretching the page */
 .apps-list button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; gap: var(--s1); } /* same box as .row-actions icons */
 .app-picker button.app-pick { width: 100%; justify-content: flex-start; text-align: left; border-color: transparent; } /* a whole picker entry is one button */
+.add-app-path-row { display: flex; gap: var(--s2); align-items: center; } /* the add-app modal's "add by path" (plan macos-app-groups): the path input fills, its button keeps its size */
+#add-app-path { flex: 1 1 auto; min-width: 0; width: auto; }
 .conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
 .checkline { display: flex; align-items: center; gap: 7px; margin: 4px 0 10px; }
 #summary { margin: 2px 0; font-size: 12.5px; }

@@ -91,13 +91,42 @@ public interface IAppSplitTunnel
 /// tunnelled flow belongs to implements this NEXT TO <see cref="Platform.IClientPlatform"/> — Linux reads the app group's gateway
 /// slot back from the SNAT source-port range, Android 10+ asks <c>ConnectivityManager.getConnectionOwnerUid</c> once per new flow.
 /// <see cref="Tunnel.Engine"/> hands <see cref="GatewayFor"/> to the session's MeshNode (<c>MeshNode.Options.FlowGatewayFor</c>) for
-/// rule-applying sessions only; the node asks it first in its exit pick, for non-DNS IPv4 TCP/UDP packets.</summary>
+/// rule-applying sessions only; the node asks it first in its exit pick, for non-DNS IPv4 TCP/UDP packets. macOS (plan macos-app-groups)
+/// asks its socket-owner lookup the same way and, in app mode, may answer "this device" too (see <see cref="GatewayFor"/>).</summary>
 public interface IAppFlowGateways
 {
     /// <summary>The node id the flow's app is pinned to, or null for no opinion (not an app flow, an app group that follows the
-    /// Connection page target, an unknown owner). Never <c>"local"</c>: "this device" apps never enter the TUN. Runs on the packet
-    /// path — it must be cheap and must not throw; an offline or unknown id simply falls through to the rules and the selection.</summary>
+    /// Connection page target, an unknown owner). May answer <see cref="Tunnel.Gateway.Local"/> (<c>"local"</c>, plan macos-app-groups):
+    /// a "this device" app whose flows DO enter the TUN (macOS app mode) — the node reflects such a flow only when the session wires
+    /// <c>MeshNode.Options.LocalEgress</c>; otherwise <c>local</c> falls through like an offline node. Linux and Android never answer it
+    /// (their "this device" apps never enter the TUN). Runs on the packet path — it must be cheap and must not throw; an offline or
+    /// unknown id simply falls through to the rules and the selection.</summary>
     string? GatewayFor(FlowKey flow);
+}
+
+/// <summary>Optional host capability for the macOS app mode (plan macos-app-groups): a platform whose "this device" apps' flows DO enter
+/// the TUN (no cgroups, no per-app VPN) implements this NEXT TO <see cref="Platform.IClientPlatform"/> to send a direct verdict out the
+/// physical interface by reflection — the packet is written back into the TUN and a firewall block (macOS: pf <c>route-to</c> + NAT)
+/// takes it out the WAN. <see cref="Tunnel.Engine"/> runs a session in app mode only when it is a rule-applying one, the platform
+/// implements this, <see cref="Platform.IClientPlatform.AppLocalUnsupported"/> is null and the app groups route at least one app at
+/// connect (<see cref="Tunnel.ConnectParams.AppMode"/>): the TUN base always, no per-destination carve-out routes, and
+/// <see cref="Reflect"/> wired as the session MeshNode's <c>LocalEgress</c> once <see cref="InstallAppDirect"/> succeeded.</summary>
+public interface IAppLocalEgress
+{
+    /// <summary>Installs the reflection plumbing for this session (macOS: the <c>PfAppDirect</c> block for the session's utun, overlay
+    /// IP and the physical interface / gateway) and switches the platform's flow resolver into local-reporting mode (its "this device"
+    /// apps answer <c>local</c>). Called after the TUN base is up, and again when the overlay IP is reassigned (must be idempotent).
+    /// Throws on failure — the engine then logs an error and runs the session without reflection.</summary>
+    void InstallAppDirect(Platform.TunnelRouting routing);
+
+    /// <summary>Removes what <see cref="InstallAppDirect"/> installed and switches the flow resolver back (no <c>local</c> answers).
+    /// Best effort: never throws — called on every app-mode teardown, also after a failed install.</summary>
+    void RemoveAppDirect();
+
+    /// <summary>Writes one outbound packet (a raw IPv4 datagram with a direct verdict) back into the session's TUN for the reflection
+    /// block to route out. Runs on the packet path with a span of the TUN pump's pooled buffer: it must consume the span synchronously,
+    /// be cheap, and never throw (a failure drops the packet).</summary>
+    void Reflect(ReadOnlySpan<byte> packet);
 }
 
 /// <summary>Host capability seam replacing the desktop self-update pipeline behind the standard updates contract (plan

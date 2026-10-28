@@ -66,15 +66,37 @@ public static class PfDnsRedirect
         return InsertInTranslationSection(pristine, Block(localPort));
     }
 
-    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior.</summary>
-    private static string InsertInTranslationSection(string content, string block)
+    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior. Shared with <see cref="PfAppDirect"/> (its nat half lands in the same section).</summary>
+    private const string IdnetMarkerPrefix = "# idnet "; // every client-managed pf marker (dns redirect, exit node, app direct) starts with it
+
+    internal static string InsertInTranslationSection(string content, string block)
     {
         var lines = content.Split('\n');
+        var openBlock = -1; // first line of the idnet-managed marker block we are inside, -1 outside — PfNat's pass line and PfAppDirect's pass half are filter statements INSIDE marker pairs (plan macos-app-groups)
         for (var i = 0; i < lines.Length; i++)
         {
             var t = lines[i].TrimStart();
+            if (t.StartsWith(IdnetMarkerPrefix, StringComparison.Ordinal))
+            {
+                if (t.Contains(" begin", StringComparison.Ordinal))
+                {
+                    openBlock = i;
+                }
+                else if (t.TrimEnd().EndsWith(" end", StringComparison.Ordinal))
+                {
+                    openBlock = -1;
+                }
+
+                continue;
+            }
+
             if (t.StartsWith("anchor ", StringComparison.Ordinal) || t.StartsWith("match ", StringComparison.Ordinal) || t.StartsWith("block", StringComparison.Ordinal) || t.StartsWith("pass ", StringComparison.Ordinal))
             {
+                if (openBlock >= 0)
+                {
+                    i = openBlock; // a filter rule inside one of our blocks: insert before that whole block, never between its markers
+                }
+
                 var prefix = string.Join('\n', lines[..i]); // split consumed the separators — re-close the line before our block starts
                 if (prefix.Length > 0 && !prefix.EndsWith('\n'))
                 {

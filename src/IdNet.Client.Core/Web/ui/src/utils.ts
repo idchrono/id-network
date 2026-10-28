@@ -193,10 +193,12 @@ export function wireAppGroups(groups: readonly AppGroupDraft[]): WireAppGroup[] 
 // The gateway a NEW app group starts with. A host that picks a node per app (platform.appExitNodes) starts on the live pick when it
 // is a node, else the first node option, else this device — never "not chosen", which a save would refuse there. Elsewhere (Android
 // 8–9) a group cannot name a node, so it starts on "" (follow the Connection page target): the one way to put apps INTO the tunnel there.
+// Never on "this device" while the host disables it for app groups (platform.appLocal === false — macOS phase 1): with no node to
+// offer either, it starts on "" and the modal's select shows the (disabled) "follow the target" until a node comes online.
 export function defaultAppGateway(platform: PlatformInfo | null | undefined, nodeIds: readonly string[], activeGateway?: string | null): string {
   if (platform?.appExitNodes !== true) return "";
   if (activeGateway && activeGateway !== LOCAL_EXIT && nodeIds.includes(activeGateway)) return activeGateway;
-  return nodeIds[0] ?? LOCAL_EXIT;
+  return nodeIds[0] ?? (platform.appLocal === false ? "" : LOCAL_EXIT);
 }
 
 // Canonical layout: each group's members form ONE contiguous block (groups in file order), ungrouped rules last — so the
@@ -351,7 +353,8 @@ export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved">): boo
 // part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app VPN (apps, no per-destination
 // routing: Android) bakes which apps are inside at connect, while a group's node switch reaches new connections at once where the host
 // picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
-// mesh; Linux re-reads the app groups while app mode is on (any app in any group), so edits reach NEW connections within seconds and
+// mesh; Linux (and macOS — plan macos-app-groups: per-flow owner lookup, localExit true, so the same branch) re-reads the app groups
+// while app mode is on (any app in any group), so edits reach NEW connections within seconds and
 // only turning app mode on or off waits for the next connect. `savedAppGroups` is the snapshot BEFORE this save.
 export function trafficSavedMessage(o: {
   platform?: PlatformInfo | null;
