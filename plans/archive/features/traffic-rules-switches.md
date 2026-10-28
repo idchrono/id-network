@@ -1,13 +1,15 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-28
 updated: 2026-10-28
 ---
 
 # Traffic rules: "App groups" → "App rules", section and per-group on/off switches, unmatched-traffic target on top
 
-> Implemented (uncommitted) — see [Implementation Result](#implementation-result); manual deployment-time checks remain.
+## Status: Completed (2026-10-28 — c724dda)
+
+> Implemented in c724dda — see [Implementation Result](#implementation-result); manual deployment-time checks remain.
 
 ## Summary
 
@@ -432,7 +434,7 @@ and confirm it with a text search. Follow TDD: write tests first, layer by layer
 
 ## Implementation Result
 
-**Status:** completed · **Date:** 2026-10-28 · **Commit:** uncommitted
+**Status:** completed · **Date:** 2026-10-28 · **Commit:** c724dda
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
