@@ -27,6 +27,8 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 
 2. **Split the plan into tasks.** Explore the code the plan names (GitNexus `query`/`context` first, per `AGENTS.md`) so tasks are grounded in real files and symbols. Rules for a good split:
    - One task = one subagent run that leaves the tree building and its tests green. Prefer vertical slices over layer-by-layer cuts.
+   - Split into as many small tasks as dependencies allow — smaller is better than fewer. Each task gets few, simple acceptance criteria, each provable by a single command, test, or observation; if a task accumulates several or compound criteria, split it further.
+   - Minimal-diff rule: unless the plan or the task itself is explicitly about refactoring/cleanup, change only what the criterion requires — no incidental renames, reformatting, or restructuring of existing code while passing through it.
    - Order by dependency; record `Depends on` explicitly.
    - Every plan acceptance criterion is covered by at least one task's acceptance criteria; every task criterion is checkable (a command, a test, an observable behaviour, a file state).
    - Tests ship inside the task that changes behaviour, not in a separate trailing task.
@@ -79,7 +81,7 @@ WORKING-STYLE RULES (violations have killed previous runs of this plan):
 
 Then implement:
 1. Read AGENTS.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
-2. Read the plan and your task file. Implement exactly the task's Description, matching the surrounding code's style.
+2. Read the plan and your task file. Implement exactly the task's Description, matching the surrounding code's style. Keep the diff minimal: touch only what your criteria require and refactor existing code only when the task says to.
 3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests (add tests where behaviour changes), and run any command a criterion names.
 4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted.
 5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
