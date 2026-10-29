@@ -1,11 +1,13 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-29
 updated: 2026-10-29
 ---
 
 # Server web admin 2FA: admin token + TOTP sessions (phase 1, server only)
+
+## Status: Completed (2026-10-29 — 2a1a802)
 
 ## Summary
 
