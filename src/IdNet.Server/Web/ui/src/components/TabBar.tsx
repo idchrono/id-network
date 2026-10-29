@@ -8,6 +8,7 @@ export const TABS: { id: TabId; label: string }[] = [
     { id: "downloads", label: "Downloads" },
     { id: "proxy", label: "Proxy" },
     { id: "logs", label: "Logs" },
+    { id: "security", label: "Security" }, // plan server-web-2fa-totp task 06
 ];
 
 export default function TabBar() {

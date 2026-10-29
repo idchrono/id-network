@@ -1,10 +1,10 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, and the embedded exit node's merged status fields.
+description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, the embedded exit node's merged status fields, and the auth/TOTP session credential.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T15:04:45Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
@@ -15,6 +15,12 @@ sources:
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
     title: GET /api/logs — day files + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap)
+  - id: auth-endpoints
+    resource: src/IdNet.Server/Web/AuthEndpoints.cs
+    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp)
+  - id: security-service
+    resource: src/IdNet.Server/SecurityService.cs
+    title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
 ---
 
 # Web management API — contract (T0)
@@ -33,14 +39,85 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded exit node is registered, also to the
   **exit node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
   (the bind address is not configurable); the token still guards it.
-- Every request must send `Authorization: Bearer <admin-token>` when a token is configured (serve flag/env — T3).
-  Missing/bad token → `401`. **SSE exception:** `EventSource` cannot set headers, so `GET /api/events` also accepts
-  `?token=<admin-token>` (checked in constant time); the Bearer header still works there too.
+- With two-factor authentication **off** (the default), every request must send `Authorization: Bearer <admin-token>`
+  when a token is configured (serve flag/env — T3). Missing/bad token → `401`. **SSE exception:** `EventSource` cannot
+  set headers, so `GET /api/events` also accepts `?token=<admin-token>` (checked in constant time); the Bearer header
+  still works there too.
+- With two-factor authentication **on** (`totpRequired: true` from the public `GET /api/auth/status` — see
+  [Auth & two-factor](#auth--two-factor-plan-server-web-2fa-totp)), a central session gate runs *before routing* on
+  both hosts (loopback and mesh): every `/api/…` route except the exempt pair `GET /api/auth/status` +
+  `POST /api/auth/login` demands a live **session** credential obtained from login — sent as `Authorization: Bearer
+  <session>` or, for SSE, `?session=<session>`. The raw admin token alone then answers `401` everywhere but login
+  (also via `?token=`; the gate reads only the Bearer parameter and `?session=`). Any future route added under `/api/`
+  inherits enforcement with no per-endpoint work.
 - **Join endpoints are public**: `GET /join/{token}` and `GET /join/{token}/config` take **no** Bearer token — the
-  token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on them.
+  token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on them. They stay public
+  regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static UI catch-all.
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
+
+### Auth & two-factor (plan server-web-2fa-totp)
+
+One security service (`SecurityService`; state persisted in `<data>/security.json`, created 0600, atomic tmp+move
+rewrite) owns the TOTP secret lifecycle, the in-memory session store and per-source login lockout. The two auth routes
+are the only `/api/` paths the central session gate exempts; the four `/api/security/*` routes sit behind it like
+every other API path (with 2FA off they take the bare admin token — exactly what the enable flow needs to run before
+there are any sessions). Login and the four security routes answer `503` "the security service is not wired on this
+server" when no service is constructed (test-only — the shipped server always wires it); status simply reports
+`totpRequired: false`. Neither secret, code nor session token ever appears in a log line or an error body.
+
+#### GET /api/auth/status — second factor required? (public)
+
+`200 { "totpRequired": <bool> }` — true once TOTP has been confirmed enabled. Public by design: the SPA's login gate
+queries it before any credential exists, so the shape is secret-free by construction.
+
+#### POST /api/auth/login — obtain a session `{ token, code }`
+
+The **only** place the raw admin token travels when 2FA is on. `code` may be absent while 2FA is off (token alone logs
+in; sessions stay inert until the gate goes up). Success → `200`:
+
+```json
+{ "session": "<base64url of 32 CSPRNG bytes>", "expiresAt": "2026-10-29T15:34:00Z" }
+```
+
+Every subsequent request authenticates with that session (`Authorization: Bearer` / SSE `?session=`); the SPA persists
+the *session*, never the admin token, and re-shows the login gate on expiry (a `401` bounces to the gate everywhere).
+
+Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
+uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (malformed JSON counts as a failed
+login). While a source address is locked out, login is answered `429` without comparing anything. Lockout: 5 failures
+within 60 s from one source IP (IPv4-mapped IPv6 collapsed) lock it for 60 s; any successful login clears its history.
+
+The **session** itself: 30-min **sliding** TTL — every validated request extends it, 30 idle minutes are fatal; RAM-only
+(only its SHA-256 hash is stored), capped at 1000 concurrent sessions (at cap the soonest-expiring one is evicted);
+dropped by server restart and by disabling 2FA — all deliberate.
+
+#### POST /api/security/totp/setup — mint a pending secret
+
+`200 { "secretBase32": "…", "otpauthUri": "otpauth://totp/…" }` — render the URI as a QR in the Security tab. Nothing
+is enabled or persisted yet; walking away costs nothing (a re-setup replaces an unconfirmed pending secret; a restart
+discards it). Already-enabled → `409` ("disable it before enrolling a new secret" — never a silent swap).
+
+#### POST /api/security/totp/confirm `{ code }`
+
+Validates the authenticator's current code ONCE against the pending secret; success promotes it, flips enabled and
+writes security.json — this instant is when 2FA turns on for subsequent logins. Response `200 { "enabled": true }`.
+Wrong/absent code → `400` with no state change (retry within the window stays possible; the message names clock drift).
+
+#### GET /api/security/status
+
+`200 { "enabled": <bool>, "hasPendingSetup": <bool> }` — what the Security tab renders (on? setup awaiting confirm?).
+
+#### POST /api/security/totp/disable `{ code }`
+
+Requires a **currently-valid** code (proves the operator still holds the device), then clears flag + secret from RAM
+and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
+`200 { "enabled": false }`; wrong/absent code → `400`, nothing changes.
+
+Recovery without an authenticator: host access + `--web-totp-reset` erases the stored state before startup (one log
+line, idempotent) — there are **no backup codes by design**. TOTP over plain HTTP defends a stolen static token but
+NOT an on-path attacker sniffing a live login ([security model](../core/security-and-limitations.md#web-management-ui)).
 
 ### The networks area — REMOVED (single-network server)
 
@@ -128,7 +205,7 @@ while that listener is bound** (it binds once the node is up — an overlay-IP r
 while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
 — no `/dev/net/tun`, refused join, NAT/iptables failure, …). There is no `exit` sub-object: the single node IS the
 exit. Read-only — no control surface exists. The UI's "Mesh access" card renders the one node's URL line and the
-exit-capabilities line from this same object; same token gate as every other `/api` route (`401` without it).
+exit-capabilities line from this same object; same auth gate as every other `/api` route (`401` without a valid credential — the admin token with 2FA off, a live session with it on).
 
 ### GET /join/{token} — join page (public)
 
@@ -242,8 +319,9 @@ the request stays open until the archive is written and recorded.
 
 Streams the archive: `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="…"`,
 `Cache-Control: no-store`. `fileName` must be an exact manifest entry (no path separators — a traversal-shaped
-name is `404`), and the file must still exist on disk. Unknown or deleted → `404`. The Bearer token may also be
-sent as `?token=…` (the same fallback the SSE stream uses — a plain `<a href>` download).
+name is `404`), and the file must still exist on disk. Unknown or deleted → `404`. The credential may also be
+sent as a query param for plain `<a href>` downloads: `?token=<admin-token>` with 2FA off (the fallback the SSE
+stream uses too); with 2FA on the gate reads only the Bearer header or `?session=<session>`.
 
 ### DELETE /api/backups/{fileName} — delete an archive
 
@@ -390,7 +468,7 @@ The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ri
 | `limit` | integer ≥ 1, values above 5000 clamp silently to 5000 | non-integer or < 1 → `400 bad 'limit' …` |
 | `cursor` | opaque base64 `<yyyyMMdd>:<offset>` from a previous paged answer; ONLY valid with `sort=newest`; shape-checked before IO, undecodable-but-well-formed answers an empty page | wrong shape / no sort=newest → `400 bad 'cursor' …` |
 
-Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `LogFileReader.QueryBackward` (reverse ~256 KiB block reads, resumable cursors, ~32 MiB / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same Bearer gate as every other `/api` route) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
+Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `LogFileReader.QueryBackward` (reverse ~256 KiB block reads, resumable cursors, ~32 MiB / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same auth gate as every other `/api` route — admin token with 2FA off, live session with it on) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
 
 ### GET /api/logs/download — filtered log dump
 
@@ -433,6 +511,8 @@ a toast meanwhile).
 
 | endpoint | method behind it |
 |---|---|
+| GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
+| POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
 | GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |

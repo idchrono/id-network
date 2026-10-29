@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// all five tabs with data that gives each table at least one row: (a) every <table> is a card table (`rt`) with explicit ARIA roles —
+// every tab with data that gives each table at least one row: (a) every <table> is a card table (`rt`) with explicit ARIA roles —
 // display:block in compact drops native table semantics; (b) every td carries a data-label equal to the header text of its column
 // (rowSpan-aware: the Downloads version cell spans its release's artifact rows; "" for header-less action columns); (c) a button with
 // no visible text names itself through a .btn-label or an aria-label. Server tables also sit in a .table-wrap scroller for medium widths.
@@ -13,7 +13,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const TABS = ["Devices", "Backups", "Downloads", "Proxy", "Logs"];
+const TABS = ["Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]; // every tab the TabBar lists (plan server-web-2fa-totp added Security)
 
 const clients: ClientRow[] = [
     { clientId: "c-1", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "10.0.0.2", clientVersion: "1.0", gateway: true, transport: "tcp", exitTraffic: { aa01: { txBytes: 1, rxBytes: 2 } } },

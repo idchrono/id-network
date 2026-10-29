@@ -4,6 +4,8 @@ using IdNet.Core.Coordination;
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -33,8 +35,10 @@ namespace IdNet.Server.Web;
 /// that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
 /// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
-/// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null);
+/// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
+/// is the web-admin 2FA service (plan server-web-2fa-totp): it backs /api/auth/* plus the central session gate guarding
+/// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -80,6 +84,10 @@ public sealed class WebServer : IAsyncDisposable
 
     /// <summary>Resolved listen URL (also resolves an ephemeral port 0 — meaningful after <see cref="Start"/>).</summary>
     public string BaseUrl => _app.Urls.FirstOrDefault() ?? "http://127.0.0.1:0";
+
+    /// <summary>The loopback host's live route table — read by the route-enumeration guard test to prove every mapped
+    /// /api/* route sits behind the central session gate (plan server-web-2fa-totp task 03).</summary>
+    internal EndpointDataSource Routes => _app.Services.GetRequiredService<EndpointDataSource>();
 
     // ---- mesh listener (plan server-mesh-web-ui task 03) --------------------------------------
 
@@ -197,6 +205,7 @@ public sealed class WebServer : IAsyncDisposable
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
+        AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);
         BackupsEndpoints.Map(app, o);
@@ -205,6 +214,7 @@ public sealed class WebServer : IAsyncDisposable
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
+        AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
         app.MapGet("/", () => _ui.Serve("index.html"));

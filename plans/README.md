@@ -14,6 +14,7 @@
 | Name | Description | Blockers |
 |------|-------------|----------|
 | [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via a user-space relay in app mode (TCP fed by pf `route-to lo0` + `rdr`; UDP / ICMP echo relayed by the daemon). | Phase 1 verified on macOS 26; the reflection spike FAILED and phase 2 was re-planned to the rdr→lo0 relay; relay code landed 2026-10-29 (shipped disabled); the relay spike on a macOS 26 host gates the flip; real `pcblist_n` fixtures, Safari/WebKit attribution and an android-workload build remain |
+| [Server web admin 2FA: admin token + TOTP sessions (phase 1)](features/server-web-2fa-totp.md) | Optional TOTP (RFC 6238) second factor for the whole server web API: `/api/auth/login` exchanges token+code for a 30-min sliding session; Security tab with QR setup; `<data>/security.json`; `--web-totp-reset` recovery; no-op when disabled. | Implemented 2026-10-29, uncommitted; deployment-time verification remains: real authenticator-app QR scan on a phone, browser pass of gated login + Security tab at 400/768/1280 px dark+light, live restart drops sessions, mesh-host runtime gate proof (parity by construction only) |
 
 ## Tasks
 

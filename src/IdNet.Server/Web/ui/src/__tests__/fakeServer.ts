@@ -4,6 +4,8 @@
 // precedence, q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor → {entries[, truncated][, nextCursor]}), and GET /api/logs/download…
 // streams those matches as rendered text/plain lines via blob(). The legacy no-param "/api/logs" row keeps answering its frozen shape
 // untouched, and filtered requests still echo it when no seed was given, so every pre-existing consumer keeps working unchanged.
+// Since task-05 of server-web-2fa-totp it also answers /api/auth/status from a live totpRequired toggle and runs POST /api/auth/login
+// against ADMIN_TOKEN [+ VALID_CODE], handing out SESSION_TOKEN on success — see renderAtGate/stubServer({signedIn,requireTotp}).
 import { fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { vi, expect } from "vitest";
@@ -37,6 +39,71 @@ export class FakeEventSource {
 
 /** Override key holding the WireLogEntry[] seed that paged GET /api/logs?<filters> answers are computed from ([] default). */
 export const LOG_SEED_KEY = "/api/logs:paged";
+
+// ---- auth mode for the fake server (plan server-web-2fa-totp task 05) -----------------------------------------
+// The gate test drives POST /api/auth/login with these; setTotpRequired flips the mode mid-test (e.g. retry after a
+// wrong code), and every successful login hands back SESSION_TOKEN so tests can assert it — not ADMIN_TOKEN — is stored.
+export const ADMIN_TOKEN = "fake-admin-token";
+export const VALID_CODE = "123456";
+export const SESSION_TOKEN = "fake-session-token";
+
+// ---- /api/security/* for task 06 (Security tab) -------------------------------------------------------------------
+// A tiny SecurityService mirror inside stubServer: seeded from overrides["/api/security/status"] and mutated by the
+// three POSTs exactly like the real service — Setup re-mints while off / 409s while on; Confirm promotes only on
+// VALID_CODE; Disable clears only on VALID_CODE. The messages below are the server's own copy so tests can assert the
+// UI surfaces {error} verbatim. SECURITY_SECRET is the canned base32 every setup answer carries.
+export const SECURITY_SECRET = "JBSWY3DPEHPK3PXP";
+
+interface SecurityState {
+    enabled: boolean;
+    pending: boolean;
+}
+
+const jsonOk = (obj: unknown) => ({ status: 200, ok: true, statusText: "OK", json: async () => obj });
+const jsonErr = (status: number, error: string) => ({ status, ok: false, statusText: "Error", json: async () => ({ error }) });
+
+/** One /api/security/* answer against the live state; mirrors AuthEndpoints' four routes request-for-request. */
+function answerSecurity(state: SecurityState, p: string, init?: RequestInit) {
+    if (p === "/api/security/status") return jsonOk({ enabled: state.enabled, hasPendingSetup: !state.enabled && state.pending });
+    let code = "";
+    try {
+        code = String((JSON.parse(String(init?.body)) as { code?: string }).code ?? "");
+    } catch {
+        /* malformed/absent body → treated as no code, answered like the endpoint's empty-code 400s */
+    }
+    if (p === "/api/security/totp/setup" && init?.method === "POST") {
+        if (state.enabled) return jsonErr(409, "two-factor authentication is already enabled — disable it before enrolling a new secret");
+        state.pending = true; // re-mints over an earlier unconfirmed pending secret
+        return jsonOk({ secretBase32: SECURITY_SECRET, otpauthUri: `otpauth://totp/idnet:admin?secret=${SECURITY_SECRET}&issuer=idnet` });
+    }
+    if (p === "/api/security/totp/confirm" && init?.method === "POST") {
+        if (!code) return jsonErr(400, 'a JSON body with the 6-digit "code" from your authenticator app is required');
+        if (state.enabled || !state.pending || code !== VALID_CODE)
+            return jsonErr(
+                400,
+                "that code did not match — use the current one from your authenticator app (if it keeps failing, check for clock drift between the phone and this server: TOTP depends on both clocks)",
+            );
+        state.enabled = true;
+        state.pending = false;
+        return jsonOk({ enabled: true });
+    }
+    if (p === "/api/security/totp/disable" && init?.method === "POST") {
+        if (!code)
+            return jsonErr(400, 'a JSON body with the current 6-digit "code" from your authenticator app is required to disable two-factor authentication');
+        if (!state.enabled || code !== VALID_CODE)
+            return jsonErr(400, "that code is not currently valid — disabling two-factor authentication requires the code your authenticator app shows right now");
+        state.enabled = false;
+        state.pending = false; // Disable clears everything, sessions included
+        return jsonOk({ enabled: false });
+    }
+    return jsonErr(404, "not found");
+}
+
+
+let totpRequiredMode = false; // live value served by GET /api/auth/status; reset by stubServer, flipped via the setter
+export const setTotpRequired = (on: boolean): void => {
+    totpRequiredMode = on;
+};
 
 interface SeedEntry {
     tsUtc?: string | null;
@@ -132,17 +199,41 @@ function renderDownload(rows: SeedEntry[]): string {
 }
 
 /** Signs the SPA in with a stored token against `overrides` on top of { "/api/clients": [] }; returns the fetch mock (calls = [path, init]). */
-export function stubServer(overrides: Record<string, unknown> = {}) {
+export function stubServer(overrides: Record<string, unknown> = {}, opts: { signedIn?: boolean; requireTotp?: boolean } = {}) {
     localStorage.clear(); // also drops LogConsole's persisted query — every test boots the console from defaults unless it seeds one
-    localStorage.setItem(TOKEN_KEY, "t"); // a stored token signs in on load — same path as a returning admin
+    if (opts.signedIn !== false) localStorage.setItem(TOKEN_KEY, "t"); // a stored token signs in on load — same path as a returning admin
+    totpRequiredMode = opts.requireTotp === true; // auth mode starts off unless the test asks for the 2FA gate
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
     const table: Record<string, unknown> = { "/api/clients": { clients: [] }, ...overrides };
     const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
+    // Live TOTP state for /api/security/* — seeded from the override row and mutated across POSTs like SecurityService.
+    const secSeed = (table["/api/security/status"] ?? {}) as { enabled?: boolean; hasPendingSetup?: boolean };
+    const security: SecurityState = { enabled: secSeed.enabled === true, pending: secSeed.hasPendingSetup === true };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
-        void _init; // recorded by the mock for header/request assertions
         const p = String(path);
+        if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
         let body = table[p];
         if (body === undefined) {
+            // ---- /api/auth/* (plan server-web-2fa-totp): status answers the live toggle, login validates token [+ code] ----
+            if (p === "/api/auth/status")
+                return { status: 200, ok: true, statusText: "OK", json: async () => ({ totpRequired: totpRequiredMode }) };
+            if (p === "/api/auth/login" && _init?.method === "POST") {
+                let sent: { token?: string; code?: string } = {};
+                try {
+                    sent = JSON.parse(String(_init.body)) as { token?: string; code?: string };
+                } catch {
+                    /* malformed body → failed login, answered like every other failure */
+                }
+                const ok = sent.token === ADMIN_TOKEN && (!totpRequiredMode || sent.code === VALID_CODE);
+                return ok
+                    ? {
+                          status: 200,
+                          ok: true,
+                          statusText: "OK",
+                          json: async () => ({ session: SESSION_TOKEN, expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() }),
+                      }
+                    : { status: 401, ok: false, statusText: "Unauthorized", json: async () => ({ error: "invalid credentials" }) }; // uniform, mirrors the server
+            }
             const dl = /^\/api\/logs\/download(?:\?(.*))?$/.exec(p);
             const pg = /^\/api\/logs\?(.*)$/.exec(p);
             if (dl) {
@@ -176,6 +267,14 @@ export async function renderAuthed(overrides: Record<string, unknown> = {}) {
     const view = render(createElement(Root));
     await settle(); // bootstrap effect → loadClients GET lands and #app loses .hidden synchronously after it
     expect(view.container.querySelector("#app")?.className ?? "hidden").not.toContain("hidden");
+    return { fetchMock, view };
+}
+
+/** Renders App with NO stored token — boots straight to #gate; requireTotp drives the /api/auth/status answer. */
+export async function renderAtGate(opts: { requireTotp?: boolean } = {}) {
+    const fetchMock = stubServer({}, { signedIn: false, ...opts });
+    const view = render(createElement(Root));
+    await settle(); // let the mount-time GET /api/auth/status land before the test inspects the gate
     return { fetchMock, view };
 }
 

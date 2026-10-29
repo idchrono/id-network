@@ -136,7 +136,9 @@ export default function BackupsPage() {
                                     <td role="cell" data-label="" className="row-actions">
                                         <a
                                             className="ghost"
-                                            href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}`}
+                                            // dual credential slots like the SSE URL in store.tsx: ?token= serves the legacy
+                                            // bare-token fallback (2FA off), ?session= passes the central session gate (2FA on).
+                                            href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}&session=${encodeURIComponent(String(store.token))}`}
                                             title="download the archive — a full credential dump, store it safely"
                                         >
                                             download

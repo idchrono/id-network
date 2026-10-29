@@ -37,6 +37,85 @@ export function createApi(getToken: () => string | null, onUnauthorized: (messag
     return api as ApiFn;
 }
 
+// ---- auth (plan server-web-2fa-totp) ---------------------------------------------------------------------------
+// These two bypass the api() wrapper on purpose: both are public endpoints (the session gate exempts exactly them), and
+// login failures must NOT trigger the wrapper's blanket "401 → showGate" bounce — at the gate a failed login just shows
+// its uniform error line while the user stays put.
+
+export interface AuthStatusResponse {
+    totpRequired: boolean; // true once TOTP is enabled: the raw admin token alone no longer opens any other endpoint
+}
+
+// GET /api/auth/status — public, secret-free. Callers treat any failure (e.g. an old server without the route) as false.
+export async function authStatus(): Promise<AuthStatusResponse> {
+    const res = await fetch("/api/auth/status");
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return (await res.json()) as AuthStatusResponse;
+}
+
+export interface LoginResponse {
+    session: string; // short-lived session token — what every subsequent request authenticates with
+    expiresAt: string; // sliding-TTL expiry reported by the server (unused client-side: expiry surfaces as a 401)
+}
+
+// POST /api/auth/login {token, code} — the ONLY place the raw admin token is sent when 2FA is on. Throws with the
+// server's {error} text (or "HTTP <status>") and carries .status so callers can map the uniform 401 to their own copy.
+export async function login(token: string, code: string): Promise<LoginResponse> {
+    const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, code }),
+    });
+    let data: unknown = null;
+    try {
+        data = await res.json();
+    } catch {
+        data = null;
+    }
+    if (!res.ok) {
+        const err = new Error(((data as { error?: string } | null)?.error) || "HTTP " + res.status) as Error & {
+            status?: number;
+        };
+        err.status = res.status;
+        throw err;
+    }
+    return data as LoginResponse;
+}
+
+// ---- security management (plan server-web-2fa-totp task 06) ----------------------------------------------------
+// The four authenticated /api/security/* routes behind the central session gate, called through the normal api()
+// wrapper: while 2FA is on they need a live session (a 401 bounces to the gate as everywhere else), and every error
+// throws with the server's {error} text verbatim — that copy (clock-drift hint on repeated confirm failures etc.)
+// is exactly what the Security tab shows the operator.
+
+export interface SecurityStatus {
+    enabled: boolean; // true once setup was confirmed: logins then require token + authenticator code
+    hasPendingSetup: boolean; // a setup was issued but not yet confirmed (lives in server RAM until restart or enable)
+}
+
+// GET /api/security/status — what the Security tab renders on mount.
+export const getSecurityStatus = (api: ApiFn): Promise<SecurityStatus> => api<SecurityStatus>("/api/security/status");
+
+export interface TotpSetupResponse {
+    secretBase32: string; // manual-entry key for authenticator apps that cannot scan the QR
+    otpauthUri: string; // provisioning URI — rendered as QR (same qrcode dep as the join-link card)
+}
+
+// POST /api/security/totp/setup — mints a pending secret; nothing is enabled until confirmTotp succeeds. While 2FA is
+// already on the server answers 409 ("…disable it before enrolling a new secret"), surfaced through err.message.
+export const startTotpSetup = (api: ApiFn): Promise<TotpSetupResponse> =>
+    api<TotpSetupResponse>("/api/security/totp/setup", { method: "POST" });
+
+// POST /api/security/totp/confirm {code} — one current code against the pending secret flips 2FA on; wrong codes
+// change nothing and retry within the window is fine.
+export const confirmTotp = (api: ApiFn, code: string): Promise<{ enabled: boolean }> =>
+    api<{ enabled: boolean }>("/api/security/totp/confirm", { method: "POST", body: JSON.stringify({ code }) });
+
+// POST /api/security/totp/disable {code} — a currently-valid code proves the operator holds the device; the server then
+// clears flag + secret and drops every session (this browser's login included).
+export const disableTotp = (api: ApiFn, code: string): Promise<{ enabled: boolean }> =>
+    api<{ enabled: boolean }>("/api/security/totp/disable", { method: "POST", body: JSON.stringify({ code }) });
+
 // GET /api/proxy — the proxy settings + live status (plan server-socks5-proxy).
 export const getProxy = (api: ApiFn): Promise<ProxySettings> => api<ProxySettings>("/api/proxy");
 

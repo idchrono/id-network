@@ -19,7 +19,7 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
-                    [--web [PORT]] [--web-token TOKEN]
+                    [--web [PORT]] [--web-token TOKEN] [--web-totp-reset]
                     [--dl [PORT]] [--dl-dir DIR]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
@@ -29,6 +29,9 @@ const string Usage = """
          --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
                                   or mesh interface, so admin access from outside goes through ssh -L. The admin code is
                                   printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+        --web-totp-reset     recovery for a lost authenticator (plan server-web-2fa-totp): before anything starts, disables two-factor
+                                authentication and erases the TOTP secret stored in <data>/security.json, logs one line, then serves
+                                normally — web access falls back to the token alone until 2FA is enrolled again. No backup codes exist.
            --dl [PORT]           public download endpoint for client artifacts (plan auto-update; default port 8789) — the server's ONE
                                 public HTTP surface: a separate app bound to all interfaces serving ONLY /downloads/* (browsable index,
                                 manifest.json, versioned files), so no admin route can leak onto it. Artifacts are public by design —
@@ -73,6 +76,7 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
+    case "--web-totp-reset":
     case "--dl":
     case "--dl-dir":
     case "--public-ip":
@@ -120,6 +124,26 @@ int Serve(string[] a)
     ServerLog.Initialize(dataDir);
 
     var clientsPath = Path.Combine(dataDir, "clients.json");
+
+    // Recovery flag (plan server-web-2fa-totp task 04): erase the stored 2FA state BEFORE the SecurityService below reads
+    // security.json, so this very boot comes up token-only; then continue normal startup untouched. Host access IS the
+    // recovery path — there are deliberately no backup codes.
+    if (HasFlag(a, "--web-totp-reset"))
+    {
+        if (IdNet.Server.SecurityService.ResetTotpState(Path.Combine(dataDir, "security.json")))
+        {
+            ServerLog.Info("TOTP disabled and secret erased by --web-totp-reset");
+        }
+        else
+        {
+            ServerLog.Warn("--web-totp-reset: no security.json here — two-factor authentication was not configured in this data directory");
+        }
+    }
+
+    // Web-admin 2FA state (plan server-web-2fa-totp): enabled flag + TOTP secret persisted in <data>/security.json; sessions
+    // and per-source login lockout are RAM-only by design. Always constructed — the web gate consults Enabled per request,
+    // and with no security.json the service simply starts disabled (today's behavior).
+    var security = new IdNet.Server.SecurityService(Path.Combine(dataDir, "security.json"), log: ServerLog.Log);
 
     // Hosted network: the store is always present; without an existing file the PSK IS the default network and the
     // file appears at first boot. --networks keeps an explicit path; the file's "default" row (if present) wins over
@@ -372,7 +396,7 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    Exit: exitNode?.State, Proxy: proxy));
+                    Exit: exitNode?.State, Proxy: proxy, Security: security));
                 web.Start();
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {token}"); // the admin token lands in <data>/logs too — accepted trade-off, same reasoning as "psk in use" above.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -468,6 +492,7 @@ int Serve(string[] a)
         exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the rest
         downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
         ServerLog.Shutdown(); // best-effort flush LAST: teardown above can still log through the wired callbacks; per-line AutoFlush already put accepted lines on disk — this drains any queue remainder.
     }

@@ -7,7 +7,10 @@ import type { ReactNode } from "react";
 import type { BackupEvent, BackupsResponse, ClientRow, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn } from "./api";
 
-export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works
+export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works.
+// Semantics since plan server-web-2fa-totp: this key holds the admin token OR a live login SESSION token — whatever
+// credential signed this browser in. With 2FA off that is the raw admin token (today's behavior); with 2FA on it is the
+// session returned by POST /api/auth/login, which every API call sends as Authorization: Bearer / ?session= below.
 
 export interface ToastItem {
     id: number;
@@ -18,7 +21,7 @@ export interface ToastItem {
 // #conn's three visual states: empty until the first setConn(), then ● live / ○ reconnecting.
 export type ConnLive = "init" | "live" | "down";
 
-export type TabId = "devices" | "backups" | "downloads" | "proxy" | "logs";
+export type TabId = "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
 
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here
@@ -209,7 +212,12 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         // reconnecting is native EventSource behavior (no manual retry), close happens in showGate().
         closeSse();
         // String() keeps vanilla's implicit coercion of a null token into the URL ("null") — connect only runs authed.
-        const es = new EventSource(`/api/events?token=${encodeURIComponent(String(tokenRef.current))}`);
+        // Since plan server-web-2fa-totp the credential travels under BOTH query names (EventSource cannot set headers):
+        // ?token= is what the legacy per-endpoint Authorized() fallback reads while 2FA is off (unchanged behavior), and
+        // ?session= is what the central session gate reads while 2FA is on. Same stored value in both slots; whichever
+        // enforcement is live sees its own parameter and ignores the other.
+        const cred = encodeURIComponent(String(tokenRef.current));
+        const es = new EventSource(`/api/events?token=${cred}&session=${cred}`);
         esRef.current = es;
         es.addEventListener("presence", (ev) => {
             let d: PresenceEvent;

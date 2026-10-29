@@ -17,7 +17,7 @@ describe("PageMenu in the server App", () => {
         const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
         expect(t).not.toBeNull();
         expect(t.textContent).toContain("Devices");
-        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Devices", "Backups", "Downloads", "Proxy", "Logs"]);
+        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]);
 
         fireEvent.click(t);
         expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
@@ -26,6 +26,7 @@ describe("PageMenu in the server App", () => {
             "downloads",
             "proxy",
             "logs",
+            "security",
         ]);
         expect(root.querySelector("#page-menu .tab, #page-menu [data-page]")).toBeNull();
 
