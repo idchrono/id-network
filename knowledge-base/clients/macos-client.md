@@ -1,10 +1,10 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct reflection), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" implemented but disabled), launchd service mode, and the same web UI as the Linux client.
+description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct relay redirect), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" through a pf-fed local relay, implemented but disabled), launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
 sources:
   - id: traffic-rules-switches-plan
     resource: plans/features/traffic-rules-switches.md
@@ -23,7 +23,10 @@ sources:
     title: BinaryPlist — pure bplist00 reader for Info.plist
   - id: pf-app-direct
     resource: src/IdNet.Core/Net/PfAppDirect.cs
-    title: PfAppDirect — the app-direct reflection block (nat + pass route-to)
+    title: PfAppDirect — the app-direct relay block (no rdr + rdr on lo0 → the relay port, pass route-to (lo0 127.0.0.1); refuses set skip on lo0)
+  - id: local-relay
+    resource: src/IdNet.Client.Mac/MacLocalRelay.cs
+    title: MacLocalRelay — the user-space relay for "this device" verdicts (TCP via pf + 127.0.0.1 listener, UDP and ICMP echo on its own IP_BOUND_IF sockets)
   - id: pf-nat
     resource: src/IdNet.Core/Net/PfNat.cs
     title: PfNat — the exit-node NAT block
@@ -76,10 +79,10 @@ shared host.
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
-| `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-reflection)) |
+| `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-the-local-relay)) |
 | `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
-| `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the `PfAppDirect` reflection (implemented; not reached while `AppLocalUnsupported` is set) |
+| `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — `MacLocalRelay` + the `PfAppDirect` block (implemented; not reached while `AppLocalUnsupported` is set) |
 | `CleanupRouting()` | flushes the `/1` defaults, strips all three pf marker blocks (DNS redirect, exit NAT, app direct), the per-destination host routes and DoH provider routes a killed run left, and removes any legacy resolver file |
 | `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; the app-direct block must be present exactly while it is installed (`MacProbe.AppDirectVerdict`) |
 
@@ -182,16 +185,16 @@ the others (byte-for-byte) and each removed by `cleanup-routing`; pf is enabled 
 |---|---|---|---|
 | `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
 | `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) — appended at the end of the file (see [Known pitfalls](#known-pitfalls)) |
-| `PfAppDirect` | `# idnet app direct begin/end` | app mode only (disabled today) | a `nat` half in the translation section + a `pass in quick on <utun> route-to (<wan> <gw>)` half at the end ([below](#app-groups-app-identity-and-reflection)) |
+| `PfAppDirect` | `# idnet app direct begin/end` | app mode only (disabled today) | a `no rdr` + `rdr on lo0 inet proto tcp from <overlay>/32 to any -> 127.0.0.1 port <relay>` half in the translation section + a `pass in quick on <utun> route-to (lo0 127.0.0.1) inet proto tcp from <overlay>/32 to ! 100.64.0.0/10 keep state` half at the end; no `nat` line; refused when pf.conf has `set skip on lo0` ([below](#app-groups-app-identity-and-the-local-relay)) |
 
 `PfDnsRedirect.InsertInTranslationSection` places a translation rule before the first top-level filter statement (on the
 stock file Apple's `anchor "com.apple/*"`) and never between the markers of an idnet-managed block.
 
-## App groups (app identity and reflection)
+## App groups (app identity and the local relay)
 
 Routing → Traffic rules → **App rules** (the app groups; the section was named "App groups" before plan
 traffic-rules-switches) work on macOS (plan macos-app-groups) with the Linux cgroup v2 semantics, minus "this device" for
-now. Full mechanics: [route modes — macOS owner lookup and pf reflection](../features/exit-routing/route-modes.md#macos-owner-lookup-and-pf-reflection).
+now. Full mechanics: [route modes — macOS owner lookup and the local relay](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
   that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
@@ -208,11 +211,24 @@ now. Full mechanics: [route modes — macOS owner lookup and pf reflection](../f
   `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
   app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
   warning a minute.
-- **"This device" — reflection, disabled.** The whole path is in the tree (`IAppLocalEgress`, the engine's app mode, the
-  `MeshNode` `LocalEgress` sink, `PfAppDirect`, `Reflect` writing the packet back into the utun for pf to `route-to` out the
-  WAN with NAT), but `AppLocalUnsupported` = `AppLocalPendingReason` until the spike on a macOS 26 host (plan step 9)
-  verifies it. Meanwhile the UI shows "this device" disabled with that reason, `PUT /api/routing` refuses a `local` app
-  group, and the engine never starts app mode, so sessions use the usual LOCAL / TUN bases.
+- **"This device" — the local relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the engine's app mode,
+  the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `PfAppDirect`), but `AppLocalUnsupported` = `AppLocalPendingReason`
+  until the relay spike on a macOS 26 host (plan step 9) verifies it. Meanwhile the UI shows "this device" disabled with
+  that reason, `PUT /api/routing` refuses a `local` app group, and the engine never starts app mode, so sessions use the
+  usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`:
+  - **TCP** is written back into the utun; the `PfAppDirect` block `route-to`s it onto `lo0` and `rdr`s it to the relay's
+    listener on `127.0.0.1:<port>`, which looks up the original destination by the app's source port (recorded from the
+    SYN) and splices the connection to a socket scoped to the WAN with `IP_BOUND_IF` (half-close kept; no entry or a failed
+    upstream connect → RST).
+  - **UDP** and **ICMP echo** never touch pf: the relay sends them out its own `IP_BOUND_IF` sockets (one UDP session per
+    app source port, any destination, 2 min idle, at most 1 024; one ICMP socket keeping the app's echo id / sequence) and
+    writes synthesized replies into the utun like inbound mesh packets.
+  - **Limits of the relay:** TCP is terminated locally (a refused destination looks like a reset after "connected"; TCP
+    options are per leg); UDP / ICMP fragments, other IP protocols (GRE, ESP …) and ICMP other than echo are dropped,
+    counted and warned once a minute; a pf.conf with `set skip on lo0` makes the install fail with `pf skips lo0 …` (the
+    session then runs without "this device" for app groups).
+  - History: the first design wrote the packet back for pf to `route-to` out the WAN with a `nat` line; it failed on macOS
+    26.6.2 because xnu never delivered the un-NATed reply to the app ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
 - **Switches** (plan traffic-rules-switches). Only ACTIVE groups route — the App rules section on AND the group on:
   `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
   so the apps of a switched-off group, or of every group while App rules is off, get no verdict and follow the domain
@@ -302,8 +318,8 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - **Exit-node NAT after Apple's filter anchor (known issue, NOT fixed)**: `PfNat` appends its block — `nat` line
   included — at the END of `/etc/pf.conf`. In the stock file that is after Apple's `anchor "com.apple/*"` filter
   statement, and pf requires translation rules before filter rules, so `pfctl -f` may reject the file ("Rules must be in
-  order") on a real exit node. Found while building `PfAppDirect` (which places its own `nat` half in the translation
-  section for this reason); `PfNat` itself was left unchanged.
+  order") on a real exit node. Found while building `PfAppDirect` (which places its own translation rules — today the
+  relay's `rdr` — in the translation section for this reason); `PfNat` itself was left unchanged.
 
 ## MVP limits
 
@@ -315,6 +331,6 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
   the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — mind the
   pf.conf ordering issue under [Known pitfalls](#known-pitfalls).
-- App rules (app groups): node pinning only; "this device" for app groups waits for the macOS 26 verification of the pf reflection.
+- App rules (app groups): node pinning only; "this device" for app groups waits for the macOS 26 verification of the local relay.
 - No menu-bar status item; management is the web UI.
 - The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

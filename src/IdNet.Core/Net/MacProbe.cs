@@ -99,7 +99,7 @@ public static class MacProbe
     public static bool EscapeRouteIsPhysical(string routeGetOutput)
         => ParseField(routeGetOutput, "interface") is { } iface && !iface.StartsWith(TunPrefix, StringComparison.Ordinal);
 
-    /// <summary>Whether a pf-config body carries the app-direct reflection block (<see cref="PfAppDirect"/>, plan macos-app-groups):
+    /// <summary>Whether a pf-config body carries the app-direct relay block (<see cref="PfAppDirect"/>, plan macos-app-groups):
     /// its begin marker on a line of its own (indentation tolerated, like the strip).</summary>
     public static bool HasAppDirectBlock(string pfConf)
     {

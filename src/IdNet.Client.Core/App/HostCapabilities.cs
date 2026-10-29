@@ -106,25 +106,27 @@ public interface IAppFlowGateways
 
 /// <summary>Optional host capability for the macOS app mode (plan macos-app-groups): a platform whose "this device" apps' flows DO enter
 /// the TUN (no cgroups, no per-app VPN) implements this NEXT TO <see cref="Platform.IClientPlatform"/> to send a direct verdict out the
-/// physical interface by reflection — the packet is written back into the TUN and a firewall block (macOS: pf <c>route-to</c> + NAT)
-/// takes it out the WAN. <see cref="Tunnel.Engine"/> runs a session in app mode only when it is a rule-applying one, the platform
+/// physical interface through a local relay in the daemon (macOS: <c>MacLocalRelay</c> — TCP is written back into the TUN and a pf
+/// block <c>route-to</c>s it over <c>lo0</c> and <c>rdr</c>s it to the relay's listener; UDP and ICMP echo leave on the relay's own
+/// sockets; every upstream socket is scoped to the WAN). <see cref="Tunnel.Engine"/> runs a session in app mode only when it is a rule-applying one, the platform
 /// implements this, <see cref="Platform.IClientPlatform.AppLocalUnsupported"/> is null and the app groups route at least one app at
 /// connect (<see cref="Tunnel.ConnectParams.AppMode"/>): the TUN base always, no per-destination carve-out routes, and
 /// <see cref="Reflect"/> wired as the session MeshNode's <c>LocalEgress</c> once <see cref="InstallAppDirect"/> succeeded.</summary>
 public interface IAppLocalEgress
 {
-    /// <summary>Installs the reflection plumbing for this session (macOS: the <c>PfAppDirect</c> block for the session's utun, overlay
-    /// IP and the physical interface / gateway) and switches the platform's flow resolver into local-reporting mode (its "this device"
-    /// apps answer <c>local</c>). Called after the TUN base is up, and again when the overlay IP is reassigned (must be idempotent).
-    /// Throws on failure — the engine then logs an error and runs the session without reflection.</summary>
+    /// <summary>Installs the relay plumbing for this session (macOS: a <c>MacLocalRelay</c> scoped to the physical interface, then the
+    /// <c>PfAppDirect</c> block for the session's utun, overlay IP and the relay's port) and switches the platform's flow resolver into
+    /// local-reporting mode (its "this device" apps answer <c>local</c>). Called after the TUN base is up, and again when the overlay IP
+    /// is reassigned (must be idempotent — the running relay is kept). Throws on failure — the engine then logs an error and runs the
+    /// session without "this device" for app groups.</summary>
     void InstallAppDirect(Platform.TunnelRouting routing);
 
     /// <summary>Removes what <see cref="InstallAppDirect"/> installed and switches the flow resolver back (no <c>local</c> answers).
     /// Best effort: never throws — called on every app-mode teardown, also after a failed install.</summary>
     void RemoveAppDirect();
 
-    /// <summary>Writes one outbound packet (a raw IPv4 datagram with a direct verdict) back into the session's TUN for the reflection
-    /// block to route out. Runs on the packet path with a span of the TUN pump's pooled buffer: it must consume the span synchronously,
+    /// <summary>Hands one outbound packet (a raw IPv4 datagram with a direct verdict) to the relay (macOS: TCP is written back into the
+    /// session's TUN for the pf block, UDP / ICMP echo are sent by the relay, anything else is dropped). Runs on the packet path with a span of the TUN pump's pooled buffer: it must consume the span synchronously,
     /// be cheap, and never throw (a failure drops the packet).</summary>
     void Reflect(ReadOnlySpan<byte> packet);
 }

@@ -69,13 +69,14 @@ public sealed class MeshNode : IAsyncDisposable
     /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, Mesh only, hosts without app
     /// identity) = one null check per packet, nothing parsed.</param>
     /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
-    /// app mode, where a direct verdict is reflected back into the utun for pf to <c>route-to</c> out the physical interface). When wired,
+    /// app mode, where a direct verdict goes to the local relay: TCP is written back into the utun for pf to <c>route-to</c> over
+    /// <c>lo0</c> to the relay's listener, UDP and ICMP echo leave on the relay's own sockets — all out the physical interface). When wired,
     /// a non-DNS packet that is not addressed to a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a
     /// <see cref="LocalGatewayId"/> verdict from the flow's app (<see cref="FlowGatewayFor"/>), else from its first live matching rule,
     /// else from the effective default (the runtime preference, else the policy default) — and is handed here instead of to a peer
     /// (counted as <c>reflected</c> in the minute <c>stats:</c> line, never as a drop). An <see cref="Action{T}"/> over the packet span
     /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
-    /// the sink must consume it synchronously (write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
+    /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = true,

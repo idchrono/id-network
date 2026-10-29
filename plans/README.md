@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via pf `route-to` reflection in app mode. | Code landed (partially-implemented); "this device" for app groups ships disabled until the macOS 26 pf `route-to` spike passes; manual macOS 26 checks, real `pcblist_n` dumps, Safari/WebKit attribution and an android-workload build remain |
+| [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via a user-space relay in app mode (TCP fed by pf `route-to lo0` + `rdr`; UDP / ICMP echo relayed by the daemon). | Phase 1 verified on macOS 26; the reflection spike FAILED and phase 2 was re-planned to the rdr→lo0 relay; relay code landed 2026-10-29 (shipped disabled); the relay spike on a macOS 26 host gates the flip; real `pcblist_n` fixtures, Safari/WebKit attribution and an android-workload build remain |
 
 ## Tasks
 

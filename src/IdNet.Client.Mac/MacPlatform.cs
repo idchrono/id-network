@@ -30,8 +30,10 @@ namespace IdNet.Client.Mac;
 ///   (<see cref="MacSocketOwner"/>), <c>proc_pidpath</c> its executable, the outermost <c>.app</c> its bundle id (else the real
 ///   executable path — CLI tools are added by path), and the shared <see cref="AppFlowGatewayResolver"/> pins the flow to its app
 ///   group's exit node. The picker lists the <c>.app</c> bundles (<see cref="MacAppInventory"/>). "This device" for app groups is the
-///   pf reflection of phase 2 (<see cref="IAppLocalEgress"/>: a direct verdict is written back into the utun and <see cref="PfAppDirect"/>
-///   routes it out the uplink) — shipped disabled until the macOS 26 spike passes (<see cref="AppLocalPendingReason"/>).</item>
+///   local relay of phase 2 (<see cref="IAppLocalEgress"/>: a direct verdict goes to <see cref="MacLocalRelay"/> — TCP is written back
+///   into the utun, where <see cref="PfAppDirect"/> redirects it over <c>lo0</c> to the relay's listener; UDP and ICMP echo leave on the
+///   relay's own sockets; all of it out the uplink) — shipped disabled until the relay spike passes on macOS 26
+///   (<see cref="AppLocalPendingReason"/>).</item>
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
@@ -151,7 +153,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1: identity + node pinning) -----------------------
 
-    /// <summary>Why an app group cannot take "this device" on macOS yet: the direct verdict needs the pf reflection of phase 2
+    /// <summary>Why an app group cannot take "this device" on macOS yet: the direct verdict needs the local relay of phase 2
     /// (<see cref="IAppLocalEgress"/> below — implemented, but unverified on a real host), which waits for the spike on a macOS 26 host.
     /// One named constant so enabling it is a one-line change (<see cref="AppLocalUnsupported"/> → null).</summary>
     internal const string AppLocalPendingReason = "this device for app groups on macOS is awaiting verification on macOS 26";
@@ -186,7 +188,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     public string? AppExitNodesUnsupported => null;
 
     /// <summary>"This device" for app groups is refused (the UI disables it, <c>PUT /api/routing</c> answers 400, and the engine never
-    /// starts app mode) until the pf reflection is verified on a real host.</summary>
+    /// starts app mode) until the local relay is verified on a real host.</summary>
     public string? AppLocalUnsupported => AppLocalPendingReason; // set to null once the spike in plans/features/macos-app-groups.md step 9 passes
 
     /// <summary>CLI tools have no bundle id — they are app group members by their (symlink-resolved) absolute executable path.</summary>
@@ -275,15 +277,16 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// ONE published instance — so a <see cref="AppFlowGatewayResolver.ReportLocal"/> flip can never land on a losing racer's copy.</summary>
     internal AppFlowGatewayResolver FlowGateways => LazyInitializer.EnsureInitialized(ref _flowGateways, NewFlowGatewayResolver);
 
-    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — gated off by AppLocalUnsupported) ----
+    // ---- "this device" for app groups: the local relay (plan macos-app-groups, phase 2 — gated off by AppLocalUnsupported) ----
 
     private const long ReflectWarnIntervalMs = 60_000;
     private ITun? _tun;
+    private MacLocalRelay? _relay; // created by InstallAppDirect, disposed by RemoveAppDirect; Reflect (TUN pump) reads it once per packet
     private long _lastReflectWarnMs = -ReflectWarnIntervalMs; // the first failure always logs (TickCount64 - (-60 s) ≥ 60 s)
     private volatile bool _appDirectInstalled;
 
-    /// <summary>The session's utun — set by <see cref="CreateTun"/>, the target of <see cref="Reflect"/>. Test seam: tests inject a
-    /// recording <see cref="ITun"/> (a real utun needs root on a Mac).</summary>
+    /// <summary>The session's utun — set by <see cref="CreateTun"/>, the target of <see cref="Reflect"/>'s write-back and of the
+    /// relay's synthesized replies. Test seam: tests inject a recording <see cref="ITun"/> (a real utun needs root on a Mac).</summary>
     internal ITun? Tun
     {
         get => Volatile.Read(ref _tun);
@@ -294,57 +297,98 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// the pf block exactly then.</summary>
     internal bool AppDirectInstalled => _appDirectInstalled;
 
-    // Test seams (house style, cf. SocketOwner): production resolves the WAN from the server escape route, writes /etc/pf.conf and
-    // reads it back for the doctor; tests record the calls instead (pfctl and route(8) need root on a Mac).
+    /// <summary>The running relay (tests) — null outside app mode.</summary>
+    internal MacLocalRelay? Relay => Volatile.Read(ref _relay);
+
+    // Test seams (house style, cf. SocketOwner): production resolves the WAN from the server escape route, starts the relay scoped to
+    // it, writes /etc/pf.conf and reads it back for the doctor; tests record the calls and build loopback relays instead (pfctl,
+    // route(8) and IP_BOUND_IF need a Mac, pfctl and route(8) root).
     internal Func<IPAddress, string>? WanResolver { get; init; }
-    internal Action<string, IPAddress, string, IPAddress>? AppDirectInstaller { get; init; }
+    internal Func<string, Action<byte[]>, MacLocalRelay>? RelayFactory { get; init; } // (wan, reply sink) → a started relay
+    internal Action<string, IPAddress, int>? AppDirectInstaller { get; init; }
     internal Action? AppDirectRemover { get; init; }
     internal Func<string>? PfConfReader { get; init; }
 
-    /// <summary>Test seam: the physical gateway <see cref="SetupFullTunnel"/> captures (a test cannot run route(8)).</summary>
-    internal IPAddress? PhysicalGateway
-    {
-        get => _physicalGw;
-        init => _physicalGw = value;
-    }
-
     /// <inheritdoc />
     /// <remarks>The WAN is the interface the server escape route uses RIGHT NOW (<c>route -n get -inet &lt;server&gt;</c> — app mode
-    /// always runs the full-tunnel base, so that host route exists and names the uplink), the gateway the one
-    /// <see cref="SetupFullTunnel"/> captured before the /1 split. Then the <see cref="PfAppDirect"/> block, and only then does the
-    /// resolver answer <c>local</c> for "this device" apps. Idempotent (strip-first install) — the engine calls it again on an overlay-IP
-    /// change.</remarks>
+    /// always runs the full-tunnel base, so that host route exists and names the uplink); a <see cref="MacLocalRelay"/> scoped to it
+    /// starts (its replies go into the session's <see cref="Tun"/>), then the <see cref="PfAppDirect"/> block redirects to the relay's
+    /// port, and only then does the resolver answer <c>local</c> for "this device" apps. Idempotent — the engine calls it again on an
+    /// overlay-IP change: the running relay is kept (it follows the packets' source address) and only the block is rewritten
+    /// (strip-first). A relay started by a failing call is disposed before the exception propagates.</remarks>
     public void InstallAppDirect(TunnelRouting r)
     {
         if (r.ServerIp is not { } server || r.OverlayIp is not { } overlay)
         {
-            throw new Exception("app-direct reflection needs the resolved server IP and the overlay IP");
+            throw new Exception("the app-direct relay needs the resolved server IP and the overlay IP");
         }
 
-        if (_physicalGw is not { } gw)
+        var relay = Volatile.Read(ref _relay);
+        MacLocalRelay? started = null;
+        try
         {
-            throw new Exception("app-direct reflection needs an active full-tunnel session first (the physical gateway is captured at setup)");
+            if (relay is null)
+            {
+                var wan = (WanResolver ?? ResolveWanInterface)(server);
+                relay = started = (RelayFactory ?? ((w, reply) => new MacLocalRelay(w, reply)))(wan, WriteRelayReply);
+            }
+
+            (AppDirectInstaller ?? PfAppDirect.Install)(r.Interface, overlay, relay.Port);
+        }
+        catch
+        {
+            started?.Dispose(); // a relay without its block would only listen — never leave one behind
+            throw;
         }
 
-        var wan = (WanResolver ?? ResolveWanInterface)(server);
-        (AppDirectInstaller ?? PfAppDirect.Install)(r.Interface, overlay, wan, gw);
+        if (started is not null)
+        {
+            Volatile.Write(ref _relay, started); // the engine thread is the only writer (install / remove)
+        }
+
         _appDirectInstalled = true;
-        FlowGateways.ReportLocal = true; // only now: a "local" answer before the block exists would be reflected into nothing and dropped
+        FlowGateways.ReportLocal = true; // only now: a "local" answer before the relay and its block exist would be dropped
     }
 
     /// <inheritdoc />
+    /// <remarks>Resolver off first (no new flow is handed over), then the block, then the relay — which closes every listener,
+    /// connection and session. A <see cref="Reflect"/> racing this on the TUN pump still holds the old relay, whose
+    /// <see cref="MacLocalRelay.Handle"/> answers <see cref="RelayAction.Dropped"/> once disposed.</remarks>
     public void RemoveAppDirect()
     {
-        try { FlowGateways.ReportLocal = false; } catch { /* best effort by contract */ } // first: no new flow is reflected while the block goes
+        try { FlowGateways.ReportLocal = false; } catch { /* best effort by contract */ } // first: no new flow is relayed while the block goes
         _appDirectInstalled = false;
         try { (AppDirectRemover ?? PfAppDirect.Remove)(); } catch { /* best effort by contract — cleanup-routing covers a leftover */ }
+        try { Interlocked.Exchange(ref _relay, null)?.Dispose(); } catch { /* best effort by contract */ }
     }
 
     /// <inheritdoc />
-    /// <remarks>The same write path every inbound mesh packet takes (<see cref="MacTun.Write"/>: <c>UtunFraming</c>'s AF header + one
-    /// <c>write(2)</c>, no allocation beyond that write's own) — the kernel sees the packet arrive IN on the utun, where the pass rule's
-    /// <c>route-to</c> catches it. Never throws: no TUN or a failed write drops the packet, logged at most once per minute.</remarks>
+    /// <remarks>The relay classifies the packet (<see cref="MacLocalRelay.Handle"/>: synchronous, copies what it keeps). TCP comes back
+    /// as <see cref="RelayAction.WriteBack"/> and takes the write path every inbound mesh packet takes (<see cref="MacTun.Write"/>:
+    /// <c>UtunFraming</c>'s AF header + one <c>write(2)</c>) — the kernel sees it arrive IN on the utun, where the pass rule's
+    /// <c>route-to</c> sends it to the relay over <c>lo0</c>. UDP and ICMP echo are consumed by the relay; anything else it drops (and
+    /// counts). Never throws: no relay, no TUN or a failed write drops the packet, logged at most once per minute.</remarks>
     public void Reflect(ReadOnlySpan<byte> packet)
+    {
+        var relay = Volatile.Read(ref _relay); // once per packet: RemoveAppDirect may swap it out on the engine thread meanwhile
+        if (relay is null)
+        {
+            WarnReflect("no relay in this session");
+            return;
+        }
+
+        if (relay.Handle(packet) != RelayAction.WriteBack)
+        {
+            return;
+        }
+
+        WriteToTun(packet);
+    }
+
+    /// <summary>The relay's reply sink: a synthesized UDP / ICMP reply enters the utun like an inbound mesh packet.</summary>
+    private void WriteRelayReply(byte[] packet) => WriteToTun(packet);
+
+    private void WriteToTun(ReadOnlySpan<byte> packet)
     {
         var tun = Tun;
         if (tun is null)
@@ -374,27 +418,27 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
                 return; // one line a minute — a dead utun under load must not flood the log
             }
 
-            AppLog.Warn($"app direct: could not reflect a packet into the utun ({reason}) — \"this device\" app flows are dropped meanwhile");
+            AppLog.Warn($"app direct: could not hand a packet to the relay or the utun ({reason}) — \"this device\" app flows are dropped meanwhile");
         }
         catch { /* never into the packet path */ }
     }
 
     /// <summary>The interface the server escape route leaves through (<c>route -n get -inet &lt;server&gt;</c>); throws when it is
-    /// missing or names a utun (the escape route is gone — reflecting out of it would loop).</summary>
+    /// missing or names a utun (the escape route is gone — relaying out of it would loop).</summary>
     private static string ResolveWanInterface(IPAddress server)
     {
         if (!OperatingSystem.IsMacOS())
         {
-            throw new PlatformNotSupportedException("app-direct reflection needs macOS (pf) — run it on a Mac");
+            throw new PlatformNotSupportedException("the app-direct relay needs macOS (pf) — run it on a Mac");
         }
 
         var output = Capture("route", $"-n get -inet {server}");
         return MacProbe.EscapeRouteIsPhysical(output) && MacProbe.ParseField(output, "interface") is { } wan
             ? wan
-            : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot reflect direct flows");
+            : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot relay direct flows");
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct reflection — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: ifconfig/route invocations here never mutate anything (all installs live in MacNetConfig). Parsing is
@@ -420,7 +464,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// <remarks>Darwin has no fwmark: loop avoidance is the server's /32 escape route out the physical gateway, so that
     /// host must resolve via en*, not back through a utun. The server IP comes from <paramref name="active"/> when the caller
     /// knows it, else from this instance's captured session context (null on both → nothing verifiable). Plan macos-app-groups:
-    /// the <see cref="PfAppDirect"/> block in /etc/pf.conf is expected while this platform reflects for an app-mode session and a
+    /// the <see cref="PfAppDirect"/> block in /etc/pf.conf is expected while this platform relays for an app-mode session and a
     /// leftover otherwise (<see cref="MacProbe.AppDirectVerdict"/>) — either mismatch fails the probe.</remarks>
     public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
     {

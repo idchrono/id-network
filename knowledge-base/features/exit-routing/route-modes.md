@@ -1,17 +1,17 @@
 ---
 type: Domain
 title: Route modes (Full tunnel / Mesh only)
-description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app rules (app groups, each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — each section and each group with its own on/off switch (off = kept, not applied) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" by pf reflection in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
+description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app rules (app groups, each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — each section and each group with its own on/off switch (off = kept, not applied) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" through the pf-fed local relay in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
 sources:
   - id: plan-switches
     resource: plans/features/traffic-rules-switches.md
     title: Traffic rules switches — "App groups" → "App rules", section switches (AppRulesEnabled / DomainRulesEnabled) and per-group Enabled, ActiveAppGroups / ActiveTunnelApps for every app-route reader, the unmatched-traffic line above App rules
   - id: plan-macos
     resource: plans/features/macos-app-groups.md
-    title: Feature plan macos-app-groups (owner lookup + node pinning; app mode with pf reflection of direct verdicts, gated on the macOS 26 spike)
+    title: Feature plan macos-app-groups (owner lookup + node pinning; app mode with direct verdicts carried by the local relay, gated on the macOS 26 relay spike; the reflection design failed)
   - id: mac-platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
     title: MacPlatform — IAppSplitTunnel / IAppFlowGateways / IAppLocalEgress, AppLocalPendingReason, OwnerTtlMs 30 s, NormalizeAppId (real path), InstallAppDirect / RemoveAppDirect / Reflect, CleanupRouting, RoutingProbe
@@ -23,7 +23,13 @@ sources:
     title: MacAppInventory — .app bundles in the Applications folders (XML or binary Info.plist via BinaryPlist)
   - id: pf-app-direct
     resource: src/IdNet.Core/Net/PfAppDirect.cs
-    title: PfAppDirect — the third /etc/pf.conf marker block (nat half in the translation section, pass route-to half at the end)
+    title: PfAppDirect — the third /etc/pf.conf marker block (no rdr + rdr on lo0 to the relay port in the translation section, pass route-to (lo0 127.0.0.1) half at the end, HasSkipLo0 refusal)
+  - id: mac-relay
+    resource: src/IdNet.Client.Mac/MacLocalRelay.cs
+    title: MacLocalRelay — Handle (WriteBack / Consumed / Dropped), TCP pending table + 127.0.0.1 listener + IP_BOUND_IF splice, UDP sessions per source port, ICMP echo relay, drop counters
+  - id: socket-marking
+    resource: src/IdNet.Core/Net/SocketMarking.cs
+    title: SocketMarking.TryBindInterface — IP_BOUND_IF on macOS
   - id: mac-probe
     resource: src/IdNet.Core/Net/MacProbe.cs
     title: HasAppDirectBlock / AppDirectVerdict — the doctor's reading of the app-direct block
@@ -199,7 +205,7 @@ domains exactly as before.
 Pinning a flow to its app's node needs the app's identity on the data path, which packets inside the tunnel do not carry:
 Linux encodes the group's node in the SNAT source-port range ([Linux slots](#linux-ip-rule-and-snat-slots)), Android 10+
 asks the system which app owns each new flow ([owner lookup](#app-routes-vpn-membership-and-the-flow-hook)), macOS reads
-the socket's owner from the kernel's PCB list ([macOS owner lookup](#macos-owner-lookup-and-pf-reflection)). Only IPv4
+the socket's owner from the kernel's PCB list ([macOS owner lookup](#macos-owner-lookup-and-the-local-relay)). Only IPv4
 TCP/UDP flows carry it: a node group's other traffic (ICMP…) enters the tunnel without a node of its own (node rule › picked
 node › auto).
 
@@ -224,9 +230,9 @@ A platform that can do only part of the order applies that part:
 |---|---|---|---|---|---|---|
 | App rules — app groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | ✅ `.app` bundles + CLI tools by path (`platform.appPaths`), per new flow | — (no app inventory) | ✅ VPN membership, next connect | ✅ VPN membership, next connect |
 | A group's own exit node (`platform.appExitNodes`) | ✅ SNAT port-range slot | — | ✅ socket-owner (pid) lookup per new flow | — | ✅ owner-uid lookup per new flow | — (`appExitNodesReason`) |
-| Group gateway "this device" (`platform.appLocal`) | ✅ direct; mesh + advertised LANs stay reachable | — | ⏸ implemented (app mode + pf reflection) but **disabled** — `appLocalReason` until the macOS 26 spike passes | — | ✅ outside the VPN, no mesh | ✅ outside the VPN, no mesh |
+| Group gateway "this device" (`platform.appLocal`) | ✅ direct; mesh + advertised LANs stay reachable | — | ⏸ implemented (app mode + local relay) but **disabled** — `appLocalReason` until the macOS 26 relay spike passes | — | ✅ outside the VPN, no mesh | ✅ outside the VPN, no mesh |
 | Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | ✅ | — (`localExitReason`) | — (`localExitReason`) |
-| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base (app mode: TUN base + reflection) | ✅ LOCAL base | ✅ = only the tunnel apps use the VPN | ✅ = only the tunnel apps use the VPN |
+| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base (app mode: TUN base + local relay) | ✅ LOCAL base | ✅ = only the tunnel apps use the VPN | ✅ = only the tunnel apps use the VPN |
 | Mesh only | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Saving the app groups
@@ -245,7 +251,7 @@ A platform that can do only part of the order applies that part:
   hook pins the flows that DO enter the utun. Consequences until app mode is enabled: under target "this device" only
   traffic routed into the tunnel (node-rule destinations) can be pinned, and on the TUN base a `local` rule's carve-out
   route still takes a node app's flow to that destination direct. App-group edits reach new flows live (the resolver reads
-  the routes per new flow). See [macOS owner lookup and pf reflection](#macos-owner-lookup-and-pf-reflection).
+  the routes per new flow). See [macOS owner lookup and the local relay](#macos-owner-lookup-and-the-local-relay).
 - **Android** (`Platform.LocalExitUnsupported` set — VpnService bakes routes at `Establish()`): domain rule controls are
   disabled with `platform.localExitReason`. Which apps use the VPN is baked at `Establish()` (next connect) from the app
   groups: target "this device" + a tunnel app → an apps-only VPN (`AddAllowedApplication` for the tunnel apps, everything
@@ -367,8 +373,10 @@ of `PumpAsync` is not touched.
   connect and `Engine.AppMode` reports the live flag (false while idle). An app-mode session always takes the TUN base,
   builds `LocalExitRouter(…, noCarveOuts: true)` (it tracks the effective default for `ActiveGatewayNodeId` but never installs
   or removes a route), then calls `IAppLocalEgress.InstallAppDirect(routing)`; on success the engine wires
-  `MeshNode.LocalEgress = platform.Reflect` and logs `app mode: direct traffic is reflected through pf (target auto|node|this device)`.
-  A failed install calls `RemoveAppDirect`, logs an error and keeps the session up without reflection. The 5 s overlay-IP
+  `MeshNode.LocalEgress = platform.Reflect` (on macOS: hand the packet to the local relay) and logs
+  `app mode: direct traffic is reflected through pf (target auto|node|this device)` (log text unchanged since the reflection
+  design). A failed install calls `RemoveAppDirect`, logs an error and keeps the session up without the relay (direct
+  verdicts then go through the tunnel). The 5 s overlay-IP
   watch re-installs the block for a new overlay address (a failure unwires the sink). Teardown clears the sink and calls
   `RemoveAppDirect`. A live target flip in app mode changes only the default verdict — no route moves. Entering or leaving
   app mode (any app in any group vs none) applies at the next connect.
@@ -383,13 +391,14 @@ of `PumpAsync` is not touched.
   through `PickEgressPeer`: the app's answer first (a live node, or `local`), then `RuleOrDefaultEgress` — the first live or
   `local` matching rule, then the preference (`"local"` → local), then the policy candidates (a `local` default counts only
   while no runtime preference is set). A local verdict is handed to the sink instead of a peer and counted (`reflected=N`
-  in the minute `stats:` line, `TrafficCounters.ReflectedPackets`; not in `/api/stats`). So a local app beats a node rule
+  in the minute `stats:` line, `TrafficCounters.ReflectedPackets` — the name predates the relay; it counts packets handed
+  to the sink; not in `/api/stats`). So a local app beats a node rule
   and a node app beats a local rule. Mesh members, overlay addresses, DNS and advertised LAN subnets are decided as before
-  and never reflected. Not wired → today's branch behind one null check.
+  and never handed to the sink. Not wired → today's branch behind one null check.
 - **Fragments.** Only a first fragment carries the ports. When the hook routes one, `FragmentAffinity` remembers its node
   by (source, destination, protocol, IP identification) for 5 s (at most 1 024 datagrams, oldest evicted) and the later
   fragments follow it while that node still advertises, so a large app datagram never splits across two exits. A local
-  verdict is remembered as `LocalGatewayId`, so its fragments are reflected too. Only a hooked node (or one with a
+  verdict is remembered as `LocalGatewayId`, so its fragments go to the sink too. Only a hooked node (or one with a
   `LocalEgress` sink) allocates the table.
 - **DNS observation.** The observation wish, observe-only capture, the `onForwardedAnswer` recording hook and
   `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)).
@@ -449,18 +458,19 @@ mesh and exit-node sessions. A pure static half, `SessionAppRoutes(live, exitNod
 - **The resolver is owner-keyed** (plan macos-app-groups): `AppFlowGatewayResolver(ownerOf, appsOf, routes, ownerTtlMs =
   DefaultOwnerTtlMs, reportLocal = false)` — `ownerOf: FlowKey → int?` (Android: uid; macOS: pid), `appsOf: int → app ids`,
   the owner cache trusting an answer for `ownerTtlMs` (default 10 min; macOS passes 30 s, pids are reused much sooner).
-  With `ReportLocal` on (settable; macOS turns it on only after the reflection block is installed), an owner app in
+  With `ReportLocal` on (settable; macOS turns it on only after the relay and its pf block are installed), an owner app in
   `AppRoutes.LocalApps` answers `local`, and flows are resolved while `LocalApps` is non-empty even if no group names a
   node; flipping it clears the flow cache. Android keeps the defaults and behaves as before.
 - **macOS.** `ClientHost.WireAppSplitTunnel` wires `MacPlatform` exactly like Linux (`AppRoutesProvider = SessionAppRoutes`,
   inventory → `/api/apps`, the connect note); `MacPlatform.GatewayFor` delegates to one lazily built resolver over a
-  `MacSocketOwner` — [below](#macos-owner-lookup-and-pf-reflection).
+  `MacSocketOwner` — [below](#macos-owner-lookup-and-the-local-relay).
 
-## macOS owner lookup and pf reflection
+## macOS owner lookup and the local relay
 
 Darwin has no cgroups, no `fwmark` and no iptables, and pf cannot match a process, so the app is named per flow on the
-packet that already reached the utun (the Android 10+ design), and a direct verdict leaves by **reflection**. Everything
-is root-only and needs no NetworkExtension, kext, Developer ID or Full Disk Access.
+packet that already reached the utun (the Android 10+ design), and a direct verdict leaves through the daemon's **local
+relay** (`MacLocalRelay`) on sockets scoped to the physical uplink. Everything is root-only and needs no NetworkExtension,
+kext, Developer ID or Full Disk Access.
 
 - **Identity** (`MacSocketOwner`, `src/IdNet.Client.Mac`). A new flow `(protocol, source = the overlay IP, source port)` →
   one `sysctlbyname("net.inet.tcp.pcblist_n" | "net.inet.udp.pcblist_n")` → the pure `ParsePcbList` (kind-tagged,
@@ -486,32 +496,87 @@ is root-only and needs no NetworkExtension, kext, Developer ID or Full Disk Acce
   per-flow cache, nothing read while no group names a node (and, with `ReportLocal`, no app is on this device); a failing
   sysctl or an unknown layout answers null with at most one warning per minute — the session keeps the plain pick order.
   ICMP and other non-TCP/UDP traffic never reaches the hook.
-- **App mode — the reflection** (implemented, **disabled**: `AppLocalUnsupported` = `AppLocalPendingReason` until the
-  macOS 26 spike of plan step 9 proves the path end to end). In app mode (see [Engine gating](#engine-gating)) every direct
-  verdict — a "this device" app, a `local` domain rule, target "this device" — is made per flow in the `MeshNode` and
-  written back into the session's utun by `MacPlatform.Reflect` (`MacTun.Write`: the `UtunFraming` AF header + one write;
-  never throws, a failure drops the packet and warns at most once a minute). The kernel sees it arrive IN on the utun,
-  where the `PfAppDirect` block takes it out the physical uplink:
+- **App mode — the local relay** (implemented, **disabled**: `AppLocalUnsupported` = `AppLocalPendingReason` until the
+  relay spike on a macOS 26 host — plan step 9 — proves the path end to end). In app mode (see
+  [Engine gating](#engine-gating)) every direct verdict — a "this device" app, a `local` domain rule, target "this
+  device" — is made per flow in the `MeshNode` and handed to the `LocalEgress` sink, `MacPlatform.Reflect`, which asks
+  `MacLocalRelay.Handle` (synchronous, never throws, copies what it keeps — the span is the TUN pump's pooled buffer) what
+  to do with the packet: `WriteBack`, `Consumed` or `Dropped`.
+
+  ```mermaid
+  flowchart LR
+    A[app] --> U[utun] --> H{owner → group}
+    H -->|node| M[mesh / group's node]
+    H -->|local| R[MacLocalRelay.Handle]
+    R -->|TCP: WriteBack| W[MacTun.Write back into the utun] --> PF["PfAppDirect: route-to lo0 + rdr → 127.0.0.1:P"] --> L["relay listener ⇄ IP_BOUND_IF socket"] --> E[en0 → internet]
+    R -->|"UDP / ICMP echo: Consumed"| S["relay's own IP_BOUND_IF socket"] --> E
+    S -->|"reply synthesized → utun write"| A
+  ```
+
+  - **TCP.** `Handle` answers `WriteBack` for every IPv4 TCP packet; a SYN without ACK first records
+    `source port → (destination, port)` in a pending table (8 192 entries, 30 s TTL, last SYN wins). `Reflect` then writes
+    the packet back into the session's utun (`MacTun.Write`: the `UtunFraming` AF header + one write). The kernel sees it
+    arrive IN on the utun from the session's own overlay address, where the `PfAppDirect` block `route-to`s it onto `lo0`
+    and `rdr`s it there to the relay's listener on `127.0.0.1:<P>` (an ephemeral port). The kernel completes the app's
+    handshake; the accepted connection's peer port claims the pending entry (none or expired → RST via `SO_LINGER` 0, the
+    app retries), an upstream socket scoped to the WAN with `IP_BOUND_IF` (`SocketMarking.TryBindInterface`; macOS scoped
+    routing then ignores the utun `/1`s, and a socket the kernel would not scope is refused) connects to the original
+    destination within 10 s (failure → RST), and both directions are spliced with half-close (the `Socks5Server` pump,
+    copied); a reset on one leg resets the other. The relay's replies go to the overlay address — a local one — so they stay
+    on `lo0`, pf undoes the `rdr` and the app's socket receives them.
+  - **UDP.** No pf at all (one `rdr` port cannot tell several destinations of one source port apart — pf's state keys
+    collide). An unfragmented datagram is `Consumed`: it goes out the session of its overlay source port — one unconnected
+    `IP_BOUND_IF` socket per port, `SendTo` any destination (endpoint-independent). Each session's receive loop builds the
+    reply with `UdpOverIpv4.Build(remote, overlay, remote port, app port)`, fills in the UDP checksum and writes it into the
+    utun, the path every inbound mesh packet takes. Sessions close after 2 min without a datagram either way (swept every
+    30 s); past 1 024 sessions the least recently used one is closed.
+  - **ICMP echo.** An unfragmented echo request is `Consumed` and sent out one `SOCK_DGRAM` / `IPPROTO_ICMP` socket per
+    relay (same factory); the request is remembered as (remote, id, seq) for 10 s (1 024 entries), and the reply is rebuilt
+    with the app's ORIGINAL id and sequence and written into the utun.
+  - **Dropped:** IP fragments of UDP / ICMP, other IP protocols (GRE, ESP — other VPN clients), ICMP other than echo and
+    malformed packets — counted per reason and warned at most once a minute. With target "this device" + app groups that is
+    all such host traffic.
+
+  The `PfAppDirect` block:
 
   ```
   # idnet app direct begin — managed by the idnet client; do not edit between markers
-  nat on <wan> inet from <overlay>/32 to any -> (<wan>)                      ← translation section (before the first filter rule)
+  no rdr on lo0 inet proto tcp from <overlay>/32 to { <overlay>/32, 127.0.0.0/8 }
+  rdr on lo0 inet proto tcp from <overlay>/32 to any -> 127.0.0.1 port <P>          ← translation section (before the first filter rule)
   # idnet app direct end
   …
   # idnet app direct begin — managed by the idnet client; do not edit between markers
-  pass in quick on <utun> route-to (<wan> <gw>) inet from <overlay>/32 to ! 100.64.0.0/10 keep state   ← end of file
+  pass in quick on <utun> route-to (lo0 127.0.0.1) inet proto tcp from <overlay>/32 to ! 100.64.0.0/10 keep state   ← end of file
   # idnet app direct end
   ```
 
-  Two halves under ONE marker pair because pf refuses a file whose `nat` follows a filter rule and the stock file has
-  Apple's `anchor "com.apple/*"`; the nat half is placed by `PfDnsRedirect.InsertInTranslationSection` (which never splits
-  an idnet-managed block). `MacPlatform.InstallAppDirect` takes the WAN from the server escape route (`route -n get -inet
-  <server>`, a utun answer is refused) and the gateway captured by `SetupFullTunnel`, calls `PfAppDirect.Install`
-  (strip-first, write, `pfctl -f`, `PfDnsRedirect.EnsurePfEnabled`), and only then sets `ReportLocal` on;
-  `RemoveAppDirect` switches the resolver back first, then `PfAppDirect.Remove` (best effort). The reply comes back on the
-  WAN, pf un-NATs it to the overlay address and delivers it to the app's socket without re-entering the daemon. Mesh
-  traffic (`100.64.0.0/10`) and peers' packets the engine writes into the utun (a peer's source) never match the pass rule.
-  Cost: in app mode all direct traffic of the Mac crosses user space twice.
+  Two halves under ONE marker pair because pf refuses a file whose translation rules follow a filter rule and the stock
+  file has Apple's `anchor "com.apple/*"`; the `rdr` half is placed by `PfDnsRedirect.InsertInTranslationSection` (which
+  never splits an idnet-managed block). There is no `nat` line. The `no rdr` keeps the app's own traffic to its overlay
+  address and to loopback out of the redirect; mesh traffic (`100.64.0.0/10`) and peers' packets the engine writes into
+  the utun (a peer's source) never match the pass rule. pf must filter `lo0`: `PfAppDirect.Install` refuses a pf.conf with
+  `set skip on lo0` (also in a `{ … }` list or via the `lo` group — `HasSkipLo0`) with `pf skips lo0 ("set skip on lo0"
+  in /etc/pf.conf) — the app-direct relay needs pf on lo0`, and the session runs without "this device" for app groups.
+
+  `MacPlatform.InstallAppDirect` takes the WAN from the server escape route (`route -n get -inet <server>`, a utun answer
+  is refused), starts a `MacLocalRelay` scoped to it (`if_nametoindex`; its replies go to the session's utun), calls
+  `PfAppDirect.Install(utun, overlay, relay.Port)` (strip-first, write, `pfctl -f`, `PfDnsRedirect.EnsurePfEnabled`), and
+  only then sets `ReportLocal` on; a relay started by a failing call is disposed before the error propagates. A re-install
+  (overlay-IP change) keeps the running relay and rewrites only the block. `RemoveAppDirect` switches the resolver back
+  first, then `PfAppDirect.Remove` (best effort), then disposes the relay (every listener, connection and session closes).
+  No relay or no utun → `Reflect` drops the packet, warned at most once a minute.
+
+  **Limitations.** TCP is terminated locally: the kernel completes the app's handshake before the relay connects upstream,
+  so a refused or unreachable destination shows up as a reset after "connected", and TCP options (window scaling, ECN,
+  MSS) are negotiated per leg. UDP / ICMP fragments and every protocol other than TCP, UDP and ICMP echo are dropped (see
+  above). Cost: direct TCP crosses user space three times (utun read, write back, splice), UDP and ICMP echo twice.
+
+  > History: the first phase-2 design **reflected** direct packets — written back into the utun, then
+  > `pass in … route-to (<wan> <gw>)` + a `nat` line took them out en0. It FAILED on macOS 26.6.2 (arm64, 2026-10-29): pf
+  > NATed the SYN out and its state reached ESTABLISHED, but xnu never delivered the un-NATed SYN-ACK to the app's socket —
+  > it does not locally deliver an inbound packet whose destination pf rewrote from one local address (the WAN's) to
+  > another (the overlay's), unlike FreeBSD. IP forwarding, the Application Firewall and NECP filters were ruled out. The
+  > relay replaced it (plan macos-app-groups, "Host verification & rollback").
 - **Without app groups** nothing changes on macOS: the LOCAL / TUN base with carve-outs, no `PfAppDirect` block, no sink.
 - **Cleanup.** `MacPlatform.CleanupRouting` (`cleanup-routing`) also runs `PfAppDirect.Remove()`, next to `PfDnsRedirect` and
   `PfNat`. The doctor's routing probe (`MacPlatform.RoutingProbe`) reads `/etc/pf.conf`: `MacProbe.HasAppDirectBlock` +
@@ -773,9 +838,13 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - macOS (plan macos-app-groups), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over layout-derived blobs — to be
   replaced by recorded macOS 26 dumps —, `so_e_pid` ≠ `so_last_pid`, 50 ms reuse, `AppIdForExecutable`),
   `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `GatewayFor`
-  pinning a Chrome-helper flow, install / remove / reflect, doctor verdicts), `PfAppDirectTests`, `MacProbeAppDirectTests`,
-  `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, never reflected
-  destinations, live wiring), `RouteModeEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
+  pinning a Chrome-helper flow, relay start / re-install keeps it / failed install disposes it / remove disposes it,
+  `Reflect` TCP written back vs UDP consumed, doctor verdicts), `PfAppDirectTests` (block text, no `nat`, placement,
+  byte-for-byte strip, `HasSkipLo0`), `MacProbeAppDirectTests`, `MacLocalRelayTests` (loopback: TCP pending claim,
+  half-close, RST on no entry / upstream failure / expiry; UDP one port → two servers with synthesized replies, idle
+  expiry, LRU cap; ICMP echo id / seq; fragments and other protocols dropped and counted),
+  `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, destinations never
+  handed to the sink, live wiring), `RouteModeEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
   install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, `ReportLocal`).
 - Switches (plan traffic-rules-switches): `RoutingSettingsTests` (section and group round-trip, keys omitted when on, a
   legacy `ExitRulesEnabled:false` keeps Domain rules on, `AppliedRules` / Domain off / observe-only, `ActiveAppGroups`
@@ -791,7 +860,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   and after `kill -9` + `cleanup-routing`; on Android 10+ per-group nodes and "this device" apps (and the owner lookup's
   first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
   by a tunnel app, live target flip, upgrades from files with `apps`, `domains`, garbage and no key); on macOS 26 the
-  reflection spike (plan macos-app-groups step 9 — until it passes "this device" stays disabled), per-group exit IPs
+  relay spike (plan macos-app-groups step 9 — until it passes "this device" stays disabled; the earlier reflection
+  spike failed), per-group exit IPs
   (helper processes included), a CLI tool by path, and a clean `/etc/pf.conf` after disconnect / `kill -9` +
   `cleanup-routing`.
 
@@ -806,6 +876,6 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md),
   [LAN access through an exit node](lan-subnet-access.md) and the
   [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android VPN membership](../../clients/android-client.md) /
-  [macOS client](../../clients/macos-client.md#app-groups-app-identity-and-reflection).
+  [macOS client](../../clients/macos-client.md#app-groups-app-identity-and-the-local-relay).
 - No protocol or server change: an app's node is decided on the client and its traffic reaches that node as ordinary
   exit traffic.

@@ -4,17 +4,16 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The doctor's pure reading of the app-direct reflection block (plan macos-app-groups, phase 2): the /etc/pf.conf detector
+/// <summary>The doctor's pure reading of the app-direct relay block (plan macos-app-groups, phase 2): the /etc/pf.conf detector
 /// and the expected-vs-leftover verdict behind <c>MacPlatform.RoutingProbe</c>.</summary>
 public class MacProbeAppDirectTests
 {
     private static readonly IPAddress Overlay = IPAddress.Parse("100.64.0.7");
-    private static readonly IPAddress Gw = IPAddress.Parse("192.168.1.1");
 
     [Fact]
     public void Detector_Finds_The_Installed_Block()
     {
-        var conf = PfAppDirect.BuildFileContent("anchor \"com.apple/*\"\n", "utun7", Overlay, "en0", Gw);
+        var conf = PfAppDirect.BuildFileContent("anchor \"com.apple/*\"\n", "utun7", Overlay, 51_234);
         Assert.True(MacProbe.HasAppDirectBlock(conf));
         Assert.True(MacProbe.HasAppDirectBlock("  " + PfAppDirect.MarkerBegin + "\n")); // indentation tolerated, like the strip
     }
@@ -24,7 +23,7 @@ public class MacProbeAppDirectTests
     {
         Assert.False(MacProbe.HasAppDirectBlock(""));
         Assert.False(MacProbe.HasAppDirectBlock("anchor \"com.apple/*\"\n" + PfNat.Block("en0") + PfDnsRedirect.Block(15353)));
-        Assert.False(MacProbe.HasAppDirectBlock(PfAppDirect.StripBlock(PfAppDirect.BuildFileContent("", "utun7", Overlay, "en0", Gw))));
+        Assert.False(MacProbe.HasAppDirectBlock(PfAppDirect.StripBlock(PfAppDirect.BuildFileContent("", "utun7", Overlay, 51_234))));
     }
 
     [Theory]
