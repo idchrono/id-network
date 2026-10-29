@@ -25,8 +25,15 @@ public class MacPlatformTests
     public void Exit_Node_Is_Supported_By_Name() => Assert.Null(Platform.ExitNodeUnsupported); // plan desktop-platform-parity: pf marker block + ip forwarding, no iptables needed
 
     [Fact]
-    public void Setup_Exit_Node_Nat_Refuses_Off_MacOS_Before_Touching_Anything() =>
-        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat()); // the OS gate fires before route/pfctl/sysctl — safe to assert on any host
+    public void Setup_Exit_Node_Nat_Refuses_Off_MacOS_Before_Touching_Anything()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return; // on a real Mac the off-platform gate never fires and Install() would run sysctl/pfctl for root — covered by the manual macOS battery
+        }
+
+        Assert.Throws<PlatformNotSupportedException>(() => Platform.SetupExitNodeNat()); // the OS gate fires before route/pfctl/sysctl — safe to assert off-macOS
+    }
 
     // ---- full tunnel needs both addresses (macOS has no fwmark to exempt idnet's own traffic) --
 
@@ -84,12 +91,13 @@ public class MacPlatformTests
     private static readonly uint Remote = LanCidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
 
     [Fact]
-    public void App_Group_Capabilities_Are_Node_Pinning_Paths_And_This_Device()
+    public void App_Group_Capabilities_Are_Node_Pinning_And_Paths_But_Not_This_Device_Yet()
     {
         Assert.Null(Platform.AppSplitUnsupported);
         Assert.Null(Platform.AppExitNodesUnsupported);
         Assert.True(Platform.AppPaths);
-        Assert.Null(Platform.AppLocalUnsupported);
+        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported);
+        Assert.Equal("this device for app groups on macOS is awaiting verification on macOS 26", MacPlatform.AppLocalPendingReason);
     }
 
     [Fact]
@@ -159,9 +167,11 @@ public class MacPlatformTests
         var bin = Directory.CreateDirectory(Path.Combine(root, "cellar", "bin")).FullName;
         var tool = Path.Combine(bin, "tool");
         File.WriteAllText(tool, "#!/bin/sh\n");
+        // $TMPDIR may itself run through a symlink (/var → /private/var on macOS) — compare against the resolved target
+        var realTool = MacPlatform.RealPath(Path.GetFullPath(tool));
         try
         {
-            Assert.Equal(Path.GetFullPath(tool), MacPlatform.RealPath(tool)); // no link anywhere → the full path itself
+            Assert.Equal(realTool, MacPlatform.RealPath(tool)); // no link anywhere → the full path itself
             try
             {
                 Directory.CreateSymbolicLink(Path.Combine(root, "linked"), Path.Combine(root, "cellar"));
@@ -172,8 +182,8 @@ public class MacPlatformTests
                 return; // Windows without Developer Mode cannot create symlinks — the macOS / Linux hosts cover the link walk
             }
 
-            Assert.Equal(Path.GetFullPath(tool), MacPlatform.RealPath(Path.Combine(root, "linked", "bin", "tool")));     // a linked directory
-            Assert.Equal(Path.GetFullPath(tool), MacPlatform.RealPath(Path.Combine(root, "linked", "alias")));           // a linked dir + a linked file
+            Assert.Equal(realTool, MacPlatform.RealPath(Path.Combine(root, "linked", "bin", "tool")));     // a linked directory
+            Assert.Equal(realTool, MacPlatform.RealPath(Path.Combine(root, "linked", "alias")));           // a linked dir + a linked file
         }
         finally
         {
@@ -245,23 +255,23 @@ public class MacPlatformTests
         Assert.True(state.GetProperty("apps").GetBoolean());
         Assert.True(state.GetProperty("appExitNodes").GetBoolean());
         Assert.True(state.GetProperty("appPaths").GetBoolean());
-        Assert.True(state.GetProperty("appLocal").GetBoolean());
-        Assert.False(state.TryGetProperty("appLocalReason", out var localReason) && localReason.ValueKind != JsonValueKind.Null); // omitted on the wire, null in a direct capture — either way no reason
+        Assert.False(state.GetProperty("appLocal").GetBoolean());
+        Assert.Equal(MacPlatform.AppLocalPendingReason, state.GetProperty("appLocalReason").GetString());
         Assert.Null(app.Routing.SetAllowedApps(["com.google.Chrome"]));
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
-    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — shipped enabled) -------------------
+    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — shipped gated off) -------------------
 
     private static readonly IPAddress OverlayIp = IPAddress.Parse("100.64.0.7");
     private static readonly IPAddress PhysicalGw = IPAddress.Parse("192.168.1.1");
     private static readonly TunnelRouting AppRouting = new("utun7", IPAddress.Parse("203.0.113.10"), OverlayIp, null);
 
     [Fact]
-    public void Implements_App_Local_Egress_With_This_Device_Shipped_Enabled()
+    public void Implements_App_Local_Egress_But_This_Device_Stays_Gated_Off()
     {
         Assert.IsAssignableFrom<IAppLocalEgress>(Platform);
-        Assert.Null(Platform.AppLocalUnsupported); // phase 2 ships enabled (plan macos-app-groups §Enablement)
+        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported); // phase 2 disabled until the macOS 26 spike passes (plan step 9)
     }
 
     [Fact]

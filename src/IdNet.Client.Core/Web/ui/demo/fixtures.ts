@@ -41,7 +41,7 @@ export interface DemoState {
 // The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
 // capability-gated states (plan traffic-rules-app-groups): linux (cgroup v2: app groups + a node per group), android (10+: app groups +
 // nodes, domain rules inert), android9 (app groups without nodes), macos (plan macos-app-groups: bundle ids + CLI tools by path, nodes per
-// group and "this device" — appLocal true since the macOS reflection shipped), linux-v1 and windows (no app list: the section is inactive).
+// group, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
@@ -59,7 +59,8 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     localExit: true,
     apps: true,
     appExitNodes: true,
-    appLocal: true,
+    appLocal: false,
+    appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26",
     appPaths: true,
   },
   windows: { name: "Windows", localExit: true, appExitNodes: false },
@@ -229,7 +230,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
   // chosen — on a host that picks a node per app its row asks to "pick an exit node", and a save of the app part waits for one)
   const appGroups: WireAppGroup[] = [
     { name: "browsers-and-everything-that-should-look-like-the-frankfurt-office", gateway: id(0), apps: [app(0), app(1)] },
-    // macOS' second group showcases the CLI tools by path (appPaths) through a node; "this device" groups work there too since appLocal shipped
+    // macOS cannot send an app group out this device yet (appLocal false) — its second group is CLI tools by path through a node instead
     macos ? { name: "cli-tools", gateway: id(8), apps: [app(3), "/usr/local/bin/tool", "/opt/homebrew/bin/yt-dlp"] } : { name: "direct", gateway: "local", apps: [app(3)] },
     { name: "Apps", gateway: "", apps: [app(2)] },
     { name: "paused", gateway: id(14), apps: [app(4)], enabled: false }, // plan traffic-rules-switches: a switched-off group — kept, not applied

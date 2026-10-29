@@ -9,9 +9,8 @@
 // - capability gating: no platform.apps (Windows-like, Linux cgroup v1, an old backend) → inactive with the reason and /api/apps never
 //   fetched; Android 8–9-like (apps, no appExitNodes) → app groups work, node options disabled with the reason; Mesh only → inert;
 //   /api/apps is fetched once, when the Traffic rules sub-tab is first shown on a capable host;
-// - macOS (plan macos-app-groups): appLocal true (what MacPlatform reports since Enablement task 01) → "this device" selectable with no
-//   reason line; appLocal false (older builds still reporting it unsupported) → disabled with appLocalReason (a new group never starts on
-//   it); appLocal absent (older backend) → as before; appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
+// - macOS (plan macos-app-groups): appLocal false → "this device" disabled with appLocalReason (a new group never starts on it), appLocal
+//   absent (older backend) → as before; appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
@@ -575,33 +574,6 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
     expect(c.querySelector("#app-groups-local-unavailable")).toBeNull();
     act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
     expect(options(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!)[0]).toEqual(["local", "this device (own internet)", false]);
-  });
-
-  // plan macos-app-groups Enablement (task 01 flipped MacPlatform.AppLocalUnsupported to null): a current macOS host reports appLocal TRUE.
-  it("appLocal true (a current macOS backend): 'this device' is selectable in row and modal, no unavailable line anywhere; the hint adds next-connect", async () => {
-    const macOn = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: true, appPaths: true };
-    const { c } = await openTraffic(macOn, routing(MAC_GROUPS));
-    const sel = gwSelect(c, "Browsers");
-    expect(options(sel)).toEqual([
-      ["local", "this device (own internet)", false], // enabled, plain label
-      ["gw1", "frankfurt", false],
-      ["gw2", "amsterdam", false],
-    ]);
-    expect(sel.querySelector<HTMLOptionElement>('option[value="local"]')!.title).toBe("this device's own internet — direct, outside the tunnel");
-    expect(c.querySelector("#app-groups-local-unavailable")).toBeNull(); // no reason line under the head
-    fireEvent.change(sel, { target: { value: "local" } }); // picking "this device" sticks…
-    expect(gwSelect(c, "Browsers").value).toBe("local");
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    const gw = dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!;
-    expect(gw.value).toBe("gw1"); // a new group still starts on the first node (defaultAppGateway), but local is pickable…
-    expect(options(gw)[0]).toEqual(["local", "this device (own internet)", false]);
-    fireEvent.change(gw, { target: { value: "local" } });
-    expect(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe("local"); // …and not refused
-    act(() => (dialog()!.querySelector("#nag-cancel") as HTMLButtonElement).click());
-    const panel = c.querySelector("#routing-panel-rules")!.textContent!.replace(/\s+/g, " ");
-    expect(panel).not.toContain("not available here"); // nothing on the sub-tab says "this device" is off
-    // app mode now always applies on macOS: entering/leaving it waits for the next connect while group edits stay live
-    expect(panel).toContain("open connections stay where they are; turning app rules on or off (any app in any group vs none) applies at the next connect.");
   });
 
   it("appPaths: 'add by path' (labelled, absolute paths only) adds to the chosen group's draft like a pick; the member row shows the path", async () => {

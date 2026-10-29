@@ -31,7 +31,7 @@ namespace IdNet.Client.Mac;
 ///   executable path — CLI tools are added by path), and the shared <see cref="AppFlowGatewayResolver"/> pins the flow to its app
 ///   group's exit node. The picker lists the <c>.app</c> bundles (<see cref="MacAppInventory"/>). "This device" for app groups is the
 ///   pf reflection of phase 2 (<see cref="IAppLocalEgress"/>: a direct verdict is written back into the utun and <see cref="PfAppDirect"/>
-///   routes it out the uplink) — shipped enabled.</item>
+///   routes it out the uplink) — shipped disabled until the macOS 26 spike passes (<see cref="AppLocalPendingReason"/>).</item>
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
@@ -151,6 +151,11 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1: identity + node pinning) -----------------------
 
+    /// <summary>Why an app group cannot take "this device" on macOS yet: the direct verdict needs the pf reflection of phase 2
+    /// (<see cref="IAppLocalEgress"/> below — implemented, but unverified on a real host), which waits for the spike on a macOS 26 host.
+    /// One named constant so enabling it is a one-line change (<see cref="AppLocalUnsupported"/> → null).</summary>
+    internal const string AppLocalPendingReason = "this device for app groups on macOS is awaiting verification on macOS 26";
+
     /// <summary>How long a pid's app id is trusted (30 s — pids are reused far sooner than Android uids; plan macos-app-groups).</summary>
     internal const long OwnerTtlMs = 30_000;
 
@@ -180,9 +185,9 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// <summary>An app group can name its own exit node: the flow's owner is looked up per flow (<see cref="GatewayFor"/>).</summary>
     public string? AppExitNodesUnsupported => null;
 
-    /// <summary>"This device" for app groups ships enabled: the UI offers it, <c>PUT /api/routing</c> accepts a local gateway, and the
-    /// engine starts app mode over the pf reflection below.</summary>
-    public string? AppLocalUnsupported => null;
+    /// <summary>"This device" for app groups is refused (the UI disables it, <c>PUT /api/routing</c> answers 400, and the engine never
+    /// starts app mode) until the pf reflection is verified on a real host.</summary>
+    public string? AppLocalUnsupported => AppLocalPendingReason; // set to null once the spike in plans/features/macos-app-groups.md step 9 passes
 
     /// <summary>CLI tools have no bundle id — they are app group members by their (symlink-resolved) absolute executable path.</summary>
     public bool AppPaths => true;
@@ -270,7 +275,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// ONE published instance — so a <see cref="AppFlowGatewayResolver.ReportLocal"/> flip can never land on a losing racer's copy.</summary>
     internal AppFlowGatewayResolver FlowGateways => LazyInitializer.EnsureInitialized(ref _flowGateways, NewFlowGatewayResolver);
 
-    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — shipped enabled) ----
+    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — gated off by AppLocalUnsupported) ----
 
     private const long ReflectWarnIntervalMs = 60_000;
     private ITun? _tun;

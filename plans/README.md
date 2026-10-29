@@ -13,7 +13,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via pf `route-to` reflection in app mode — now shipped enabled (`appLocal` true), group gateway select offers "this device (own internet)". | One verification session on a macOS 26 host (pf `route-to` spike + phase-1/2 manual battery; restore `AppLocalPendingReason` if the spike fails); real `pcblist_n` dumps, Safari/WebKit attribution, android-workload build remain |
+| [macOS: traffic-rule app groups (own exit node + "this device")](features/macos-app-groups.md) | App groups on macOS via socket-owner lookup (pcblist → pid → bundle id / path) feeding `AppFlowGatewayResolver`, and "this device" via pf `route-to` reflection in app mode. | Code landed (partially-implemented); "this device" for app groups ships disabled until the macOS 26 pf `route-to` spike passes; manual macOS 26 checks, real `pcblist_n` dumps, Safari/WebKit attribution and an android-workload build remain |
 
 ## Tasks
 
