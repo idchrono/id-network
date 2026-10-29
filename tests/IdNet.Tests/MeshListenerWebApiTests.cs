@@ -14,10 +14,28 @@ namespace IdNet.Tests;
 
 /// <summary>The mesh listener (plan server-mesh-web-ui task 03): the admin surface additionally on an explicit overlay-style
 /// address, byte-identical routes and token parity with loopback. Extra loopback aliases (127.0.0.x — all local) stand in for a real
-/// tun IP; no wildcard bind anywhere, so this runs unprivileged like every other web test.</summary>
+/// tun IP; no wildcard bind anywhere, so this runs unprivileged like every other web test — except on macOS, where binding
+/// needs each exact address as an explicit lo0 alias (<see cref="LoopAliasAvailable"/>).</summary>
 public class MeshListenerWebApiTests
 {
     private const string Token = "mesh-test-token";
+
+    /// <summary>Escape clause: Linux owns all of 127/8 and binds any 127.0.0.x unprivileged; macOS only binds addresses
+    /// explicitly aliased on lo0 (<c>sudo ifconfig lo0 alias 127.0.0.2</c>) — probe once per address, skip when absent.</summary>
+    private static bool LoopAliasAvailable(string ip)
+    {
+        try
+        {
+            var probe = new TcpListener(IPAddress.Parse(ip), 0);
+            probe.Start();
+            probe.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false; // EADDRNOTAVAIL — the host has no such lo0 alias
+        }
+    }
 
     // ---- the SPIKE result (fallback decision), pinned as behavior ------------------------------------
 
@@ -45,6 +63,11 @@ public class MeshListenerWebApiTests
     [Fact]
     public async Task Mesh_Bind_Serves_The_Spa_And_Api_With_Token_Parity()
     {
+        if (!LoopAliasAvailable("127.0.0.2"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         await using var web = Serve();
 
         web.StartMeshListener(IPAddress.Parse("127.0.0.2"), 0);
@@ -88,6 +111,11 @@ public class MeshListenerWebApiTests
     [Fact]
     public async Task Mesh_Status_Endpoint_Reports_The_Merged_Exit_Node_View()
     {
+        if (!LoopAliasAvailable("127.0.0.2"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         var exit = new ExitNodeState();
         await using var web = Serve(exit);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client(web.BaseUrl).GetAsync("/api/server/mesh")).StatusCode); // token gate like every /api route
@@ -151,6 +179,11 @@ public class MeshListenerWebApiTests
     [Fact]
     public async Task Rebind_To_A_New_Address_Moves_The_Single_Listener()
     {
+        if (!LoopAliasAvailable("127.0.0.2") || !LoopAliasAvailable("127.0.0.3"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         await using var web = Serve();
         var port = FreePortOn(IPAddress.Loopback); // same explicit endpoint on both aliases — proves the old bind is released before the new one takes it
 
@@ -182,6 +215,11 @@ public class MeshListenerWebApiTests
     [Fact]
     public async Task Stop_Mesh_Listener_Releases_The_Address_And_Is_Idempotent()
     {
+        if (!LoopAliasAvailable("127.0.0.4"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         await using var web = Serve();
         var port = FreePortOn(IPAddress.Loopback);
 
@@ -213,6 +251,11 @@ public class MeshListenerWebApiTests
     [Fact]
     public async Task No_Wildcard_Listener_Appears_For_Loopback_Or_Mesh_Ports()
     {
+        if (!LoopAliasAvailable("127.0.0.5"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         await using var web = Serve(); // loopback host up...
         Assert.True(await LoopbackUp(web.BaseUrl));
         web.StartMeshListener(IPAddress.Parse("127.0.0.5"), 0); // ...plus the mesh listener — both explicit addresses

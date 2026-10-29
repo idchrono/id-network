@@ -10,8 +10,11 @@ namespace IdNet.Tests;
 /// app start.</summary>
 public class UnixInstanceChannelTests
 {
+    // macOS caps AF_UNIX paths at 104 chars (sun_path) and $TMPDIR (/var/folders/<32 hex>/T/) already eats ~50 of them —
+    // bind under a short base there; Windows uses named pipes and keeps the temp dir.
     private static string TempSocketPath() =>
-        Path.Combine(Path.GetTempPath(), "idnet-instance-test-" + Guid.NewGuid().ToString("N"), "ctl.sock");
+        Path.Combine(OperatingSystem.IsWindows() ? Path.GetTempPath() : "/tmp",
+            "idnet-instance-test-" + Guid.NewGuid().ToString("N"), "ctl.sock");
 
     [Fact]
     public async Task Second_Process_Hands_The_Url_To_The_Owner()
