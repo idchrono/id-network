@@ -84,13 +84,12 @@ public class MacPlatformTests
     private static readonly uint Remote = LanCidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
 
     [Fact]
-    public void App_Group_Capabilities_Are_Node_Pinning_And_Paths_But_Not_This_Device_Yet()
+    public void App_Group_Capabilities_Are_Node_Pinning_Paths_And_This_Device()
     {
         Assert.Null(Platform.AppSplitUnsupported);
         Assert.Null(Platform.AppExitNodesUnsupported);
         Assert.True(Platform.AppPaths);
-        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported);
-        Assert.Equal("this device for app groups on macOS is awaiting verification on macOS 26", MacPlatform.AppLocalPendingReason);
+        Assert.Null(Platform.AppLocalUnsupported);
     }
 
     [Fact]
@@ -246,23 +245,23 @@ public class MacPlatformTests
         Assert.True(state.GetProperty("apps").GetBoolean());
         Assert.True(state.GetProperty("appExitNodes").GetBoolean());
         Assert.True(state.GetProperty("appPaths").GetBoolean());
-        Assert.False(state.GetProperty("appLocal").GetBoolean());
-        Assert.Equal(MacPlatform.AppLocalPendingReason, state.GetProperty("appLocalReason").GetString());
+        Assert.True(state.GetProperty("appLocal").GetBoolean());
+        Assert.False(state.TryGetProperty("appLocalReason", out var localReason) && localReason.ValueKind != JsonValueKind.Null); // omitted on the wire, null in a direct capture — either way no reason
         Assert.Null(app.Routing.SetAllowedApps(["com.google.Chrome"]));
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
-    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — shipped gated off) -------------------
+    // ---- "this device" for app groups: the pf reflection (plan macos-app-groups, phase 2 — shipped enabled) -------------------
 
     private static readonly IPAddress OverlayIp = IPAddress.Parse("100.64.0.7");
     private static readonly IPAddress PhysicalGw = IPAddress.Parse("192.168.1.1");
     private static readonly TunnelRouting AppRouting = new("utun7", IPAddress.Parse("203.0.113.10"), OverlayIp, null);
 
     [Fact]
-    public void Implements_App_Local_Egress_But_This_Device_Stays_Gated_Off()
+    public void Implements_App_Local_Egress_With_This_Device_Shipped_Enabled()
     {
         Assert.IsAssignableFrom<IAppLocalEgress>(Platform);
-        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported); // phase 2 disabled until the macOS 26 spike passes (plan step 9)
+        Assert.Null(Platform.AppLocalUnsupported); // phase 2 ships enabled (plan macos-app-groups §Enablement)
     }
 
     [Fact]

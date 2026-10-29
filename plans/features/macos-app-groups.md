@@ -2,12 +2,13 @@
 type: feature
 status: partially-implemented
 created: 2026-10-27
-updated: 2026-10-27
+updated: 2026-10-29
 ---
 
 # macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and pf reflection
 
 > Implemented except the macOS-host work: phase 1 + phase 2 code landed; "this device" for app groups on macOS ships disabled until the macOS 26 spike passes — see [Implementation Result](#implementation-result).
+> **Update 2026-10-29:** enablement decided — a macOS 26 host is available, so the gate flips off now. See [Enablement](#enablement-2026-10-29-flip-this-device-on).
 
 ## Summary
 
@@ -345,3 +346,79 @@ additive or behind null checks; run `detect_changes` before committing.
 **Side finding (pre-existing, not fixed):** `PfNat` appends its `nat` line at the end of `/etc/pf.conf`, after Apple's filter
 anchor in the stock file, which pf may reject on a real macOS exit node — recorded in
 `knowledge-base/features/exit-routing/pf-nat.md`.
+
+## Enablement (2026-10-29): flip "this device" on
+
+**Decision (user, 2026-10-29):** on Routing → Traffic rules → App rules, each group's gateway select must offer
+**"this device (own internet)"** as a pickable option on macOS. The user has a **macOS 26 host available**, so the step 9
+spike and the phase-2 manual battery can run there now; the pending gate (`AppLocalPendingReason`) is no longer justified
+as an indefinite shipping state. The flip lands together with the verification session on that host: if the spike fails,
+restore the reason constant and re-plan per *Risks* instead of shipping enabled.
+
+No new UI work is needed for the option itself — the whole chain is capability-driven: `MacPlatform.AppLocalUnsupported`
+→ `/api/state.platform.appLocal(+Reason)` → `GatewayOptions.tsx` / `AppGroupsEditor.tsx` render "this device (own
+internet)" enabled when `appLocal !== false`, and `RoutingApi` stops refusing a `local` app-group gateway once the
+platform reports support. Flipping the flag also activates engine app mode (TUN base + `PfAppDirect` + `LocalEgress`)
+for sessions with non-empty app routes — already implemented in steps 5–7.
+
+### Steps
+
+E1. **Flip the platform gate** — `src/IdNet.Client.Mac/MacPlatform.cs`: `AppLocalUnsupported => null` (line ~190), delete
+    the `AppLocalPendingReason` constant (~156–157) and update the doc comments (~34, ~278) so they describe shipped
+    behaviour instead of a pending spike.
+
+E2. **Backend tests** — `tests/IdNet.Tests/MacPlatformTests.cs` (~92–93, ~250, ~265): assert `AppLocalUnsupported` is
+    null, `/api/state.platform.appLocal` true and `appLocalReason` omitted; drop the pending-reason assertions. Check
+    `DesktopWebApiTests.cs` (~1131–1161): its macOS-phase-1 fake keeps testing the generic refusal path for hosts that
+    still report unsupported — it should stay green unchanged; confirm.
+
+E3. **Web UI polish** — flip the demo fixture's `macos` platform to `appLocal: true` (`fakeServer.ts`) so
+    `npm run dev:demo` shows the option enabled; review the `#traffic-hint-macos` wording in `TrafficRulesPanel.tsx`
+    (the "next connect" phrasing now always applies since appLocal is on); rebuild `Web/static/index.html` with
+    `scripts/ui-build.sh`; keep the existing `app-groups.test.tsx` cases for `appLocal === false` (they cover other
+    hosts / older backends) and add a macOS-enabled case if none exists.
+
+E4. **Verify on the macOS 26 host** (one session, results recorded here):
+    1. Spike (step 9 recipe): utun write-back → pf `route-to en0` + NAT → reply reaches the socket (TCP + UDP); note
+       whether `net.inet.ip.forwarding` matters. Fail ⇒ restore `AppLocalPendingReason`, re-plan.
+    2. The phase-2 manual battery from *Manual checks remaining* ("this device" app → physical IP + mesh/LAN still via
+       tunnel; target this device + node group; `local` rule vs node app; no-block-after-cleanup; doctor probe).
+    3. Phase-1 host checks (node pinning, path ids, Safari/WebKit attribution — record real `pcblist_n` dumps).
+
+E5. **Docs flip** — `knowledge-base/features/exit-routing/route-modes.md` per-platform matrix: macOS "this device" ✅;
+    `macos-client.md`: remove the disabled/pending wording (lines ~4, ~81, ~211–214, ~245–247, ~318);
+    `desktop-client.md` capability list (`appLocal` true on macOS); `log.md` entry — via the `knowledge-base` skill.
+
+### Acceptance for this enablement
+
+- [ ] On a macOS 26 host with an app group gateway = "this device": new flows of that app exit with the host's physical
+      public IP while the session is Full with target auto / a node; mesh peers and advertised LANs stay reachable.
+- [x] The Web UI select shows "this device (own internet)" enabled (no reason line), Save persists it, `PUT /api/routing`
+      accepts the `local` gateway. *(demonstrated by tests: `app-groups.test.tsx` appLocal-true case, `MacPlatformTests`,
+      `DesktopWebApiTests`; live browser pass stays on the manual list)*
+- [ ] Spike result recorded under step E4.1; no `PfAppDirect` leftovers after disconnect / `cleanup-routing` / `kill -9`.
+- [x] `dotnet test`, UI `npm test` green; docs flipped to enabled. (`dotnet format --verify-no-changes` not re-run — CLI
+      invocation changed on the authoring SDK; builds are warning-free)
+
+### Enablement run (2026-10-29)
+
+**Status:** code complete · **Date:** 2026-10-29 · **Commit:** uncommitted
+
+| # | Task | Status | Summary |
+|---|------|--------|---------|
+| 1 | Flip the macOS platform gate + backend tests (E1/E2) | done | `MacPlatform.AppLocalUnsupported => null`, `AppLocalPendingReason` deleted, doc comments now shipped-enabled; `MacPlatformTests` assert appLocal true / reason omitted; `DesktopWebApiTests` unchanged (its refusal path uses a local literal) |
+| 2 | Web UI demo fixture + enabled-case test (E3) | done | `demo/fixtures.ts` macos → `appLocal: true`; new vitest case proves "this device" selectable with an appLocal-true backend and no unavailable line; production bundle byte-identical (fixture/test-only change), `ui-build.sh` verified it rebuilds clean |
+| 3 | Knowledge base flip (E5) | done | `route-modes.md` matrix + prose, `macos-client.md`, `desktop-client.md`, `index.md`: shipped enabled with host verification outstanding; `log.md` entry added |
+
+**Verification:** `dotnet build tests/IdNet.Tests -p:TargetFrameworks=net10.0` 0 warnings; `dotnet test`: 2110/2110 green
+(one intermediate run had a single network-timing flake that passed on re-run); UI vitest 361/361.
+**Side finding (pre-existing):** `scripts/ui-build.sh` also regenerates `src/IdNet.Server/Web/static/*.html`, which drifts
+~one minified line per file from the committed artifacts — reverted here, worth its own cleanup task.
+
+Step E4 remains entirely manual on the user's macOS 26 host (see Manual checks). If the spike fails there, restore
+`AppLocalPendingReason` and re-plan per *Risks*.
+
+**Alternative considered:** an opt-in override flag (env/config switch making `AppLocalUnsupported` null only when set)
+— rejected implicitly by the decision above: the user wants the option in the normal UI, has the verification host, and
+the code path otherwise ships dead-by-default forever. Revisit if the spike fails or field reports show reflection
+problems on other macOS point releases.
