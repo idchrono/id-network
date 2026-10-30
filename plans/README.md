@@ -19,7 +19,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Fix deploy scripts after the web-admin hardening](tasks/deploy-scripts-token-and-trust-proxy.md) | Masked-token texts, `--web-trust-proxy` passthrough, admin token from argv into `/etc/idnet/web.env` (+ client env fallback), rebuild-on-dirty. | Manual: live redeploy + drop-in removal + token rotation on the VPS |
 
 ## Bugs
 

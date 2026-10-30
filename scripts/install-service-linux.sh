@@ -24,7 +24,9 @@ PSK_FILE=""                          # optional: the default network's PSK file;
 DATA_DIR="/var/lib/idnet"            # server data dir for networks.json + clients.json
 WEB_PORT=""                          # web UI port; empty = enabled on the role default (server 8787, desktop 8788); "off" = disabled
 WEB_HOST=""                          # web UI bind address (default 127.0.0.1; honored by server + desktop roles)
-WEB_TOKEN=""                         # admin/UI code; empty = generated + printed to the journal on start
+WEB_TOKEN=""                         # admin/UI code; a passed value goes into /etc/idnet/web.env below; empty = generated at start (SERVER logs it MASKED only, DESKTOP prints its own token)
+WEB_ENV_FILE="/etc/idnet/web.env"    # where WEB_TOKEN is persisted (0600 root:root); units read it via EnvironmentFile=-
+TRUST_PROXY=()                       # server role: --web-trust-proxy entries (IP|CIDR), repeatable; syntax validated by the server at startup
 
 # Server downloads-endpoint options (client-artifact hosting, plan client-auto-update). Client roles ignore them.
 DL_PORT=""                           # /downloads port; empty = default 8789 (server role)
@@ -53,7 +55,9 @@ Options (all roles):
   --web [PORT]      embedded web UI (server + desktop roles; default: on, bound to 127.0.0.1,
                     port 8787 for the server / 8788 for the desktop); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1; reach it from elsewhere via SSH tunnel)
-  --web-token CODE  admin/UI code (default: generated and printed to the journal on start)
+  --web-token CODE  store the admin/UI code in /etc/idnet/web.env (0600) instead of argv; when unset the service
+                    generates one at start — the SERVER logs it masked only, the DESKTOP client prints its token
+                    to the journal as before
 Server options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
@@ -64,6 +68,10 @@ Server options:
   --psk-file PATH   the default network's PSK file (optional — a fresh server without one mints a
                     private PSK and persists it in networks.json; an existing server keeps the PSK
                     already in its networks.json; generated at PATH if the file is absent)
+  --trust-proxy IP|CIDR
+                    behind a reverse proxy: read the real client address/scheme from X-Forwarded-*
+                    headers when the request comes from this proxy IP or CIDR network (repeatable).
+                    Server role only — other roles print a note and ignore it.
 Desktop options:
    --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
                      client config FILE (carries the device key + network PSK). Without it the client
@@ -111,6 +119,8 @@ while [[ $# -gt 0 ]]; do
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
+    --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; usage; exit 2; }
+                   TRUST_PROXY+=("$2"); shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --dl)         DL_EXPLICIT=true; if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
     --dl-dir)     DL_EXPLICIT=true; DL_DIR="$2"; shift 2 ;;
@@ -135,6 +145,10 @@ fi
 # Unattended self-update is a client-binary feature: the server has nothing to auto-apply.
 if [[ "$ROLE" == server && -n "$AUTO_UPDATE" ]]; then
   echo "note: --auto-update applies to the 'desktop' role only — ignored for '$ROLE'." >&2
+fi
+# Trusted-proxy networks are a server web-UI feature (like --dl): other roles print a note and ignore it.
+if [[ "$ROLE" != server && ${#TRUST_PROXY[@]} -gt 0 ]]; then
+  echo "note: --trust-proxy applies to the 'server' role only — ignored for '$ROLE'." >&2
 fi
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
@@ -221,7 +235,7 @@ if $REMOVE; then
   run rm -f "$UNIT_PATH"
   [[ -n "$MODULES_LOAD" ]] && run rm -f "$MODULES_LOAD"
   if $PURGE_DATA; then
-    echo "--purge-data: deleting /etc/idnet and client state under /var/lib/idnet"
+    echo "--purge-data: deleting /etc/idnet (incl. ${WEB_ENV_FILE}) and client state under /var/lib/idnet"
     run rm -rf /etc/idnet /var/lib/idnet
   else
     echo "(kept /etc/idnet — pass --purge-data to delete it)"
@@ -291,13 +305,29 @@ if [[ "$(id -u)" == "0" && "$DRY_RUN" != true ]]; then
   [[ "$ROLE" == desktop && -n "$CLIENT_CONFIG" && -f "$CLIENT_CONFIG" ]] && chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$CLIENT_CONFIG" 2>/dev/null || true
 fi
 
+# Admin/UI code goes into an EnvironmentFile instead of argv (kept out of ExecStart / `ps` / journal).
+# systemd (PID 1) reads it as root before dropping privileges — keep it 0600 root:root, do NOT chown $RUN_AS.
+if [[ -n "$WEB_TOKEN" ]]; then
+  if $DRY_RUN; then
+    echo "+ write ${WEB_ENV_FILE} (0600) IDNET_WEB_TOKEN=***"
+  else
+    run mkdir -p "$(dirname "$WEB_ENV_FILE")"
+    tmp="$(mktemp "${WEB_ENV_FILE}.XXXXXX")"
+    printf 'IDNET_WEB_TOKEN=%s\n' "$WEB_TOKEN" >"$tmp"
+    chmod 0600 "$tmp"
+    mv -f "$tmp" "$WEB_ENV_FILE"
+  fi
+fi
+
 # ---- unit file ---------------------------------------------------------------------
 # Server web UI (clients are added/revoked there): on by default on 127.0.0.1:8787.
 SERVER_WEB_FLAGS=""
 if [[ "$ROLE" == server && "$WEB_PORT" != off ]]; then
   SERVER_WEB_FLAGS=" --web${WEB_PORT:+ ${WEB_PORT}}"
   [[ -n "$WEB_HOST" ]] && SERVER_WEB_FLAGS+=" --web-host ${WEB_HOST}"
-  [[ -n "$WEB_TOKEN" ]] && SERVER_WEB_FLAGS+=" --web-token ${WEB_TOKEN}"
+  if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then
+    for _tp in "${TRUST_PROXY[@]}"; do SERVER_WEB_FLAGS+=" --web-trust-proxy ${_tp}"; done
+  fi
 fi
 
 FT_POST=""   # every desktop connection is full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
@@ -312,7 +342,6 @@ if [[ "$ROLE" == desktop ]]; then
   if [[ "$WEB_PORT" != off ]]; then
     DESKTOP_FLAGS+=" --web${WEB_PORT:+ ${WEB_PORT}}"
     [[ -n "$WEB_HOST" ]] && DESKTOP_FLAGS+=" --web-host ${WEB_HOST}"
-    [[ -n "$WEB_TOKEN" ]] && DESKTOP_FLAGS+=" --web-token ${WEB_TOKEN}"
   fi
   DESKTOP_FLAGS="${DESKTOP_FLAGS# }"
 fi
@@ -344,6 +373,9 @@ DeviceAllow=/dev/net/tun rw
 KillSignal=SIGINT
 TimeoutStopSec=10
 ${DL_ENV}
+# Admin/UI code (IDNET_WEB_TOKEN) lives here when pinned at install; "-" = optional, so the unit
+# starts fine without it (the service then generates one at startup — the SERVER logs it MASKED only).
+EnvironmentFile=-${WEB_ENV_FILE}
 
 [Install]
 WantedBy=multi-user.target
@@ -366,6 +398,8 @@ Group=$(id -gn "$RUN_AS" 2>/dev/null || echo root)
 # default. It shuts down gracefully on SIGINT (full-tunnel teardown included).
 KillSignal=SIGINT
 TimeoutStopSec=10
+# Admin/UI code (IDNET_WEB_TOKEN) lives here when pinned at install; "-" = optional (see server unit).
+EnvironmentFile=-${WEB_ENV_FILE}
 ${FT_POST}
 
 [Install]
@@ -396,6 +430,6 @@ cat <<EOF
   remove : sudo $0 ${ROLE} --remove
 $( [[ "$ROLE" == server ]] && echo "  NOTE: open TCP/UDP ${TCP_PORT}/${UDP_PORT} in your firewall; add clients via the web ui" )
 $( [[ "$ROLE" == server ]] && echo "        exit node: BUILT IN — the server NATs the mesh's internet out of the box (forwarding persisted in /etc/sysctl.d/90-idnet.conf)" )
-$( [[ "$ROLE" == server && "$WEB_PORT" != off ]] && echo "        (admin code: journalctl -u ${UNIT}.service | grep 'admin code' — or pass --web-token)." )
-$( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : journalctl -u ${UNIT}.service | grep 'web ui' — the token is printed there (or pass --web-token)." )
+$( [[ "$ROLE" == server && "$WEB_PORT" != off ]] && echo "        (admin code: $( [[ -n "$WEB_TOKEN" ]] && echo "the one you passed with --web-token; stored in ${WEB_ENV_FILE}" || echo "generated at startup and logged MASKED (first 4 chars) — pin your own with --web-token, or write one into ${WEB_ENV_FILE} + restart"))." )
+$( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : journalctl -u ${UNIT}.service | grep 'web ui' — the token is printed there (also with --web-token; that value comes from ${WEB_ENV_FILE})." )
 EOF

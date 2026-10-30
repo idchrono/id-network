@@ -52,7 +52,8 @@ const string Usage = """
                          single-use: this fetch burns it on the server.
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
-       --web-token TOKEN  UI token (default: generated and printed on start)
+       --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent
+                          (default: generated and printed on start)
          --stealth          deprecated no-op — stealth is always on; accepted so old units/scripts still start
          --exit-node        with --config: run this device as an EXIT NODE — it advertises internet exit to the
                             network and enables forwarding + MASQUERADE for the overlay range, so other devices'

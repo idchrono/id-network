@@ -28,6 +28,8 @@ TCP_PORT=7443
 UDP_PORT=7443
 PSK_FILE=""
 WEB_TOKEN=""
+WEB_TOKEN_SRC=""                        # where the effective token came from: passed / container env / current unit ExecStart
+TRUST_PROXY=()                          # repeatable --trust-proxy IP|CIDR (trusted reverse proxies); non-secret, forwarded to the installer as-is
 REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
@@ -75,9 +77,14 @@ Options:
   --psk-file PATH   local PSK file to install as the default network's PSK. Default: ./idnet-psk.hex if
                     present; otherwise the target keeps its existing one or mints a private one into
                     networks.json. An existing target PSK is never overwritten.
-  --web-token CODE  admin code for the web UI (default: the legacy container deploy's pinned token, else
-                    generated on the target and printed to the journal once). Sent over ssh stdin —
-                    never in argv, process lists or logs.
+  --web-token CODE  admin code for the web UI. Without it an existing pinned token is reused (a legacy
+                    container deploy's, else one found in the installed unit's ExecStart); if there is none
+                    the server generates one on first start and logs it MASKED only. Tokens persist in
+                    /etc/idnet/web.env on the target. Sent over ssh stdin — never in argv, process lists or logs.
+  --trust-proxy IP|CIDR
+                    trusted reverse-proxy address whose X-Forwarded-* headers the web UI may trust, e.g. the
+                    proxy's mesh/loopback/source IP or CIDR. Repeatable. Only meaningful with a reverse proxy
+                    in front of the web UI — see knowledge-base/guides/web-admin-public-exposure.md.
   --remote-dir DIR  remote staging dir for the binary/installer (default /opt/idnet)
   --dl [PORT]       client downloads endpoint on the target (default: on, port 8789); forwarded to the
                     installer as --dl PORT. The unit gets IDNET_DL=1 + IDNET_DL_PORT/IDNET_DL_DIR.
@@ -117,7 +124,9 @@ while [[ $# -gt 0 ]]; do
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
-    --web-token)  WEB_TOKEN="$2"; shift 2 ;;
+    --web-token)  WEB_TOKEN="$2"; WEB_TOKEN_SRC="passed with --web-token"; shift 2 ;;
+    --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; exit 2; }
+                   TRUST_PROXY+=("$2"); shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
     --dl-dir)     DL_DIR="$2"; shift 2 ;;
@@ -273,10 +282,26 @@ migrate_container_server() {
   if [[ -z "$WEB_TOKEN" ]]; then
     local legacy_token=""
     legacy_token="$(rsh "$SUDO grep -s '^IDNET_WEB_TOKEN=' /etc/idnet/container.env | cut -d= -f2-" || true)"
-    if [[ -n "$legacy_token" ]]; then WEB_TOKEN="$legacy_token"; echo "  reusing the container deploy's pinned web token (pass --web-token to override)"; fi
+    if [[ -n "$legacy_token" ]]; then WEB_TOKEN="$legacy_token"; WEB_TOKEN_SRC="reused from the container deploy"; echo "  reusing the container deploy's pinned web token (pass --web-token to override)"; fi
   fi
   rsh "$SUDO rm -f /etc/idnet/container.env $REMOTE_DIR/idnet-update.sh $REMOTE_DIR/idnet-restore \
         /etc/systemd/system/${UNIT}-update.service /etc/systemd/system/${UNIT}-update.timer && $SUDO systemctl daemon-reload"
+}
+
+# Migrate a pinned token that lives in the CURRENT unit's ExecStart (older binary deploys passed
+# --web-token on argv). The installer now stores the token in /etc/idnet/web.env, so after this
+# redeploy it appears in no argv anymore. Precedence: explicit --web-token > legacy container.env
+# (above) > current-unit ExecStart (here) > none (server generates one, logged masked only).
+migrate_unit_token() {
+  $DRY_RUN && return 0
+  [[ -n "$WEB_TOKEN" ]] && return 0
+  # systemctl cat also concatenates drop-ins — desirable, the token may live there; take the first match.
+  local t=""
+  t="$(rsh "$SUDO systemctl cat $UNIT 2>/dev/null" | grep -oE -- '--web-token [^ "]+' | head -n1 | cut -d' ' -f2 || true)"
+  if [[ -n "$t" ]]; then
+    WEB_TOKEN="$t"; WEB_TOKEN_SRC="migrated from the current unit's ExecStart"
+    echo "  reusing the web token from the current unit (now stored in /etc/idnet/web.env)"
+  fi
 }
 
 # ---- PSK (optional) -------------------------------------------------------------------
@@ -484,17 +509,17 @@ deploy() {
   { [[ -n "$GIT_REV" ]] && ! $GIT_DIRTY; } && rev_key="$GIT_REV"   # reuse key: only a clean HEAD is trustworthy
 
   if ! $DRY_RUN; then
-    # Reuse the previously built binary when it was produced for this exact target RID from this commit.
-    # Without git / with a dirty tree fall back to the old rule (reuse any same-arch binary, cross-build every run).
+    # Reuse the previously built binary only when it was produced for this exact target RID from this
+    # exact clean HEAD commit (the marker records both). Without git / with a dirty tree there is no
+    # trustworthy key, so every such run rebuilds — matching the header rule that uncommitted edits
+    # always rebuild. The marker is therefore only written when rev_key is non-empty.
     if [[ -f "$bin" && -n "$rev_key" && "$(cat "$marker" 2>/dev/null)" == "$rid $rev_key" ]]; then
       echo "-- reusing idnet-server binary for $rid (git ${GIT_REV:0:7} unchanged — delete artifacts/idnet-server to rebuild)"; build=false
-    elif [[ -f "$bin" && -z "$rev_key" && "$local_arch" == "$rid" ]]; then
-      echo "-- reusing same-arch idnet-server binary (no clean git key available to detect source changes)"; build=false
     fi
     if $build; then
       echo "== building idnet for $rid (this machine: ${local_arch:-unknown}) =="
       "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
-      printf '%s %s\n' "$rid" "$rev_key" > "$marker"   # empty rev_key when dirty/no-git → the next clean run rebuilds once and re-keys
+      if [[ -n "$rev_key" ]]; then printf '%s %s\n' "$rid" "$rev_key" > "$marker"; fi   # no clean-HEAD key → no marker → next run rebuilds too
     fi
   fi
   if ! $DRY_RUN; then
@@ -517,6 +542,8 @@ deploy() {
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   # Downloads endpoint: always forwarded (default-on); the unit gets IDNET_DL=1 + port + dir.
   remote_cmd+=(--dl "$DL_PORT" --dl-dir "$DL_DIR")
+  # Trusted reverse proxies (repeatable): plain network config, not secret — fine in argv/ssh command.
+  if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote_cmd+=(--trust-proxy "$v"); done; fi
   [[ ${#PSK_ARGS[@]} -gt 0 ]] && remote_cmd+=("${PSK_ARGS[@]}")
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
   # so the code itself never appears in any argv, process list or log.
@@ -634,6 +661,7 @@ if [[ -n "$RESTORE_FILE" ]]; then
 fi
 
 $LEGACY_CONTAINER && migrate_container_server
+migrate_unit_token
 resolve_psk
 
 if $PUBLISH_REMOTE; then   # desktop clients ship with the server by default — one command, one stamp
@@ -653,8 +681,8 @@ if $PUBLISH_REMOTE; then
   publish_clients
 fi
 
-ADMIN_NOTE="admin code is printed to the logs (journalctl -u idnet-server | grep 'admin code')"
-[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the one you passed with --web-token$([[ "$LEGACY_CONTAINER" == true ]] && echo ' (reused from the container deploy)' || true)"
+ADMIN_NOTE="the generated admin code is logged masked only — set/pin one via --web-token or manage /etc/idnet/web.env on the target"
+[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (${WEB_TOKEN_SRC:-passed with --web-token}) — it now lives in /etc/idnet/web.env on the target"
 if $PUBLISH_REMOTE; then
   CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from http://<target>:$DL_PORT/manifest.json; skip with --no-clients"
 else

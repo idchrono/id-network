@@ -4,8 +4,14 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: How to put the loopback-only idnet-server web admin behind TLS with Nginx Proxy Manager — proxy host to 127.0.0.1:<web-port>, Force SSL + HSTS, SSE /api/events buffering off + long read timeouts, --web-trust-proxy so XFF/X-Proto are trusted only from the proxy — plus the go-live checklist (TOTP before exposure, token rotation vs masked logs) and what plan admin-public-exposure-hardening changed.
 tags: [deployment, security, reverse-proxy, nginx, tls, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-30T10:22:33Z }
 sources:
+  - id: deploy-script
+    resource: scripts/deploy-server.sh
+    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env (plan deploy-scripts-token-and-trust-proxy)
+  - id: installer-script
+    resource: scripts/install-service-linux.sh
+    title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
   - id: server-program
     resource: src/IdNet.Server/Program.cs
     title: --web/--web-token/--web-trust-proxy flags + envs; AdminToken.MaskToken; weak-code Warn; trust-list parse exit 2
@@ -50,7 +56,10 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
   shown in full either — with `--web` on, pinning is effectively mandatory for an operator who wants to
   know their own credential. An **operator-supplied** code shorter than 16 chars earns one non-fatal
   startup `Warn` carrying only its length ("use >=32 random characters"); the generated code can never
-  trip it.
+  trip it. On hosts installed by [install-service-linux.sh](../../scripts/install-service-linux.sh) the pinned value
+  is stored in **`/etc/idnet/web.env`** (written atomically, `0600 root:root`) and both unit templates carry
+  `EnvironmentFile=-/etc/idnet/web.env` — the code never appears in `ExecStart`, `ps` or the journal, and re-running
+  the installer keeps it there (`--remove --purge-data` deletes `/etc/idnet`, hence the file).
 - **Tell the server which proxy to believe**: `--web-trust-proxy <IP|CIDR>` (plan
   admin-public-exposure-hardening task 04). Repeatable; entries may also be comma-separated; env
   `IDNET_WEB_TRUST_PROXY` carries the same list and applies only when no flag occurrence exists (flags
@@ -87,6 +96,10 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    `--web-trust-proxy 127.0.0.1`; NPM reached over another interface or tunnel → that IP or CIDR
    (e.g. `--web-trust-proxy 10.0.0.9` or `IDNET_WEB_TRUST_PROXY=10.0.0.0/24`). List the proxy itself, not
    client ranges — clients' real IPs arrive *inside* the forwarded headers and never need trust entries.
+   Scripted: pass each entry through [deploy-server.sh](../../scripts/deploy-server.sh) as
+   `--trust-proxy <IP|CIDR>` (repeatable; non-secret, safe in argv) — it forwards every pair verbatim to the target-side
+   installer, which renders one `--web-trust-proxy` per entry into the server unit's `ExecStart`. The installer takes
+   the same repeatable `--trust-proxy` directly for on-host installs; roles other than `server` print a note and ignore it.
 
 ## What changed for exposure (plan admin-public-exposure-hardening)
 
@@ -101,7 +114,10 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 ## Go-live checklist
 
 1. **Pin a strong token first**: `--web-token` / `IDNET_WEB_TOKEN`, ≥32 random characters (below 16 the
-   server Warns at start). Remember the code lives only in your unit/env file now — logs show just the mask.
+   server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
+   script-installed hosts that file is `/etc/idnet/web.env`. A re-run of `scripts/deploy-server.sh` migrates an
+   already-pinned token into it automatically (precedence explicit `--web-token` > legacy container `/etc/idnet/container.env`
+   > current unit/drop-in `ExecStart`), so upgrades never rotate or lose your code.
 2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and
    journald written by older builds still contain the full old code, and `GET /api/logs` serves those lines
    back verbatim to anyone authenticated. If such a host was reachable beyond loopback, treat the code as

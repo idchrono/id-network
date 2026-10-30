@@ -157,6 +157,13 @@ internal static class CliOptions
         // like the exit-node env) > persisted file — null here means "the file decides" (DesktopApp.IsAutoUpdateEnabled).
         var autoUpdate = autoUpdateFlag ?? ParseBoolFlag(getEnv("IDNET_AUTO_UPDATE"));
 
+        // Plan deploy-scripts-token-and-trust-proxy precedence: explicit --web-token > env IDNET_WEB_TOKEN (a blank read is
+        // unset, so auto-generate stays possible) > generated at start. Lets service units keep the token out of argv via a
+        // systemd EnvironmentFile; a non-null WebToken here is exactly what a flag produced, so ClientHost treats it as
+        // operator-pinned (no TokenFile write) with no further change.
+        var envWebToken = getEnv("IDNET_WEB_TOKEN");
+        webToken ??= string.IsNullOrWhiteSpace(envWebToken) ? null : envWebToken.Trim();
+
         // Plan log-levels-serilog precedence: explicit --log-level > env IDNET_LOG_LEVEL > default debug; an invalid value in the
         // deciding source is a usage error (exit 2), unlike the lenient bool envs above — a typo must not silently log everything.
         var (logLevel, logLevelError) = IdNetLogging.ResolveLevel(logLevelFlag, getEnv(IdNetLogging.LevelEnvVar));

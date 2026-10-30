@@ -4,7 +4,7 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-30T10:22:33Z }
 sources:
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
@@ -15,6 +15,12 @@ sources:
   - id: client-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: desktop client --log-level / IDNET_LOG_LEVEL
+  - id: deploy-script
+    resource: scripts/deploy-server.sh
+    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env; binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy)
+  - id: installer-script
+    resource: scripts/install-service-linux.sh
+    title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
 ---
 
 # Deploy and run
@@ -108,17 +114,24 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   (CGNAT, no egress).
 - The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
   (deliberately never public; the bind address is not configurable). The pinned admin token is the only guard; pass
-  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs). The server shows the code **masked** in every
-  log line (`admin code: S3cr…` — first 4 chars + …), so an unpinned generated code is never printed in full anywhere:
-  pin your own. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended). Exposing the
-  UI publicly through a TLS reverse proxy is documented in [web-admin-public-exposure](web-admin-public-exposure.md).
+  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs) — on the target it lands in
+  **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
+  so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one and logs it **masked**
+  in every log line (`admin code: S3cr…` — first 4 chars + …), so an unpinned generated code is never printed in full
+  anywhere: pin your own. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
+  Exposing the UI publicly through a TLS reverse proxy is documented in
+  [web-admin-public-exposure](web-admin-public-exposure.md); trusted proxies are set per deploy with repeatable
+  `deploy-server.sh --trust-proxy <IP|CIDR>` (forwarded verbatim to the installer → one `--web-trust-proxy` entry each
+  in the server unit's `ExecStart`).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
   full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except that root-level `security.json`
   (the TOTP secret) is deliberately excluded: restoring brings the web admin up with 2FA OFF, re-enroll via the
   Security tab or `--web-totp-reset`. Restore it with
   `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
   data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
-- **Update** = re-run the script: binary and unit are replaced in place. The version stamp lives inside the binary
+- **Update** = re-run the script: binary and unit are replaced in place; a token pinned in an older unit's
+  `ExecStart`/drop-in is picked up (`systemctl cat`) and moved into `/etc/idnet/web.env` automatically (precedence:
+  explicit `--web-token` > legacy container.env > current unit). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data, PSK and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is pushed

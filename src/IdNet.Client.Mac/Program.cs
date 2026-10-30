@@ -50,7 +50,8 @@ const string Usage = """
                          fetch burns it on the server.
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
-       --web-token TOKEN  UI token (default: generated and printed on start)
+       --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent
+                          (default: generated and printed on start)
        --stealth          deprecated no-op — stealth is always on; accepted so old units/scripts still start
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
