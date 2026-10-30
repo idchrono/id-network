@@ -100,7 +100,10 @@ Options:
                     <dl-dir>/<stamp>/ + manifest.json) so one command sets the whole thing up.
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
-  --firewall        also open the TCP/UDP ports + the client downloads port on the target (ufw or firewalld, if present)
+  --firewall        also enable a default-deny host firewall on the target (ufw, else firewalld) allowing
+                    only SSH (the deploy's own port; a plain allow, not `ufw limit` — see scripts/open-firewall.sh),
+                    the TCP/UDP ports, the client downloads port, the mesh TUN and — per --trust-proxy —
+                    proxy -> web port
   --restore FILE    upload a web-UI backup archive over ssh stdin and restore it in place: stop the unit,
                     safety-copy /var/lib/idnet to /var/lib/idnet.pre-restore-<stamp>, extract, start.
                     The server must already be deployed on the target.
@@ -570,11 +573,17 @@ wait_healthy() {
   rsh "$SUDO systemctl is-active $UNIT.service | sed 's/^/  status : /'"
 }
 
+# Default-deny host firewall: scripts/open-firewall.sh is streamed to the target over ssh stdin (`sh -s`).
+# The SSH port comes from $SSH_CONNECTION, expanded by the TARGET's login shell before sudo (sudo strips
+# it), so it stays right behind ssh-config aliases and --port.
 open_firewall() {
-  echo "-- opening firewall ports on the target"
-  rsh "sh -c 'if command -v ufw >/dev/null 2>&1; then $SUDO ufw allow ${TCP_PORT}/tcp && $SUDO ufw allow ${UDP_PORT}/udp && $SUDO ufw allow ${DL_PORT}/tcp; \
-elif command -v firewall-cmd >/dev/null 2>&1; then $SUDO firewall-cmd --permanent --add-port=${TCP_PORT}/tcp --add-port=${UDP_PORT}/udp --add-port=${DL_PORT}/tcp && $SUDO firewall-cmd --reload; \
-else echo \"note: neither ufw nor firewalld on the target — open ${TCP_PORT}/tcp+udp and ${DL_PORT}/tcp manually.\" >&2; fi'"
+  local script="$REPO_ROOT/scripts/open-firewall.sh"
+  local remote="$SUDO sh -s -- --tcp $TCP_PORT --udp $UDP_PORT --dl $DL_PORT --web-port $WEB_PORT"
+  if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote+=" --trust-proxy $v"; done; fi
+  remote+=" --ssh-port \"\${SSH_CONNECTION##* }\""   # escaped: expanded by the TARGET shell, not here
+  echo "-- enabling the default-deny host firewall on the target (scripts/open-firewall.sh over ssh stdin)"
+  if $DRY_RUN; then echo "+ ssh $TARGET '$remote' < $script"; return 0; fi
+  "${SSH[@]}" "$TARGET" "$remote" < "$script"
 }
 
 # ---- restore ---------------------------------------------------------------------------
@@ -698,7 +707,7 @@ cat <<EOF
   exit   : built in — the server is the mesh's internet exit (embedded exit-node device; NAT + mesh dns out of the box, forwarding persisted in /etc/sysctl.d/90-idnet.conf)
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
-  ports  : open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)') — and in your CLOUD provider's firewall too; the web UI is loopback-only, never opened.
+  ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp + ${DL_PORT}/tcp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); the web UI is loopback-only, never opened to the internet.
   clients: $CLIENTS_NOTE
 EOF
 if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then

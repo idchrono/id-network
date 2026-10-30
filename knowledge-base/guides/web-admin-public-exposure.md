@@ -1,11 +1,14 @@
 ---
 type: Guide
 title: Exposing the web admin publicly (Nginx Proxy Manager)
-description: How to put the loopback-only idnet-server web admin behind TLS with Nginx Proxy Manager — proxy host to 127.0.0.1:<web-port>, Force SSL + HSTS, SSE /api/events buffering off + long read timeouts, --web-trust-proxy so XFF/X-Proto are trusted only from the proxy — plus the go-live checklist (TOTP before exposure, token rotation vs masked logs) and what plan admin-public-exposure-hardening changed.
-tags: [deployment, security, reverse-proxy, nginx, tls, guide]
+description: How to put the loopback-only idnet-server web admin behind TLS with Nginx Proxy Manager — proxy host to 127.0.0.1:<web-port> (host-network NPM) or, for NPM in Docker on a bridge network, to the bridge gateway with a hostloop DNAT (route_localnet on the bridge only, oneshot unit, --firewall --trust-proxy <npm subnet>), Force SSL + HSTS, SSE /api/events buffering off + long read timeouts, --web-trust-proxy so XFF/X-Proto are trusted only from the proxy, the NPM Advanced-tab hardening (access_log off, more_set_headers security headers, /downloads/ over HTTPS, pinned image) — plus the go-live checklist (TOTP before exposure, token rotation vs masked logs, session-in-URL logs) and what plan admin-public-exposure-hardening changed.
+tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-30T10:22:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-30T19:26:18Z }
 sources:
+  - id: open-firewall-script
+    resource: scripts/open-firewall.sh
+    title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening)
   - id: deploy-script
     resource: scripts/deploy-server.sh
     title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env (plan deploy-scripts-token-and-trust-proxy)
@@ -80,8 +83,13 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 ## NPM setup
 
 1. **Same host.** The admin endpoint exists only on the server machine's loopback, so run NPM on that same
-   host (or terminate its own tunnel there). Proxy Host → *Forward target*: `http://127.0.0.1:<web-port>`
-   (default `8787`).
+   host (or terminate its own tunnel there). The *Forward target* depends on how NPM runs:
+   - **native nginx / NPM with `network_mode: host`** — NPM shares the host's network namespace, so
+     `http://127.0.0.1:<web-port>` (default `8787`) reaches the admin directly.
+   - **NPM in Docker on a bridge network** (the stock compose file) — `127.0.0.1` inside the container is the
+     container itself, **not** the host, so a `127.0.0.1` target never reaches the admin. Forward to the bridge
+     gateway (`http://172.31.99.1:<web-port>` / `http://host.docker.internal:<web-port>`) and add the hostloop DNAT
+     from [Nginx Proxy Manager in Docker](#nginx-proxy-manager-in-docker-bridge-network).
 2. **TLS.** Issue/select a certificate, enable **Force SSL**, and turn on **HTTP/2** and **HSTS** per your
    risk appetite. This is what makes logins and join-link fetches confidential in transit — plain HTTP to
    the browser leaks the token on every un-redirected request.
@@ -92,14 +100,186 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    Settings: `proxy_buffering off;` plus long read timeouts (e.g. `proxy_read_timeout 3600s;`) so the
    stream survives quiet periods. Verify after go-live: the Devices list must update within seconds of a
    peer connecting — if it only refreshes on reload, buffering/timeouts are still eating the stream.
-4. **Match `--web-trust-proxy` to NPM's source address as the server sees it.** Same-host NPM →
-   `--web-trust-proxy 127.0.0.1`; NPM reached over another interface or tunnel → that IP or CIDR
+4. **Match `--web-trust-proxy` to NPM's source address as the server sees it.** Host-network/native NPM →
+   `--web-trust-proxy 127.0.0.1`; NPM in Docker behind the hostloop DNAT → the compose network's subnet
+   (e.g. `--web-trust-proxy 172.31.99.0/24` — DNAT rewrites only the destination, so the server sees the container's
+   own address); NPM reached over another interface or tunnel → that IP or CIDR
    (e.g. `--web-trust-proxy 10.0.0.9` or `IDNET_WEB_TRUST_PROXY=10.0.0.0/24`). List the proxy itself, not
    client ranges — clients' real IPs arrive *inside* the forwarded headers and never need trust entries.
    Scripted: pass each entry through [deploy-server.sh](../../scripts/deploy-server.sh) as
    `--trust-proxy <IP|CIDR>` (repeatable; non-secret, safe in argv) — it forwards every pair verbatim to the target-side
    installer, which renders one `--web-trust-proxy` per entry into the server unit's `ExecStart`. The installer takes
    the same repeatable `--trust-proxy` directly for on-host installs; roles other than `server` print a note and ignore it.
+5. **Harden the proxy host** — the Advanced-tab snippet in [NPM hardening](#npm-hardening-advanced-tab) (no access
+   log, security headers, optional HTTPS downloads).
+
+## Nginx Proxy Manager in Docker (bridge network)
+
+The usual NPM install is a compose project whose container sits on a Docker bridge network. The admin listens on
+the host's `127.0.0.1` only, which a bridged container cannot reach — its `127.0.0.1` is its own. The layout that
+works without opening the admin on any non-loopback address (example values; the subnet is arbitrary, pick one
+that is free on the host):
+
+```
+browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 (bridge gateway = the host)
+                                                  │ nat PREROUTING DNAT (hostloop) → 127.0.0.1:8787
+                                                  ▼ host INPUT on the bridge — needs the ufw rule below
+                                               idnet-server admin 127.0.0.1:8787 (sees source 172.31.99.x)
+```
+
+1. **Pin the network and `host.docker.internal`** in the NPM compose file (e.g. `/opt/npm/docker-compose.yml`), so the
+   gateway address never changes and the proxy host can name it:
+
+   ```yaml
+   services:
+     app:
+       image: jc21/nginx-proxy-manager:2.16.0   # pinned tag — never :latest (see NPM hardening)
+       restart: unless-stopped
+       ports:
+         - "80:80"
+         - "443:443"
+         - "127.0.0.1:8123:81"                  # NPM's own admin UI: loopback only → ssh -L 8123:127.0.0.1:8123 <host>
+       volumes:
+         - ./data:/data
+         - ./letsencrypt:/etc/letsencrypt
+       extra_hosts:
+         - "host.docker.internal:172.31.99.1"   # the bridge gateway; "host-gateway" would resolve to docker0, not this network
+       networks: [npm_net]
+   networks:
+     npm_net:
+       name: npm_net
+       ipam:
+         config:
+           - subnet: 172.31.99.0/24
+             gateway: 172.31.99.1
+   ```
+
+   Proxy host → *Forward Hostname/IP* `172.31.99.1` (or `host.docker.internal`), port `8787`, scheme `http`.
+
+2. **hostloop DNAT** — rewrite the container's connections to the gateway's web port onto the host loopback.
+   Linux drops packets to `127.0.0.0/8` arriving on a non-loopback interface unless `route_localnet=1` is set on that
+   interface; set it on **the NPM bridge only**, never on `all`/`default` — globally it would make every loopback-only
+   service routable from any interface (the class of bug behind kube-proxy's CVE-2020-8558).
+
+   ```bash
+   sudo tee /opt/npm/hostloop.sh >/dev/null <<'EOF'
+   #!/bin/sh
+   # DNAT the NPM bridge network to the loopback-only idnet admin. Idempotent; run at boot by npm-hostloop.service.
+   set -eu
+   SUBNET=172.31.99.0/24   # the compose network's pinned subnet
+   GW=172.31.99.1          # its gateway = the host's address on the bridge
+   PORT=8787               # idnet web port
+   i=0                     # the bridge (br-<id>) is the interface holding $GW; wait for docker to create it
+   while :; do
+     BR=$(ip -o -4 addr show | awk -v a="$GW/" 'index($4, a) == 1 { print $2; exit }')
+     [ -n "$BR" ] && break
+     i=$((i + 1)); [ "$i" -lt 30 ] || { echo "hostloop: no interface holds $GW" >&2; exit 1; }
+     sleep 1
+   done
+   sysctl -qw "net.ipv4.conf.$BR.route_localnet=1"   # this bridge only
+   set -- PREROUTING -i "$BR" -s "$SUBNET" -d "$GW" -p tcp --dport "$PORT" -j DNAT --to-destination "127.0.0.1:$PORT"
+   iptables -t nat -C "$@" 2>/dev/null || iptables -t nat -I "$@"
+   EOF
+   sudo chmod 0755 /opt/npm/hostloop.sh
+   ```
+
+3. **Oneshot unit after Docker** — the DNAT rule and the sysctl are not persistent; re-apply them at every boot and
+   every Docker restart (`PartOf=`):
+
+   ```bash
+   sudo tee /etc/systemd/system/npm-hostloop.service >/dev/null <<'EOF'
+   [Unit]
+   Description=DNAT the NPM bridge to the loopback idnet admin
+   After=docker.service
+   Wants=docker.service
+   PartOf=docker.service
+
+   [Service]
+   Type=oneshot
+   RemainAfterExit=yes
+   ExecStart=/opt/npm/hostloop.sh
+
+   [Install]
+   WantedBy=multi-user.target
+   EOF
+   sudo systemctl daemon-reload && sudo systemctl enable --now npm-hostloop
+   sudo iptables -t nat -S PREROUTING | grep '127.0.0.1:8787'   # the DNAT rule
+   ```
+
+   If the compose network is ever recreated (new `br-<id>`), run `sudo systemctl restart npm-hostloop`.
+
+4. **Firewall rule** — after DNAT the packet enters the host's INPUT chain **on the bridge interface** (not `lo`, so
+   ufw's loopback accept does not cover it) with the container's source address; a default-deny INPUT drops it.
+   Deploy with the NPM subnet as trusted proxy — the same value serves both the server's `--web-trust-proxy` and the
+   firewall ([Host hardening](deploy-run.md#host-hardening-server-vps)):
+
+   ```bash
+   ./scripts/deploy-server.sh root@<host> --firewall --trust-proxy 172.31.99.0/24
+   # on the target this adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
+   ```
+
+   NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. The optional `/downloads/` location below
+   reaches the host's `0.0.0.0:<dl-port>` through the bridge and is covered by the downloads-port rule `--firewall`
+   already adds.
+
+## NPM hardening (Advanced tab)
+
+Proxy host → **Advanced** → *Custom Nginx Configuration* (lands in the generated `server {}` block). The complete
+content, including the SSE settings from setup step 3 (example values: bridge gateway `172.31.99.1`, downloads port
+`8789`):
+
+```nginx
+proxy_buffering off;                 # SSE /api/events (setup step 3)
+proxy_read_timeout 3600s;
+access_log off;                      # the SSE / backup-download URLs carry ?session= (or ?token=)
+more_clear_headers Server;           # no "Server: openresty"
+more_set_headers "X-Frame-Options: DENY";
+more_set_headers "X-Content-Type-Options: nosniff";
+more_set_headers "Referrer-Policy: no-referrer";
+more_set_headers "Content-Security-Policy: frame-ancestors 'none'";
+location /downloads/ {               # optional: client downloads over HTTPS
+    proxy_pass http://172.31.99.1:8789;
+    proxy_set_header Host $host;
+    proxy_buffering on;
+}
+```
+
+- **Why `more_set_headers`, not `add_header`.** nginx inherits `add_header` from the server level into a location
+  only if that location has **no** `add_header` of its own — and NPM's generated `location /` has one (HSTS, when
+  enabled). Server-level `add_header` lines would therefore be silently dropped for every proxied response.
+  `more_set_headers` (headers-more, compiled into NPM's openresty) is not subject to that rule and also applies to
+  error responses (e.g. the `401`s of `/api/…`). **Fallback** if a build lacks headers-more (NPM marks the host
+  *offline* because `nginx -t` fails on an unknown directive): drop the `more_*` lines and add a **Custom location**
+  `/` forwarding to the same target, with `add_header X-Frame-Options "DENY" always;` (and likewise for the other
+  three headers) plus the HSTS header again in its gear box — a location's own `add_header` replaces every
+  inherited one.
+- **Why access log off and `no-referrer`.** `EventSource` cannot send headers, so the SPA's live stream is
+  `/api/events?session=<session>` (`?token=<admin code>` with 2FA off) and backup downloads use the same query
+  fallback ([web-api-contract](../server/web-api-contract.md)). A session is a full admin credential for up to its
+  30-minute sliding lifetime; NPM's per-host access logs keep these URLs in `data/logs/` (mode `0644`) and in their
+  rotated copies. `access_log off;` stops recording them; `Referrer-Policy: no-referrer` keeps them out of `Referer`
+  headers sent to any other site. **Delete the logs already written** (after saving the proxy host, so nothing new
+  is appended):
+
+  ```bash
+  sudo zgrep -lE '[?&](session|token)=' /opt/npm/data/logs/proxy-host-*_access.log* | xargs -r sudo rm -f --
+  ```
+
+  If a `?token=` (the admin code itself) was in them, treat that code as burned and rotate it
+  (`deploy-server.sh … --web-token '<new>'`).
+- **`/downloads/` over HTTPS** (optional, additive). The downloads endpoint stays public on plain HTTP
+  `http://<host>:<dl-port>/downloads/` — client auto-update depends on that URL and is safe on it (the sha-256 comes
+  from the authenticated control channel, [downloads endpoint](../features/client-updates/downloads-endpoint.md)) — but a
+  *manual* first install over plain HTTP is MITM-able. With the location above, hand out
+  `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json` must return the same bytes as
+  `http://<host>:8789/downloads/manifest.json`.
+- **Pin the NPM image** (`image: jc21/nginx-proxy-manager:<release tag>`, never `:latest`), then
+  `docker compose pull && docker compose up -d` in the compose dir. Upgrade deliberately: re-check `curl -sI` for the
+  headers after every bump (the headers-more module is what this snippet relies on).
+- **Verify**: `curl -sI https://<domain>/` and a `401` from e.g. `curl -sI https://<domain>/api/clients` both carry
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+  `Content-Security-Policy: frame-ancestors 'none'` and your HSTS header, and no `Server:` line. After a login and a
+  few seconds of live updates, `sudo grep -c 'session=' /opt/npm/data/logs/proxy-host-*_access.log` → `0` (or no file).
 
 ## What changed for exposure (plan admin-public-exposure-hardening)
 
@@ -132,12 +312,21 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    create/download round-trip.
 6. **Know the restore semantics**: archives no longer carry `security.json`, so a restored server answers
    with 2FA off until you re-enroll (or run once with `--web-totp-reset`).
+7. **Harden the host first**: patching, key-only SSH + fail2ban and the default-deny `--firewall` from
+   [Host hardening](deploy-run.md#host-hardening-server-vps).
+8. **Dockerized NPM reaches the admin**: compose subnet + `host.docker.internal` pinned, `npm-hostloop.service`
+   enabled (DNAT + `route_localnet` on the bridge only), deployed with `--firewall --trust-proxy <npm subnet>`
+   ([Nginx Proxy Manager in Docker](#nginx-proxy-manager-in-docker-bridge-network)) — and it all survives a reboot.
+9. **Advanced-tab hardening in place**: `access_log off;`, the four `more_set_headers` headers verified with
+   `curl -sI`, old access logs with `session=`/`token=` deleted, NPM image tag pinned; optional HTTPS
+   `/downloads/` ([NPM hardening](#npm-hardening-advanced-tab)).
 
 ## Caveats
 
 - The SSE/backups-download query fallbacks put the credential in a URL (`?token=` / `?session=`, by design —
   `EventSource` cannot set headers). If NPM access logs are enabled for this host, those URLs land in them:
-  disable access logging for the admin proxy host or scrub its logs like secret material.
+  set `access_log off;` for the admin proxy host and delete the old logs
+  ([NPM hardening](#npm-hardening-advanced-tab)).
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).
 - The mesh listener (admin UI on the embedded exit node's overlay IP) gets the same routes *and* the same

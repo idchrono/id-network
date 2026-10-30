@@ -19,7 +19,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Harden the production VPS (109.107.176.99) against external attack](tasks/vps-external-security-hardening.md) | Close the holes found by the 2026-10-30 outside-in audit: no firewall, root+password SSH under brute force, 130 pending security updates, admin token in argv/0644 drop-in, 0644 legacy private key, session ids in NPM logs, missing headers; make `deploy-server.sh --firewall` default-deny and document host hardening. | Repo work implemented 2026-10-31 (uncommitted: `scripts/open-firewall.sh` + test, `deploy-server.sh --firewall` default-deny, knowledge-base host hardening); remaining = operator manual checks on the live host (patch+reboot, SSH key-only + fail2ban, `--firewall` + token rotation redeploy, drop-in/legacy key removal, NPM log/headers/pin, regression battery), shellcheck run |
 
 ## Bugs
 
