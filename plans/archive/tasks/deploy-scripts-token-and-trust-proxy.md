@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-30
 updated: 2026-10-30
 ---
 
 # Fix deploy-server.sh / install-service-linux.sh fallout from the web-admin hardening (masked token texts, --web-trust-proxy passthrough, token out of argv, rebuild-on-dirty)
+
+## Status: Completed (2026-10-30 — 0837683)
 
 ## Summary
 

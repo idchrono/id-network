@@ -19,7 +19,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Fix deploy scripts after the web-admin hardening](tasks/deploy-scripts-token-and-trust-proxy.md) | Masked-token texts, `--web-trust-proxy` passthrough, admin token from argv into `/etc/idnet/web.env` (+ client env fallback), rebuild-on-dirty. | Manual: live redeploy + drop-in removal + token rotation on the VPS |
+_None open._
 
 ## Bugs
 
@@ -31,6 +31,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Fix deploy scripts after the web-admin hardening](archive/tasks/deploy-scripts-token-and-trust-proxy.md) | task | 2026-10-30 (0837683; remaining manual checks remain as deployment-time verification: live redeploy of the VPS with --trust-proxy asserting unit EnvironmentFile / no token in argv / migrated token in /etc/idnet/web.env, removing the hand-written NPM drop-in once scripted ExecStart carries the flag, and rotating the admin token that leaked into pre-fix logs/ps) |
 | [Harden web-admin for public exposure behind NPM](archive/tasks/admin-public-exposure-hardening.md) | task | 2026-10-30 (30b0f73; remaining manual checks remain as deployment-time verification: live battery behind the operator's actual Nginx Proxy Manager — HTTPS redirect, HSTS header, SSE unbuffered through the proxy, lockout following real client IPs — plus rotating any admin token that appeared in pre-fix log files and enrolling TOTP before creating the public proxy host) |
 | [Server web admin 2FA: admin token + TOTP sessions (phase 1)](archive/features/server-web-2fa-totp.md) | feature | 2026-10-29 (2a1a802; remaining manual checks remain as deployment-time verification: real authenticator-app QR scan on a phone, browser pass of gated login + Security tab at 400/768/1280 px dark+light, live restart dropping sessions, mesh-host runtime gate proof — parity by construction only) |
 | [Android: reopening from the notification shows disconnected after swipe-close (no desired-state restore) + cold-start NPE in ApplyBarScheme](archive/bugs/android-notification-tap-shows-disconnected.md) | bug | 2026-10-29 (6bc77f6; remaining manual checks remain as deployment-time verification: real recents-swipe + notification tap on a hand, process-survives-swipe path, dark+light bar-scheme sign-off) |
