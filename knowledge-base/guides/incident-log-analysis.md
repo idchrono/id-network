@@ -4,7 +4,11 @@ title: Incident log analysis (client ↔ server)
 description: Operator workflow for post-mortems — find a warn/error in the client Logs page, open its ±50-line incident window, copy the from=/to= block into the server admin UI's Logs tab to pull the same UTC time slice of the server's day files; single-timestamp paste gives a ±30 min fallback window. Both consoles share one search component (level facets, contains/exclude text filters, preset windows, match highlighting with n-m navigation, newest-first paging via "load older", follow polling, filtered .log downloads). Where both sides' log files live, rotation/retention/daily-cap facts, reading debug diagnostics (levels=debug, drop counters in the minute stats: line, not in journald), and how to query them raw.
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
+sources:
+  - id: server-program
+    resource: src/IdNet.Server/Program.cs
+    title: startup banner lines land in day files; admin code masked (first 4 chars + …) since plan admin-public-exposure-hardening task 01
 ---
 
 # Incident log analysis (client ↔ server)
@@ -72,5 +76,5 @@ curl -s -H "Authorization: Bearer $TOKEN"   'http://127.0.0.1:8788/api/logs?leve
 ## Caveats worth knowing
 
 - A `[warn] log writer: dropped N line(s)…` marker in a file means the async writer overflowed or hit IO failure — treat it as "the gap is real, check disk", not an application event. A `daily size cap … reached` marker means that day's file stopped there (the live ring still has the newest lines).
-- The server's day files contain its startup banner **including** `psk in use` and the admin token (accepted trade-off: loopback-only admin host; post-mortems see exactly what was printed live). Restrict file permissions accordingly (`<data>` is already operator-owned).
+- The server's day files contain its startup banner **including** `psk in use` and the admin-code line — masked since plan admin-public-exposure-hardening task 01 (only the first 4 chars + `…` ever reach a file; older builds wrote the full code there, so pre-fix day files are secret material) (accepted trade-off: loopback-only admin host; post-mortems see exactly what was printed live). Restrict file permissions accordingly (`<data>` is already operator-owned).
 - The client stderr / server stdout mirrors carry info+ only. Android writes no files: its in-app log panel marks each line `D`/`I`/`W`/`E`, and logcat carries the same lines with priorities `d/i/w/e` under tag `idnet` (`adb logcat -s idnet`; `adb logcat idnet:I *:S` hides debug).

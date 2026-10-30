@@ -45,7 +45,7 @@ internal static class ProxyEndpoints
 
             ProxyConfigBody? body;
             try { body = await ctx.Request.ReadFromJsonAsync<ProxyConfigBody>(ApiResults.Json); }
-            catch (JsonException) { body = null; } // a mistyped field (e.g. "port": "x") is the caller's error, not a 500
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // a mistyped field (e.g. "port": "x") or a missing Content-Type is the caller's error → the existing 400 below, not a 500
             if (body is null)
             {
                 return ApiResults.Err(ctx, "a JSON body with the proxy settings is required", StatusCodes.Status400BadRequest);

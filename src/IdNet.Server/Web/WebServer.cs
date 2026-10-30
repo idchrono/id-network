@@ -4,6 +4,7 @@ using IdNet.Core.Coordination;
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.HttpOverrides; // ForwardedHeadersOptions / ForwardedHeaders enum for --web-trust-proxy (the IPNetwork type itself stays aliased inside ProxyTrust.cs)
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -37,8 +38,11 @@ namespace IdNet.Server.Web;
 /// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
 /// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
 /// is the web-admin 2FA service (plan server-web-2fa-totp): it backs /api/auth/* plus the central session gate guarding
-/// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null);
+/// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.
+/// <see cref="TrustProxy"/> is the parsed <c>--web-trust-proxy</c> list (plan admin-public-exposure-hardening task 04):
+/// when set, forwarded-headers processing (X-Forwarded-For + X-Proto trusted ONLY from those peers) runs before every
+/// route on both hosts; null registers no such middleware — byte-for-byte the pre-feature behavior.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -205,6 +209,24 @@ public sealed class WebServer : IAsyncDisposable
     private void MapRoutes(WebApplication app)
     {
         var o = _options;
+        if (o.TrustProxy is { } trust) // --web-trust-proxy (plan admin-public-exposure-hardening task 04): forwarded-headers processing must precede EVERYTHING on this host — including the session gate below — so RemoteAddress() and scheme-sensitive join links see normalized values. Unset ⇒ nothing registered, today's behavior exactly.
+        {
+            var fwd = new ForwardedHeadersOptions { ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto };
+            fwd.KnownProxies.Clear();     // the stock defaults trust loopback + RFC1918 — here ONLY the operator's list may rewrite a peer
+            fwd.KnownIPNetworks.Clear();
+            foreach (var p in trust.KnownProxies)
+            {
+                fwd.KnownProxies.Add(p);
+            }
+
+            foreach (var n in trust.KnownNetworks)
+            {
+                fwd.KnownIPNetworks.Add(n);
+            }
+
+            app.UseForwardedHeaders(fwd);
+        }
+
         AuthEndpoints.UseSessionGate(app, o); // CENTRAL session gate (plan server-web-2fa-totp task 03) — installed before every mapping so all routes on this host inherit it; inert while TOTP is off
         ServerAddressEndpoint.Map(app, o);
         ClientsEndpoints.Map(app, o, _ui);

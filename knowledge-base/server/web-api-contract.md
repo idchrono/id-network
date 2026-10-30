@@ -4,14 +4,14 @@ title: Web management API contract
 description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, the embedded exit node's merged status fields, and the auth/TOTP session credential.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T15:04:45Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
     title: GET /api/server/mesh (merged single-node shape)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
-    title: WebServer.MeshPortSnapshot — the mesh listener's bound port
+    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; UseForwardedHeaders atop MapRoutes for --web-trust-proxy (plan admin-public-exposure-hardening task 04)
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
     title: GET /api/logs — day files + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap)
@@ -21,6 +21,12 @@ sources:
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
     title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
+  - id: proxy-trust
+    resource: src/IdNet.Server/Web/ProxyTrust.cs
+    title: --web-trust-proxy / IDNET_WEB_TRUST_PROXY IP-or-CIDR trust list (plan admin-public-exposure-hardening task 04)
+  - id: backup-service
+    resource: src/IdNet.Server/Backup/BackupService.cs
+    title: data-dir tar.gz minus root-level security.json (task 02); ClientsEndpoints/BackupsEndpoints/ProxyEndpoints body → defined 400s (task 03)
 ---
 
 # Web management API — contract (T0)
@@ -39,6 +45,12 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded exit node is registered, also to the
   **exit node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
   (the bind address is not configurable); the token still guards it.
+- **Behind a reverse proxy** (`--web-trust-proxy <IP|CIDR>`, repeatable; env `IDNET_WEB_TRUST_PROXY` comma-separated,
+  flags win; plan admin-public-exposure-hardening task 04): `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
+  from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their
+  forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
+  forwarded scheme (`https://…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged).
+  Setup guide: [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 - With two-factor authentication **off** (the default), every request must send `Authorization: Bearer <admin-token>`
   when a token is configured (serve flag/env — T3). Missing/bad token → `401`. **SSE exception:** `EventSource` cannot
   set headers, so `GET /api/events` also accepts `?token=<admin-token>` (checked in constant time); the Bearer header
@@ -85,8 +97,9 @@ Every subsequent request authenticates with that session (`Authorization: Bearer
 the *session*, never the admin token, and re-shows the login gate on expiry (a `401` bounces to the gate everywhere).
 
 Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
-uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (malformed JSON counts as a failed
-login). While a source address is locked out, login is answered `429` without comparing anything. Lockout: 5 failures
+uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (a malformed JSON body or a
+missing/uninferable Content-Type reads as bad credentials — counted toward lockout like any failure, never a raw 500;
+plan admin-public-exposure-hardening task 03). While a source address is locked out, login is answered `429` without comparing anything. Lockout: 5 failures
 within 60 s from one source IP (IPv4-mapped IPv6 collapsed) lock it for 60 s; any successful login clears its history.
 
 The **session** itself: 30-min **sliding** TTL — every validated request extends it, 30 idle minutes are fatal; RAM-only
@@ -135,7 +148,9 @@ Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST �
 Request `{ "name": "office-phone" }` — the legacy `stealth` body field is still accepted but IGNORED (deprecated;
 plan control-channel-stealth-always-on): sealing is unconditional in current builds, so nothing here can turn it off.
 `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
-device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`.
+device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`. A missing or malformed
+JSON body (absent/uninferable Content-Type included) reads as an empty name → that same `400`, never a raw 500
+(plan admin-public-exposure-hardening task 03).
 There is **no `serverHost` field** (plan auto-server-address): the address the device dials is the server's own
 auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort —
 old clients/UIs sending the field are ignored. (Plan server-controlled-dns: the old `dns` body field is gone — clients
@@ -279,7 +294,9 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with the `default` network's
 PSK, `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the retired
 self-node build a stale `server-node.json` is swept in as an inert leftover), `backups.json` — minus the backup
-directory itself and stray `*.tmp`) on a schedule. These endpoints are the whole management surface; a backup is a
+directory itself, stray `*.tmp`, and the root-level `security.json`: the TOTP secret never rides a downloadable
+archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`
+(plan admin-public-exposure-hardening task 02)) on a schedule. These endpoints are the whole management surface; a backup is a
 **full credential dump**, so the download is Bearer-gated + `no-store`. All five answer `503` "backups are not
 wired on this server" when the service is not constructed (test-only — the shipped server always wires it).
 
@@ -306,7 +323,8 @@ out from under the manifest drops out of the list.
 
 Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHours"?, "keep"?, "directory"? }`.
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
-reason as `error`. The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
+reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
+settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03). The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
 change up on its next pass. Response: `{ "config": { …the updated settings… } }`.
 
 ### POST /api/backups — create now

@@ -86,7 +86,7 @@ internal static class AuthEndpoints
 
             LoginBody? body;
             try { body = await ctx.Request.ReadFromJsonAsync<LoginBody>(ApiResults.Json); }
-            catch (JsonException) { body = null; } // malformed JSON counts as a failed login and is answered like every other failure
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // malformed JSON OR a missing/uninferable Content-Type counts as a failed login, never a 500 that bypasses failure accounting
 
             // Both halves always run (non-short-circuit &): wrong-token and wrong-code responses cost the same time and
             // carry the same body, so neither timing nor payload reveals which half missed. While 2FA is off there is no
@@ -152,7 +152,7 @@ internal static class AuthEndpoints
 
             CodeBody? body;
             try { body = await ctx.Request.ReadFromJsonAsync<CodeBody>(ApiResults.Json); }
-            catch (JsonException) { body = null; }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type reads as "no code" → the existing 400 below, not a 500
 
             if (string.IsNullOrWhiteSpace(body?.Code))
             {
@@ -184,7 +184,7 @@ internal static class AuthEndpoints
 
             CodeBody? body;
             try { body = await ctx.Request.ReadFromJsonAsync<CodeBody>(ApiResults.Json); }
-            catch (JsonException) { body = null; }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type reads as "no code" → the existing 400 below, not a 500
 
             if (string.IsNullOrWhiteSpace(body?.Code))
             {
@@ -239,8 +239,10 @@ internal static class AuthEndpoints
         !string.IsNullOrEmpty(provided) && CryptographicOperations.FixedTimeEquals(
             Encoding.UTF8.GetBytes(provided), Encoding.UTF8.GetBytes(expected));
 
-    /// <summary>The real peer address for lockout keying: both listeners bind explicit endpoints and no proxy sits in front,
-    /// so RemoteIpAddress IS the source. IPv4-mapped IPv6 forms collapse to their IPv4 text so one client can't get two buckets.</summary>
+    /// <summary>The real peer address for lockout keying: both listeners bind explicit endpoints, so RemoteIpAddress IS the
+    /// source unless --web-trust-proxy installed forwarded-headers processing (then it was already rewritten to the client
+    /// behind a trusted proxy before this runs — see WebServer.MapRoutes). IPv4-mapped IPv6 forms collapse to their IPv4
+    /// text so one client can't get two buckets.</summary>
     private static string RemoteAddress(HttpContext ctx)
     {
         var ip = ctx.Connection.RemoteIpAddress;

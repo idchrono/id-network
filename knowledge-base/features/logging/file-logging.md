@@ -4,7 +4,7 @@ title: File logging + incident analysis (client & server)
 description: Leveled logging (debug < info < warn < error) on a Serilog engine — async UTC-dated daily files with 7-day retention and a 256 MiB daily cap, level set by --log-level / IDNET_LOG_LEVEL (default debug during trial operation, console mirror info+), wired into the desktop client and the coordination server; per-side GET /api/logs query endpoints (facet filters q/qnot/re/ci/levels, newest-first cursor paging) plus GET /api/logs/download streaming attachments, and one shared LogConsole web component embedded in both SPAs' Logs views alongside the client's clickable ±50-line incident window.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
 sources:
   - id: loglevel
     resource: src/IdNet.Core/Logging/LogLevel.cs
@@ -234,7 +234,8 @@ logcat; the old native `LogActivity` panel is deleted.
   connection's first control-frame read is bounded by a constructor timeout (default **30 s**; non-positive = legacy unbounded) so an
   accepted-but-silent client cannot hold the socket forever — later reads stay unbounded.
 * Files: `<data>/logs/server-YYYYMMDD.log`. Live ring ≤500 entries (`Recent()`, internal). **Accepted trade-off:** the startup banner —
-  including `psk in use` and the admin token line — now also lands in the file, which is operator-owned on a loopback admin host.
+  including `psk in use` and the admin-code line — now also lands in the file, which is operator-owned on a loopback admin host. Since plan
+  admin-public-exposure-hardening task 01 that admin-code line carries only the mask (first 4 chars + `…`) — the full code never reaches any log file or the journal.
 * **Deploy note**: during trial operation the debug telemetry is in `<data>/logs` and the admin Logs tab by default — not in
   the journal. A node switched to `IDNET_LOG_LEVEL=info` no longer keeps it; set `debug` again to diagnose reachability/NAT issues.
 

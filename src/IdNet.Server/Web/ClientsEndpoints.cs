@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using IdNet.Core.Coordination;
@@ -31,7 +32,9 @@ internal static class ClientsEndpoints
                 return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
             }
 
-            var body = await ctx.Request.ReadFromJsonAsync<ClientBody>(ApiResults.Json);
+            ClientBody? body;
+            try { body = await ctx.Request.ReadFromJsonAsync<ClientBody>(ApiResults.Json); }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type or malformed JSON → empty name → the existing 400 below, not a 500
             var name = body?.Name?.Trim() ?? "";
             if (!NetworkInfo.IsSafeLabel(name))
             {

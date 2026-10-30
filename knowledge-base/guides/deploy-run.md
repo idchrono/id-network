@@ -4,14 +4,14 @@ title: Deploy and run
 description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
 tags: [deployment, operations, guide, systemd, sudo]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
 sources:
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
     title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: server --log-level / IDNET_LOG_LEVEL; --verbose / IDNET_VERBOSE deprecated and ignored
+    title: server --log-level / IDNET_LOG_LEVEL; --verbose / IDNET_VERBOSE deprecated and ignored; masked admin code log lines, weak-code Warn, --web-trust-proxy (plan admin-public-exposure-hardening)
   - id: client-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: desktop client --log-level / IDNET_LOG_LEVEL
@@ -108,9 +108,14 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   (CGNAT, no egress).
 - The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
   (deliberately never public; the bind address is not configurable). The pinned admin token is the only guard; pass
-  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs), else it is generated and printed once.
+  `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs). The server shows the code **masked** in every
+  log line (`admin code: S3cr…` — first 4 chars + …), so an unpinned generated code is never printed in full anywhere:
+  pin your own. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended). Exposing the
+  UI publicly through a TLS reverse proxy is documented in [web-admin-public-exposure](web-admin-public-exposure.md).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing). Restore it with
+  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except that root-level `security.json`
+  (the TOTP secret) is deliberately excluded: restoring brings the web admin up with 2FA OFF, re-enroll via the
+  Security tab or `--web-totp-reset`. Restore it with
   `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
   data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
 - **Update** = re-run the script: binary and unit are replaced in place. The version stamp lives inside the binary

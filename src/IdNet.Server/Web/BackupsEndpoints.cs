@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -42,7 +43,9 @@ internal static class BackupsEndpoints
                 return ApiResults.Err(ctx, "backups are not wired on this server", StatusCodes.Status503ServiceUnavailable);
             }
 
-            var body = await ctx.Request.ReadFromJsonAsync<BackupConfigBody>(ApiResults.Json);
+            BackupConfigBody? body;
+            try { body = await ctx.Request.ReadFromJsonAsync<BackupConfigBody>(ApiResults.Json); }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type reads as "no body" → the existing 400 below, not a 500
             if (body is null)
             {
                 return ApiResults.Err(ctx, "a JSON body with the backup settings is required", StatusCodes.Status400BadRequest);

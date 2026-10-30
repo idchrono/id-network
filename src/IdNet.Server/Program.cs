@@ -19,7 +19,7 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
-                    [--web [PORT]] [--web-token TOKEN] [--web-totp-reset]
+                    [--web [PORT]] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
                     [--dl [PORT]] [--dl-dir DIR]
 
       --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
@@ -27,8 +27,15 @@ const string Usage = """
         --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
          --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
-                                  or mesh interface, so admin access from outside goes through ssh -L. The admin code is
-                                  printed on startup (or set via --web-token / env IDNET_WEB_TOKEN). Clients are added/revoked here.
+                                  or mesh interface, so admin access from outside goes through ssh -L. The admin code is shown MASKED in
+                                  every log line (first 4 chars + …) — set your own via --web-token / env IDNET_WEB_TOKEN, or read the generated
+                                  one from the process environment/startup of your choice BEFORE any logging consumer exists; rotate it when
+                                  going public (see the web-admin guide). Clients are added/revoked here.
+        --web-trust-proxy IP|CIDR  run behind a reverse proxy (e.g. Nginx Proxy Manager)? Trust its X-Forwarded-For / X-Forwarded-Proto ONLY when the
+                                  request's TCP peer matches this list (repeatable flag; env IDNET_WEB_TRUST_PROXY takes comma-separated entries).
+                                  Login lockout and join-link URLs then key on the REAL client address instead of collapsing into the proxy; headers
+                                  from peers outside the list are ignored entirely (spoofing mints nothing). Unset ⇒ forwarded headers are never
+                                  trusted (the default). Requires --web — without it the flag does nothing.
         --web-totp-reset     recovery for a lost authenticator (plan server-web-2fa-totp): before anything starts, disables two-factor
                                 authentication and erases the TOTP secret stored in <data>/security.json, logs one line, then serves
                                 normally — web access falls back to the token alone until 2FA is enrolled again. No backup codes exist.
@@ -48,7 +55,7 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL,
+         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL,
          IDNET_VERBOSE (deprecated, ignored).
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
@@ -76,6 +83,7 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
+    case "--web-trust-proxy":
     case "--web-totp-reset":
     case "--dl":
     case "--dl-dir":
@@ -333,6 +341,19 @@ int Serve(string[] a)
             webPort = EnvInt("IDNET_WEB_PORT", 8787);
         }
 
+        // Proxy trust list (--web-trust-proxy / IDNET_WEB_TRUST_PROXY, plan admin-public-exposure-hardening task 04): parsed HERE so a malformed entry fails startup like every other bad option (exit 2 + usage) and ONE parsed list serves both Kestrel hosts through WebOptions. Unset ⇒ null ⇒ no forwarded-headers middleware anywhere — byte-for-byte today's behavior.
+        var trustEntries = TrustProxyArg.Entries(a, Environment.GetEnvironmentVariable(TrustProxyArg.EnvVar));
+        IdNet.Server.Web.ProxyTrust? proxyTrust = null;
+        if (trustEntries is not null)
+        {
+            try { proxyTrust = IdNet.Server.Web.ProxyTrust.Parse(trustEntries); }
+            catch (FormatException ex) { ServerLog.Shutdown(); Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; } // flush the file log, then keep the raw usage echo on stderr — argument-validation surface next to --help
+            if (webPort is null)
+            {
+                ServerLog.Warn("--web-trust-proxy: ignored — the web ui is off (start it with --web [PORT]); without a web host there is nothing to front, and forwarded headers stay untrusted");
+            }
+        }
+
         // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not --web is on — proxy.json alone
         // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded exit node's
         // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
@@ -382,7 +403,17 @@ int Serve(string[] a)
             {
                 // Admin access is loopback-only and deliberately not configurable: the web UI binds 127.0.0.1 (ssh -L
                 // from outside) and must never bind a public or mesh interface.
-                var token = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN")
+                // Weak-code warning (plan admin-public-exposure-hardening task 01): only an OPERATOR-supplied code is judged — the
+                // generated 128-bit hex below can never trip it. One leveled Warn at startup, non-fatal (hard-failing would break
+                // existing units' restarts). The message carries the LENGTH only; the code itself never reaches a log line.
+                var suppliedToken = GetVal(a, "--web-token") ?? Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
+                if (suppliedToken is { Length: < 16 })
+                {
+                    ServerLog.Warn($"--web-token: operator-supplied admin code is only {suppliedToken.Length} chars — use >=32 random" +
+                        " characters, or unset --web-token/IDNET_WEB_TOKEN to get a generated strong one; continuing with the short code.");
+                }
+
+                var token = suppliedToken
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
@@ -396,9 +427,9 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    Exit: exitNode?.State, Proxy: proxy, Security: security));
+                    Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust));
                 web.Start();
-                ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {token}"); // the admin token lands in <data>/logs too — accepted trade-off, same reasoning as "psk in use" above.
+                ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
 
                 // Mesh listener (plan single-server-mesh-identity): once the embedded exit node registers and holds its overlay IP, bind the SAME
@@ -413,7 +444,7 @@ int Serve(string[] a)
                     try
                     {
                         meshWeb.StartMeshListener(ip, wp);
-                        ServerLog.Info($"[web] mesh UI : http://{ip}:{wp}   admin code: {token}"); // same line shape as the first bind — the old URL line is stale once the IP moves
+                        ServerLog.Info($"[web] mesh UI : http://{ip}:{wp}   admin code: {AdminToken.MaskToken(token)}"); // same line shape as the first bind — the old URL line is stale once the IP moves; masked like it (task 01)
                     }
                     catch (Exception ex)
                     {
@@ -438,7 +469,7 @@ int Serve(string[] a)
                     try
                     {
                         meshWeb.StartMeshListener(overlayIp, wp);
-                        ServerLog.Info($"[web] mesh UI : http://{overlayIp}:{wp}   admin code: {token}");
+                        ServerLog.Info($"[web] mesh UI : http://{overlayIp}:{wp}   admin code: {AdminToken.MaskToken(token)}"); // masked like every other admin-code line (task 01)
                     }
                     catch (Exception ex)
                     {
@@ -555,4 +586,46 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
     return null;
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
+
+/// <summary>Display form for the admin web token in log lines (plan admin-public-exposure-hardening task 01): the full code must never be
+/// written by the server — journald AND <data>/logs/* hold every ServerLog line verbatim, and authed GET /api/logs serves them back — so all
+/// three startup lines print only this mask. Internal so tests pin its edge shapes.</summary>
+internal static class AdminToken
+{
+    /// <summary>The masked shape: first 4 chars + … ; just … when ≤4 chars (nothing worth leaking); (none) when empty/null.</summary>
+    internal static string MaskToken(string? token) =>
+        string.IsNullOrEmpty(token) ? "(none)" : token.Length > 4 ? token[..4] + "…" : "…";
+}
+
+/// <summary>Raw entry collector for <c>--web-trust-proxy</c> / <code>IDNET_WEB_TRUST_PROXY</code> (plan
+/// admin-public-exposure-hardening task 04): the flag is repeatable AND its values may be comma-separated; the env var
+/// carries a comma-separated list and applies only when no flag occurrence exists (flags always win, repo convention).
+/// Entries are trimmed, empties dropped. Returns null (= feature unset, no middleware) when nothing was configured —
+/// including a bare <c>--web-trust-proxy ""</c> or an all-blank env value. IP/CIDR validation itself lives in
+/// <see cref="IdNet.Server.Web.ProxyTrust.Parse"/>; internal so tests pin the collection rules directly.</summary>
+internal static class TrustProxyArg
+{
+    internal const string Flag = "--web-trust-proxy";
+    internal const string EnvVar = "IDNET_WEB_TRUST_PROXY";
+
+    internal static List<string>? Entries(string[] a, string? envValue)
+    {
+        var raw = new List<string>();
+        for (int i = 0; i < a.Length - 1; i++) // every occurrence, not just the first (repeatable)
+        {
+            if (a[i] == Flag)
+            {
+                raw.AddRange(a[i + 1].Split(','));
+            }
+        }
+
+        if (raw.Count == 0 && !string.IsNullOrWhiteSpace(envValue))
+        {
+            raw.AddRange(envValue.Split(','));
+        }
+
+        var entries = raw.Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+        return entries.Count > 0 ? entries : null;
+    }
+}
 

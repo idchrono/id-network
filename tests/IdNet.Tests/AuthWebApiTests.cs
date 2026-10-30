@@ -47,13 +47,13 @@ public sealed class AuthWebApiTests : IAsyncLifetime
 
     /// <summary>A fresh loopback WebServer + SecurityService pair with an injectable clock. Pass wireSecurity:false for the
     /// no-service shape (login 503, legacy behavior). The returned HttpClient targets that server only.</summary>
-    private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true)
+    private (SecurityService? Svc, WebServer Web, HttpClient Http) StartServer(Func<DateTimeOffset>? clock = null, bool wireSecurity = true, JoinLinkStore? joinLinks = null)
     {
         var dir = Path.Combine(_root, Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var svc = new SecurityService(Path.Combine(dir, "security.json"), clock: clock);
         var web = new WebServer(new WebOptions(0, Token, new InMemoryNetworkRegistry(), new ClientStore(null, new byte[32]),
-            Security: wireSecurity ? svc : null));
+            joinLinks, Security: wireSecurity ? svc : null));
         web.Start();
         var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         _cleanup.Add(() => { http.Dispose(); return Task.CompletedTask; });
@@ -519,5 +519,68 @@ public sealed class AuthWebApiTests : IAsyncLifetime
                 Assert.Equal("unauthorized", jt.GetProperty("error").GetString());
             }
         }
+    }
+
+    // ---- JSON-body hardening: no Content-Type must never reach a 500 (plan admin-public-exposure-hardening task 03) --
+
+    /// <summary>Sends raw text with NO Content-Type header at all — what curl does without -H. ReadFromJsonAsync throws
+    /// InvalidOperationException on such requests; the widened catches must route that into each endpoint's defined
+    /// client error instead of escaping as HTTP 500.</summary>
+    private static async Task<(HttpStatusCode Status, JsonElement Json, string Raw)> SendRawNoContentTypeAsync(
+        HttpClient http, HttpMethod method, string path, string rawBody, string? bearer = null)
+    {
+        using var req = new HttpRequestMessage(method, path)
+        {
+            Headers = { Authorization = bearer is null ? null! : new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", bearer) },
+            Content = new StringContent(rawBody),
+        };
+        req.Content.Headers.ContentType = null; // strip even the default "text/plain" media type — truly header-less
+        using var res = await http.SendAsync(req);
+        var raw = await res.Content.ReadAsStringAsync();
+        JsonElement json;
+        try { json = JsonDocument.Parse(raw).RootElement.Clone(); } catch (JsonException) { json = default; } // tolerate a pre-fix empty-bodied 500 so assertions can name the status
+        return (res.StatusCode, json, raw);
+    }
+
+    [Fact]
+    public async Task Login_Without_Content_Type_Fails_Like_Any_Bad_Login_And_Counts_Toward_Lockout()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var (svc, _, http) = StartServer(clock: () => now);
+        var secret = EnableTotp(svc!, clock: () => now);
+
+        for (int i = 0; i < SecurityService.LockoutFailures; i++)
+        {
+            var (s, j, _) = await SendRawNoContentTypeAsync(http, HttpMethod.Post, "/api/auth/login",
+                "{\"token\":\"" + Token + "\",\"code\":\"123456\"}");
+            Assert.Equal(HttpStatusCode.Unauthorized, s); // never a 500: body=null flows into the uniform failure path
+            Assert.Equal("invalid credentials", j.GetProperty("error").GetString());
+        }
+
+        // The proof they were COUNTED (RecordFailureAsync ran): correct credentials over normal JSON are now locked out.
+        var (ls, lj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/auth/login", new { token = Token, code = Totp.Code(secret, now.ToUnixTimeSeconds()) });
+        Assert.Equal(HttpStatusCode.TooManyRequests, ls);
+        Assert.True(lj.GetProperty("error").GetString()!.Length > 0);
+    }
+
+    [Fact]
+    public async Task Security_Confirm_And_Disable_Without_Content_Type_Answer_Their_400_Not_500()
+    {
+        var (_, _, http) = StartServer(); // 2FA off: bare admin token reaches both endpoints; null body → missing-code branch
+        foreach (var path in new[] { "/api/security/totp/confirm", "/api/security/totp/disable" })
+        {
+            var (s, j, raw) = await SendRawNoContentTypeAsync(http, HttpMethod.Post, path, "{\"code\":\"123456\"}", bearer: Token);
+            Assert.True(s == HttpStatusCode.BadRequest, $"{path} without Content-Type → {(int)s} {raw}");
+            Assert.Contains("is required", j.GetProperty("error").GetString()); // the endpoint's own defined 400 message
+        }
+    }
+
+    [Fact]
+    public async Task Create_Client_Without_Content_Type_Is_The_Name_400_Not_500()
+    {
+        var (_, _, http) = StartServer(joinLinks: new JoinLinkStore()); // audited non-auth site: previously escaped as 500
+        var (s, j, _) = await SendRawNoContentTypeAsync(http, HttpMethod.Post, "/api/clients", "{\"name\":\"phone\"}", bearer: Token);
+        Assert.Equal(HttpStatusCode.BadRequest, s); // null body → empty name → the existing DNS-safe-label 400
+        Assert.Contains("DNS-safe label", j.GetProperty("error").GetString());
     }
 }

@@ -26,10 +26,12 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// binary, same data dir); there is no target-side backup timer or script.
 ///
 /// A backup is a tar.gz of the whole data dir (networks.json with every network's PSK, clients.json,
-/// the gateway key, dns.json, backups.json) minus the backup directory itself
-/// and stray *.tmp files. The stores persist atomically (tmp+rename), so a snapshot is always a set of
-/// complete files. The manifest (backups.json) is reconciled against the directory at load — a manually
-/// deleted file drops out of the list.
+/// the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, and
+/// the root-level security.json (its base32 TOTP secret must not ride in downloadable archives —
+/// audit finding #4). Consequence: restoring an archive brings the web admin up with 2FA OFF; re-enroll
+/// via the UI or --web-totp-reset after a restore. The stores persist atomically (tmp+rename), so a
+/// snapshot is always a set of complete files. The manifest (backups.json) is reconciled against the
+/// directory at load — a manually deleted file drops out of the list.
 ///
 /// A backup is a FULL CREDENTIAL DUMP: archives are 0600 on the target and the download endpoint is
 /// Bearer-gated + no-store.</summary>
@@ -41,6 +43,7 @@ public class BackupService
     public const int MaxKeep = 100;
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
+    private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
     private const string TmpSuffix = ".tmp";
     private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive
     private const int SchedulerIdleSeconds = 60; // re-read the config this often while disabled
@@ -397,9 +400,9 @@ public class BackupService
         throw new InvalidOperationException("could not allocate a free backup file name (1000 consecutive seconds taken)");
     }
 
-    /// <summary>Walk the data dir (all directories + files, minus the backup dir and *.tmp) and write the
-    /// ustar archive into <paramref name="part"/>. Directory entries precede files. SHA-256 is computed
-    /// over the archive bytes as they are written.</summary>
+    /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp and the root-level
+    /// security.json) and write the ustar archive into <paramref name="part"/>. Directory entries precede
+    /// files. SHA-256 is computed over the archive bytes as they are written.</summary>
     private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
     {
         var root = _dataDir;
@@ -408,10 +411,15 @@ public class BackupService
             var full = Path.GetFullPath(p).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return full.StartsWith(dir.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.Ordinal);
         };
+        // The root security.json carries the base32 TOTP secret: a downloadable archive containing it
+        // would be a full 2FA bypass (audit finding #4), so it never gets archived. A restore therefore
+        // comes up with 2FA off — re-enroll via the UI or --web-totp-reset. Nested dirs may keep files
+        // of that name (not ours); only the exact data-dir-root entry is skipped.
         var directories = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
                                    .Where(d => !isBackupPath(d)).ToArray();
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
                              .Where(f => !isBackupPath(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
+                             .Where(f => Path.GetRelativePath(root, f) != SecurityJsonName)
                              .ToArray();
 
         using var shaAlg = SHA256.Create();

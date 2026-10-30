@@ -118,6 +118,32 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task Create_Excludes_Root_Security_Json_But_Archives_Neighbors()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        File.WriteAllText(Path.Combine(td.Path, "security.json"), """{"totpSecret":"JBSWY3DPEHPK3PXP","enabled":true}""");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "security.json"), "unrelated nested file of that name");
+        var svc = new BackupService(td.Path);
+
+        // audit finding #4: the root security.json carries the base32 TOTP secret — a downloadable
+        // archive containing it would be a full 2FA bypass, so it is never archived (restore comes
+        // up 2FA-off; re-enroll via UI or --web-totp-reset)
+        var info = await svc.CreateAsync();
+        var files = ExtractTar(ReadArchive(svc, info));
+        Assert.False(files.ContainsKey("security.json"), $"root security.json leaked into the archive: {string.Join(", ", files.Keys)}");
+
+        // neighboring data-dir files are still archived as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("backups.json"), "the manifest itself is part of the snapshot");
+
+        // only the exact data-dir-root entry is skipped; nested same-named files are not ours and stay in
+        Assert.Equal("unrelated nested file of that name", Encoding.UTF8.GetString(files["sub/security.json"]));
+    }
+
+    [Fact]
     public async Task Custom_Directory_Outside_The_Data_Dir_Is_Honored()
     {
         using var td = new TempDataDir();

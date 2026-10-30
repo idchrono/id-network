@@ -19,7 +19,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-_None open._
+| [Harden web-admin for public exposure behind NPM](tasks/admin-public-exposure-hardening.md) | Log-token masking, security.json out of backups, proxy-aware lockout (`--web-trust-proxy`), JSON-body 500 fix, weak-token warn, NPM docs. | Implemented (uncommitted); live re-audit behind the operator's real NPM + token rotation remain as deployment checks |
 
 ## Bugs
 

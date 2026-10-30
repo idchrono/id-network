@@ -239,8 +239,10 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. the `default` network's
 PSK), `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the
 retired self-node build a stale `server-node.json` is swept in as an inert leftover), and the `backups.json`
-manifest —
-**minus the backup directory itself** (so a snapshot never nests its predecessors). It is a **full credential
+manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors) and **minus the
+root-level `security.json`**: the base32 TOTP secret must not ride in downloadable archives (plan
+admin-public-exposure-hardening task 02), so restoring any archive brings the web admin up with **2FA OFF** —
+re-enroll via the Security tab or clear state with `--web-totp-reset`. It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
 records, deterministic member order, no external `tar` binary).
