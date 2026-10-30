@@ -19,7 +19,7 @@
 
 | Name | Description | Blockers |
 |------|-------------|----------|
-| [Harden web-admin for public exposure behind NPM](tasks/admin-public-exposure-hardening.md) | Log-token masking, security.json out of backups, proxy-aware lockout (`--web-trust-proxy`), JSON-body 500 fix, weak-token warn, NPM docs. | Implemented (uncommitted); live re-audit behind the operator's real NPM + token rotation remain as deployment checks |
+_None open._
 
 ## Bugs
 
@@ -31,6 +31,7 @@
 
 | Item | Kind | Completed |
 |------|------|-----------|
+| [Harden web-admin for public exposure behind NPM](archive/tasks/admin-public-exposure-hardening.md) | task | 2026-10-30 (30b0f73; remaining manual checks remain as deployment-time verification: live battery behind the operator's actual Nginx Proxy Manager — HTTPS redirect, HSTS header, SSE unbuffered through the proxy, lockout following real client IPs — plus rotating any admin token that appeared in pre-fix log files and enrolling TOTP before creating the public proxy host) |
 | [Server web admin 2FA: admin token + TOTP sessions (phase 1)](archive/features/server-web-2fa-totp.md) | feature | 2026-10-29 (2a1a802; remaining manual checks remain as deployment-time verification: real authenticator-app QR scan on a phone, browser pass of gated login + Security tab at 400/768/1280 px dark+light, live restart dropping sessions, mesh-host runtime gate proof — parity by construction only) |
 | [Android: reopening from the notification shows disconnected after swipe-close (no desired-state restore) + cold-start NPE in ApplyBarScheme](archive/bugs/android-notification-tap-shows-disconnected.md) | bug | 2026-10-29 (6bc77f6; remaining manual checks remain as deployment-time verification: real recents-swipe + notification tap on a hand, process-survives-swipe path, dark+light bar-scheme sign-off) |
 | [Traffic rules: "App groups" → "App rules", section and per-group on/off switches, unmatched-traffic target on top](archive/features/traffic-rules-switches.md) | feature | 2026-10-28 (c724dda; remaining manual checks remain as deployment-time verification: browser pass of the Traffic rules sub-tab via `npm run dev:demo` at 400/768/1280 px dark+light incl. group-row width at phone size, live Linux/macOS/Windows Full tunnel — domain group and Domain rules off/on without reconnect, DNS observation stopping — Linux cgroup v2 host and Android device — app group / App rules off at the next connect — and the Android-workload build plus a full `IdNet.slnx` build) |

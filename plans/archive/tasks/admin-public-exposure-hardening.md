@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-30
 updated: 2026-10-30
 ---
 
 # Harden web-admin for public exposure behind Nginx Proxy Manager (log hygiene, backup secret exclusion, proxy-aware lockout, JSON-body hardening)
+
+## Status: Completed (2026-10-30 — 30b0f73)
 
 ## Summary
 
