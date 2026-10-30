@@ -1,11 +1,13 @@
 ---
 type: task
-status: implemented
+status: completed
 created: 2026-10-30
 updated: 2026-10-31
 ---
 
 # Harden the production VPS (109.107.176.99) against external attack
+
+## Status: Completed (2026-10-31 — 030a3d1)
 
 ## Summary
 
