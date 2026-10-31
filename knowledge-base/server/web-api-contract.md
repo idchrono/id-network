@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:13:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:06:00Z }
 sources:
+  - id: plan-dashboard-swap
+    resource: https://github.com/idchrono/id-network/issues/8
+    title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
   - id: plan-dashboard-ranges
     resource: https://github.com/idchrono/id-network/issues/6
     title: 'Server Dashboard: 5 s host sampling, 1/4/12 h ranges with per-minute buckets, incremental visibility-gated refresh'
@@ -555,9 +558,10 @@ The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; range
 
 ```json
 { "generatedAtUtc": "2026-10-31T08:00:00.000Z",
-  "host": { "cpuPct": 12.5, "ramUsedBytes": 506…,"ramTotalBytes": 823…,"diskFreeBytes": …,"diskTotalBytes": …,
+  "host": { "cpuPct": 12.5, "ramUsedBytes": 506…,"ramTotalBytes": 823…,"swapUsedBytes": 31…,"swapTotalBytes": 214…,
+            "diskFreeBytes": …,"diskTotalBytes": …,
             "diskPath": "/var/lib/idnet", "loadAvg": [0.21, 0.18, 0.12], "rangeHours": 1, "bucketSeconds": 60,
-            "history": [ { "tsUtc": "…", "cpuPct": 9.1, "cpuMaxPct": 23.4, "ramUsedBytes": … }, … ] },
+            "history": [ { "tsUtc": "…", "cpuPct": 9.1, "cpuMaxPct": 23.4, "ramUsedBytes": …, "swapUsedBytes": … }, … ] },
   "traffic": { "currentMonth": "2026-10", "previousMonth": "2026-09",
     "rows": [ { "nodeIdHex": "3f2a…", "name": "alice-laptop",
                 "current":  { "txBytes": …, "rxBytes": …, "exitTxBytes": …, "exitRxBytes": … },
@@ -569,10 +573,15 @@ The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; range
   node id seen in either month (ordered by `nodeIdHex`), the missing side zeroes all four counters; `name` resolves at
   READ time from the client records (same merge as `GET /api/clients`) — unknown ids omit it, renames never rewrite
   history. No store wired → empty rows with valid month keys, still `200`.
-* `host` gauges (`cpuPct`, `ramUsedBytes`, `ramTotalBytes`, `diskFreeBytes`, `diskTotalBytes`) come from the newest
-  RAW row of `host_samples` (`HostSampleStore.Latest()`), not from a bucket average. `history[]` is per-minute buckets
-  (`bucketSeconds` = 60, UTC-epoch aligned, oldest→newest; 60–720 points per range): `tsUtc` = bucket start,
-  `cpuPct` / `ramUsedBytes` = bucket averages, `cpuMaxPct` = the bucket's peak CPU; per-point nulls are omitted and
+* `host` gauges (`cpuPct`, `ramUsedBytes`, `ramTotalBytes`, `swapUsedBytes`, `swapTotalBytes`, `diskFreeBytes`,
+  `diskTotalBytes`) come from the newest RAW row of `host_samples` (`HostSampleStore.Latest()`), not from a bucket
+  average. Swap (plan [#8](https://github.com/idchrono/id-network/issues/8)): `swapTotalBytes` = `SwapTotal`,
+  `swapUsedBytes` = `SwapTotal − SwapFree` from `/proc/meminfo`; a host with no swap answers `0` / `0` (present, not
+  omitted — the SPA shows "no swap configured"), an unreadable value is null and therefore omitted. `history[]` is
+  per-minute buckets (`bucketSeconds` = 60, UTC-epoch aligned, oldest→newest; 60–720 points per range): `tsUtc` =
+  bucket start, `cpuPct` / `ramUsedBytes` / `swapUsedBytes` = bucket averages (rounded to whole bytes for the byte
+  fields; a bucket whose rows are all NULL averages to null), `cpuMaxPct` = the bucket's peak CPU; the same fields ride
+  full and `since=` delta answers alike; per-point nulls are omitted and
   minutes with no rows are simply absent (the client renders the gap). `rangeHours` echoes the window. **No store, no
   sample, or a newest sample older than the window start → the whole `host` property is omitted**, never faked with
   zeros; a delta with nothing newer keeps `host` with `history: []`. `diskPath` and `loadAvg` are read LIVE per

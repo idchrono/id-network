@@ -66,7 +66,7 @@ public sealed class HostMetricsReporter
     {
         var now = _clock();
         var sample = _sampler.Sample(); // never throws by contract; all-null samples still land as an honest heartbeat row
-        var row = new HostSampleStore.Sample(now, sample.CpuPct, sample.RamUsedBytes, sample.RamTotalBytes, sample.DiskFreeBytes, sample.DiskTotalBytes);
+        var row = new HostSampleStore.Sample(now, sample.CpuPct, sample.RamUsedBytes, sample.RamTotalBytes, sample.DiskFreeBytes, sample.DiskTotalBytes, sample.SwapUsedBytes, sample.SwapTotalBytes);
         try
         {
             _store.Insert(row);

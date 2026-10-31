@@ -208,6 +208,7 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
     // cpuMaxPct fall back to the bucket average.
     const peakCpu = Math.max(...hist.map((s) => s.cpuMaxPct ?? s.cpuPct ?? 0), 0);
     const peakRam = Math.max(...hist.map((s) => s.ramUsedBytes ?? 0), 0);
+    const peakSwap = Math.max(...hist.map((s) => s.swapUsedBytes ?? 0), 0);
     const ts = hist.map((s) => Date.parse(s.tsUtc));
     const parsedNow = Date.parse(generatedAtUtc);
     const axis = {
@@ -230,6 +231,23 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
                     {formatBytes(host.ramUsedBytes)} / {formatBytes(host.ramTotalBytes)}
                 </div>
                 <Spark {...axis} points={hist.map((s, i) => ({ t: ts[i], v: s.ramUsedBytes ?? 0 }))} label={`ram used ${over} — peak ${formatBytes(peakRam)}`} />
+            </div>
+            {/* Plan #8: cloned from memory. Total 0 = the host has no swap (said plainly, no sparkline); total unknown
+                (null/omitted) renders "— / —" like the other null gauges, also without a sparkline. */}
+            <div className="dash-card" id="dash-swap">
+                <h2>swap</h2>
+                {host.swapTotalBytes === 0 ? (
+                    <p className="dim">no swap configured</p>
+                ) : (
+                    <>
+                        <div className="dash-val">
+                            {formatBytes(host.swapUsedBytes)} / {formatBytes(host.swapTotalBytes)}
+                        </div>
+                        {host.swapTotalBytes != null && (
+                            <Spark {...axis} points={hist.map((s, i) => ({ t: ts[i], v: s.swapUsedBytes ?? 0 }))} label={`swap used ${over} — peak ${formatBytes(peakSwap)}`} />
+                        )}
+                    </>
+                )}
             </div>
             <div className="dash-card" id="dash-disk">
                 <h2>disk free</h2>

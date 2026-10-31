@@ -127,12 +127,15 @@ export interface DashboardHostPoint {
     cpuPct?: number | null; // bucket average
     cpuMaxPct?: number | null; // bucket peak
     ramUsedBytes?: number | null; // bucket average
+    swapUsedBytes?: number | null; // bucket average (plan #8)
 }
 
 export interface DashboardHost {
     cpuPct?: number | null;
     ramUsedBytes?: number | null;
     ramTotalBytes?: number | null;
+    swapUsedBytes?: number | null; // plan #8 — latest raw sample; swapTotalBytes 0 = no swap configured
+    swapTotalBytes?: number | null;
     diskFreeBytes?: number | null;
     diskTotalBytes?: number | null;
     diskPath?: string | null; // live read — omitted when the data dir is unknown
