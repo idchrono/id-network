@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
-tags: [deployment, operations, guide, systemd, sudo]
+description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, host hardening of the server VPS (unattended-upgrades with 04:00 auto-reboot, key-only sshd drop-in + fail2ban, --firewall default-deny via scripts/open-firewall.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
+tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-30T10:22:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-30T19:26:18Z }
 sources:
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
@@ -17,7 +17,10 @@ sources:
     title: desktop client --log-level / IDNET_LOG_LEVEL
   - id: deploy-script
     resource: scripts/deploy-server.sh
-    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env; binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy)
+    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env; binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy); --firewall streams open-firewall.sh over ssh stdin after the health wait, --ssh-port from the target's $SSH_CONNECTION (plan vps-external-security-hardening)
+  - id: open-firewall-script
+    resource: scripts/open-firewall.sh
+    title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, downloads port, in on idnetE*, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
   - id: installer-script
     resource: scripts/install-service-linux.sh
     title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
@@ -58,7 +61,8 @@ scp artifacts/idnet-client-linux user@client:~/bin/    # then chmod +x there
 
 ## 2. Start the server (on the VPS)
 
-Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`). The server needs **no
+Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`) — `--firewall` does it on the
+host as part of a default-deny setup, see [Host hardening](#host-hardening-server-vps). The server needs **no
 shared secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is
 minted if none is supplied (that network's clients use it; it persists in `networks.json`, so restarts keep it).
 
@@ -70,7 +74,7 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 ```bash
 ./scripts/deploy-server.sh root@1.2.3.4                      # server + desktop clients, one command (web UI on 127.0.0.1:8787)
 ./scripts/deploy-server.sh root@1.2.3.4 --no-clients         # server only (skip the client staging + publish)
-./scripts/deploy-server.sh vps --firewall                    # also open the ports on ufw/firewalld (incl. the downloads port)
+./scripts/deploy-server.sh vps --firewall                    # also enable a DEFAULT-DENY ufw/firewalld allowing only ssh, the idnet + downloads ports, the mesh TUN (see Host hardening)
 ```
 
 - **Server deploys publish desktop clients by default**: a plain `deploy-server.sh <host>` stages all desktop
@@ -350,6 +354,155 @@ Alternatives to granting NOPASSWD: deploy as `root@<host>` (then no sudo path is
 locally on the host instead of over SSH — `sudo scripts/install-service-linux.sh desktop|server` uses the interactive
 `sudo` you already have. Debian/Ubuntu cloud images ship `<user> ALL=(ALL) NOPASSWD:ALL` in
 `/etc/sudoers.d/90-cloud-init-users`, which is why the check normally passes there and surprises on Fedora.
+
+## Host hardening (server VPS)
+
+The deploy scripts install idnet; they do not make the rest of the VPS safe. A fresh cloud image typically ships with
+no firewall (`INPUT ACCEPT`), root + password SSH (cloud-init's `/etc/ssh/sshd_config.d/50-cloud-init.conf` sets
+`PasswordAuthentication yes`) and, on some providers, `unattended-upgrades` removed. Do the steps below once per host,
+in this order: patching first (later steps then run on a patched openssh/openssl), then SSH, then the firewall. The
+commands target Debian/Ubuntu (Ubuntu 24.04 tested); `<host>` is your server, the example values (`7443`, `8789`, web
+port `8787`, NPM subnet `172.31.99.0/24`, mesh TUN `idnetE0`) are the defaults / a typical layout.
+Plan [vps-external-security-hardening](../../plans/tasks/vps-external-security-hardening.md) has the audit behind it.
+
+### Lockout safety (before every SSH or firewall step)
+
+- Keep a **second root SSH session open** for the whole step and log in from a **new** terminal to test; close the
+  spare session only after the new login works.
+- Take a **provider snapshot** of the VPS (cloud panel) and a root-only copy of `/var/lib/idnet` (and `/opt/npm` if
+  you run Nginx Proxy Manager).
+- Make sure the provider's **web/VNC console** works — it is the way back in when SSH is cut off. From the console:
+  `ufw disable` undoes the firewall, `rm /etc/ssh/sshd_config.d/00-hardening.conf && systemctl reload ssh` undoes the
+  SSH change.
+- Before SSH goes key-only, every machine you log in from needs a key in `/root/.ssh/authorized_keys`
+  (`ssh-copy-id root@<host>`); review that file and remove keys you don't recognize.
+
+### Patching: unattended-upgrades with automatic reboot
+
+```bash
+sudo apt-get update
+sudo apt-get install -y unattended-upgrades
+sudo dpkg-reconfigure -f noninteractive -plow unattended-upgrades
+cat /etc/apt/apt.conf.d/20auto-upgrades     # must contain: APT::Periodic::Update-Package-Lists "1"; APT::Periodic::Unattended-Upgrade "1";
+sudo tee /etc/apt/apt.conf.d/52idnet-reboot >/dev/null <<'EOF'
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-Time "04:00";
+EOF
+sudo DEBIAN_FRONTEND=noninteractive apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade
+sudo reboot
+```
+
+- `52idnet-reboot` sorts after the package's `50unattended-upgrades`, so its values win. With it, a security update
+  that needs a reboot (kernel, libc, systemd) reboots the host at 04:00 **server time**; the mesh drops for about a
+  minute and every node reconnects on its own.
+- After the reboot: `uname -r` shows the new kernel; `systemctl is-active idnet-server` (plus `docker npm-hostloop` if
+  you run [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network)) → `active`;
+  `apt list --upgradable 2>/dev/null | grep -c -- -security` → `0`; `systemctl is-enabled unattended-upgrades` → `enabled`.
+
+### SSH: key-only + fail2ban
+
+sshd keeps the **first** value it reads for each keyword, and Ubuntu's `/etc/ssh/sshd_config` includes
+`/etc/ssh/sshd_config.d/*.conf` at its top in name order. So a drop-in named `00-…` wins over both cloud-init's
+`50-cloud-init.conf` and `PermitRootLogin yes` in the main file (check `grep -n '^Include' /etc/ssh/sshd_config` shows
+the include before any other setting).
+
+```bash
+sudo tee /etc/ssh/sshd_config.d/00-hardening.conf >/dev/null <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+X11Forwarding no
+MaxAuthTries 3
+LoginGraceTime 20
+EOF
+sudo sshd -t && sudo systemctl reload ssh    # the unit is "sshd" on Fedora/RHEL
+sudo sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|x11forwarding|maxauthtries|logingracetime) '
+# expect: passwordauthentication no, kbdinteractiveauthentication no, permitrootlogin without-password
+#         (= prohibit-password), x11forwarding no, maxauthtries 3, logingracetime 20
+```
+
+From a **new** terminal on your machine: `ssh root@<host> true` still works with your key, and a password-only attempt
+is refused before any password prompt:
+
+```bash
+ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password root@<host>
+# root@<host>: Permission denied (publickey).
+```
+
+fail2ban bans sources that keep failing SSH auth. `backend = systemd` reads sshd's journal (no dependency on
+`/var/log/auth.log`); `ignoreip` keeps loopback and the mesh overlay range (`100.64.0.0/10`) from ever being banned.
+Successful key logins never count, so the many short sessions of a `deploy-server.sh` run are safe.
+
+```bash
+sudo apt-get install -y fail2ban python3-systemd
+sudo tee /etc/fail2ban/jail.local >/dev/null <<'EOF'
+[DEFAULT]
+ignoreip = 127.0.0.1/8 ::1 100.64.0.0/10
+bantime = 1h
+bantime.increment = true
+findtime = 10m
+maxretry = 5
+
+[sshd]
+enabled = true
+backend = systemd
+EOF
+sudo systemctl enable --now fail2ban && sudo systemctl restart fail2ban
+sudo fail2ban-client status sshd             # jail active, "Currently banned" grows on an internet-facing host
+```
+
+If a machine of yours with a static address could keep failing auth (a stale key in a script), add that address to
+`ignoreip` too.
+
+### Firewall: `--firewall` is default-deny
+
+`deploy-server.sh --firewall` runs [`scripts/open-firewall.sh`](../../scripts/open-firewall.sh) on the target (streamed
+over ssh stdin as `sh -s -- …`, no copy left behind) **after** the deploy and the health wait, so the mesh TUN already
+exists. It turns the host firewall into **default-deny incoming** with exactly this allow-set:
+
+```bash
+./scripts/deploy-server.sh root@<host> --firewall                                 # no reverse proxy
+./scripts/deploy-server.sh root@<host> --firewall --trust-proxy 172.31.99.0/24   # + dockerized NPM → admin web port
+```
+
+ufw (preferred when installed) — the rules in the order they are applied:
+
+| # | ufw command | why |
+|---|---|---|
+| 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
+| 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
+| 3 | `ufw allow <dl-port>/tcp` | client downloads endpoint (default `8789`) |
+| 4 | `ufw allow in on idnetE0` | everything from mesh peers: admin web on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 5 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port, e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) |
+| 6 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
+| 7 | `ufw --force enable` | **last**, when every allow is in place |
+
+- **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet +
+  downloads ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` (`ipv4`/`ipv6` by the value),
+  then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
+- **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
+  A rule you added by hand stays.
+- **Docker-published ports bypass ufw.** A `ports:` mapping (e.g. NPM's `80:80` / `443:443`) is DNATed in the nat
+  table and goes through FORWARD/`DOCKER-USER`, never ufw's INPUT chain — so 80/443 of a dockerized proxy stay
+  reachable without a rule, and **any port you publish in compose is public whatever ufw says**: bind admin-ish ports
+  to loopback (`127.0.0.1:8123:81`). A proxy that is *not* in Docker (native nginx, `network_mode: host`) needs
+  `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
+- **Embedded exit node**: its mesh socket's ephemeral UDP port gets no rule. Replies to flows it starts pass via
+  conntrack; peers that would reach it inbound-first fall back to the server relay.
+- **Cloud firewall**: still open the idnet ports (and 80/443, the downloads port) in the provider's firewall if it
+  has one — `--firewall` only manages the host.
+- **Preview** without changing anything — the deploy's dry run prints the exact remote command, and the script has
+  its own `--dry-run` you can pipe to the host by hand (it prints every `ufw`/`firewall-cmd` call it would make):
+
+```bash
+./scripts/deploy-server.sh root@<host> --dry-run --no-clients --firewall --trust-proxy 172.31.99.0/24
+ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --dl 8789 --trust-proxy 172.31.99.0/24 --dry-run' < scripts/open-firewall.sh
+# drop --dry-run to apply it without a redeploy; --ssh-port N overrides the detected port, --web-port N the 8787 default
+```
+
+Verify with `sudo ufw status verbose` (`Status: active`, `deny (incoming), allow (outgoing)`, the rules above), a new
+SSH login, mesh peers still reaching the admin/proxies on the overlay IP, and a full-tunnel client still egressing.
+The rules persist across reboots (ufw is enabled at boot).
 
 ## Run the client as a systemd service (Debian/Ubuntu)
 
