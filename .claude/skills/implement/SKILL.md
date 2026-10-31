@@ -17,17 +17,42 @@ All working files live in a **task folder** under the repo's scratch dir: `.tmp/
 - `PROGRESS.md` — the to-do list the user watches (template below). Links every task file and the issue.
 - `NN-<task-slug>.md` — one file per task (`01-…`, `02-…`), template below.
 
-The task folder is transient: it is deleted at the end of the run (step 7). The issue (body + comments) is the permanent record. Tasks are local files only — never create sub-issues for them. You are the single writer of task **Status** fields and of `PROGRESS.md`; a subagent writes only the **Result** section of its own task file.
+The task folder is transient: it is deleted at the end of the run (step 8). The issue (body + comments) is the permanent record. Tasks are local files only — never create sub-issues for them. You are the single writer of task **Status** fields and of `PROGRESS.md`; a subagent writes only the **Result** section of its own task file.
 
 Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependency failed).
 
 ## Process
 
 1. **Resolve the plan.** Take the issue number, URL or title from the user; resolve a title with `list_issues` (`search_issues` as a semantic supplement — its index lags). If missing or ambiguous, list the open Ready / In progress items on Project #1 (`list_project_items`) and ask. Read the issue body and all its comments in full (`issue_read` `get` + `get_comments`) — an `## Approach` moved to the first comment and earlier run results live there. If its *Risks & Open Questions* contain an unresolved decision that changes what gets built, ask the user before going on.
-   - **Resume:** if `.tmp/implement/<N>-*/` already exists, a previous run was interrupted. Read `PROGRESS.md` and the task files, reset any `in-progress` task to `todo` (inspect `git status`/`git diff` for its partial work and note it in the task file), and jump to step 4.
-   - **Re-run after a partial result:** if the issue already has an `## Implementation Result` comment (or `### Failed: …` comments) with failed or blocked tasks, split only the remaining work (step 2) — the failed-task descriptions there are your input.
+   - **Resume:** if `.tmp/implement/<N>-*/` already exists, a previous run was interrupted. Read `PROGRESS.md` and the task files, get onto the branch its `Branch:` line names (step 2), reset any `in-progress` task to `todo` (inspect `git status`/`git diff` for its partial work and note it in the task file), and jump to step 5.
+   - **Re-run after a partial result:** if the issue already has an `## Implementation Result` comment (or `### Failed: …` comments) with failed or blocked tasks, continue on the branch the earlier run named (its `Implementation started` comment or the result's `Branch:`) and split only the remaining work (step 3) — the failed-task descriptions there are your input.
 
-2. **Split the plan into tasks.** Explore the code the plan names (GitNexus `query`/`context` first, per `CLAUDE.md`) so tasks are grounded in real files and symbols. Rules for a good split:
+2. **Get onto the work branch.** Never work on `master`: it changes only through pull requests (see the [commit](../commit/SKILL.md) skill). All work happens in the current checkout — never create a worktree for it, and never switch branches silently.
+   - **The plan's branch name:** `<prefix>/<N>-<slug>` — `N` and `<slug>` as for the task folder (shorten the slug to a few words), prefix by the issue's kind label: `feature` → `feature/`, `bug` → `fix/`, `task` → `refactor/`, `docs/` or `chore/` by what the plan changes. A resumed or re-run plan uses the branch its earlier run named, not a new name.
+   - **Already on it:** go on.
+   - **On `master` (or a detached HEAD):** `git fetch origin`; if the plan's branch exists locally, check it out; if only on `origin`, `git checkout -b <branch> --track origin/<branch>`; otherwise create it from the current `origin/master` (`git checkout -b <branch> origin/master`). Uncommitted changes travel with the checkout — if they are unrelated to this plan, ask before switching.
+   - **On any other branch** (e.g. a T3 worktree's `t3/<id>`, or another plan's branch): check how current the branches are, then ask.
+     1. `git fetch origin` (short timeout; on failure say so and compare with the local `master`).
+     2. For the current branch, and for the plan's branch if it exists locally or on `origin`, collect:
+        - whether it is already merged into `origin/master` (`git merge-base --is-ancestor <branch> origin/master`);
+        - commits behind and ahead of `origin/master` (`git rev-list --left-right --count origin/master...<branch>`);
+        - its last commit (`git log -1 --format='%h %ad %s' --date=short <branch>`);
+        - whether it is on `origin` and behind or ahead of its remote copy (`git rev-list --left-right --count origin/<branch>...<branch>`);
+        - whether an open PR comes from it (`list_pull_requests` with `head: "idchrono:<branch>"`, `state: "open"`).
+     3. Note the uncommitted changes (`git status --short`), and whether they belong to this plan or are unrelated.
+     4. Show the user these facts in a few lines, then ask one question — what to do:
+        - **Continue on the current branch.** The run records it as the plan's branch.
+        - **Rename the current branch to the plan's name** (`git branch -m <plan branch>`). Offer this only if no branch of that name exists locally; if one exists on `origin`, say the rename would diverge from it. If the current branch is already on `origin` or has an open PR, say the remote branch and the PR keep the old name.
+        - **Create the plan's branch from `origin/master` and continue there** (`git checkout -b <plan branch> origin/master`). Uncommitted changes travel with the checkout. If the plan's branch already exists, offer to check it out instead.
+     5. Put a recommendation first, from the facts:
+        - current branch has no commits of its own ahead of `origin/master` (e.g. a fresh `t3/<id>` worktree branch) → rename;
+        - current branch already merged into `master`, or carries another plan's or unrelated work → create the plan's branch;
+        - current branch carries this plan's earlier work → continue or rename;
+        - otherwise → create the plan's branch.
+   - If the tree carries unrelated uncommitted changes, ask the user before switching.
+   - Record the branch: the `Branch:` line of `PROGRESS.md`, the `Implementation started` comment and the Implementation Result all name it, so a later run and the reviewer know where the work is.
+
+3. **Split the plan into tasks.** Explore the code the plan names (GitNexus `query`/`context` first, per `CLAUDE.md`) so tasks are grounded in real files and symbols. Rules for a good split:
    - One task = one subagent run that leaves the tree building and its tests green. Prefer vertical slices over layer-by-layer cuts.
    - Split into as many small tasks as dependencies allow — smaller is better than fewer. Each task gets few, simple acceptance criteria, each provable by a single command, test, or observation; if a task accumulates several or compound criteria, split it further.
    - Minimal-diff rule: unless the plan or the task itself is explicitly about refactoring/cleanup, change only what the criterion requires — no incidental renames, reformatting, or restructuring of existing code while passing through it.
@@ -37,38 +62,38 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
-   Write the task files and `PROGRESS.md`. Then mark the start on GitHub: move the card to `In progress` (`update_project_item`) and post a short issue comment `Implementation started — N tasks` with the numbered task list. Show the user the task list with the `PROGRESS.md` path.
+   Write the task files and `PROGRESS.md`. Then mark the start on GitHub: move the card to `In progress` (`update_project_item`) and post a short issue comment `Implementation started on <branch> — N tasks` with the numbered task list. Show the user the task list with the `PROGRESS.md` path.
 
-3. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
+4. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
 
-4. **Execute tasks one at a time**, in order, skipping `blocked` ones. For each task:
+5. **Execute tasks one at a time**, in order, skipping `blocked` ones. For each task:
    1. Set its status to `in-progress` in the task file and `PROGRESS.md`, and take a quick tree snapshot (`git status --short`) so you can attribute partial work if this agent dies mid-write.
    2. Dispatch one subagent (Agent tool, `general-purpose`, foreground) with the **subagent brief** below. Execute strictly one task at a time: never launch more than one subagent in parallel and wait for it to finish before dispatching the next — tasks share one working tree.
    3. **Verify** the subagent's claim yourself: read its Result section, check `git diff --stat` matches the task's scope, and re-run the verification commands it lists. Each acceptance criterion is either demonstrated or it is not. If the agent died mid-write (Result empty/stale while the tree already carries work — compare against your pre-dispatch snapshot), reconcile from the diff: judge what exists on its merits, then finish/fix the bookkeeping yourself rather than re-running completed work blindly.
-   4. All criteria demonstrated → status `done`, tick the box in `PROGRESS.md`. Otherwise go to step 5.
+   4. All criteria demonstrated → status `done`, tick the box in `PROGRESS.md`. Otherwise go to step 6.
    5. Update `PROGRESS.md`'s `Updated:` timestamp after every status change.
 
-5. **Handle a failed task.** If the cause looks fixable (a missed file, a wrong assumption the subagent spelled out), re-dispatch once with the failure report appended to the brief. If it still fails, or the cause is a real blocker (missing decision, design flaw in the plan, environment the agent can't reach):
+6. **Handle a failed task.** If the cause looks fixable (a missed file, a wrong assumption the subagent spelled out), re-dispatch once with the failure report appended to the brief. If it still fails, or the cause is a real blocker (missing decision, design flaw in the plan, environment the agent can't reach):
    - **Silent deaths** (empty result and zero/partial work attributable — infra death, not task design) do NOT count as ordinary failures for re-dispatch purposes: they say nothing about the task. After TWO consecutive silent deaths on one task, stop blind re-dispatching it; instead inspect what survived in the tree + checkpoint log and either implement the remainder yourself (the orchestrator-direct exception — keep it small, verifiable, and record "orchestrator-implemented after N agent deaths" in Result) or ask the user which they prefer.
    - Set the status to `failed` and fill the task file's Result with the reason and what was attempted.
    - Mark every task that depends on it `blocked`.
    - Record it on the issue immediately: add the label `blocked` (read the current labels first — `labels` replaces the set) and post a comment `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria — enough for a later run to resume without the task folder.
    - Tell the user in one or two lines, then continue with tasks that don't depend on it.
 
-6. **Write the result to the issue** once every task is `done`, `failed` or `blocked`:
+7. **Write the result to the issue** once every task is `done`, `failed` or `blocked`:
    - Post the `## Implementation Result` comment (template below).
    - Tick the *Acceptance Criteria* boxes in the issue body that the run demonstrated (`issue_read` the current body, change `- [ ]` → `- [x]` for those lines only, `issue_write` `update` with the new body); leave the rest unticked.
    - Card: every task done → move to `In review`, and remove the `blocked` label if an earlier run left it; remaining manual checks do not block — list them in the result as deployment-time verification. Any task failed or blocked → the card stays `In progress` with label `blocked`.
-   - Leave committing and closing the issue to the user and the `commit` skill — both happen after they review the work.
+   - Leave committing to the user and the [commit](../commit/SKILL.md) skill, and the PR into `master` to the [to-pull-request](../to-pull-request/SKILL.md) skill — both happen after they review the work; the issue closes when that PR is merged.
 
-7. **Clean up.** Delete the task folder `.tmp/implement/<N>-<slug>/`. Report to the user: outcome, issue URL, tasks done/failed/blocked, manual checks left, the card's Status, and that the changes are uncommitted.
+8. **Clean up.** Delete the task folder `.tmp/implement/<N>-<slug>/`. Report to the user: outcome, issue URL, tasks done/failed/blocked, manual checks left, the card's Status, the branch, and that the changes are uncommitted.
 
 ## Subagent brief
 
 Send this, filled in, as the subagent's prompt:
 
 ```text
-You are implementing ONE task of a larger plan in the repository at <repo root>.
+You are implementing ONE task of a larger plan in the repository at <repo root>, on branch <branch>.
 
 Plan (context only — implement nothing beyond your task): <issue URL>
 Your task file: <task file path>
@@ -84,7 +109,7 @@ Then implement:
 1. Read CLAUDE.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
 2. Read the plan (issue body and comments) and your task file. Implement exactly the task's Description, matching the surrounding code's style. Keep the diff minimal: touch only what your criteria require and refactor existing code only when the task says to.
 3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests (add tests where behaviour changes), and run any command a criterion names.
-4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted.
+4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted: do not commit, push, switch branches or create git worktrees.
 5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
 ```
 
@@ -115,7 +140,7 @@ _Filled by the subagent (checkpoint lines while working, final Result at the end
 ```markdown
 # Implementing: <issue title>
 
-**Plan:** [#N](https://github.com/idchrono/id-network/issues/N) · **Started:** YYYY-MM-DD HH:MM · **Updated:** YYYY-MM-DD HH:MM
+**Plan:** [#N](https://github.com/idchrono/id-network/issues/N) · **Branch:** <branch> · **Started:** YYYY-MM-DD HH:MM · **Updated:** YYYY-MM-DD HH:MM
 **Baseline:** build ok, tests N/N green (or what failed before the run)
 
 ## Tasks
@@ -136,7 +161,7 @@ _Filled by the subagent (checkpoint lines while working, final Result at the end
 ```markdown
 ## Implementation Result
 
-**Status:** completed | partial · **Date:** YYYY-MM-DD · **Commit:** uncommitted
+**Status:** completed | partial · **Date:** YYYY-MM-DD · **Branch:** <branch> · **Commit:** uncommitted
 
 | # | Task | Status | Summary |
 |---|------|--------|---------|
@@ -154,4 +179,4 @@ Reason, what was attempted, what remains, plus the task's description and accept
 
 ## Completion criterion
 
-Every task ended `done`, `failed` or `blocked`, each `done` task's criteria re-verified by you; the issue carries a final `## Implementation Result` comment that accounts for every task and explains every failure with enough detail to resume; the demonstrated acceptance-criteria boxes are ticked in the issue body; the card is `In review` (all done) or `In progress` with label `blocked` (partial), and `blocked` is gone after a fully green run; the task folder `.tmp/implement/<N>-<slug>/` is deleted; the user has the summary.
+The work is on the plan's branch (or the one the user chose in step 2), never on `master`, and that branch is named in `PROGRESS.md`, the start comment and the result. Every task ended `done`, `failed` or `blocked`, each `done` task's criteria re-verified by you; the issue carries a final `## Implementation Result` comment that accounts for every task and explains every failure with enough detail to resume; the demonstrated acceptance-criteria boxes are ticked in the issue body; the card is `In review` (all done) or `In progress` with label `blocked` (partial), and `blocked` is gone after a fully green run; the task folder `.tmp/implement/<N>-<slug>/` is deleted; the user has the summary, and the changes are uncommitted.
