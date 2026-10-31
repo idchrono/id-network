@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:13:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:54:39Z }
 sources:
+  - id: plan-dashboard-traffic-total
+    resource: https://github.com/idchrono/id-network/issues/7
+    title: 'Server Dashboard: "total" row in the device traffic table'
   - id: plan-dashboard-ranges
     resource: https://github.com/idchrono/id-network/issues/6
     title: 'Server Dashboard: 5 s host sampling, 1/4/12 h ranges with per-minute buckets, incremental visibility-gated refresh'
@@ -47,7 +50,7 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice)
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), client-side <tfoot> total row over 2+ traffic rows
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -179,6 +182,12 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
   points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`.
+* **Traffic table total row (SPA).** With **2+ device rows**, the per-device traffic table (`#traffic`) gets a
+  `<tfoot>` row labelled **`total`** (`tr.dash-total`: bold, heavier top rule; on compact cards the footer is shown as
+  one more card with the rule on its top edge). It is summed **client-side** in `DashboardPage.tsx` — exact byte sums
+  of tx/rx and exit tx/rx per month (current and previous) over all rows, rendered by the same month cell as the
+  device rows (exit sub-line only when an exit counter is non-zero; an all-zero month shows `↑— ↓—`). No API change:
+  `GET /api/dashboard` is untouched. With 0 or 1 device the total is omitted.
 
 
 ## Embedded exit node (`EmbeddedExitNode`)

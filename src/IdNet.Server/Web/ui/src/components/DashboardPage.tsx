@@ -174,6 +174,11 @@ export default function DashboardPage() {
                             <TrafficRowView key={r.nodeIdHex} r={r} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
                         ))}
                     </tbody>
+                    {traffic.rows.length >= 2 && (
+                        <tfoot role="rowgroup">
+                            <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
+                        </tfoot>
+                    )}
                 </table>
             </div>
             <p id="traffic-empty" className={"dim" + (traffic.rows.length > 0 ? " hidden" : "")}>
@@ -267,6 +272,31 @@ function TrafficRowView({ r, currentMonth, previousMonth }: { r: TrafficDeviceRo
             </td>
             <MonthCell label={currentMonth} side={r.current} />
             <MonthCell label={previousMonth} side={r.previous} />
+        </tr>
+    );
+}
+
+// Exact integer byte sums of every device row, per month (plan #7) — no rounding before formatBytes.
+function totalOf(rows: TrafficDeviceRow[]): { current: TrafficMonthSide; previous: TrafficMonthSide } {
+    const zero = (): TrafficMonthSide => ({ txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 });
+    const add = (a: TrafficMonthSide, b: TrafficMonthSide): TrafficMonthSide => ({
+        txBytes: a.txBytes + b.txBytes,
+        rxBytes: a.rxBytes + b.rxBytes,
+        exitTxBytes: a.exitTxBytes + b.exitTxBytes,
+        exitRxBytes: a.exitRxBytes + b.exitRxBytes,
+    });
+    return rows.reduce((t, r) => ({ current: add(t.current, r.current), previous: add(t.previous, r.previous) }), { current: zero(), previous: zero() });
+}
+
+// The <tfoot> total row: TrafficRowView's first-cell conventions, then the same MonthCell per month.
+function TotalRowView({ total, currentMonth, previousMonth }: { total: { current: TrafficMonthSide; previous: TrafficMonthSide }; currentMonth: string; previousMonth: string }) {
+    return (
+        <tr role="row" className="dash-total">
+            <td role="cell" data-label="device" className="name">
+                total
+            </td>
+            <MonthCell label={currentMonth} side={total.current} />
+            <MonthCell label={previousMonth} side={total.previous} />
         </tr>
     );
 }

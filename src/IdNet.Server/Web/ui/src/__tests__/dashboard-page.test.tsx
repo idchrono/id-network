@@ -96,6 +96,98 @@ describe("Dashboard tab", () => {
     });
 });
 
+// Plan #7: a <tfoot> "total" row sums every device per month (exact integer bytes, formatted once by formatBytes), only
+// when there are 2+ device rows, through the same MonthCell (exit sub-line + tooltip) and card-table roles/data-labels.
+describe("Dashboard traffic total row", () => {
+    const zero = { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 };
+    // Three devices: the current month's sums stay exact below 1 KB (705 B) or cross into KB only after summing (1100 B →
+    // 1.1 KB); its exit counters are non-zero on different devices; the previous month has no exit traffic at all.
+    const multi: DashboardResponse = {
+        ...full,
+        traffic: {
+            currentMonth: "2026-01", previousMonth: "2025-12",
+            rows: [
+                { nodeIdHex: "aa01bb02cc03dd04", name: "laptop", current: { txBytes: 300, rxBytes: 1000, exitTxBytes: 40, exitRxBytes: 0 }, previous: { txBytes: 1024, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 } },
+                { nodeIdHex: "bb02cc03dd04ee05", current: { txBytes: 400, rxBytes: 100, exitTxBytes: 0, exitRxBytes: 7 }, previous: { txBytes: 1024, rxBytes: 2048, exitTxBytes: 0, exitRxBytes: 0 } },
+                { nodeIdHex: "cc03dd04ee05ff06", name: "phone", current: { txBytes: 5, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 }, previous: { txBytes: 0, rxBytes: 1024, exitTxBytes: 0, exitRxBytes: 0 } },
+            ],
+        },
+    };
+    const totalRows = (root: HTMLElement) => [...root.querySelectorAll<HTMLTableRowElement>("#traffic tfoot tr")];
+    const text = (el: Element | null | undefined): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+    it("with 2+ rows a tfoot total row sums both months per counter", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const root = view.container;
+        expect(root.querySelectorAll("#traffic tbody tr").length).toBe(3); // device rows unchanged
+        const totals = totalRows(root);
+        expect(totals.length).toBe(1);
+        const [name, cur, prev] = [...totals[0].cells];
+        expect(text(name)).toBe("total");
+        expect(text(cur)).toMatch(/^↑705 B ↓1\.1 KB/); // 300+400+5 B, 1000+100+0 B summed before formatting
+        expect(text(prev)).toBe("↑2.0 KB ↓3.0 KB"); // 2048 B, 3072 B
+    });
+
+    it("the exit sub-line appears where any device has non-zero exit counters, with the device rows' tooltip wording", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const [, cur, prev] = [...totalRows(view.container)[0].cells];
+        const sub = cur.querySelector(".dash-exit-sub");
+        expect(text(sub)).toBe("exit ↑40 B ↓7 B"); // Σexit_tx from laptop, Σexit_rx from the unnamed device
+        expect(sub?.getAttribute("title")).toBe("relayed through the internet exit: ↑40 B ↓7 B");
+        const deviceSub = view.container.querySelector("#traffic tbody tr .dash-exit-sub");
+        expect(deviceSub?.getAttribute("title")?.split(":")[0]).toBe(sub?.getAttribute("title")?.split(":")[0]); // same wording
+        expect(prev.querySelector(".dash-exit-sub")).toBeNull(); // every previous-month exit counter is zero
+    });
+
+    it("keeps the card-table conventions: rowgroup / row / cell roles and data-label = column header", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const root = view.container;
+        expect(root.querySelector("#traffic tfoot")?.getAttribute("role")).toBe("rowgroup");
+        const tr = totalRows(root)[0];
+        expect(tr.getAttribute("role")).toBe("row");
+        expect(tr.classList.contains("dash-total")).toBe(true);
+        const cells = [...tr.cells];
+        expect(cells.map((td) => td.getAttribute("role"))).toEqual(["cell", "cell", "cell"]);
+        expect(cells.map((td) => td.getAttribute("data-label"))).toEqual(["device", "2026-01", "2025-12"]);
+        const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
+        expect(cells.map((td) => td.getAttribute("data-label"))).toEqual(headers);
+        expect(cells[0].classList.contains("name")).toBe(true); // mirrors the device rows' first cell
+    });
+
+    it("an all-zero month renders the zero byte figure formatBytes gives every device row (no exit sub-line)", async () => {
+        const payload: DashboardResponse = {
+            ...full,
+            traffic: { ...full.traffic!, rows: full.traffic!.rows.map((r) => ({ ...r, previous: { ...zero } })) },
+        };
+        const { view } = await renderAuthed({ "/api/dashboard": payload });
+        const [, cur, prev] = [...totalRows(view.container)[0].cells];
+        expect(text(cur)).toMatch(/^↑1\.0 KB ↓2\.0 KB/); // 1024+1 → 1.0 KB, 2048+2 → 2.0 KB
+        const zeroDevice = view.container.querySelectorAll<HTMLTableRowElement>("#traffic tbody tr")[0].cells[2];
+        expect(text(prev)).toBe(text(zeroDevice)); // identical to a zero device cell — MonthCell/formatBytes unchanged
+        expect(text(prev)).toBe("↑— ↓—"); // formatBytes(0) is "—"
+        expect(prev.querySelector(".dash-exit-sub")).toBeNull();
+    });
+
+    it("exactly one device row → no tfoot / total row", async () => {
+        const payload: DashboardResponse = { ...full, traffic: { ...full.traffic!, rows: full.traffic!.rows.slice(0, 1) } };
+        const { view } = await renderAuthed({ "/api/dashboard": payload });
+        const root = view.container;
+        expect(root.querySelectorAll("#traffic tbody tr").length).toBe(1);
+        expect(root.querySelector("#traffic tfoot")).toBeNull();
+        expect(root.querySelector(".dash-total")).toBeNull();
+    });
+
+    it("zero device rows → no total row, and the #traffic-empty hint is still shown", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY });
+        const root = view.container;
+        expect(root.querySelector("#traffic tfoot")).toBeNull();
+        expect(root.querySelector(".dash-total")).toBeNull();
+        const hint = root.querySelector("#traffic-empty");
+        expect(hint).not.toBeNull();
+        expect(hint?.classList.contains("hidden")).toBe(false);
+    });
+});
+
 // Plan #6 task 06: time-axis sparklines with gaps, peak CPU from cpuMaxPct.
 describe("Dashboard sparklines", () => {
     const at = (hhmm: string, cpuPct: number, cpuMaxPct?: number) => ({ tsUtc: `2026-01-15T${hhmm}:00.000Z`, cpuPct, cpuMaxPct, ramUsedBytes: 1_000_000_000 });

@@ -149,6 +149,8 @@ tr.revoked td.name { text-decoration: line-through; }
 .dash-range { display: inline-flex; gap: 6px; align-self: center; } /* 1h/4h/12h selector — LogConsole's .log-console-chip pills, spaced */
 #traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
 .dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
+/* the <tfoot> sum of all device rows: bold like the device names, set off from them by a heavier rule */
+#traffic tr.dash-total td { font-weight: 600; border-top: 2px solid var(--line); }
 
 .badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
 .badge.tcp { margin-left: 8px; }
@@ -246,6 +248,12 @@ canvas.qr {
      that inner frame only adds a second border + 18 px padding, sits off-centre (its 100vw − 40px cap) and keeps the sticky .btns from
      bleeding to the sheet edges — flatten it so the sheet's own padding is the only one (task 08 scan) */
   #modal-card > .card { width: auto; max-width: none; padding: 0; border: none; border-radius: 0; background: none; }
+  /* the shared card-table rules block only tbody/tr, so the dashboard's total <tfoot> would stay a table-footer-group inside the
+     display:block table.rt — make it a block too so its row becomes a card like the device rows; the heavier rule moves from the
+     cells (one per label/value line in a card) to the card's top edge */
+  table.rt tfoot { display: block; }
+  #traffic tr.dash-total { border-top-width: 3px; }
+  #traffic tr.dash-total td { border-top: none; }
 }
 
 /* ---- touch (plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css coarse-pointer block ---- */
