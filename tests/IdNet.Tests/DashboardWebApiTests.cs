@@ -11,15 +11,18 @@ namespace IdNet.Tests;
 /// a live WebServer on an ephemeral port against temp-dir SQLite stores wired through <see cref="DashboardSources"/>. Covers: exact JSON shape
 /// and per-month split from seeded traffic_monthly rows (union across months, missing side zeroed, names resolved at read time via the client
 /// records so unknown ids carry no name property); the December↔January boundary of the month-pair helper pinned directly (local-time bucketing
-/// happens at WRITE — the endpoint just selects the stored "yyyy-MM" strings); the host block built from HostSampleStore.Recent's latest row +
-/// oldest→newest history with null metrics omitted per point and out-of-window rows excluded; the no-store case answering 200 WITHOUT a host
-/// field, empty rows and zero storage files created; auth enforced like every other /api route (401 without/with-a-wrong token).</summary>
+/// happens at WRITE — the endpoint just selects the stored "yyyy-MM" strings); the host block (plan #6): `range` 1h/4h/12h (default 1h, else
+/// 400) and `since` (malformed → 400), per-minute bucket history (avg/max CPU, avg RAM, nulls omitted per point) oldest→newest, `since`
+/// re-sending its own bucket plus newer ones and clamped to the window start, gauges from the newest RAW sample, host omitted when no sample
+/// is in the window but kept (empty history) on a delta with nothing newer; the no-store case answering 200 WITHOUT a host field, empty rows
+/// and zero storage files created; auth enforced like every other /api route (401 without/with-a-wrong token, checked before the query).</summary>
 public class DashboardWebApiTests : IAsyncLifetime
 {
     private const string Token = "dashboard-web-test-token";
 
-    // Fixed fake "now" for the samples store: Recent()'s 24 h window must be evaluated against the SEED base, not the
-    // wall clock — otherwise every row ages out of the window as real time passes and this file rots within a day.
+    // Fixed fake "now" for the endpoint (DashboardSources.Clock) and the samples store: the range window must be evaluated
+    // against the SEED base, not the wall clock — otherwise every row ages out of the window as real time passes and this
+    // file rots within the hour.
     private static readonly DateTime FakeNowUtc = new(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
 
     private readonly InMemoryNetworkRegistry _registry = new();
@@ -36,7 +39,7 @@ public class DashboardWebApiTests : IAsyncLifetime
         Directory.CreateDirectory(_dataDir);
         _metrics = new MetricsStore(Path.Combine(_dataDir, "idnet.db"));
         _samples = new HostSampleStore(Path.Combine(_dataDir, "idnet.db"), () => FakeNowUtc);
-        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Dashboard: new DashboardSources(_metrics, _samples, _dataDir)));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, Dashboard: new DashboardSources(_metrics, _samples, _dataDir, () => FakeNowUtc)));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };
         return Task.CompletedTask;
@@ -60,6 +63,19 @@ public class DashboardWebApiTests : IAsyncLifetime
         using var res = await _http.SendAsync(req);
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         return JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+    }
+
+    private async Task<(HttpStatusCode Status, string? Error)> GetStatusAsync(string path, string? token = Token)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        if (token is not null)
+        {
+            req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+        }
+
+        using var res = await _http.SendAsync(req);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return (res.StatusCode, doc.RootElement.TryGetProperty("error", out var e) ? e.GetString() : null);
     }
 
     private static string[] KeySet(JsonElement el) => el.EnumerateObject().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
@@ -131,37 +147,139 @@ public class DashboardWebApiTests : IAsyncLifetime
 
     // ---- host block -------------------------------------------------------------------------------------------------
 
-    [Fact]
-    public async Task Host_Block_Uses_Latest_Sample_Plus_Oldest_First_History_Window()
+    // Seed shared by the host tests, against FakeNowUtc = 12:00:00 (1 h window → [11:00, 12:00], 4 h → [08:00, 12:00]):
+    //   10:30 bucket — one row, outside the 1 h window, inside 4 h;
+    //   11:00 bucket — cpu 10/30 → avg 20, max 30; ram 1000/2000 → avg 1500;
+    //   11:30 bucket — cpu unread (null) on every row → cpuPct/cpuMaxPct omitted; ram 1000/1001/1001 → avg 1000.67 → 1001;
+    //   11:59 bucket — cpu 40/60 → avg 50, max 60; ram 5000/6000 → avg 5500; the 11:59:55 row is the newest RAW sample.
+    private void SeedHostSamples()
     {
-        var t = FakeNowUtc; // store runs on the same fake clock (see field) → window membership is deterministic forever
-        _samples.Insert(new HostSampleStore.Sample(t.AddHours(-25), 9.9, 9999, 99999, 9, 9));      // outside the 24 h window → excluded
-        _samples.Insert(new HostSampleStore.Sample(t.AddHours(-3), null, 2000, 4000, null, null)); // mid row: cpu/disk unread this tick
-        _samples.Insert(new HostSampleStore.Sample(t.AddHours(-1), 42.5, 3000, 4000, 7000, 10000));// latest → drives the gauges
+        var t = FakeNowUtc;
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-90), 99, 9999, 8000, 1, 2));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-60).AddSeconds(10), 10, 1000, 8000, 1, 2));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-60).AddSeconds(40), 30, 2000, 8000, 1, 2));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-30).AddSeconds(5), null, 1000, 8000, null, null));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-30).AddSeconds(10), null, 1001, 8000, null, null));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-30).AddSeconds(15), null, 1001, 8000, null, null));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-1).AddSeconds(55), 60, 6000, 8000, 7000, 10000)); // newest → gauges (inserted out of order on purpose)
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-1).AddSeconds(5), 40, 5000, 8000, 6000, 10000));
+    }
 
-        using var doc = await GetAsync();
+    private static string[] HistoryTs(JsonElement host) => host.GetProperty("history").EnumerateArray().Select(p => p.GetProperty("tsUtc").GetString()!).ToArray();
+
+    [Fact]
+    public async Task Bad_Range_Or_Malformed_Since_Is_400()
+    {
+        Assert.Equal((HttpStatusCode.BadRequest, "bad range"), await GetStatusAsync("/api/dashboard?range=2h"));
+        Assert.Equal((HttpStatusCode.BadRequest, "bad range"), await GetStatusAsync("/api/dashboard?range="));     // present but empty is not "absent"
+        Assert.Equal((HttpStatusCode.BadRequest, "bad since"), await GetStatusAsync("/api/dashboard?since=yesterday"));
+        Assert.Equal((HttpStatusCode.BadRequest, "bad since"), await GetStatusAsync("/api/dashboard?range=4h&since=2026-13-45T99:00:00Z"));
+        Assert.Equal(HttpStatusCode.Unauthorized, (await GetStatusAsync("/api/dashboard?range=2h", token: null)).Status); // auth is checked first
+    }
+
+    [Fact]
+    public async Task Full_Request_Defaults_To_One_Hour_Of_Minute_Buckets_Oldest_To_Newest()
+    {
+        SeedHostSamples();
+
+        using var doc = await GetAsync(); // no range, no since
         var root = doc.RootElement;
         Assert.Equal(["generatedAtUtc", "host", "traffic"], KeySet(root));
+        Assert.Equal("2026-10-30T12:00:00.000Z", root.GetProperty("generatedAtUtc").GetString()); // the same clock as the window
         var host = root.GetProperty("host");
+        Assert.Equal(1, host.GetProperty("rangeHours").GetInt32());
+        Assert.Equal(60, host.GetProperty("bucketSeconds").GetInt32());
 
-        Assert.Equal(42.5, host.GetProperty("cpuPct").GetDouble()); // LATEST sample wins the gauge fields…
-        Assert.Equal(3000, host.GetProperty("ramUsedBytes").GetInt64());
-        Assert.Equal(4000, host.GetProperty("ramTotalBytes").GetInt64());
+        var history = host.GetProperty("history").EnumerateArray().ToArray(); // every populated minute of [11:00, 12:00], the 10:30 row excluded
+        Assert.Equal(["2026-10-30T11:00:00.000Z", "2026-10-30T11:30:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(host));
+
+        Assert.Equal(["cpuMaxPct", "cpuPct", "ramUsedBytes", "tsUtc"], KeySet(history[0]));
+        Assert.Equal(20.0, history[0].GetProperty("cpuPct").GetDouble(), precision: 9);    // avg
+        Assert.Equal(30.0, history[0].GetProperty("cpuMaxPct").GetDouble(), precision: 9); // max
+        Assert.Equal(1500, history[0].GetProperty("ramUsedBytes").GetInt64());               // avg, integral on the wire
+
+        Assert.Equal(["ramUsedBytes", "tsUtc"], KeySet(history[1])); // all-null CPU bucket: both CPU fields omitted, never zeroed
+        Assert.Equal(1001, history[1].GetProperty("ramUsedBytes").GetInt64()); // 1000.67 rounded to a long
+
+        Assert.Equal(50.0, history[2].GetProperty("cpuPct").GetDouble(), precision: 9);
+        Assert.Equal(60.0, history[2].GetProperty("cpuMaxPct").GetDouble(), precision: 9);
+        Assert.Equal(5500, history[2].GetProperty("ramUsedBytes").GetInt64());
+
+        using var wide = await GetAsync("/api/dashboard?range=4h"); // a wider range reaches the 10:30 bucket too
+        var wideHost = wide.RootElement.GetProperty("host");
+        Assert.Equal(4, wideHost.GetProperty("rangeHours").GetInt32());
+        Assert.Equal(["2026-10-30T10:30:00.000Z", "2026-10-30T11:00:00.000Z", "2026-10-30T11:30:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(wideHost));
+
+        using var twelve = await GetAsync("/api/dashboard?range=12h");
+        Assert.Equal(12, twelve.RootElement.GetProperty("host").GetProperty("rangeHours").GetInt32());
+    }
+
+    [Fact]
+    public async Task Since_Resends_Its_Own_Bucket_Plus_Newer_And_Is_Clamped_To_The_Window()
+    {
+        SeedHostSamples();
+
+        using (var delta = await GetAsync("/api/dashboard?since=2026-10-30T11:59:00.000Z")) // the last bucket's tsUtc from a previous answer
+        {
+            var host = delta.RootElement.GetProperty("host");
+            var point = Assert.Single(host.GetProperty("history").EnumerateArray()); // that (still filling) bucket again, nothing older
+            Assert.Equal("2026-10-30T11:59:00.000Z", point.GetProperty("tsUtc").GetString());
+            Assert.Equal(50.0, point.GetProperty("cpuPct").GetDouble(), precision: 9);
+            Assert.Equal(1, host.GetProperty("rangeHours").GetInt32());
+        }
+
+        using (var mid = await GetAsync("/api/dashboard?since=2026-10-30T11:30:20.000Z")) // mid-bucket since floors to its minute
+        {
+            Assert.Equal(["2026-10-30T11:30:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(mid.RootElement.GetProperty("host")));
+        }
+
+        using (var naive = await GetAsync("/api/dashboard?since=2026-10-30T11:30:00")) // no offset → taken as UTC
+        {
+            Assert.Equal(["2026-10-30T11:30:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(naive.RootElement.GetProperty("host")));
+        }
+
+        using (var old = await GetAsync("/api/dashboard?range=1h&since=2026-10-30T09:00:00.000Z")) // older than the window → window start
+        {
+            Assert.Equal(["2026-10-30T11:00:00.000Z", "2026-10-30T11:30:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(old.RootElement.GetProperty("host")));
+        }
+    }
+
+    [Fact]
+    public async Task Gauges_Come_From_Newest_Raw_Sample_And_Host_Stays_On_An_Empty_Delta()
+    {
+        SeedHostSamples();
+
+        using var doc = await GetAsync("/api/dashboard?since=2026-10-30T12:00:00.000Z"); // nothing newer than "now"
+        var root = doc.RootElement;
+        Assert.Equal(["generatedAtUtc", "host", "traffic"], KeySet(root)); // host present even though the delta is empty
+        var host = root.GetProperty("host");
+        Assert.Empty(host.GetProperty("history").EnumerateArray());
+
+        Assert.Equal(60.0, host.GetProperty("cpuPct").GetDouble()); // the 11:59:55 RAW row, not the 11:59 bucket average (50)
+        Assert.Equal(6000, host.GetProperty("ramUsedBytes").GetInt64()); // …not 5500
+        Assert.Equal(8000, host.GetProperty("ramTotalBytes").GetInt64());
         Assert.Equal(7000, host.GetProperty("diskFreeBytes").GetInt64());
         Assert.Equal(10000, host.GetProperty("diskTotalBytes").GetInt64());
         if (host.TryGetProperty("loadAvg", out var load)) // live /proc read — environment-dependent presence, shape-pinned when present
         {
             Assert.Equal(3, load.GetArrayLength());
         }
+    }
 
-        var history = host.GetProperty("history").EnumerateArray().ToArray(); // window rows only, oldest → newest for sparklines
-        Assert.Equal(2, history.Length);
-        Assert.Equal("2026-10-30T09:00:00.000Z", history[0].GetProperty("tsUtc").GetString());
-        Assert.Equal(["ramUsedBytes", "tsUtc"], KeySet(history[0])); // a point carries tsUtc/cpuPct/ramUsedBytes — the null cpu is omitted, never zeroed
-        Assert.Equal(2000, history[0].GetProperty("ramUsedBytes").GetInt64());
-        Assert.Equal("2026-10-30T11:00:00.000Z", history[1].GetProperty("tsUtc").GetString());
-        Assert.Equal(["cpuPct", "ramUsedBytes", "tsUtc"], KeySet(history[1]));
-        Assert.Equal(42.5, history[1].GetProperty("cpuPct").GetDouble());
+    [Fact]
+    public async Task Host_Omitted_When_Newest_Sample_Predates_The_Window()
+    {
+        _samples.Insert(new HostSampleStore.Sample(FakeNowUtc.AddMinutes(-90), 12.5, 1000, 8000, null, null)); // only row: 1 h 30 min old
+
+        using (var oneHour = await GetAsync()) // 1 h window: the newest sample is outside it → whole block omitted, not stale gauges
+        {
+            Assert.Equal(["generatedAtUtc", "traffic"], KeySet(oneHour.RootElement));
+        }
+
+        using var fourHours = await GetAsync("/api/dashboard?range=4h"); // the same row is inside a 4 h window
+        var host = fourHours.RootElement.GetProperty("host");
+        Assert.Equal(12.5, host.GetProperty("cpuPct").GetDouble());
+        Assert.Equal(["2026-10-30T10:30:00.000Z"], HistoryTs(host));
     }
 
     [Fact]

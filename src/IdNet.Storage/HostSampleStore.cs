@@ -38,10 +38,14 @@ public sealed class HostSampleStore
     /// this tick lands as SQL NULL rather than a fabricated zero.</summary>
     public readonly record struct Sample(DateTime TimestampUtc, double? CpuPct, long? RamUsedBytes, long? RamTotalBytes, long? DiskFreeBytes, long? DiskTotalBytes);
 
+    /// <summary>One aggregated time bucket (plan #6): the UTC-epoch-aligned bucket start plus SQL AVG/MAX over that
+    /// bucket's rows. A column whose rows are all NULL aggregates to null (SQL semantics), never a fabricated zero.</summary>
+    public readonly record struct Bucket(DateTime StartUtc, double? CpuAvgPct, double? CpuMaxPct, double? RamUsedAvgBytes);
+
     /// <summary>Opens (creating parent directory, file and schema as needed) the samples store at <paramref name="path"/>.
     /// Cheap to call repeatedly — schema creation is IF-NOT-EXISTS, so co-locating with other stores on one file works.</summary>
     /// <param name="path">Database file path (&lt;data&gt;/idnet.db).</param>
-    /// <param name="clock">"Now" for retention pruning and window queries (null = UTC wall clock). Seam for boundary tests.</param>
+    /// <param name="clock">"Now" for retention pruning (null = UTC wall clock). Seam for boundary tests.</param>
     public HostSampleStore(string path, Func<DateTime>? clock = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
@@ -76,29 +80,58 @@ public sealed class HostSampleStore
         command.ExecuteNonQuery();
     }
 
-    /// <summary>Samples from the last <paramref name="window"/> (inclusive of its start boundary), oldest → newest —
-    /// the Dashboard's chart feed. Rows stamped in the future are included too (a caller-clock skew should not hide data).</summary>
-    public IReadOnlyList<Sample> Recent(TimeSpan window)
+    /// <summary>Rows from <paramref name="fromUtc"/> onwards aggregated into <paramref name="bucket"/>-sized buckets,
+    /// oldest → newest. <paramref name="fromUtc"/> is floored to the bucket size (UTC-epoch aligned), so a mid-bucket
+    /// start still includes that bucket's earlier rows and every returned bucket is complete. Buckets with no rows are
+    /// simply absent (the caller decides how to render gaps).</summary>
+    public IReadOnlyList<Bucket> Buckets(DateTime fromUtc, TimeSpan bucket)
     {
-        var cutoff = ToUnixMs(_clock() - window);
-        var result = new List<Sample>();
+        var bucketMs = (long)bucket.TotalMilliseconds;
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(bucketMs, 0L, nameof(bucket));
+
+        var fromMs = ToUnixMs(fromUtc);
+        var flooredFrom = fromMs - (((fromMs % bucketMs) + bucketMs) % bucketMs); // floor (not truncate) for pre-epoch safety
+        var result = new List<Bucket>();
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total FROM host_samples WHERE ts_utc >= $cutoff ORDER BY ts_utc ASC;";
-        command.Parameters.AddWithValue("$cutoff", cutoff);
+        command.CommandText = """
+            SELECT (ts_utc / $b) * $b AS start, AVG(cpu_pct), MAX(cpu_pct), AVG(ram_used)
+            FROM host_samples WHERE ts_utc >= $from GROUP BY start ORDER BY start;
+            """;
+        command.Parameters.AddWithValue("$b", bucketMs);
+        command.Parameters.AddWithValue("$from", flooredFrom);
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            result.Add(new Sample(
+            result.Add(new Bucket(
                 DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)).UtcDateTime,
                 ReadNullableDouble(reader, 1),
-                ReadNullableInt64(reader, 2),
-                ReadNullableInt64(reader, 3),
-                ReadNullableInt64(reader, 4),
-                ReadNullableInt64(reader, 5)));
+                ReadNullableDouble(reader, 2),
+                ReadNullableDouble(reader, 3)));
         }
 
         return result;
+    }
+
+    /// <summary>The newest persisted sample (the Dashboard's live gauges), or null when the table is empty.</summary>
+    public Sample? Latest()
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total FROM host_samples ORDER BY ts_utc DESC LIMIT 1;";
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+        {
+            return null;
+        }
+
+        return new Sample(
+            DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)).UtcDateTime,
+            ReadNullableDouble(reader, 1),
+            ReadNullableInt64(reader, 2),
+            ReadNullableInt64(reader, 3),
+            ReadNullableInt64(reader, 4),
+            ReadNullableInt64(reader, 5));
     }
 
     /// <summary>Delete rows strictly older than <paramref name="olderThan"/> before now (a row stamped exactly at the

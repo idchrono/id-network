@@ -42,8 +42,12 @@ export class FakeEventSource {
 /** Override key holding the WireLogEntry[] seed that paged GET /api/logs?<filters> answers are computed from ([] default). */
 export const LOG_SEED_KEY = "/api/logs:paged";
 
-// Default GET /api/dashboard answer for tests (plan sqlite-storage-and-server-dashboard task 10): no host samples,
-// empty traffic rows, valid month keys — exactly what a fresh server says. Exported so tab-sweeping tests can seed richer rows.
+// Default GET /api/dashboard answer for tests (plan sqlite-storage-and-server-dashboard task 10): no host samples (host
+// omitted), empty traffic rows, valid month keys — exactly what a fresh server says for any ?range=…[&since=…]. Exported
+// so tab-sweeping tests can seed richer rows. Since plan #6 task 05 the page always sends a query string: every
+// "/api/dashboard?…" URL answers from the "/api/dashboard" row, and that row may be a function of the parsed query
+// (DashboardAnswer) so tests can tell full requests from since= deltas.
+export type DashboardAnswer = (q: URLSearchParams) => unknown;
 export const DASHBOARD_EMPTY = {
     generatedAtUtc: "2026-01-15T12:00:00.000Z",
     traffic: { currentMonth: "2026-01", previousMonth: "2025-12", rows: [] },
@@ -253,6 +257,11 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
             });
         }
         let body = table[p];
+        const dash = /^\/api\/dashboard(?:\?(.*))?$/.exec(p); // DashboardPage's ?range=Xh[&since=…] — one canned row (or answer fn) for all
+        if (dash) {
+            const row = table["/api/dashboard"];
+            body = typeof row === "function" ? (row as DashboardAnswer)(new URLSearchParams(dash[1] ?? "")) : row;
+        }
         if (body === undefined) {
             // ---- /api/auth/* (plan server-web-2fa-totp): status answers the live toggle, login validates token [+ code] ----
             if (p === "/api/auth/status")
