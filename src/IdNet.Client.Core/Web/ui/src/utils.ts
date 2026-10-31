@@ -81,7 +81,7 @@ export function parseRouteMode(data: { routeMode?: string | null }): RouteMode {
 
 // The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
 // routing (Android: platform.localExit !== true) the "this device" target with NO tunnel app (RoutingSettings.TunnelApps: the apps of
-// app groups whose gateway is not "this device") leaves nothing for the VPN to carry, so that connect runs mesh only; an exit-node
+// app groups whose gateway is not "this device") leaves nothing for the tunnel to carry, so that connect runs mesh only; an exit-node
 // session keeps the stored mode (it ignores apps and domains either way). Plan traffic-rules-app-groups: it reads the SAVED app groups
 // (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab. Plan traffic-rules-switches: only
 // the ACTIVE saved groups count (RoutingSettings.ActiveTunnelApps — App rules on AND the group on), so an off section or group carries no app.
@@ -114,7 +114,7 @@ export function unmatchedTargetLabel(id: string, gateways: { nodeId: string; nam
   return id === LOCAL_EXIT ? "this device (direct)" : gatewayLabel(id, gateways);
 }
 
-// Can this host send unmatched traffic out its own internet? Per-destination routing (desktop) or a per-app VPN (Android, where
+// Can this host send unmatched traffic out its own internet? Per-destination routing (desktop) or a per-app tunnel (Android, where
 // "this device" restricts the tunnel to the selected apps) — either makes "this device (direct)" a real target.
 export function localTargetOffered(platform?: PlatformInfo | null): boolean {
   return platform?.localExit === true || platform?.apps === true;
@@ -389,7 +389,7 @@ export function appliedRuleCount(saved: { groups: ExitGroup[]; rules: ExitRule[]
 // The ONE toast after a Traffic rules save (plan traffic-rules-app-groups; plan traffic-rules-switches: the app part speaks of "app rules",
 // the section's name). Domain rules apply to the live session at once — except on
 // a host without per-destination routing (localExit false: Android, Windows without WFP), where they are kept, not applied. The app
-// part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app VPN (apps, no per-destination
+// part — said only when it was sent (`sentAppGroups`) — keeps the old Apps panel's per-OS words: a per-app tunnel (apps, no per-destination
 // routing: Android) bakes which apps are inside at connect, while a group's node switch reaches new connections at once where the host
 // picks nodes per app (Android 10+), and "this device" as the target with no tunnel app left means the next connect reaches only the
 // mesh; Linux (and macOS — plan macos-app-groups: per-flow owner lookup, localExit true, so the same branch) re-reads the app groups

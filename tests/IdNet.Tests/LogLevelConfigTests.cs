@@ -112,7 +112,7 @@ public class LogLevelConfigTests
 
         Assert.Equal(2, flagExit);
         Assert.Contains("error: --log-level 'loud' is not one of debug|info|warn|error", flagErr);
-        Assert.Contains("lightweight self-hosted mesh VPN, server side", flagErr); // usage echo, like other bad options (ASCII part: the console code page may mangle the dash).
+        Assert.Contains("self-hosted Home Lab Network, server side", flagErr); // usage echo, like other bad options (ASCII part: the console code page may mangle the dash).
         Assert.Equal(2, envExit);
         Assert.Contains("error: IDNET_LOG_LEVEL 'trace' is not one of debug|info|warn|error", envErr);
         Assert.Equal(2, missingExit);
@@ -129,7 +129,7 @@ public class LogLevelConfigTests
 
         Assert.Equal(2, exit);
         Assert.Contains(error, stderr);
-        Assert.Contains("lightweight self-hosted mesh VPN, server side", stderr);
+        Assert.Contains("self-hosted Home Lab Network, server side", stderr);
     }
 
     private static async Task<(int Exit, string Stdout, string Stderr)> RunToExit(string dll, string[] args, (string Name, string Value)? env = null)

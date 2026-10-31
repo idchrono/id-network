@@ -4,7 +4,7 @@ using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 namespace IdNet.Tests;
 
-/// <summary>Plan auto-reconnect (Core level): MeshNode exposes its TUN pump task so hosts can observe a NON-cancellation exit — the tunnel-died signal that drives re-establishment on both clients. A mid-session LoopbackTun dispose simulates the system tearing the device away (Android VPN fd teardown / desktop interface reset).</summary>
+/// <summary>Plan auto-reconnect (Core level): MeshNode exposes its TUN pump task so hosts can observe a NON-cancellation exit — the tunnel-died signal that drives re-establishment on both clients. A mid-session LoopbackTun dispose simulates the system tearing the device away (Android tunnel fd teardown / desktop interface reset).</summary>
 public class AutoReconnectTests
 {
     [Fact]

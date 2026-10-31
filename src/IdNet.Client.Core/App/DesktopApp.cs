@@ -97,7 +97,7 @@ public sealed class DesktopApp
     public string? AppsUnsupported { get; set; }
 
     /// <summary>The app routes the platform applies right now (plan traffic-rules-app-groups; plan route-mode-selector's allowlist
-    /// before it) — what both hosts read (Linux <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's VPN membership through
+    /// before it) — what both hosts read (Linux <see cref="IAppSplitTunnel.AppRoutesProvider"/>, Android's tunnel membership through
     /// <see cref="AppVpnMembership"/>): the routes of the stored app groups while the LIVE session runs full tunnel (plan
     /// full-tunnel-app-domain-rules: the apps apply inside it), otherwise <see cref="AppRoutes.Empty"/> — a mesh-only or an exit-node
     /// session ignores apps. Connect-time semantics: a stored-mode switch mid-session never flips a live session (the Linux scope
@@ -115,12 +115,12 @@ public sealed class DesktopApp
     internal static AppRoutes SessionAppRoutes(RouteMode? live, bool exitNode, Func<RouteMode> stored, IReadOnlyList<AppGroup> appGroups) =>
         !exitNode && (live ?? stored()) == RouteMode.Full ? AppRoutes.From(appGroups) : AppRoutes.Empty;
 
-    /// <summary>Whether the LIVE session runs a per-app VPN (plan full-tunnel-app-domain-rules): on a platform without
+    /// <summary>Whether the LIVE session runs a per-app tunnel (plan full-tunnel-app-domain-rules): on a platform without
     /// per-destination routing (Android) a full-tunnel session whose unmatched-traffic target is this device (<c>local</c>) can
-    /// only honour it by restricting the VPN to the tunnel apps — everything else goes direct. Computed at connect
+    /// only honour it by restricting the tunnel to the tunnel apps — everything else goes direct. Computed at connect
     /// (<see cref="ConnectAppsOnlyVpn"/>) and carried by the session, so a mid-session edit applies at the next connect; false
-    /// while idle. Android's VPN membership (<see cref="AppVpnMembership"/>) admits only the tunnel apps while this holds; otherwise
-    /// every app but the "this device" ones is in the VPN (plan traffic-rules-app-groups).</summary>
+    /// while idle. Android's tunnel membership (<see cref="AppVpnMembership"/>) admits only the tunnel apps while this holds; otherwise
+    /// every app but the "this device" ones is in the tunnel (plan traffic-rules-app-groups).</summary>
     public bool AppsOnlyVpn => Engine.AppsOnlyVpn;
 
     /// <summary>Host capability replacing the desktop self-update pipeline behind /api/update* when the OS cannot replace its own
@@ -533,7 +533,7 @@ public sealed class DesktopApp
             // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,
             RouteMode: routeMode,
-            // Plan full-tunnel-app-domain-rules: a per-app VPN session (Android, direct target, tunnel apps) — read by AppHost's VPN membership provider.
+            // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
             AppsOnlyVpn: !meshOnly && ConnectAppsOnlyVpn(),
             // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
             AppMode: !meshOnly && routeMode == RouteMode.Full && ConnectAppMode()));
@@ -577,7 +577,7 @@ public sealed class DesktopApp
         return (RouteMode.Full, false);
     }
 
-    /// <summary>Whether a connect starting NOW runs a per-app VPN (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
+    /// <summary>Whether a connect starting NOW runs a per-app tunnel (plan full-tunnel-app-domain-rules, see <see cref="AppsOnlyVpn"/>):
     /// a full-tunnel, non-exit-node session on a platform without per-destination routing whose unmatched-traffic target is
     /// this device and where an app group uses the tunnel (plan traffic-rules-app-groups: <see cref="RoutingSettings.ActiveTunnelApps"/>
     /// non-empty — plan traffic-rules-switches: switched-off groups don't count).</summary>

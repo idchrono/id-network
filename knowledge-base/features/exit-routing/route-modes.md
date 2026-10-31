@@ -371,7 +371,7 @@ of `PumpAsync` is not touched.
   advertised LANs.
 - **Routing base.** `EffectiveDefault(preferred) = preferred ?? ExitRouting.Default` (missing = auto) and
   `wantLocalBase = RulesApply && EffectiveDefault == local`. On a `LocalExitUnsupported` platform the LOCAL base is not
-  available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)`
+  available: an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app tunnel)`
   (Info), any other session warns `local exit node not supported on <platform>: <reason> — falling back to full tunnel`.
   `LocalExitRouter` is created when `RulesApply` holds and the platform supports per-destination routing, with
   `missingDefault: null` (auto), so its own mode decision agrees with `wantLocalBase`. An app-mode session ignores
@@ -699,7 +699,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     apps and the `run` helper; "App rules come first"; one sentence that each section and each group has its own "on"
     switch; macOS `#traffic-hint-macos` — "App rules apply to new connections; Safari/WebKit and system
     background downloads may not be attributed to their app; CLI tools can be added by path." plus the next-connect / live
-    wording written for app mode; Android next connect and "outside the VPN"; no app list).
+    wording written for app mode; Android next connect and "outside the tunnel"; no app list).
   - **App rules** (`AppGroupsEditor`, `<h3>App rules`, table `#app-groups`): the section switch `input#app-rules-enabled`
     (a checkbox in `label.toggle-line.section-switch` labelled "on", after the h3 with its next-connect / live badges;
     disabled in Mesh only; absent in the unavailable variant); while off a dim `#app-rules-off` reads "off — kept, not
@@ -719,7 +719,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     shows the path as its label; the server resolves symlinks and refuses a missing file at Save.
   - **Gateway options** (`AppGatewayOptions`): "follow the Connection page target" (listed for a `""` group or on a host
     without `appExitNodes`, selectable only there — elsewhere disabled, and the row highlights "pick an exit node", which
-    Save refuses), "this device (own internet)" (needs `platform.apps`; on Android titled "outside the VPN — no mesh
+    Save refuses), "this device (own internet)" (needs `platform.apps`; on Android titled "outside the tunnel — no mesh
     access"; with `platform.appLocal === false` listed — so a stored pick still renders — but disabled as "this device (own
     internet) — not available here", titled with `appLocalReason` (`appLocalWhy`); an absent `appLocal` keeps the apps-only
     gate), then the nodes (`appGatewayOptionIds`: live gateways, rule gateways, the default and every node an app group

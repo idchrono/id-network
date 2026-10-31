@@ -169,20 +169,20 @@ describe("Traffic rules → app groups: capability gating", () => {
     expect(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe(""); // a new group starts on "follow the target" here
   });
 
-  it("android: 'this device' says its apps stay outside the VPN; the empty-target warning follows the DRAFT", async () => {
+  it("android: 'this device' says its apps stay outside the tunnel; the empty-target warning follows the DRAFT", async () => {
     const { c } = await openTraffic(ANDROID10, routing([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }]));
-    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // target auto: every app uses the VPN anyway
+    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // target auto: every app uses the tunnel anyway
     cleanup();
 
     const r = await openTraffic(ANDROID10, routing([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], {}, "local"));
     expect(r.c.querySelector("#app-groups-empty-warning")).toBeNull(); // a tunnel app is in the draft
     fireEvent.change(gwSelect(r.c, "Browsers"), { target: { value: "local" } }); // the draft's only group now goes out this device…
-    expect(row(r.c, "Browsers").querySelector(".ag-local-note")!.textContent).toBe("outside the VPN — no mesh access");
+    expect(row(r.c, "Browsers").querySelector(".ag-local-note")!.textContent).toBe("outside the tunnel — no mesh access");
     expect(r.c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app group uses the tunnel — only the mesh is reachable, internet goes direct"); // …before any save
     expect(puts(r.fetchMock)).toEqual([]);
   });
 
-  it("linux: no outside-the-VPN note and never the Android warning; next-connect AND live badges", async () => {
+  it("linux: no outside-the-tunnel note and never the Android warning; next-connect AND live badges", async () => {
     const { c } = await openTraffic(LINUX, routing(BASE_APP_GROUPS, {}, "local"));
     expect(row(c, "Local").querySelector(".ag-local-note")).toBeNull(); // Linux "this device" apps still reach the mesh
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull();

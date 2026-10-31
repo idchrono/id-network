@@ -38,7 +38,7 @@ public sealed class MeshNode : IAsyncDisposable
     public const int SocketMark = 0x4944; // "ID"
 
     /// <param name="ProtectSocket">Platform hook to exempt our own sockets from the TUN (called on both the UDP data-plane
-    /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel VPN loops its own
+    /// and TCP control sockets before use). Android passes VpnService.Protect — without it a full-tunnel session loops its own
     /// traffic back into the tunnel. Linux relies on SO_MARK policy routing instead, so here this can stay null.</param>
     /// <param name="Access">Optional per-peer access rules (plan mesh-inter-device-access): consulted for every packet whose
     /// destination resolves to a known peer; blocked packets are dropped silently and counted in DropAccessBlocked. Null = allow all.</param>
@@ -533,7 +533,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>The TUN data-plane pump task, assigned by <see cref="StartAsync"/> once registration completes (null before).
     /// Completes in any form when the tunnel's read loop exits — a completion while this node's cancellation token has NOT been
     /// requested is the dead-tunnel signal hosts use to re-establish the session (plan auto-reconnect): on Android that is the
-    /// system tearing the VPN fd away, on desktop the TUN device going away. Cancellation-driven shutdowns complete it too, so a
+    /// system tearing the tunnel fd away, on desktop the TUN device going away. Cancellation-driven shutdowns complete it too, so a
     /// host must check its own CTS before treating an exit as death.</summary>
     public Task? TunPump { get; private set; }
 

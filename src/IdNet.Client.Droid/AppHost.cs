@@ -61,12 +61,12 @@ public static class AppHost
         platform.DeviceDirectoryFactory = () => new MeshDeviceDirectory(
             () => app.Engine.Peers,
             () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp));
-        // The VPN membership baked into every Establish(): read FRESH from the shared routing.json app groups so a web-UI edit lands
+        // The tunnel membership baked into every Establish(): read FRESH from the shared routing.json app groups so a web-UI edit lands
         // on the next connect even across pure auto-reconnects (plan android-web-ui-parity task 09). Both null = unrestricted.
         // The provider feeds VpnService.Builder.AddAllowedApplication / AddDisallowedApplication, which take PACKAGES (the OS
         // resolves them to uids at Establish). The app groups store the package names the SPA picked — pass them straight through.
         // It also keeps working when the tunnel runs in another process (the service attaches its own AppHost): read live settings
-        // each time. Plan traffic-rules-app-groups (on top of plan full-tunnel-app-domain-rules): a per-app VPN session (full tunnel,
+        // each time. Plan traffic-rules-app-groups (on top of plan full-tunnel-app-domain-rules): a per-app tunnel session (full tunnel,
         // unmatched target "this device", tunnel apps — DesktopApp.AppsOnlyVpn, computed at connect) admits only the tunnel apps;
         // any other full-tunnel session keeps every app but the "this device" ones; mesh-only sessions get no routes at all, and
         // DesktopApp already turns "this device" without tunnel apps into a mesh-only connect. Establish runs inside the session's

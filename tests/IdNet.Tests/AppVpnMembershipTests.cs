@@ -4,7 +4,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan traffic-rules-app-groups step 6.1: Android's VPN membership is pure. An apps-only VPN (target "this device") ALLOWS
+/// <summary>Plan traffic-rules-app-groups step 6.1: Android's tunnel membership is pure. An apps-only tunnel (target "this device") ALLOWS
 /// exactly the tunnel apps; every other session DISALLOWS exactly the "this device" apps; nothing to list → no restriction — and
 /// never both lists, because <c>VpnService.Builder</c> throws on a mix of <c>AddAllowedApplication</c> and
 /// <c>AddDisallowedApplication</c>.</summary>
@@ -34,7 +34,7 @@ public sealed class AppVpnMembershipTests
     {
         var (allowed, disallowed) = AppVpnMembership.For(appsOnlyVpn: false, Mixed);
 
-        Assert.Null(allowed); // every other app stays in the VPN, the tunnel apps included
+        Assert.Null(allowed); // every other app stays in the tunnel, the tunnel apps included
         Assert.NotNull(disallowed);
         Assert.Equal(["org.example.bank", "org.example.maps"], disallowed.Order(StringComparer.Ordinal));
     }
@@ -45,7 +45,7 @@ public sealed class AppVpnMembershipTests
         AssertUnrestricted(AppVpnMembership.For(true, AppRoutes.Empty));  // mesh-only and exit-node sessions get no routes
         AssertUnrestricted(AppVpnMembership.For(false, AppRoutes.Empty));
         AssertUnrestricted(AppVpnMembership.For(true, LocalOnly));        // apps-only without tunnel apps (the connect ran mesh only)
-        AssertUnrestricted(AppVpnMembership.For(false, TunnelOnly));      // a node / auto target without "this device" apps: every app in the VPN
+        AssertUnrestricted(AppVpnMembership.For(false, TunnelOnly));      // a node / auto target without "this device" apps: every app in the tunnel
     }
 
     [Fact]

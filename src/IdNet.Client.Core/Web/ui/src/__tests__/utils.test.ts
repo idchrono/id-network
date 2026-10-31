@@ -334,7 +334,7 @@ describe("the next connect reads the SAVED app groups, never the draft", () => {
   it("nextConnectRouteMode: Android + this device + no SAVED tunnel app → mesh; a draft that adds or removes one changes nothing", () => {
     expect(nextConnectRouteMode(withGroups([], [ag("A", "gw1", ["x"])]))).toBe("mesh"); // the draft's tunnel app is not saved yet
     expect(nextConnectRouteMode(withGroups([ag("A", "gw1", ["x"])], []))).toBe("full"); // the draft dropped it — still saved
-    expect(nextConnectRouteMode(withGroups([ag("L", "local", ["x"])], []))).toBe("mesh"); // a "this device" group carries nothing into the VPN
+    expect(nextConnectRouteMode(withGroups([ag("L", "local", ["x"])], []))).toBe("mesh"); // a "this device" group carries nothing into the tunnel
     expect(nextConnectRouteMode(withGroups([ag("M", "", ["x"])], []))).toBe("full"); // "not chosen" still uses the tunnel
   });
 
@@ -470,7 +470,7 @@ describe("traffic rules switches: dirty tracking, wire shapes, the effective vie
       nextConnectRouteMode({ ...initStore(), st, routeMode: "full", exitDefault: "local", exitSaved: { groups: [], rules: [], appGroups: [], ...saved } });
     const tunnel = [ag("A", "gw1", ["x"])];
     expect(next({ appGroups: tunnel })).toBe("full");
-    expect(next({ appGroups: tunnel, appRulesEnabled: false })).toBe("mesh"); // the section is off: no app uses the VPN
+    expect(next({ appGroups: tunnel, appRulesEnabled: false })).toBe("mesh"); // the section is off: no app uses the tunnel
     expect(next({ appGroups: [{ ...tunnel[0], enabled: false }] })).toBe("mesh"); // the only tunnel group is off
     // the toast is fed the effective views by its caller — an off group's apps count as none
     const linux = { name: "Linux", apps: true, localExit: true, appExitNodes: true };

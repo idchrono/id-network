@@ -72,7 +72,7 @@ public static class MacProbe
     }
 
     /// <summary>The utun entry carrying an overlay-space address — our interface. Null when no utun holds one (TUN down or a
-    /// foreign VPN only).</summary>
+    /// foreign tunnel only).</summary>
     public static AddrEntry? FindOverlayAddress(IEnumerable<AddrEntry> addrs)
         => addrs.FirstOrDefault(a => IsOverlayAddress(a.Ip));
 

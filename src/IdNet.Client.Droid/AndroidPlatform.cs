@@ -51,7 +51,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
 
     private ConnectParams? _announced;      // the session shape announced before CreateTun — what Establish bakes
     private DeferredTun? _deferred;         // this session's TUN stand-in (created by CreateTun)
-    private ParcelFileDescriptor? _pfd;     // the live VPN fd (null between sessions); closing it tears the interface down
+    private ParcelFileDescriptor? _pfd;     // the live tunnel fd (null between sessions); closing it tears the interface down
     private AndroidTun? _tun;               // current inner device behind the probe wrapper (responder writes land here)
     private TunSelfTest? _probe;            // attached/swapped into _deferred while a session lives
     private IPAddress? _establishedIp;      // address baked into the CURRENT interface generation (reassignment baseline)
@@ -79,17 +79,17 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
     public void Detach(VpnService service) { lock (_gate) if (ReferenceEquals(_service, service)) _service = null; }
 
 
-    /// <summary>The session's VPN membership (plan traffic-rules-app-groups, <c>AppVpnMembership.For</c> over the routing.json app
+    /// <summary>The session's tunnel membership (plan traffic-rules-app-groups, <c>AppVpnMembership.For</c> over the routing.json app
     /// groups), read FRESH at every Establish so a mid-session edit lands on the next connect even when no service start interleaves
     /// it (auto-reconnect). EITHER <c>Allowed</c> — only these packages' traffic enters the tunnel (<c>AddAllowedApplication</c>, a
-    /// per-app VPN) — OR <c>Disallowed</c> — every app but these "this device" packages (<c>AddDisallowedApplication</c>); the builder
+    /// per-app tunnel) — OR <c>Disallowed</c> — every app but these "this device" packages (<c>AddDisallowedApplication</c>); the builder
     /// refuses a mix. Both null (or no provider) = unrestricted.</summary>
     public Func<(IReadOnlyList<string>? Allowed, IReadOnlyList<string>? Disallowed)>? VpnMembershipProvider { get; set; }
 
     private (IReadOnlyList<string>? Allowed, IReadOnlyList<string>? Disallowed) VpnMembershipNow()
     {
         try { return VpnMembershipProvider?.Invoke() ?? default; }
-        catch (Exception ex) { AppLog.Warn($"app groups unreadable ({ex.GetType().Name}: {ex.Message}) — treating the VPN as unrestricted"); return default; }
+        catch (Exception ex) { AppLog.Warn($"app groups unreadable ({ex.GetType().Name}: {ex.Message}) — treating the tunnel as unrestricted"); return default; }
     }
 
     /// <summary>Where the direct-doh resolver gets its mesh directory. The responder answers ON THIS platform's fd but
@@ -132,7 +132,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
     public string? GatewayFor(FlowKey flow) => _flowGateways?.GatewayFor(flow);
 
     /// <summary>The uid owning the socket of <paramref name="flow"/>: <c>ConnectivityManager.getConnectionOwnerUid</c>, which answers the
-    /// active VPN app for connections on its own interface — local = the TUN packet's source (this session's VPN address), remote = its
+    /// active tunnel app for connections on its own interface — local = the TUN packet's source (this session's tunnel address), remote = its
     /// destination. Null when the system knows no owner (<c>Process.INVALID_UID</c>); a refusal throws and the resolver logs it.
     /// JNI hygiene (the open SIGABRT bug, https://github.com/idchrono/id-network/issues/2): the four Java objects built here are
     /// ours and are disposed before returning; the ConnectivityManager is a system service the context caches, whose managed peer other
@@ -180,7 +180,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
 
     /// <summary>First call: bake address + routes (+ DNS) with one Establish and attach the real device under the
     /// probe wrapper. Later calls carrying a DIFFERENT ip are Engine's overlay-IP-reassignment watch: Android can only
-    /// change an in-place VPN address by establishing a fresh interface — Swap keeps the node (and its buffered plane) alive.</summary>
+    /// change an in-place tunnel address by establishing a fresh interface — Swap keeps the node (and its buffered plane) alive.</summary>
     public void ConfigureInterface(string iface, IPAddress ip, string subnet)
     {
         lock (_gate)
@@ -188,7 +188,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
             if (_deferred is not { } deferred) throw new InvalidOperationException("CreateTun was never called for this session");
             if (_establishedIp is not null && _establishedIp.Equals(ip)) return; // idempotent re-configure of the same address
             bool reattach = _establishedIp is not null;
-            if (reattach) AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip}: re-establishing the VPN interface (the only way Android changes it in place)");
+            if (reattach) AppLog.Info($"overlay IP reassigned {_establishedIp} -> {ip}: re-establishing the tunnel interface (the only way Android changes it in place)");
             Establish(deferred, ip, subnet, reattach);
         }
     }
@@ -272,7 +272,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
         }
         else if (disallowedApps is { Count: > 0 }) // never both: the builder throws on a mix of allowed and disallowed apps
         {
-            // Plan traffic-rules-app-groups: "this device" apps leave outside the VPN. idnet itself always stays inside — the
+            // Plan traffic-rules-app-groups: "this device" apps leave outside the tunnel. idnet itself always stays inside — the
             // tunnel self-test and the on-fd resolver must keep seeing its own traffic.
             var ownPackage = service.PackageName;
             var excluded = new List<string>();
@@ -280,7 +280,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
             {
                 if (pkg == ownPackage)
                 {
-                    AppLog.Warn($"skipping app {pkg}: idnet itself always stays inside the VPN");
+                    AppLog.Warn($"skipping app {pkg}: idnet itself always stays inside the tunnel");
                     continue;
                 }
 
@@ -295,7 +295,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
         }
 
         var swTun = System.Diagnostics.Stopwatch.StartNew();
-        var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another VPN holds the slot?");
+        var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
         AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " mesh-only")}{(dns is not null ? " direct-doh" : "")})");
 
         var tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)));
@@ -320,7 +320,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
     }
 
     /// <summary>Self-test strike path (+ scenario hook): tear the fd away so the read loop exits and Engine's
-    /// generic pump-death watch rebuilds the session — exactly what a system-side VPN teardown looks like to us.</summary>
+    /// generic pump-death watch rebuilds the session — exactly what a system-side tunnel teardown looks like to us.</summary>
     public void SimulateTunDeath()
     {
         AppLog.Warn("killing the tunnel fd to force auto-reconnect");
@@ -380,7 +380,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
 
     // ---- crash recovery + self-update -------------------------------------------------------------------------------
 
-    /// <summary>Nothing persists across process death on Android: the VPN interface dies with our pfd when the kernel
+    /// <summary>Nothing persists across process death on Android: the tunnel interface dies with our pfd when the kernel
     /// reaps us, so there is no stale routing to flush — this only releases whatever THIS live process still holds.</summary>
     public void CleanupRouting()
     {
