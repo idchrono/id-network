@@ -271,9 +271,16 @@ if [[ "$ROLE" == server && -n "$PSK_FILE" ]]; then
   SERVER_PSK_FLAG=" --psk-file ${PSK_FILE}"
 fi
 
-# Server data dir (networks.json + clients.json), owned by the service account.
+# Server data dir (networks.json + clients.json), owned by the service account. Also holds the .NET
+# single-file extraction cache: the binary embeds its native deps (libe_sqlite3.so) and unpacks them
+# under DOTNET_BUNDLE_EXTRACT_BASE_DIR before any app code runs. The default ($HOME/.net) cannot work
+# for this service — the unit sets ProtectHome=true AND 'idnet' is created --no-create-home — so the
+# first start died with "Failure processing application bundle" (exit 159). Pre-create it owner-only;
+# the runtime would create it too when missing, but then only via the recursive chown below.
 if [[ "$ROLE" == server ]]; then
   run mkdir -p "$DATA_DIR"
+  run mkdir -p "$DATA_DIR/bundle-extract"
+  run chmod 700 "$DATA_DIR/bundle-extract"
 fi
 
 # Downloads dir for published client artifacts (+ root manifest.json), owned by the service account —
@@ -373,6 +380,9 @@ DeviceAllow=/dev/net/tun rw
 KillSignal=SIGINT
 TimeoutStopSec=10
 ${DL_ENV}
+# Single-file native extraction (SQLite etc.) must land in a writable dir: ProtectHome masks /home
+# and the 'idnet' account has none — see the data-dir block above for the failure this prevents.
+Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=${DATA_DIR}/bundle-extract
 # Admin/UI code (IDNET_WEB_TOKEN) lives here when pinned at install; "-" = optional, so the unit
 # starts fine without it (the service then generates one at startup — the SERVER logs it MASKED only).
 EnvironmentFile=-${WEB_ENV_FILE}
