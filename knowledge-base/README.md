@@ -18,34 +18,42 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 ```
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
-  Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs
+  Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs Obfuscation.cs
   Dns/           DnsServer.cs DohClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + DoH stack + the Android in-tunnel responder
-  Mesh/          MeshNode.cs AccessControl.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook
+  Mesh/          MeshNode.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + macOS app-direct relay redirect
-  Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs
+                 Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
+                 PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
+                 LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
+  Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs LanCidr.cs
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
-  Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam (day files deleted — plan sqlite-storage-and-server-dashboard)
+  Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
+  Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
   Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded exit node (Linux, loopback-only web)
-  Program.cs EmbeddedExitNode.cs Net/GatewayIface.cs Net/PublicAddress.cs
+  Program.cs EmbeddedExitNode.cs SecurityService.cs Net/GatewayIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
+  Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
+  Proxy/         ProxyConfig.cs ProxyService.cs   # SOCKS5/HTTP proxy settings + lifecycle (server/socks-proxy.md)
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
-  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
+                 ClientSettings.cs ServiceArgs.cs ShutdownGuard.cs StartupLogLevel.cs
                  HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android VPN membership and the owner lookup (Android uid, macOS pid)
-  Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs PortForwardsCommand.cs DiagCommand.cs
-  Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/ (plan diagnostics-doctor-page — layered doctor checks; see features/diagnostics/)
+  Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs PortForwardsCommand.cs DiagCommand.cs RouteModeCommand.cs
+  Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/   # layered doctor checks (features/observability/diagnostics-doctor.md)
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)
-  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs RoutingSettings.cs CapturedDomainsFile.cs UpdateSettings.cs
+  Storage/       ProfileStore.cs StatsStore.cs AccessRuleStore.cs PortForwardStore.cs RoutingSettings.cs RouteMode.cs
+                 CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
-  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine + verified download, atomic replace/restart helpers (plan client-auto-update)
-  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area handlers, OS-neutral) EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine + verified download, atomic replace/restart helpers
+  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
@@ -53,12 +61,13 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, legacy migration, APK update flow) — see its README.md
-src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console (plan log-search-console); not a csproj, consumed at bundle time only
+src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only
 src/IdNet.WebShared/responsive/        # responsive.css (compact/medium zones, coarse-pointer sizing, sheets, card tables) + PageMenu.tsx (compact ☰ menu) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
   build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh
-  deploy-client-node.sh url-scheme.sh
+  deploy-client-node.sh url-scheme.sh open-firewall.sh   # open-firewall.sh: default-deny host firewall for the server VPS
+  tests/open-firewall.test.sh
   build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
 ```
 

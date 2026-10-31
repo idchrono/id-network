@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, connections in one machine-wide route mode (Full tunnel with app groups, domain rules and an unmatched-traffic target / Mesh only) over a UDP or TCP data plane with runtime exit-node selection, per-app routing by app group (systemd scopes, cgroup v2 — a group's own exit node rides a SNAT source-port slot, "this device" apps leave directly), and a local DNS resolver.
+description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -14,7 +14,7 @@ sources:
     title: PUT /api/routing exitNodes.appGroups host checks (HostAppGroups — local / path 400s, normalized ids)
   - id: diag-api
     resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
-    title: POST /api/diag/run + GET /api/diag/last (+ SSE diag-progress frames) — plan diagnostics-doctor-page; see [diagnostics ("doctor")](../features/diagnostics/diagnostics-doctor.md)
+    title: POST /api/diag/run + GET /api/diag/last (+ SSE diag-progress frames) — plan diagnostics-doctor-page; see [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md)
   - id: route-mode-cli
     resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
     title: route-mode [full|mesh] one-shot command (removed names exit 2)
@@ -47,10 +47,10 @@ sources:
     title: thin pages composed of self-subscribing cards (pages/connection/*, pages/dns/DnsCard.tsx, pages/routing/*, pages/updates/UpdatesCard.tsx — DNS and Updates moved onto their own tabs, plan web-ui-dns-updates-pages)
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
-    title: status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)
+    title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)'
   - id: web-ui-connect-bar
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
-    title: hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px, fixed to the viewport bottom below 600px
+    title: 'hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px, fixed to the viewport bottom below 600px'
   - id: web-ui-routing-page
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
@@ -76,7 +76,7 @@ sources:
     resource: src/IdNet.Client.Core/Web/ui/package.json
     title: npm scripts (build / test / lint / dev / dev:demo)
   - id: routing-check
-    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: POST /api/routing/check dry-run endpoint + the /api/routing transport slot
   - id: transport-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
@@ -276,12 +276,12 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 | `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list, or `local` (this device) in a Full-tunnel session (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)). On a platform without per-destination routing (Android) a pick that crosses the connect-time local/non-local target answers 200 `{ok, appliesAtNextConnect: true, message}` and switches nothing |
-| `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/diagnostics/diagnostics-doctor.md) |
+| `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md) |
 | `GET /api/diag/last` | the cached last report, or `{never:true}` before the first run |
 | `POST /api/import` | raw body = one-time config JSON → 201 + the resulting profile; 400 on parse errors |
 | `POST /api/import-link` | `{ "url": "http://…/join/…" }` → fetches the config (burning the link), imports → 201 + the resulting profile; 400 with the fetch/parse error (404 link → "expired, already used, or unknown") |
- | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — rows from `<config dir>/idnet.db` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [logging](../features/logging/file-logging.md) |
-| `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) ([logging](../features/logging/file-logging.md)) |
+ | `GET /api/logs` | no filter params and no `sort=newest` → `{lines}` — legacy ring buffer (500 lines) snapshot, mirrored to stderr (the journal). With any of `from`/`to` (inclusive UTC ISO), `level` (floor, `debug\|info\|warn\|error`), `levels` (comma set of the same tokens, wins over the floor; `levels=debug` = diagnostics only), `q`/`qnot` (substring match/exclusion, `ci=1` case-insensitive, `re=1` makes q a message-only regex) → `{entries:[{tsUtc,level,message}]}` — rows from `<config dir>/idnet.db` merged with the live ring, deduped, chronological, capped by `limit`; `sort=newest` answers newest-first pages `{entries,truncated[,nextCursor]}` (`cursor=<token>&sort=newest` resumes "load older"; works without other filters too); entries' `level` is `debug\|info\|warn\|error`; bad param → 400 with `bad '<param>' — …` (e.g. `expected debug\|info\|warn\|error`) — [logging](../features/observability/file-logging.md) |
+| `GET /api/logs/download` | streams matching rendered lines as a `text/plain` attachment `idnet-client-<utcstamp>.log` (same filters; `sort/limit/cursor` ignored; ~64 MiB cap then a `[truncated at 64 MiB]` line; Android buffer-only still streams the ring part) ([logging](../features/observability/file-logging.md)) |
 | `GET /api/logs/archive` | same content gzipped: `application/gzip`, attachment `logs-<utcstamp>.log.gz` (same filters). The Logs page's archive button sends exactly the committed Search filters (paging params never ride on an attachment) and saves it as `idnet-client-<stamp>.log.gz` |
 | `GET /api/logs/level` · `PUT /api/logs/level` | `{level, source}` — effective token + deciding source (`flag` > `env` > `settings` > `default`); PUT `{"level":"debug\|info\|warn\|error"}` applies through the shared level switch immediately (ring + store), persists to `<config dir>/settings.json` when one is wired (not on Android — switch moves for the run only), answers the GET shape with `source:"settings"`; bad/malformed body → 400 `bad 'level' — expected debug\|info\|warn\|error`. A startup flag/env stays the hard override for this boot — the UI warns about it |
 | `POST /api/logs/clean` | deletes stored rows strictly older than **7 days** (no body) → `{olderThanDays:7, deleted[, oldestUtc, newestUtc]}` (bounds of what was removed, null-omitted when nothing matched); no store attached (Android posture) → zero answer, never an error. The Logs page previews first (bounded query + confirm dialog) before POSTing |
@@ -304,7 +304,7 @@ see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
 `#page-updates`: the self-update card on its own tab — version state + Update button; its 10 s `/api/update` poll and SSE refetch keep running while hidden)
-and **Logs** (`pages/LogsPage.tsx`, split into **Live | Search** sub-tabs mirrored in the store/hash as `#/logs/search`; both panels stay mounted, Search lazy-mounts): Live keeps the old buffer view exactly (SSE tail with follow/pause on scroll, substring filter, warn/err line colouring, copy-all + local `.log` download — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI); Search embeds the shared LogConsole component (`src/IdNet.WebShared/logconsole/`, alias `@shared`) against `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, load-older cursor paging and a pinned row-detail pane with ±20 context lines; above the sub-tabs a management strip carries the log-level selector (`GET /api/logs/level` at mount — hidden on hosts without the route; PUT on change adopts the answer; `#log-level-source` badge + flag/env re-assert warning), the clean-7-days flow (preview query → promise-based confirm dialog naming count + oldest doomed line → POST → deleted-count toast) and the archive button downloading the committed filters as `.log.gz` ([logging](../features/logging/file-logging.md)). All views share one SSE stream, so log lines, stats and peer
+and **Logs** (`pages/LogsPage.tsx`, split into **Live | Search** sub-tabs mirrored in the store/hash as `#/logs/search`; both panels stay mounted, Search lazy-mounts): Live keeps the old buffer view exactly (SSE tail with follow/pause on scroll, substring filter, warn/err line colouring, copy-all + local `.log` download — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI); Search embeds the shared LogConsole component (`src/IdNet.WebShared/logconsole/`, alias `@shared`) against `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, load-older cursor paging and a pinned row-detail pane with ±20 context lines; above the sub-tabs a management strip carries the log-level selector (`GET /api/logs/level` at mount — hidden on hosts without the route; PUT on change adopts the answer; `#log-level-source` badge + flag/env re-assert warning), the clean-7-days flow (preview query → promise-based confirm dialog naming count + oldest doomed line → POST → deleted-count toast) and the archive button downloading the committed filters as `.log.gz` ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row
 (`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while Connection (hero, sticky
@@ -674,7 +674,7 @@ routes, each with its group's mark".
   idempotent.
 - The fwmark-scoped /32s are removed by the ordinary `RemoveTunnelRoute` delete form and the local-exit leftover cleanup.
 - The doctor's routing probe reports the "this device" rules as current in full tunnel and as leftovers in mesh only
-  ([diagnostics doctor](../features/diagnostics/diagnostics-doctor.md)).
+  ([diagnostics doctor](../features/observability/diagnostics-doctor.md)).
 
 **`run` helper — for terminal launches.**
 - Usage: `idnet-client-linux run <desktop-id> [-- cmd args]`, as the desktop user (no root, no sudo; dispatched before the
@@ -806,7 +806,7 @@ config file. The `cleanup-routing` subcommand = crash recovery for leftover full
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent, then `<config dir>/settings.json`, then the default `debug`
 during trial operation; invalid value = usage error, exit 2); the stderr mirror — the journal for a service — always
 starts at info, so debug lines are read from the Logs page / `idnet.db`. The same level can be changed live from the
-Logs page, which persists to that settings file without a restart ([logging](../features/logging/file-logging.md#levels),
+Logs page, which persists to that settings file without a restart ([logging](../features/observability/file-logging.md#levels),
 [deploy-run](../guides/deploy-run.md#log-level)).
 Diagnostics are plain `AppLog.Debug` lines (no `[diag]` prefix). `--stealth` is a deprecated no-op — still accepted so existing units/scripts start, it logs
 one warning line per run (`--stealth is deprecated — stealth is always on`) and is otherwise ignored.

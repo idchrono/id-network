@@ -11,7 +11,7 @@ sources:
     title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
   - id: service-runtime
     resource: src/IdNet.Client.Windows/ServiceRuntime.cs
-    title: the exe's Win32 SCM glue (--service: StartServiceCtrlDispatcher, status reporting, STOP/PRESHUTDOWN/SHUTDOWN, the self-update self-stop + teardown watchdog)
+    title: 'the exe''s Win32 SCM glue (--service: StartServiceCtrlDispatcher, status reporting, STOP/PRESHUTDOWN/SHUTDOWN, the self-update self-stop + teardown watchdog)'
   - id: service-args
     resource: src/IdNet.Client.Core/App/ServiceArgs.cs
     title: parses the installer-generated service-args.json (JSON array of strings)

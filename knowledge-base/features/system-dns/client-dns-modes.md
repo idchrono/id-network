@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: Client DNS modes (direct-doh / system)
-description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
+description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `direct-doh` (DoH out the machine''s own connection, provider pinned, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -25,13 +25,13 @@ sources:
     resource: src/IdNet.Core/Net/WinResolverBind.cs
     title: Windows :53 bind-fallback chain (plain → SO_REUSEADDR → marker alias)
   - id: providers
-    resource: src/IdNet.Client.Core/Storage/DohProviders.cs
+    resource: src/IdNet.Core/Dns/DohProviders.cs
     title: DoH provider preset table (cloudflare / google / adguard / https URL)
   - id: routing
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
     title: RoutingSettings.DnsMode / DohProvider, SetDns, SeedFromLegacyProfiles migration
   - id: api
-    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: dnsMode / dohProvider slots on GET/PUT /api/routing (strict PUT, removed names 400)
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx

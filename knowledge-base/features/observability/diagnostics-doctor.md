@@ -63,11 +63,11 @@ During a run each completed check pushes an SSE frame on `/api/events`: `event: 
 
 ## CLI passthrough
 
-`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap).
+`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap).
 
 ## SPA page
 
-"Diagnostics" tab (`#/diagnostics`) after DNS/Updates in the client web UI ([desktop client](../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
+"Diagnostics" tab (`#/diagnostics`) after DNS/Updates in the client web UI ([desktop client](../../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
 
 # Dependencies
 

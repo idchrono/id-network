@@ -119,7 +119,7 @@ Disposal stops both listeners and closes every active relay. `Status.state` is `
 
 ## Trust model
 
-- **The proxy trusts the overlay source IP.** AEAD proves which peer sent a frame, but the inner source address could be spoofed by any member. The companion **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) ensures decrypted packets carry only the source their sender is entitled to — without it, any member could impersonate another's overlay IP and pass the device gate. See [security-and-limitations](../../core/security-and-limitations.md).
+- **The proxy trusts the overlay source IP.** AEAD proves which peer sent a frame, but the inner source address could be spoofed by any member. The companion **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) ensures decrypted packets carry only the source their sender is entitled to — without it, any member could impersonate another's overlay IP and pass the device gate. See [security-and-limitations](../core/security-and-limitations.md).
 - **The server sees proxied traffic in plaintext.** Like all exit traffic, proxied connections are decrypted at the embedded exit node. The proxy adds no additional encryption layer beyond the mesh's existing AEAD.
 - **Password is the shared secret.** Any mesh peer with valid credentials can use the proxy (subject to the device gate). There is no per-user credential; the single username/password pair is shared among allowed devices.
 

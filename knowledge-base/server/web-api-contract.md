@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the SQLite store + live ring (incl. realtime level, clean and gzip archive routes), the dashboard feed (host gauges + per-device monthly traffic), the embedded exit node's merged status fields, and the auth/TOTP session credential.
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
@@ -468,7 +468,7 @@ empty. Bad stamp → `400`; version not published → `404`; the delete would re
 
 ### GET /api/logs — server log query
 
-The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; storage moved onto SQLite by plan sqlite-storage-and-server-dashboard without changing this contract; feature doc: [logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
+The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; storage moved onto SQLite by plan sqlite-storage-and-server-dashboard without changing this contract; feature doc: [logging](../features/observability/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
 
 ```json
 { "entries": [ { "tsUtc": "2026-10-19T12:33:05.123Z", "level": "warn", "message": "[mesh] ! refused from …" } ],
@@ -509,7 +509,7 @@ Same auth, same filter params as `/download`. Answers the exact same rendered co
 `flag` (`--log-level`), `env` (`IDNET_LOG_LEVEL`), `settings` (`<data>/settings.json` — startup seed or a previous
 PUT) or `default` (nobody configured anything). Precedence is exactly flag > env > settings > default, and a present
 flag/env is a hard override **for this process**. Auth like every other route. Feature doc:
-[logging](../features/logging/file-logging.md).
+[logging](../features/observability/file-logging.md).
 
 ### PUT /api/logs/level — change the level live
 

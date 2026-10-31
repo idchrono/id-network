@@ -1,7 +1,7 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct relay redirect), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" through a pf-fed local relay, implemented but disabled), launchd service mode, and the same web UI as the Linux client.
+description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }

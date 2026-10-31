@@ -1,7 +1,7 @@
 ---
 type: Config
 title: Routing settings store (routing.json)
-description: Machine-local routing file — LAN-bypass subnets, the machine-wide DNS egress choice, the route mode (full | mesh; unknown stored values read as mesh, FullTunnel:false mesh mirror), the data-plane transport (udp/tcp), plus the exit-node block whose Default is the full-tunnel target and whose AppGroups hold the app groups (Android packages / Linux desktop-ids, ONE gateway per group, validated with an 8-node limit; the top-level AllowedApps is their active tunnel-app mirror and migrates into one group), the App rules / Domain rules section switches (AppRulesEnabled / DomainRulesEnabled, missing = on) and a per-group Enabled flag (missing = on); watcher-hot-reloaded into live sessions, memory authoritative.
+description: 'Machine-local routing.json: LAN-bypass subnets, DNS mode, route mode, data-plane transport, the exit-node block (default target + app groups) and section/group switches; hot-reloaded into live sessions.'
 tags: [client, config, storage]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -22,10 +22,10 @@ sources:
     resource: src/IdNet.Core/Protocol/LanCidr.cs
     title: Advertised-subnet CIDR policy shared with server + client route builder
   - id: providers
-    resource: src/IdNet.Client.Core/Storage/DohProviders.cs
+    resource: src/IdNet.Core/Dns/DohProviders.cs
     title: DoH provider preset table behind the DohProvider key's validation
   - id: endpoints
-    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: /api/routing surface (+ observeDns/dnsMode/dohProvider/fullTunnel/transport fields + per-key tri-state PUT body) + the POST /api/routing/check dry run
   - id: routing-api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs

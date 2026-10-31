@@ -53,7 +53,7 @@ Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C
 
 # Project knowledge base
 
-All project documentation lives in **`knowledge-base/`** (one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root). It is the only knowledge directory — never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the skill. Update it via the `knowledge-base` skill (`.agents/skills/knowledge-base/SKILL.md`); plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
+All project documentation lives in **`knowledge-base/`** (one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root). It is the only knowledge directory — never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the skill. Update it via the `knowledge-base` skill (`.claude/skills/knowledge-base/SKILL.md`); plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
 
 # Work tracking
 

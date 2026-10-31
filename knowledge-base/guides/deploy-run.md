@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Deploy and run
-description: "End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, host hardening of the server VPS (unattended-upgrades with 04:00 auto-reboot, key-only sshd drop-in + fail2ban, --firewall default-deny via scripts/open-firewall.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place."
+description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -258,7 +258,7 @@ install migrate in place — server via section 2's migration note; client by re
 ## Log level
 
 Every node keeps `debug | info | warn | error` lines; the effective level is the minimum written to its SQLite log
-store, ring and web UI Logs view ([file logging](../features/logging/file-logging.md#levels)). Resolution:
+store, ring and web UI Logs view ([file logging](../features/observability/file-logging.md#levels)). Resolution:
 `--log-level LEVEL` flag, else env **`IDNET_LOG_LEVEL`**, else the persisted setting (`settings.json` under the data
 dir on the server / config dir on a client), else the code default **`debug`**. An invalid flag/env value refuses to
 start (usage error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or
@@ -363,7 +363,7 @@ no firewall (`INPUT ACCEPT`), root + password SSH (cloud-init's `/etc/ssh/sshd_c
 in this order: patching first (later steps then run on a patched openssh/openssl), then SSH, then the firewall. The
 commands target Debian/Ubuntu (Ubuntu 24.04 tested); `<host>` is your server, the example values (`7443`, `8789`, web
 port `8787`, NPM subnet `172.31.99.0/24`, mesh TUN `idnetE0`) are the defaults / a typical layout.
-Plan vps-external-security-hardening (`plans/archive/tasks/vps-external-security-hardening.md`, removed from the tree — see git a120a62) has the audit behind it.
+Plan vps-external-security-hardening has the audit behind it.
 
 ### Lockout safety (before every SSH or firewall step)
 

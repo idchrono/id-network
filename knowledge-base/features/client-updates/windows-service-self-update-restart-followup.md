@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: Windows service self-update restart follow-up
-description: Live 2026-10-18 verification of the Windows service self-update restart — install and the (1066, specific 1) self-stop now work, but SCM recovery did not fire because FAILURE_ACTIONS_ON_NONCRASH_FAILURES was false; records the timeline, evidence and the `sc failureflag` fix (implemented, live retest pending).
+description: 'Live 2026-10-18 verification of the Windows service self-update restart: install and self-stop work, SCM recovery needed `sc failureflag` (implemented, live retest pending).'
 tags: [windows, service, updates, scm, troubleshooting]
 status: draft
 generated: { by: agent/nordrouter-qwen-qwen3.8-max, at: 2026-10-18T13:27:03Z }
@@ -19,7 +19,7 @@ sources:
 
 # Purpose
 
-This follow-up records the live deployment verification of the Windows service self-update restart after the original plan windows-service-self-update-restart (`plans/archive/bugs/windows-service-self-update-restart.md`, removed from the tree — see git a120a62) was archived. The binary replacement and graceful self-stop are now verified working; the remaining gap is that the SCM does not restart the service because the host's failure actions are disabled for non-crash stop-with-error reports.
+This follow-up records the live deployment verification of the Windows service self-update restart after the original plan windows-service-self-update-restart was archived. The binary replacement and graceful self-stop are now verified working; the remaining gap is that the SCM does not restart the service because the host's failure actions are disabled for non-crash stop-with-error reports.
 
 # Verified state (2026-10-18)
 
@@ -163,4 +163,4 @@ GET  http://127.0.0.1:8788/api/logs
 
 - [Client self-update & auto update](client-self-update.md)
 - [Windows client](../../clients/windows-client.md)
-- `plans/archive/bugs/windows-service-self-update-restart.md` (removed from the tree — see git a120a62)
+- plan windows-service-self-update-restart (in git history before `a120a62`)

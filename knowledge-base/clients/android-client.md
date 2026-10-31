@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Android client (IdNet.Client.Droid)
-description: '.NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, app groups baked as VPN membership (allowed OR disallowed packages) plus an Android 10+ per-flow owner-uid lookup for a group''s own exit node, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.'
+description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as VPN membership, in-tunnel DNS modes and the join-link flow.'
 tags: [android, client]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -17,7 +17,7 @@ sources:
     title: Pure per-flow app gateway behind AndroidPlatform (owner uid → packages → tunnel app → node; flow + uid caches, rate-limited warning)
   - id: app-groups-editor
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppGroupsEditor.tsx
-    title: Routing → Traffic rules app groups — gated on /api/state.platform.apps, nodes on appExitNodes, next-connect badge, #app-groups-empty-warning for target "this device" without a tunnel app
+    title: 'Routing → Traffic rules app groups — gated on /api/state.platform.apps, nodes on appExitNodes, next-connect badge, #app-groups-empty-warning for target "this device" without a tunnel app'
   - id: shell
     resource: src/IdNet.Client.Droid/MainActivity.cs
     title: WebView shell — SingleTask, Shell day/night theme, edge-to-edge inset padding (InsetsAsPadding) + scheme-matched bars (ApplyBarScheme AFTER SetContentView), VPN-consent handoff, desire-restore kick on cold open, back-gesture history
@@ -55,7 +55,7 @@ sources:
 
 # Android client (IdNet.Client.Droid) — architecture
 
-.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in `plans/archive/features/android-web-ui-parity.findings.md` (removed from the tree — see git a120a62).
+.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape come from plan android-web-ui-parity (its findings file is in git history before `a120a62`).
 
 ```
 WebView shell ──intercepted requests──▶ ApiDispatcher ──▶ ClientApiRegistry (Client.Core) ─▶ DesktopApp / Engine
@@ -171,7 +171,7 @@ Buffer-only by design — no database and no day files on Android (`IdNet.Storag
 - **The Droid-side `AppLog`** ([AppLog.cs](../../src/IdNet.Client.Droid/AppLog.cs)) — 500-line ring + Serilog logcat sink, tag `idnet`, priorities d/i/w/e — holds shell/service/platform lines (notification texts double as log lines, DNS carrier ladder, the VPN membership bake lines `app allowlist baked: …` / `app groups baked: …`). The old native Log screen is gone; read it with `adb logcat -s idnet`.
 - Per-frame UI-stack lines (dispatcher/event bridge/page console) go to their own tag `idnet-ui` ON PURPOSE — logging them into an AppLog that fans out as SSE `log` frames would feed itself.
 
-Filter with `-s idnet:* DOTNET:* idnet-ui:*`. Level starts at `IdNetLogging.DefaultLevel` (no flag/env/settings.json on Android); the Logs page selector (`PUT /api/logs/level`) can raise or lower it for the current run only — nothing persists across launches. See [file logging](../features/logging/file-logging.md#android-srcidnetclientdroidapplogcs).
+Filter with `-s idnet:* DOTNET:* idnet-ui:*`. Level starts at `IdNetLogging.DefaultLevel` (no flag/env/settings.json on Android); the Logs page selector (`PUT /api/logs/level`) can raise or lower it for the current run only — nothing persists across launches. See [file logging](../features/observability/file-logging.md#android-srcidnetclientdroidapplogcs).
 
 ## Known issues & platform limitations
 

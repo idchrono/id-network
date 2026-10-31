@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: LAN access through an exit node (advertised subnets)
-description: Reach the physical LAN behind a gateway — manual CIDR declaration, LanSubnets directory propagation, subnet-aware PickExitPeer (an advertised LAN outranks an app group's own exit node), into-tunnel rules for the LOCAL-default base, and on Linux per-LAN rules that keep the advertised LANs reachable for "this device" app groups in either base. v1 = Linux desktop full tunnel.
+description: 'Reach the physical LAN behind a gateway: manual CIDR declaration, LanSubnets directory propagation, subnet-aware exit pick and into-tunnel rules (v1 = Linux desktop full tunnel).'
 tags: [client, server, protocol, routing, exit-node]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -39,7 +39,7 @@ sources:
 
 A mesh device behind an exit node can already reach the *mesh* and (via NAT through that gateway) the internet — but not the **physical LAN** sitting behind the gateway's WAN interface (the VM running `idnet-client-linux --exit-node`, a NAS, printers). This feature lets each gateway declare which CIDRs are its local LAN; every client then routes matching destinations to *that* gateway and, under the LOCAL-default base ([local exit node](local-exit-node.md)), pulls those subnets into the tunnel so they actually traverse it. The server's embedded exit node is not a candidate here: it advertises no LAN subnets (there is no desktop routing surface on the server), so LAN access always needs an **external** gateway running the client's exit role.
 
-v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 (`plans/archive/features/exit-node-lan-access.md` (removed from the tree — see git a120a62)).
+v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2.
 
 # How it works, end to end
 

@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node) whose default landing tab is a Dashboard (per-device monthly traffic over ALL relayed frames + host CPU/RAM/disk from SQLite-sampled metrics), SQLite-backed logging in <data>/idnet.db, and data-dir backups (the live DB excluded).
+description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
@@ -129,7 +129,7 @@ touched. The level is **realtime**: `GET/PUT /api/logs/level` moves the switch w
 and gzipped exports. Every diag channel — CoordinationServer telemetry (presence evictions, data-link refusals, the
 minute `dropped=` stats), public-address detection, the embedded exit node's bootstrap — goes to `ServerLog.Debug`
 unconditionally, so it is in the database and the Logs tab but never in the journal. `--verbose` / `IDNET_VERBOSE` are
-deprecated and ignored. Details: [logging](../features/logging/file-logging.md),
+deprecated and ignored. Details: [logging](../features/observability/file-logging.md),
 level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
 
 ## Dashboard (traffic + host metrics)
@@ -231,7 +231,7 @@ letting mesh peers route internet traffic through the server. Only overlay-space
 are restricted to the public internet (no loopback, RFC1918, overlay, or the server's own addresses). Authentication
 is one shared username/password pair for both protocols (RFC 1929 / Basic); the password is stored as PBKDF2-SHA256.
 Per-device access control supports an allow-list mode. Configured via `GET/PUT /api/proxy` and the admin UI's **Proxy** tab; persisted in `<data>/proxy.json`.
-Details: [socks-proxy.md](../features/socks-proxy/socks-proxy.md).
+Details: [socks-proxy.md](socks-proxy.md).
 
 The proxy depends on the **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) to ensure the overlay
 source IP of every decrypted packet actually belongs to its sender — without it, any member could impersonate another

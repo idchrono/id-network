@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: Mesh-only mode (the "Mesh only" route mode)
-description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app groups, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what an unknown stored route mode reads as, and what Android runs for target "this device" when no app group uses the tunnel.
+description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app groups and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -16,7 +16,7 @@ sources:
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
     title: RouteMode mesh + the FullTunnel:false mirror, derived FullTunnel/MeshOnly, the SetFullTunnel shim
   - id: endpoints
-    resource: src/IdNet.Client.Core/Web/RoutingEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: fullTunnel slot on GET/PUT /api/routing
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs

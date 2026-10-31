@@ -20,7 +20,7 @@ This is peer-to-peer only — to reach a physical LAN device *behind* a connecte
 [port forwards](../features/port-forwarding/port-forwarding.md), which relay a listen port to a LAN target.
 Receivers can trust the overlay source: the **inbound source-IP anti-spoofing** policy ensures every decrypted
 packet carries only the source its sender is entitled to ([security-and-limitations.md](../core/security-and-limitations.md)),
-so services keyed on the overlay IP (port forwards, the server's [SOCKS5 proxy](../features/socks-proxy/socks-proxy.md))
+so services keyed on the overlay IP (port forwards, the server's [SOCKS5 proxy](../server/socks-proxy.md))
 cannot be fooled by a member claiming another's address.
 
 ## The server's own admin UI on the mesh

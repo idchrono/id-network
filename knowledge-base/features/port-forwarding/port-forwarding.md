@@ -22,7 +22,7 @@ sources:
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
     title: Store construction, Engine.Forwards wiring, the Get/Add/Update/RemovePortForwards mutators behind the web API
   - id: endpoints
-    resource: src/IdNet.Client.Core/Web/PortForwardsEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/PortForwardsApi.cs
     title: GET/POST/PUT/DELETE /api/port-forwards (409 duplicate listen port, 400 validation, 404 unknown id, 401 unauthenticated)
   - id: ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/FirewallPage.tsx

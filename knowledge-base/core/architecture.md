@@ -1,7 +1,7 @@
 ---
 type: Architecture
 title: System architecture
-description: High-level system overview, server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.
+description: 'High-level system overview: server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.'
 tags: [architecture, overview]
 status: stable
 generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }

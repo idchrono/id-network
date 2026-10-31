@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Client self-update & auto update
-description: How desktop + Android clients check for, verify and atomically install new builds — hashes from the authenticated control channel, manual Update button vs opt-in autoUpdate (default off); the tunnel comes back on every restart via the persisted desired connection state, which also self-heals transient connect failures within a process lifetime.
+description: How desktop and Android clients check, verify against the authenticated announcement hash and atomically install new builds; manual Update vs opt-in auto update; desired-state reconnect across restarts.
 tags: [client, updates, security]
 status: stable
 generated: { by: agent/opencode, at: 2026-10-21T14:35:00Z }
@@ -19,7 +19,7 @@ sources:
     resource: src/IdNet.Client.Core/Storage/ConnectionStateStore.cs
     title: connection-state.json — the persisted desired connection state (restore-on-start)
   - id: endpoints
-    resource: src/IdNet.Client.Core/Web/UpdatesEndpoints.cs
+    resource: src/IdNet.Client.Core/Web/Api/UpdatesApi.cs
     title: /api/update, /api/update/run, /api/update/settings (client web UI)
   - id: apk
     resource: src/IdNet.Client.Droid/ApkUpdate.cs

@@ -1,7 +1,7 @@
 ---
 type: Domain
 title: Route modes (Full tunnel / Mesh only)
-description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app rules (app groups, each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — each section and each group with its own on/off switch (off = kept, not applied) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" through the pf-fed local relay in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
+description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
@@ -639,7 +639,7 @@ toggle only the prio-100 catch-all and never touch them.
 - The doctor's routing probe (`LinuxProbe.Assess`) judges the two-mode shapes: mesh = nothing of ours (a "this device" rule
   counts as a leftover); full = the fwmark escape is mandatory, the app rules — tunnel apps at 97 (masked, or the previous
   exact form), "this device" at 98 and their LAN rules at 97 — are reported in the healthy detail, and an app rule at 101
-  is debris ([diagnostics doctor](../diagnostics/diagnostics-doctor.md)).
+  is debris ([diagnostics doctor](../observability/diagnostics-doctor.md)).
 
 More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
 

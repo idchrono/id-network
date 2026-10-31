@@ -130,7 +130,7 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 ### Exit-traffic trust (embedded exit node)
 
 - The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP). There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
-- The optional **SOCKS5 proxy** ([socks-proxy.md](../features/socks-proxy/socks-proxy.md)) shares this trust: proxied traffic transits the same exit path and is visible to the server in plaintext. The proxy adds a device gate (overlay-source → registry device) and password authentication, but does not add encryption beyond the mesh's existing AEAD.
+- The optional **SOCKS5 proxy** ([socks-proxy.md](../server/socks-proxy.md)) shares this trust: proxied traffic transits the same exit path and is visible to the server in plaintext. The proxy adds a device gate (overlay-source → registry device) and password authentication, but does not add encryption beyond the mesh's existing AEAD.
 
 ### Single network
 

@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Node agent (MeshNode)
-description: Core mesh engine owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback.
+description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
@@ -108,7 +108,7 @@ network's) — nothing else to distribute; the network is the config's. There is
 `nodeKeyHex`/`clientId`/`network` (the removed legacy form) fails `ClientConfig.Parse`, and a profile lacking a node
 key or network is refused at connect with a hint to re-import a fresh config.
 
-The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally into a SQLite store at `<config dir>/idnet.db`, see [logging](../features/logging/file-logging.md)): connect/disconnect,
+The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally into a SQLite store at `<config dir>/idnet.db`, see [logging](../features/observability/file-logging.md)): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and debug-level event diagnostics (the
 `MeshNode.Options.Diag` sink → `AppLog.Debug`, no prefix) —
 handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,
@@ -116,7 +116,7 @@ and a per-minute counter heartbeat (`stats: udp tx=… rx=…[, link tx=… rx=�
 Per-packet / per-frame lines are deliberately NOT logged — no send/recv lines, no frame-route lines, no per-packet drop
 lines (no peer, no exit, failed auth): on a busy mesh they flood the log and load the system. Traffic volume and drops stay
 visible in the heartbeat's tx/rx and `drops` counters; repeating faults (packet handler, UDP receive) are throttled to
-one line per 30 s with a ` (+N suppressed)` suffix ([file logging](../features/logging/file-logging.md#levels)). This is the first thing to look at when a member
+one line per 30 s with a ` (+N suppressed)` suffix ([file logging](../features/observability/file-logging.md#levels)). This is the first thing to look at when a member
 "connects" but traffic doesn't flow (repeated `udp: handshake … went unanswered — re-initiating` with a flat rx counter).
 
 Connect: resolve the server to IPv4, create `LinuxTun("idnet%d")`, build a `MeshNode`, start it in the background, wait for the assigned overlay IP (≤15 s), then wire up the kernel:

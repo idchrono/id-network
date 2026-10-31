@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Incident log analysis (client ↔ server)
-description: Operator workflow for post-mortems — find a warn/error in the client Logs page, open its ±50-line incident window, copy the from=/to= block into the server admin UI's Logs tab to pull the same UTC time slice of the server's stored logs; single-timestamp paste gives a ±30 min fallback window. Both consoles share one search component (level facets, contains/exclude text filters, preset windows, match highlighting with n-m navigation, newest-first paging via "load older", follow polling, filtered .log and .log.gz downloads). Where both sides' logs live (SQLite databases since plan sqlite-storage-and-server-dashboard — no more day files), retention/clean facts, reading debug diagnostics (levels=debug, drop counters in the minute stats: line, not in journald), changing the level live from the UI, and how to query the database raw.
+description: 'Operator post-mortem workflow: find a warn/error in the client Logs page, open its ±50-line window, paste its time slice into the server admin Logs tab; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
@@ -16,7 +16,7 @@ sources:
 
 # Incident log analysis (client ↔ server)
 
-The incident workflow both sides were built around ([logging](../features/logging/file-logging.md)): an error or warning shows up in the client's log panel → click it to see its context window → carry that exact UTC time slice over to the server admin UI and read what happened there at the same moment. **Every timestamp used for cross-machine matching is UTC** — line format `[2026-10-19T12:33:05.123Z] [warn] message`, ISO-8601 with milliseconds, on both sides and in every wire shape (`tsUtc`). Logs are stored in **SQLite databases now**, not files — everything below reflects that (plan sqlite-storage-and-server-dashboard).
+The incident workflow both sides were built around ([logging](../features/observability/file-logging.md)): an error or warning shows up in the client's log panel → click it to see its context window → carry that exact UTC time slice over to the server admin UI and read what happened there at the same moment. **Every timestamp used for cross-machine matching is UTC** — line format `[2026-10-19T12:33:05.123Z] [warn] message`, ISO-8601 with milliseconds, on both sides and in every wire shape (`tsUtc`). Logs are stored in **SQLite databases now**, not files — everything below reflects that (plan sqlite-storage-and-server-dashboard).
 
 ## Where the logs live (and how long they stay)
 

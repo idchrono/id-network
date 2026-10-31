@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Public downloads endpoint (server artifact hosting)
-description: The server's one public HTTP surface — a static-only /downloads app on its own port serving client artifacts + manifest.json; releases are published and rolled back from the loopback admin UI (the /api/downloads write routes over ReleasePublisher) with last-3-version retention.
+description: 'The server''s one public HTTP surface: a static-only /downloads app on its own port serving client artifacts + manifest.json, with releases published and rolled back from the admin UI.'
 tags: [server, updates, http, deployment]
 status: stable
-{ by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-17T16:39:57Z }
 sources:
   - id: endpoint
     resource: src/IdNet.Server/Web/Downloads.cs
@@ -25,7 +25,7 @@ sources:
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
     title: Admin read + write routes (PUT artifact, POST publish, DELETE version)
   - id: ui-card
-    resource: src/IdNet.Server/Web/ui/src/components/DownloadsModal.tsx
+    resource: src/IdNet.Server/Web/ui/src/components/DownloadsPage.tsx
     title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version
   - id: ui-index
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx

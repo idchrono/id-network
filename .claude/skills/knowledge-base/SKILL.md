@@ -18,11 +18,14 @@ knowledge-base/
   index.md         # listing of every concept, one section per group (okf_version frontmatter only)
   log.md           # update history, newest date first
   core/            # mesh engine, crypto, wire protocol (+ PROTOCOL.md normative spec), architecture, security model
-  server/          # coordination server + its web API contract
+  server/          # coordination server, its web API contract, server-only services (SOCKS5/HTTP proxy)
   clients/         # one doc per client platform (Linux, macOS, Windows, Android)
   features/<name>/ # cross-cutting features, one subdirectory per feature
-                   #   exit-routing/  per-domain exit rules, capture mode, local exit, routing.json, exit-node NAT
-                   #   system-dns/    per-OS system-DNS redirection
+                   #   exit-routing/    route modes, per-domain exit rules, capture mode, local exit, LAN access, routing.json, exit-node NAT
+                   #   system-dns/      client DNS modes + per-OS system-DNS redirection
+                   #   client-updates/  public downloads endpoint, client self-update
+                   #   observability/   log storage + levels, diagnostics ("doctor")
+                   #   port-forwarding/ mesh → LAN port forwards (single-doc exception: no closer home)
   guides/          # task-oriented how-tos: deployment, using the mesh
 ```
 

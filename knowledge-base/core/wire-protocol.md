@@ -1,7 +1,7 @@
 ---
 type: Reference
 title: Wire protocol
-description: UDP data-plane envelope and TCP control-plane framing with all message types, fields, and membership MAC.
+description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types, fields and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
 generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }

@@ -1,7 +1,7 @@
 ---
 type: Component
 title: Log storage + incident analysis (client & server)
-description: Leveled logging (debug < info < warn < error) on a Serilog engine persisting into SQLite — WAL database at <data|config>/idnet.db (logs table, 7-day retention pruned at open and day rollover), level set live from both Web UIs or by --log-level / IDNET_LOG_LEVEL / settings.json (default debug during trial operation, console mirror info+), wired into the desktop clients and the coordination server; per-side GET /api/logs query endpoints (facet filters q/qnot/re/ci/levels, newest-first cursor paging) plus GET /api/logs/download streaming attachments, GET/PUT /api/logs/level, POST /api/logs/clean and GET /api/logs/archive (.log.gz), and one shared LogConsole web component embedded in both SPAs' Logs views alongside the client's clickable ±50-line incident window.
+description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
@@ -23,7 +23,7 @@ sources:
     title: Serilog engine factory CreateStoreLog(store, LoggingLevelSwitch?) → StoreLog (Async 8192, blockWhenFull:false, drop markers) + IDNET_LOG_LEVEL / DefaultLevel=Debug / ConsoleMinimumFor=max(info, level) / ResolveLevel(flag over env) / TryParseLevel / LevelTokens
   - id: storelog
     resource: src/IdNet.Core/Logging/StoreLog.cs
-    title: StoreLog facade — Write(LogEntry) never blocks, TotalDroppedLines, `log writer: dropped N line(s)…` warn marker per queue drain, Dispose drains then closes
+    title: 'StoreLog facade — Write(LogEntry) never blocks, TotalDroppedLines, `log writer: dropped N line(s)…` warn marker per queue drain, Dispose drains then closes'
   - id: store
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: SQLite log store — WAL/synchronous=NORMAL/busy_timeout 5 s, logs(id,ts_utc,day,level,message)+indexes, RetentionDays=7 prune at open + day rollover, QueryBackward keyset paging behind the frozen opaque cursor, work caps 500 000 rows / ~1000 ms per page
@@ -86,7 +86,7 @@ sources:
     title: Client Logs page — Live | Search sub-tabs (#/logs/search); Live keeps SSE tail + clickable warn/error rows → incident modal (±50 lines, prev/next, copy block); Search lazy-mounts the shared LogConsole; management strip — level selector w/ source badge, clean-7-days confirm flow, .log.gz archive download of the committed filters
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
-    title: Admin SPA Logs tab rebuilt on the shared LogConsole — paste box kept above the controls (copy blocks still land), authorized blob download of the current filters, ~2 s follow poll via sort=newest pages; level selector with `source:` badge + flag/env override warning, #logs-clean preview→confirm→POST flow, #logs-archive .log.gz button
+    title: 'Admin SPA Logs tab rebuilt on the shared LogConsole — paste box kept above the controls (copy blocks still land), authorized blob download of the current filters, ~2 s follow poll via sort=newest pages; level selector with `source:` badge + flag/env override warning, #logs-clean preview→confirm→POST flow, #logs-archive .log.gz button'
   - id: webshared-logconsole
     resource: src/IdNet.WebShared/logconsole/
     title: Shared console modules (@shared alias wired into BOTH SPAs via tsconfig paths + vite resolve.alias) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows, highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle)

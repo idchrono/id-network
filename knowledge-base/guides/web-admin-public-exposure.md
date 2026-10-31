@@ -1,7 +1,7 @@
 ---
 type: Guide
 title: Exposing the web admin publicly (Nginx Proxy Manager)
-description: How to put the loopback-only idnet-server web admin behind TLS with Nginx Proxy Manager — proxy host to 127.0.0.1:<web-port> (host-network NPM) or, for NPM in Docker on a bridge network, to the bridge gateway with a hostloop DNAT (route_localnet on the bridge only, oneshot unit, --firewall --trust-proxy <npm subnet>), Force SSL + HSTS, SSE /api/events buffering off + long read timeouts, --web-trust-proxy so XFF/X-Proto are trusted only from the proxy, the NPM Advanced-tab hardening (access_log off, more_set_headers security headers, /downloads/ over HTTPS, pinned image) — plus the go-live checklist (TOTP before exposure, token rotation vs masked logs, session-in-URL logs) and what plan admin-public-exposure-hardening changed.
+description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-30T19:26:18Z }
