@@ -1,14 +1,16 @@
 ---
 type: feature
-status: implemented
+status: completed
 created: 2026-10-30
 updated: 2026-10-31
 ---
 
 # SQLite storage for logs/metrics + server Dashboard (traffic, CPU/RAM/disk) + realtime log level and log cleanup/archive
 
-> Implemented 2026-10-31 across 17 tasks — see [Implementation Result](#implementation-result). Changes are on branch
-> `t3/sqlite-web-dashboard` (uncommitted); the manual verifications listed there remain.
+## Status: Completed (2026-10-31 — a794d42)
+
+> Implemented 2026-10-31 across 17 tasks in commit `a794d42` — see [Implementation Result](#implementation-result).
+> The manual verifications listed there remain as deployment-time checks.
 
 ## Summary
 
