@@ -9,18 +9,9 @@ sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — the Android fallback counts tunnel apps only; the Traffic rules sub-tab (app groups included) is inert in mesh
-  - id: full-tunnel-plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — two modes; unknown stored values read as mesh; Android empty-list fallback
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan — the checkbox became the "Mesh only" route mode; RouteMode key + FullTunnel:false mirror
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: '"Routing mode" native select (#route-mode) replacing the "Full tunnel" checkbox'
-  - id: plan
-    resource: plans/archive/features/mesh-only-mode.md
-    title: Feature plan (semantics, decisions, acceptance criteria)
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: ConnectParams.MeshOnly, the connect refusal, routing/DNS skip branches, SessionInfo.MeshOnly

@@ -6,9 +6,6 @@ tags: [client, server, protocol, routing, exit-node]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
 sources:
-  - id: plan
-    resource: plans/archive/features/exit-node-lan-access.md
-    title: Feature plan (semantics + acceptance criteria)
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — the advertised-subnet step outranks an app's node; "this device" apps keep the advertised LANs on Linux (rules at prio 97, both bases)
@@ -45,7 +42,7 @@ sources:
 
 A mesh device behind an exit node can already reach the *mesh* and (via NAT through that gateway) the internet — but not the **physical LAN** sitting behind the gateway's WAN interface (the VM running `idnet-client-linux --exit-node`, a NAS, printers). This feature lets each gateway declare which CIDRs are its local LAN; every client then routes matching destinations to *that* gateway and, under the LOCAL-default base ([local exit node](local-exit-node.md)), pulls those subnets into the tunnel so they actually traverse it. The server's embedded exit node is not a candidate here: it advertises no LAN subnets (there is no desktop routing surface on the server), so LAN access always needs an **external** gateway running the client's exit role.
 
-v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 ([plan](../../../plans/archive/features/exit-node-lan-access.md)).
+v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2 (`plans/archive/features/exit-node-lan-access.md` (removed from the tree — see git a120a62)).
 
 # How it works, end to end
 

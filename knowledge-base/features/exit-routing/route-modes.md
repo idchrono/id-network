@@ -36,15 +36,6 @@ sources:
   - id: plan-app-groups
     resource: plans/features/traffic-rules-app-groups.md
     title: Feature plan traffic-rules-app-groups (app groups with their own gateway, the new rule order, Linux SNAT slots, Android membership + owner lookup, the Traffic rules sub-tab)
-  - id: plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Archived feature plan full-tunnel-app-domain-rules (two modes, rule order, unmatched target, Linux re-slot, Routing → Apps)
-  - id: plan-selector
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived predecessor plan route-mode-selector (the one explicit RouteMode key; its four-mode model was replaced)
-  - id: plan-combobox
-    resource: plans/archive/tasks/route-mode-combobox.md
-    title: Archived task plan route-mode-combobox — the Routing mode control is a native select with a description line
   - id: type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
     title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire / IsRemoved

@@ -21,12 +21,6 @@ sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — the Routing → Traffic rules sub-tab (one Save), app groups with their own gateway, Linux per-group marks + SNAT port-range slots + "this device" rules
-  - id: full-tunnel-plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — two route modes, unmatched-traffic target picker, Routing → Apps sub-tab, Linux ip rule slots 96/97/98
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan — the Routing mode select replaces the Full tunnel checkbox and the exit-rules master switch
   - id: route-mode-cli
     resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
     title: route-mode [full|mesh] one-shot command (removed names exit 2)
@@ -105,9 +99,6 @@ sources:
   - id: stats-store
     resource: src/IdNet.Client.Core/Storage/StatsStore.cs
     title: StatsStore sampler (speed window, journal, live-source setters incl. SetPingSource) + StatsSnapshot
-  - id: app-split-plan
-    resource: plans/archive/features/linux-per-app-split-tunnel.md
-    title: Feature plan linux-per-app-split-tunnel (design, spike findings on nft + legacy iptables)
   - id: app-split-capability
     resource: src/IdNet.Client.Core/App/HostCapabilities.cs
     title: IAppSplitTunnel (AppSplitUnsupported, Inventory, AppRoutesProvider), AppRoutes, IAppFlowGateways (may answer local on macOS), IAppLocalEgress, next to IAppInventory

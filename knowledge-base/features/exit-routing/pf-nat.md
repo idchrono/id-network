@@ -6,9 +6,6 @@ tags: [core, net, nat, macos]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
 sources:
-  - id: plan
-    resource: plans/archive/features/desktop-platform-parity.md
-    title: Feature plan (macOS exit node via pf NAT block)
   - id: component
     resource: src/IdNet.Core/Net/PfNat.cs
     title: Block builders, strip/build convergence, install/remove
@@ -19,7 +16,7 @@ sources:
 
 # Purpose
 
-A mesh member running `--exit-node` forwards other members' packets out its physical NIC — without source-NAT they carry 100.64.x.y sources no upstream accepts back from. On macOS the mechanism is a **marker-delimited block in /etc/pf.conf** plus ip forwarding on: the pf twin of Linux' `ExitNode` iptables MASQUERADE, with no kernel development (plan [desktop-platform-parity](../../../plans/archive/features/desktop-platform-parity.md)).
+A mesh member running `--exit-node` forwards other members' packets out its physical NIC — without source-NAT they carry 100.64.x.y sources no upstream accepts back from. On macOS the mechanism is a **marker-delimited block in /etc/pf.conf** plus ip forwarding on: the pf twin of Linux' `ExitNode` iptables MASQUERADE, with no kernel development (plan desktop-platform-parity (`plans/archive/features/desktop-platform-parity.md`, removed from the tree — see git a120a62)).
 
 # How it works
 

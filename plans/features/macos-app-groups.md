@@ -41,9 +41,9 @@ Disk Access.
   and spike host (the user said "25", which does not exist — the 2025 release is macOS 26 Tahoe, the version the client is
   already verified on: `MacTun`, `MacNetConfig`, `route(8)` comments), CLI tools allowed as "apps" by executable path, and
   no signed `.app` / Developer ID. Every decision below is settled unless listed under *Risks & Open Questions*.
-- Predecessor plans (archived): `plans/archive/features/traffic-rules-app-groups.md` (63867ac — app groups, Linux SNAT
+- Predecessor plans (archived): `plans/archive/features/traffic-rules-app-groups.md` (removed from the tree — see git a120a62) (63867ac — app groups, Linux SNAT
   slots, Android owner lookup, `AppFlowGatewayResolver`, `IAppFlowGateways`, `FlowGatewayFor`, `FragmentAffinity`),
-  `plans/archive/features/full-tunnel-app-domain-rules.md` (b652ffd — rule order), `plans/archive/features/linux-per-app-split-tunnel.md`.
+  `plans/archive/features/full-tunnel-app-domain-rules.md` (removed from the tree — see git a120a62) (b652ffd — rule order), `plans/archive/features/linux-per-app-split-tunnel.md` (removed from the tree — see git a120a62).
 - Knowledge base: `knowledge-base/features/exit-routing/route-modes.md` (rule order, "Per platform" matrix — macOS column
   is "—" for app groups today, engine gating, the flow hook), `routing-settings.md`, `local-exit-node.md`,
   `exit-node-domain-routing.md`, `knowledge-base/clients/macos-client.md`, `knowledge-base/clients/desktop-client.md`.

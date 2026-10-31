@@ -9,9 +9,6 @@ sources:
   - id: plan
     resource: plans/bugs/windows-exit-rules-dns-observation.md
     title: Bug plan (multi-adapter override, DHCP capture, GUID mapping, :53 bind chain, inert diagnostics)
-  - id: parity-plan
-    resource: plans/archive/features/desktop-platform-parity.md
-    title: Feature plan (the original Windows DNS-redirection seam)
   - id: component
     resource: src/IdNet.Core/Net/WinDnsOverride.cs
     title: Install/remove, adapter enumeration, GUID mapping, registry snapshot, state file, powershell write path

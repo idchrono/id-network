@@ -9,27 +9,9 @@ sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — app groups beat local rules; on Linux the masked tunnel-app rule at 97 and the "this device" rule at 98 on both bases
-  - id: full-tunnel-plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — local exit in every full-tunnel session, missing default = auto, app rule at prio 97 on both bases
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan (removed the fwmark-scoped local-exit variant)
-  - id: app-split-plan
-    resource: plans/archive/features/linux-per-app-split-tunnel.md
-    title: Linux per-app tunnel selection (its fwmark-scoped local-exit variant was removed by route-mode-selector)
   - id: linux-platform
     resource: src/IdNet.Client.Linux/LinuxPlatform.cs
     title: LinuxPlatform local-exit members (SetupLocalExitBase / Install+RemoveGlobalTunnelDefault / AddTunnelRoute) — app mode starts on the LOCAL base too
-  - id: plan
-    resource: plans/archive/features/exit-rules-mandatory-groups-collapse.md
-    title: Feature plan (mandatory group membership + collapsible UI groups)
-  - id: local-plan
-    resource: plans/archive/features/local-exit-node.md
-    title: Feature plan (semantics + acceptance criteria)
-  - id: override-plan
-    resource: plans/archive/features/rules-override-gateway-pick.md
-    title: Rules take precedence over the Connection-page pick
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Session lifecycle — SelectGateway sentinel handling, ActiveGatewayNodeId reporting, state frames after async apply
@@ -52,7 +34,7 @@ sources:
 
 # Purpose
 
-Make "this machine's own internet" a selectable exit destination, on equal footing with mesh gateways — in Routing rules and default AND the Connection-page picker. Traffic for domains whose effective gateway is `local` leaves directly through this host's physical connection; when the *default* itself is `local`, everything unmapped goes direct too and only real-gateway-routed domains enter the tunnel. The kernel decides per destination IP — no userspace proxying, no protocol or server changes (plan [local-exit-node](../../../plans/archive/features/local-exit-node.md)).
+Make "this machine's own internet" a selectable exit destination, on equal footing with mesh gateways — in Routing rules and default AND the Connection-page picker. Traffic for domains whose effective gateway is `local` leaves directly through this host's physical connection; when the *default* itself is `local`, everything unmapped goes direct too and only real-gateway-routed domains enter the tunnel. The kernel decides per destination IP — no userspace proxying, no protocol or server changes (plan local-exit-node (`plans/archive/features/local-exit-node.md`, removed from the tree — see git a120a62)).
 
 All of this runs in the **Full tunnel** [route mode](route-modes.md) — every non-exit-node, non-mesh session (`RulesApply`) on a platform with per-destination routing. A mesh-only or exit-node session never creates the router, and `SelectGateway("local")` fails there with `'this device' is only available in Full tunnel`. A **missing default means auto** (TUN-default via the first available exit-node); the user picks "this device (direct)" as the Full-tunnel target on the Connection page to make unmatched traffic go direct. App rules (the app groups of Routing → Traffic rules, while switched on) beat `local` rules ([rule order](route-modes.md#the-rule-order-in-full-tunnel)): on Linux the apps of a group with a node — or with none chosen — hit the tunnel-app rule at prio 97 before the direct carve-outs at 98, and the apps of a "this device" group leave by their own rule at 98 (`fwmark 0x4946/0xffff lookup main`), direct in either base.
 
@@ -63,7 +45,7 @@ All of this runs in the **Full tunnel** [route mode](route-modes.md) — every n
   - **TUN-default mode** — a global default-via-tunnel is installed; each observed IP gets a bypass route only while its first matching rule says `local`.
   - **LOCAL-default mode** — NO global tunnel rule at all (everything exits directly); an IP gets an into-tunnel route only while its first matching rule names a real node.
 - **First matching rule wins, in file order**, across ALL of the IP's live domains (`ExitRoutingPolicy.FirstRuleMatch`) — the same precedence `PickExitPeer` applies, so kernel state always mirrors what the mesh would do with a packet that reaches it (a CDN address claimed by both kinds of rules follows its earliest rule).
-- **A real pick replaces only the default** ([plan](../../../plans/archive/features/rules-override-gateway-pick.md)): it forces the TUN-default base (unmatched traffic via that node), but local-rule IPs keep their bypass routes — matched rules outrank the selection. Switching auto ↔ node live keeps those routes without reconnect; picking `local` live flips the mode to LOCAL-default.
+- **A real pick replaces only the default** (`plans/archive/features/rules-override-gateway-pick.md` (removed from the tree — see git a120a62)): it forces the TUN-default base (unmatched traffic via that node), but local-rule IPs keep their bypass routes — matched rules outrank the selection. Switching auto ↔ node live keeps those routes without reconnect; picking `local` live flips the mode to LOCAL-default.
 
 # How it works
 
@@ -92,7 +74,7 @@ The router's second job ([LAN access through an exit node](lan-subnet-access.md)
 - UI: "this device" is a gateway choice in the rule rows, and "this device (direct)" is an option of the Connection page's Full-tunnel target picker (after "auto (first available)" and the nodes; auto is selected while the default is unset). A pick persists `ExitNodes.Default` (`null` = auto) before the live select. The read-only Routing mirror shows that target. The picker offers "this device" where `platform.localExit === true || platform.apps === true`; on Android (`localExit` false, apps true) it means "only the selected apps use the tunnel" and a live flip across it applies at the next connect. On a host without per-destination routing the Routing page's rule controls are disabled with `platform.localExitReason`. `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
 - **Active-gateway reporting.** While the session's router actually runs LOCAL-default mode, `Engine.ActiveGatewayNodeId` reports the `"local"` sentinel itself — NOT a mesh node: it is gated on `LocalExitRouter.IsLocalDefault`, which flips only once the kernel has switched (a failed switch or an unsupported platform keeps reporting the real gateway, so `/api/state.activeGateway` never lies about where unmapped traffic leaves). A fresh state frame follows each async apply (`SelectGateway` live pick + policy hot-reload), so the Connection picker shows "this device" as selected as soon as the mode lands instead of reverting to a mesh node.
 - CLI: `exit-rules add local --pattern '…' --group <name>` / `default set local` work on every platform (the file is shared; `--group` is required on every add path and must name an existing group); `route-mode full` makes them apply. At connect time an unsupported OS logs its fallback instead of failing.
-- All three desktop platforms support it (plan [desktop-platform-parity](../../../plans/archive/features/desktop-platform-parity.md)): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management refuses by name (`LocalExitUnsupported`), and Android does. There a `local` target becomes a per-app VPN (`AppsOnlyVpn`) when apps are selected, and with an empty list `DesktopApp.ConnectRouteMode` runs the session mesh only with a warning ([route modes](route-modes.md#connect-the-effective-mode)).
+- All three desktop platforms support it (plan desktop-platform-parity (`plans/archive/features/desktop-platform-parity.md`, removed from the tree — see git a120a62)): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management refuses by name (`LocalExitUnsupported`), and Android does. There a `local` target becomes a per-app VPN (`AppsOnlyVpn`) when apps are selected, and with an empty list `DesktopApp.ConnectRouteMode` runs the session mesh only with a warning ([route modes](route-modes.md#connect-the-effective-mode)).
 
 # Dependencies & scope
 

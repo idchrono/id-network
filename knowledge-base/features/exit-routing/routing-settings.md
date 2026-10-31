@@ -12,18 +12,9 @@ sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — ExitNodes.AppGroups, the AllowedApps mirror + migration, validation and the 8-node limit, exitNodes.appGroups on the API, allowedApps PUT → 400
-  - id: full-tunnel-plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — two modes, keyless inference from FullTunnel only, unknown → mesh, Default = full-tunnel target
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan — RouteMode key, mesh mirror, master switch retired
   - id: route-mode-type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
     title: RouteMode enum + wire-name helpers
-  - id: plan
-    resource: plans/archive/features/exit-rules-mandatory-groups-collapse.md
-    title: Feature plan (mandatory group membership + collapsible UI groups)
   - id: cli
     resource: src/IdNet.Client.Core/Cli/ExitRulesCommand.cs
     title: exit-rules CLI (add/add-from-capture require --group; list marks legacy rows)
@@ -45,9 +36,6 @@ sources:
   - id: routing-api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: GET/PUT /api/routing exitNodes.appGroups (present array replaces, [] clears, absent keeps; validated with groups / rules) + the read-only allowedApps mirror (any allowedApps key in a PUT → 400)
-  - id: app-split-plan
-    resource: plans/archive/features/linux-per-app-split-tunnel.md
-    title: Linux per-app tunnel selection — the allowlist slot now also drives Linux (desktop-ids)
 ---
 
 # Purpose

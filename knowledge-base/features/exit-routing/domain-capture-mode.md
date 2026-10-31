@@ -9,18 +9,12 @@ sources:
   - id: full-tunnel-plan
     resource: plans/features/full-tunnel-app-domain-rules.md
     title: Full tunnel with app and domain rules — observation and capture run in every full-tunnel session
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan — the exit-rules master switch is retired
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Observation wish + onForwardedAnswer recording gated on ConnectParams.RulesApply (Full tunnel, not exit-node, not mesh-only)
   - id: groups-plan
     resource: plans/features/exit-rules-mandatory-groups-collapse.md
     title: Feature plan (mandatory group membership + collapsible UI groups)
-  - id: plan
-    resource: plans/archive/features/exit-node-domain-capture.md
-    title: Feature plan (scope + acceptance criteria)
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
     title: WantsObservation wish decoupled from rule count
@@ -42,9 +36,6 @@ sources:
   - id: psl
     resource: src/IdNet.Client.Core/Tunnel/PublicSuffixList.cs
     title: Registrable-domain (eTLD+1) family keys from the embedded Public Suffix List
-  - id: grouping-plan
-    resource: plans/archive/features/captured-domains-grouping.md
-    title: Captured-domains grouping feature plan (family rules)
 ---
 
 # Purpose
@@ -63,7 +54,7 @@ It reuses the existing per-domain exit-routing pipeline and adds a *wish* that d
 2. **Plumbing.** When the wish is true, the observation is whatever the session's DNS mode gives: only a `direct-doh` session has a resolver that observes — its DoH answers feed the map ([client DNS modes](../system-dns/client-dns-modes.md)); a `system` session stays zone-only and reports the inert reason instead; exit-node and mesh-only sessions never wish observation at all, and their resolver's `onForwardedAnswer` hook records nothing. The former gateway-mode forwarding resolver (which observed the host's captured upstreams) is gone — capture is **DoH-fed only**. The log line says "capture for rule creation (no rules active)".
 3. **The registry.** Each resolver answer feeds the existing `IpDomainMap`, which now also keeps a **capped LRU capture registry** (`CapturedDomains()`: domain, count, first/last seen UTC) alongside its TTL-bounded routing entries. The two are independent: TTL expiry and `ClearCapture()` never touch each other — the registry is *history for rule creation*, not a steering input. Cap defaults to 10k unique names; eviction is by oldest last-seen so chatty resolvers can't grow it unbounded.
 4. **The disk mirror.** Each session mirrors its round to `~/.config/idnet/captured-domains.json` (mode 0600, atomic tmp+move) via a debounced writer (≤1 write/s while resolving; immediate on clear/teardown). A fresh connect starts a FRESH round — the previous file is cleared before anything resolves. This exists so one-shot CLI readers (`add-from-capture`) can read the list without a live web session.
-5. **Families.** Every captured name also gets a *family key* — its registrable domain (eTLD+1) from `PublicSuffixList.Registrable`, an embedded snapshot of publicsuffix.org's list (`src/IdNet.Client.Core/Tunnel/public_suffix_list.dat`: exact / `*.x` wildcard / `!a.x` exception rules, IDN rules matched in punycode, private section included so `foo.github.io` is its own family). `mail.google.com` and `www.google.com` share `google.com`; `mail.bbc.co.uk` keys to `bbc.co.uk`, never `co.uk` — that is why it is the real list and not "last two labels", whose family rule would route a whole TLD. A name with no label above its suffix (an apex suffix, a single label) is its own family. If the resource is missing or yields no rules, the list runs in fallback mode (last two labels, logged once) — grouping degrades, capture never breaks. Refreshing the snapshot = overwrite the `.dat` with https://publicsuffix.org/list/public_suffix_list.dat and rebuild; a stale snapshot can only mis-key names under newly added multi-part suffixes, visible in the UI before any click ([plan](../../../plans/archive/features/captured-domains-grouping.md)).
+5. **Families.** Every captured name also gets a *family key* — its registrable domain (eTLD+1) from `PublicSuffixList.Registrable`, an embedded snapshot of publicsuffix.org's list (`src/IdNet.Client.Core/Tunnel/public_suffix_list.dat`: exact / `*.x` wildcard / `!a.x` exception rules, IDN rules matched in punycode, private section included so `foo.github.io` is its own family). `mail.google.com` and `www.google.com` share `google.com`; `mail.bbc.co.uk` keys to `bbc.co.uk`, never `co.uk` — that is why it is the real list and not "last two labels", whose family rule would route a whole TLD. A name with no label above its suffix (an apex suffix, a single label) is its own family. If the resource is missing or yields no rules, the list runs in fallback mode (last two labels, logged once) — grouping degrades, capture never breaks. Refreshing the snapshot = overwrite the `.dat` with https://publicsuffix.org/list/public_suffix_list.dat and rebuild; a stale snapshot can only mis-key names under newly added multi-part suffixes, visible in the UI before any click (`plans/archive/features/captured-domains-grouping.md` (removed from the tree — see git a120a62)).
 6. **Bulk rule creation.** `RoutingSettings.AddExitRules(gateway, patterns, groupName)` appends N rules for one gateway in a single validated write: it validates ALL patterns first (one bad regex rejects the whole batch — nothing half-persisted), skips patterns already present verbatim (idempotent re-run = no-op success), and mints ids like every other add. `groupName` is REQUIRED and must name an EXISTING group (case-insensitive) — every created rule carries that membership ref; there is no group-less bulk add. The pattern generator is ONE function (`DomainRulePatterns.For`) shared by UI, file, and rules so they can never disagree: `(?:^|\.)<escaped-domain>$` — the domain itself plus any subdomain at any depth, never a parent or sibling (the classic unanchored-regex footgun).
 
 # Interface

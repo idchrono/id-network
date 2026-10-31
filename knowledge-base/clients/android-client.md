@@ -12,12 +12,6 @@ sources:
   - id: app-groups-plan
     resource: plans/features/traffic-rules-app-groups.md
     title: Traffic rules with app groups — VPN membership by group, the owner-uid lookup on Android 10+, node choice disabled on Android 8–9
-  - id: full-tunnel-plan
-    resource: plans/archive/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — on Android target "this device" = per-app VPN, empty list → mesh only, domain rules disabled
-  - id: route-mode-plan
-    resource: plans/archive/features/route-mode-selector.md
-    title: Archived route mode selector plan (the one RouteMode key; its four-mode model was replaced)
   - id: app-host
     resource: src/IdNet.Client.Droid/AppHost.cs
     title: VpnMembershipProvider = AppVpnMembership.For(AppsOnlyVpn, SessionAppRoutes) + AppRoutesProvider for the owner lookup
@@ -30,9 +24,6 @@ sources:
   - id: app-groups-editor
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppGroupsEditor.tsx
     title: Routing → Traffic rules app groups — gated on /api/state.platform.apps, nodes on appExitNodes, next-connect badge, #app-groups-empty-warning for target "this device" without a tunnel app
-  - id: web-ui-plan
-    resource: plans/archive/features/android-web-ui-parity.md
-    title: Feature plan (embed the shared web UI, unify on Client.Core; findings in android-web-ui-parity.findings.md)
   - id: shell
     resource: src/IdNet.Client.Droid/MainActivity.cs
     title: WebView shell — SingleTask, Shell day/night theme, edge-to-edge inset padding (InsetsAsPadding) + scheme-matched bars (ApplyBarScheme AFTER SetContentView), VPN-consent handoff, desire-restore kick on cold open, back-gesture history
@@ -70,7 +61,7 @@ sources:
 
 # Android client (IdNet.Client.Droid) — architecture
 
-.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in [android-web-ui-parity.findings.md](../../plans/archive/features/android-web-ui-parity.findings.md).
+.NET for Android (`net10.0-android`, built against API 36 — the minimum the .NET android workload accepts; runs on Android 8+, including 15) app that is now **the same client as the desktops**: it references `IdNet.Client.Core` (Engine state machine, DesktopApp orchestrator, JSON stores, endpoint handlers, the React SPA bundle) alongside `IdNet.Core`. The hand-built native screens are gone — the phone renders the very same seven-page SPA as Linux/macOS/Windows inside a WebView, fed **in-process through request interception with no HTTP server and no listening socket anywhere**. Only what Android uniquely requires stays native: the WebView shell, the foreground VpnService, the join intent and the APK update installer. Device-verified decisions behind each shape live in `plans/archive/features/android-web-ui-parity.findings.md` (removed from the tree — see git a120a62).
 
 ```
 WebView shell ──intercepted requests──▶ ApiDispatcher ──▶ ClientApiRegistry (Client.Core) ─▶ DesktopApp / Engine
