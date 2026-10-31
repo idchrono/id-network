@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -139,7 +142,7 @@ listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` livenes
 
 ```
 idnet-client-win --config C:\idnet\office.json [--web off]
-idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
+idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
 `--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1

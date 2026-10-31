@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -35,7 +38,7 @@ sources:
     title: SSE /api/events — X-Accel-Buffering no, pinned 15 s ping
   - id: clients-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: join-link URL built from ctx.Request.Scheme; missing Content-Type → 400 not 500
+    title: join-link URL = {ctx.Request.Scheme}://{ctx.Request.Host}/join/{token} (request origin, no WAN IP/port); missing Content-Type → 400 not 500
   - id: backup-service
     resource: src/IdNet.Server/Backup/BackupService.cs
     title: root-level security.json excluded from every archive
@@ -80,7 +83,7 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
   | untrusted peer sends the headers | dropped entirely — spoofing mints no fresh lockout bucket and hides no source |
   | where installed | top of the pipeline of BOTH web hosts (loopback + mesh listener), before the session gate |
   | effect on login lockout | `RemoteIpAddress` is rewritten to the real client, so the 5-failures-per-60 s lockout keys per client instead of collapsing onto the proxy address (`AuthEndpoints.RemoteAddress`) |
-  | effect on join links | `Request.Scheme` follows `X-Forwarded-Proto`, so "Add device" hands out `https://…/join/<token>` links behind TLS (`ClientsEndpoints`) |
+  | effect on join links | links are built from the request origin (`{request-scheme}://{request-host}/join/{token}`, `ClientsEndpoints`); `Request.Scheme` follows `X-Forwarded-Proto`, so "Add device" hands out `https://<your domain>/join/<token>` — the address the admin UI was opened on, no WAN IP or web port |
   | unset | forwarded headers are never trusted — direct-connect behavior, byte-for-byte unchanged |
 
 ## NPM setup
@@ -310,8 +313,10 @@ location /downloads/ {               # optional: client downloads over HTTPS
    on the net aims at your single static credential; sessions then guard everything under `/api/`.
 4. **Set `--web-trust-proxy` to NPM's source IP/CIDR** and restart. Without it all login traffic shares one
    lockout bucket (NPM's address): five failures from any attacker 429 *every* admin for 60 s — and join
-   links stay `http://…`. With it, lockout is per real client and links are `https://…`.
-5. **Smoke-test through the proxy**: login + SSE live updates (step 3 above), an https join link, a backup
+   links come out as `http://<your domain>/join/<token>`. With it, lockout is per real client and links are
+   `https://<your domain>/join/<token>`.
+5. **Smoke-test through the proxy**: login + SSE live updates (step 3 above), "Add device" shows a join link
+   that is exactly `https://<your domain>/join/<token>` (no IP, no `:8787`) and opens from a phone, a backup
    create/download round-trip.
 6. **Know the restore semantics**: archives no longer carry `security.json`, so a restored server answers
    with 2FA off until you re-enroll (or run once with `--web-totp-reset`).
@@ -330,6 +335,10 @@ location /downloads/ {               # optional: client downloads over HTTPS
   `EventSource` cannot set headers). If NPM access logs are enabled for this host, those URLs land in them:
   set `access_log off;` for the admin proxy host and delete the old logs
   ([NPM hardening](#npm-hardening-advanced-tab)).
+- Without `--web-trust-proxy` the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
+  NPM forwards, but the scheme is the raw `http` between NPM and the server. NPM's Force SSL redirects it to https,
+  yet that first request — carrying the single-use token, i.e. the device's key + PSK — goes out in clear. Set the
+  trust list (checklist step 4) so the link is `https://` from the start.
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).
 - The mesh listener (admin UI on the embedded exit node's overlay IP) gets the same routes *and* the same

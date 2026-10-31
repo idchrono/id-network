@@ -139,6 +139,28 @@ public class WebApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CreateClient_JoinLink_Follows_The_Request_Origin()
+    {
+        // The link is built from the origin the admin used (scheme + Host as sent), not the WAN address and
+        // listen port — behind a reverse proxy that is the public origin (issue #13).
+        var post = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
+        {
+            Headers =
+            {
+                Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", Token),
+                Host = "admin.example.com",
+            },
+            Content = new StringContent("""{"name":"origin"}""", Encoding.UTF8, "application/json"),
+        };
+        using var created = await _http.SendAsync(post);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        var link = doc.RootElement.GetProperty("joinLink").GetString()!;
+        var token = link[(link.Length - 22)..];
+        Assert.Equal("http://admin.example.com/join/" + token, link);
+    }
+
+    [Fact]
     public async Task CreateClient_Rejects_Bad_Names_With_400_And_Duplicates_With_409()
     {
         foreach (var bad in new[] { "", "UPPER", "bad name", "-lead", "trail-" })
@@ -479,8 +501,9 @@ public class WebApiTests : IAsyncLifetime
     [Fact]
     public async Task CreateClient_Stamps_The_Detected_Address_And_Ignores_A_ServerHost_Body_Field()
     {
-        // The detected WAN address beats the request Host (the test client dials 127.0.0.1) AND the body field,
-        // which is no longer part of the API — old UIs sending it are simply ignored.
+        // The config's server is the detected WAN address — it beats the request Host (the test client dials
+        // 127.0.0.1) AND the body field, which is no longer part of the API (old UIs sending it are ignored).
+        // The join link, by contrast, follows the request origin (issue #13).
         var web = new WebServer(new WebOptions(0, Token, _registry, _clients,
             new JoinLinkStore(), null, PublicAddress.Create("203.0.113.7")));
         web.Start();
@@ -496,7 +519,7 @@ public class WebApiTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Created, created.StatusCode);
             using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
             var link = doc.RootElement.GetProperty("joinLink").GetString()!;
-            Assert.StartsWith("http://203.0.113.7:", link); // detected address in the link too, not the request host
+            Assert.StartsWith(web.BaseUrl.TrimEnd('/') + "/join/", link); // the request origin, not the detected address
             var token = link[(link.Length - 22)..];
             using var cfg = await http.GetAsync($"/join/{token}/config");
             Assert.Equal(HttpStatusCode.OK, cfg.StatusCode);
