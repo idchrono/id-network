@@ -4,11 +4,8 @@ title: Windows adapter-DNS override (system DNS redirection)
 description: The Windows form of system-DNS redirection — EVERY up DNS-carrying adapter's server list pointed at the resolver's actual loopback address via powershell's Set-DnsClientServerAddress, a :53 bind-fallback chain with 127.0.0.5x marker aliases, per-adapter snapshot/restore and state-file crash recovery. No kernel-mode code.
 tags: [core, net, dns, windows]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: plan
-    resource: plans/bugs/windows-exit-rules-dns-observation.md
-    title: Bug plan (multi-adapter override, DHCP capture, GUID mapping, :53 bind chain, inert diagnostics)
   - id: component
     resource: src/IdNet.Core/Net/WinDnsOverride.cs
     title: Install/remove, adapter enumeration, GUID mapping, registry snapshot, state file, powershell write path
@@ -22,7 +19,7 @@ sources:
 
 # Purpose
 
-Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while a redirecting resolver is wanted (the `direct-doh` [client DNS mode](client-dns-modes.md)), EVERY UP adapter that carries a DNS server list gets that list pointed at this host, so every name lookup asks our resolver. It is deliberately multi-adapter: the Windows DNS Client queries all adapters' server lists in parallel (weak host model), so the former single-adapter (default-route-only) override let answers from the other adapters race past the IP→domain map unobserved — one of the stacked defects behind plan [windows-exit-rules-dns-observation](../../../plans/bugs/windows-exit-rules-dns-observation.md) (rules silently inert on a real host).
+Per-domain exit routing observes what this machine resolves — which requires system DNS to flow through the client's local resolver. Windows has no iptables and no pf; its answer is an **adapter-level override**: while a redirecting resolver is wanted (the `direct-doh` [client DNS mode](client-dns-modes.md)), EVERY UP adapter that carries a DNS server list gets that list pointed at this host, so every name lookup asks our resolver. It is deliberately multi-adapter: the Windows DNS Client queries all adapters' server lists in parallel (weak host model), so the former single-adapter (default-route-only) override let answers from the other adapters race past the IP→domain map unobserved — one of the stacked defects behind plan windows-exit-rules-dns-observation (`plans/archive/bugs/windows-exit-rules-dns-observation.md`, removed from the tree — see git a120a62) (rules silently inert on a real host).
 
 **Default path since plan [client-dns-modes](client-dns-modes.md):** the override is installed for every session in the `direct-doh` client DNS mode, not only while exit-routing observation is wished. The DoH resolver has no UDP upstreams, so nothing it sends is affected by the override.
 

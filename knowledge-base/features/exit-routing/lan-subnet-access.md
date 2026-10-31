@@ -4,11 +4,8 @@ title: LAN access through an exit node (advertised subnets)
 description: Reach the physical LAN behind a gateway — manual CIDR declaration, LanSubnets directory propagation, subnet-aware PickExitPeer (an advertised LAN outranks an app group's own exit node), into-tunnel rules for the LOCAL-default base, and on Linux per-LAN rules that keep the advertised LANs reachable for "this device" app groups in either base. v1 = Linux desktop full tunnel.
 tags: [client, server, protocol, routing, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — the advertised-subnet step outranks an app's node; "this device" apps keep the advertised LANs on Linux (rules at prio 97, both bases)
   - id: cidr
     resource: src/IdNet.Core/Protocol/LanCidr.cs
     title: Shared CIDR parse/policy/match helper (canonical form, MinPrefix, overlay-space rejection)

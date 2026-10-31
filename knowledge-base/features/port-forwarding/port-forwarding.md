@@ -4,7 +4,7 @@ title: Port forwards (Firewall page — mesh → LAN relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/claude-opus-5-5, at: 2026-10-24T14:39:02Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
   - id: rules
     resource: src/IdNet.Core/Net/PortForward.cs
@@ -33,9 +33,6 @@ sources:
   - id: android
     resource: src/IdNet.Client.Droid/AppHost.cs
     title: Android hosts the shared DesktopApp (files-dir port-forwards.json + SPA Firewall card); legacy prefs migrate once — no Droid-side relay code anymore
-  - id: plan
-    resource: plans/features/port-forwarding.md
-    title: Feature plan (decision record: userspace relay chosen over OS DNAT, mesh-scoped bind, one port per rule)
 ---
 
 # Purpose

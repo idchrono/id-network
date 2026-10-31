@@ -189,7 +189,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     /// <summary>"This device" for app groups is refused (the UI disables it, <c>PUT /api/routing</c> answers 400, and the engine never
     /// starts app mode) until the local relay is verified on a real host.</summary>
-    public string? AppLocalUnsupported => AppLocalPendingReason; // set to null once the spike in plans/features/macos-app-groups.md step 9 passes
+    public string? AppLocalUnsupported => AppLocalPendingReason; // set to null once the spike in plan macos-app-groups (https://github.com/idchrono/id-network/issues/1) step 9 passes
 
     /// <summary>CLI tools have no bundle id — they are app group members by their (symlink-resolved) absolute executable path.</summary>
     public bool AppPaths => true;

@@ -4,14 +4,8 @@ title: Routing settings store (routing.json)
 description: Machine-local routing file — LAN-bypass subnets, the machine-wide DNS egress choice, the route mode (full | mesh; unknown stored values read as mesh, FullTunnel:false mesh mirror), the data-plane transport (udp/tcp), plus the exit-node block whose Default is the full-tunnel target and whose AppGroups hold the app groups (Android packages / Linux desktop-ids, ONE gateway per group, validated with an 8-node limit; the top-level AllowedApps is their active tunnel-app mirror and migrates into one group), the App rules / Domain rules section switches (AppRulesEnabled / DomainRulesEnabled, missing = on) and a per-group Enabled flag (missing = on); watcher-hot-reloaded into live sessions, memory authoritative.
 tags: [client, config, storage]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: switches-plan
-    resource: plans/features/traffic-rules-switches.md
-    title: Traffic rules switches — AppRulesEnabled / DomainRulesEnabled section keys, per-group Enabled, AppliedRules skips off groups, ActiveAppGroups / ActiveTunnelApps, the AllowedApps mirror of the active tunnel apps
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — ExitNodes.AppGroups, the AllowedApps mirror + migration, validation and the 8-node limit, exitNodes.appGroups on the API, allowedApps PUT → 400
   - id: route-mode-type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
     title: RouteMode enum + wire-name helpers

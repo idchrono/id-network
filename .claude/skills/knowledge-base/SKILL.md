@@ -29,7 +29,7 @@ knowledge-base/
 - Pick the group by purpose: platform-neutral engine/protocol → `core/`; one binary/platform → `server/` or `clients/`; a feature spanning several components or platforms → `features/<feature>/` (a new feature gets its own subdirectory once it has ≥2 docs, otherwise it joins the closest existing one); user-facing how-to → `guides/`. Don't nest deeper than `features/<feature>/`.
 - File names are kebab-case and unique across the whole base, not just their directory (e.g. `dns-redirect.md`, `windows-client.md`) — moving a doc between groups must never create a clash.
 - Before creating a concept, check `index.md` and `find knowledge-base -name '*.md'` — prefer extending an existing document over adding a near-duplicate.
-- Moving a doc means rewriting every relative link into and out of it (the KB, root `README.md`, active `plans/`, code comments that cite `knowledge-base/...`); archived plans keep their historical paths.
+- Moving a doc means rewriting every relative link into and out of it (the KB, root `README.md`, code comments that cite `knowledge-base/...`).
 
 ## Concept document format
 
@@ -49,6 +49,8 @@ sources:                      # optional provenance
     title: <label>
 ---
 ```
+
+Plan provenance: when a change comes from a tracked plan, its `sources` entry is `resource: https://github.com/idchrono/id-network/issues/N` with the issue title as `title`, so readers can find what was done and why.
 
 Body uses structural markdown (headings, lists, tables, fenced code blocks). Conventional headings: `# Purpose`, `# Interface`, `# Dependencies`, `# Examples`.
 

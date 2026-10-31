@@ -6,13 +6,13 @@ disable-model-invocation: false
 
 # Find a Way
 
-The user describes what they want; you lay out the realistic **options** for getting there, help them choose, and keep a **decision record** that the `to-plan` skill later turns into a plan. This skill is read-only: it explores code, docs and plans, and changes none of them — the output is the conversation itself.
+The user describes what they want; you lay out the realistic **options** for getting there, help them choose, and keep a **decision record** that the `to-plan` skill later turns into a plan. This skill is read-only: it explores code, docs and GitHub issues, and changes none of them — the output is the conversation itself.
 
 ## Process
 
 1. **Restate the goal** in one or two sentences, and classify it as feature, task or bug. If the goal itself is unclear, ask before exploring.
 
-2. **Ground it in the codebase.** Find where the goal touches the system — GitNexus `query` for flows, `context` for named symbols, `impact` (upstream) on the symbols an option would change, per `AGENTS.md`. Read the relevant `knowledge-base/` pages and scan `plans/README.md` plus open plans for overlap or conflict; mention any match up front. Done when you can name the concrete files, symbols, protocols and configs each option would touch.
+2. **Ground it in the codebase.** Find where the goal touches the system — GitNexus `query` for flows, `context` for named symbols, `impact` (upstream) on the symbols an option would change, per `CLAUDE.md`. Read the relevant `knowledge-base/` pages and check for overlap or conflict with tracked work: `list_issues` over the open issues of `idchrono/id-network`, with `search_issues` as a semantic supplement (and, when useful, the Project #1 board items) — recipes in [`github-tracker.md`](../to-plan/github-tracker.md); mention any match up front by issue link. Done when you can name the concrete files, symbols, protocols and configs each option would touch.
 
 3. **Ask what only the user knows.** Collect the questions whose answers change which options exist or which one wins (constraints, compatibility with old builds, platforms in scope, acceptable effort, UX expectations). Ask them in one grouped message, each with a short "why it matters", and wait for answers. Anything the code or docs answer, look up instead of asking. Skip this step when nothing is missing.
 

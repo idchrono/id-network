@@ -4,14 +4,8 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client = a WebView shell over the shared IdNet.Client.Core stack (Engine + DesktopApp + the OS-neutral API registry served by request interception, no HTTP listener), with AndroidPlatform : IClientPlatform on VpnService, app groups baked as VPN membership (allowed OR disallowed packages) plus an Android 10+ per-flow owner-uid lookup for a group''s own exit node, migrated JSON stores, in-tunnel DNS answering (direct-doh/system with a loopback-rejecting-device ladder) and the one-time join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/Qwen3.8-Flash-Next, at: 2026-10-28T14:05:59Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: traffic-rules-switches-plan
-    resource: plans/features/traffic-rules-switches.md
-    title: Traffic rules switches — "App rules" rename, App rules section + per-group switches feeding the VPN membership through ActiveAppGroups, the mesh fallback counting only active tunnel apps
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — VPN membership by group, the owner-uid lookup on Android 10+, node choice disabled on Android 8–9
   - id: app-host
     resource: src/IdNet.Client.Droid/AppHost.cs
     title: VpnMembershipProvider = AppVpnMembership.For(AppsOnlyVpn, SessionAppRoutes) + AppRoutesProvider for the owner lookup

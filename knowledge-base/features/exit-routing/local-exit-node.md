@@ -4,11 +4,8 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — app groups beat local rules; on Linux the masked tunnel-app rule at 97 and the "this device" rule at 98 on both bases
   - id: linux-platform
     resource: src/IdNet.Client.Linux/LinuxPlatform.cs
     title: LinuxPlatform local-exit members (SetupLocalExitBase / Install+RemoveGlobalTunnelDefault / AddTunnelRoute) — app mode starts on the LOCAL base too

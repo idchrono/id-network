@@ -54,3 +54,12 @@ Style is defined in `.editorconfig`: spaces only (no tabs), 4-space indent for C
 # Project knowledge base
 
 All project documentation lives in **`knowledge-base/`** (one file per concept, grouped by purpose into `core/`, `server/`, `clients/`, `features/<feature>/`, `guides/`; `README.md`, `index.md` and `log.md` at the root). It is the only knowledge directory — never create `knowledge/`, `docs/` or any parallel tree, and don't invent new top-level groups without updating the skill. Update it via the `knowledge-base` skill (`.agents/skills/knowledge-base/SKILL.md`); plans that reference docs point at `knowledge-base/<group>/<concept>.md`.
+
+# Work tracking
+
+Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
+
+- Kind labels `feature` / `task` / `bug`; label `blocked` = `implement` stopped on a failure or a missing decision (reason in a comment).
+- `Status`: Backlog = draft with open decisions · Ready = ready to implement · In progress = `implement` running · In review = finished, changes uncommitted awaiting review · Done = issue closed. `Priority`: `P0` · `P1` · `P2`.
+- Managed only by the `to-plan` / `implement` / `commit` skills through the GitHub MCP server (`.mcp.json`, `opencode.json`; header `X-MCP-Toolsets` must include `projects`), authenticated by user env `GITHUB_PAT` (classic PAT, scopes `repo, project, read:org`).
+- Constants, field meanings and MCP recipes: `.claude/skills/to-plan/github-tracker.md`.

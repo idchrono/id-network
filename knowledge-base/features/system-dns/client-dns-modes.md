@@ -4,11 +4,8 @@ title: Client DNS modes (direct-doh / system)
 description: The two machine-wide choices for where a full-tunnel client's foreign-name lookups go — `system` (default; DNS forwarding off, the OS resolvers untouched) and `direct-doh` (DoH out the machine's own connection) — with the DoH provider pinned at connect as recursion guard, no plaintext fallback, and every DoH failure degrading this session to `system`.
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T09:32:50Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: plan
-    resource: plans/features/dns-two-mode-unification.md
-    title: Feature plan (two modes everywhere, mesh-DNS machinery removed; decision record)
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Connect-time pinning, EnsureLocalDns mode matrix, DegradeToSystem, re-pin loop, DnsStatus

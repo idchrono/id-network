@@ -4,11 +4,8 @@ title: Linux desktop client (idnet-client-linux)
 description: Linux desktop client with profiles, embedded web UI (selector-store React SPA), service mode, connections in one machine-wide route mode (Full tunnel with app groups, domain rules and an unmatched-traffic target / Mesh only) over a UDP or TCP data plane with runtime exit-node selection, per-app routing by app group (systemd scopes, cgroup v2 — a group's own exit node rides a SNAT source-port slot, "this device" apps leave directly), and a local DNS resolver.
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: traffic-rules-switches-plan
-    resource: plans/features/traffic-rules-switches.md
-    title: Traffic rules switches — "App rules" rename, the unmatched-traffic line on top, section switches (appRulesEnabled / domainRulesEnabled, exit-rules on|off) and per-group enabled, check rulesOff
   - id: platform-seam-app-groups
     resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
     title: AppExitNodesUnsupported, AppLocalUnsupported, AppPaths, NormalizeAppId — the app-group capability defaults mirrored to /api/state.platform
@@ -18,9 +15,6 @@ sources:
   - id: diag-api
     resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
     title: POST /api/diag/run + GET /api/diag/last (+ SSE diag-progress frames) — plan diagnostics-doctor-page; see [diagnostics ("doctor")](../features/diagnostics/diagnostics-doctor.md)
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — the Routing → Traffic rules sub-tab (one Save), app groups with their own gateway, Linux per-group marks + SNAT port-range slots + "this device" rules
   - id: route-mode-cli
     resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
     title: route-mode [full|mesh] one-shot command (removed names exit 2)

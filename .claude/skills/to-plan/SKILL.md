@@ -1,12 +1,14 @@
 ---
 name: to-plan
-description: Create or update a feature, task, or bug plan. Use when the user wants to plan work, create a plan, describe a feature, report a bug, edit an existing plan, or says "plan", "to-plan", "create a task", "update plan".
+description: Create or update a feature, task, or bug plan as a GitHub issue on Project #1 (idchrono/id-network). Use when the user wants to plan work, create a plan, describe a feature, report a bug, edit an existing plan, or says "plan", "to-plan", "create a task", "update plan".
 disable-model-invocation: false
 ---
 
 # To-Plan
 
-Create or update a structured plan in `plans/`. Before creating anything new, always check for existing plans that overlap.
+Create or update a structured plan as a **GitHub issue** in `idchrono/id-network`, tracked on Project #1 `id-network`. The issue body is the plan; the kind is a label; the board's `Status` / `Priority` fields say where it stands. Before creating anything new, always check for existing issues that overlap.
+
+Constants, Status/Priority meanings, the plan-as-issue format and every MCP call (tool + arguments) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise argument shapes.
 
 ## Input from find-a-way
 
@@ -21,35 +23,32 @@ Done when someone who missed the conversation could implement the plan without r
 
 ## Process
 
-1. Classify the intent: **create** (new work) or **update** (modify existing). If the user mentions editing, changing, or updating a specific item, treat as update. Otherwise treat as create.
+1. Classify the intent: **create** (new work) or **update** (modify existing). If the user mentions editing, changing, or updating a specific item (or gives an issue number/URL), treat as update. Otherwise treat as create.
 
-2. Classify the work type: **feature**, **task**, or **bug**. If ambiguous, ask.
+2. Classify the work type: **feature**, **task**, or **bug** (= the kind label). If ambiguous, ask.
 
-3. Scan all open plans in `plans/features/`, `plans/tasks/`, `plans/bugs/` and `plans/README.md` tables. Compare against the user's description looking for duplicates, overlaps, or conflicts.
+3. Overlap scan: `list_issues` (open, plus recently closed when relevant) and the Project #1 board items (`list_project_items`), with `search_issues` as a semantic supplement — its index lags, so it never replaces the list. Compare against the user's description looking for duplicates, overlaps, or conflicts.
 
-4. **If updating**: identify the target plan. If multiple candidates match, list them and ask the user to pick one. Read the file, confirm with the user "Did you mean `<title>`?", then apply the requested changes. Update `plans/README.md` row if Summary or Blockers changed. Skip to step 8.
+4. **If updating**: identify the target issue. If multiple candidates match, list them (number, title, link) and ask the user to pick one. Read it with `issue_read`, confirm with the user "Did you mean #N `<title>`?", then apply the requested changes with `issue_write` (method `update`, only the changed fields). If the change resolves or adds open decisions, or the user changes urgency, adjust `Status` / `Priority` with `update_project_item` (Backlog/Ready rule in step 7). Skip to step 9.
 
-5. **If creating and a similar/conflicting plan exists**: present the match(es) to the user with title, path, and summary. Ask whether to update the existing plan instead, merge into it, or proceed with a new one. If the user chooses update, go to step 4. If merge, combine content into the existing plan and update README. If new, continue below.
+5. **If creating and a similar/conflicting issue exists**: present the match(es) with number, title, link and summary. Ask whether to update the existing issue instead, merge into it, or proceed with a new one. If update, go to step 4. If merge, fold the content into the existing issue's body (step 4 path). If new, continue below.
 
-6. Ask clarifying questions until you have enough to fill every required field of the template. Ask only what is genuinely missing. Group questions into a single message.
+6. Ask clarifying questions until you have enough to fill every section of the template. Ask only what is genuinely missing. Group questions into a single message, and always include the proposed **Priority** (`P0` / `P1` / `P2`, with a one-line reason) for the user to confirm or change.
 
-7. Generate a slug (lowercase, hyphens). Write the plan to `plans/<kind>/<slug>.md`. Fill every field; write `N/A` only when truly not applicable.
+7. Create the plan:
+   - `issue_write` (method `create`): title = plan title, body = the template below filled in (every section; `N/A` only when truly not applicable), labels = `[<kind>]`.
+   - `add_project_item` to put the issue on Project #1.
+   - `update_project_item` twice: `Status` = **Backlog** if *Risks & Open Questions* still hold an unresolved decision, otherwise **Ready**; `Priority` = the value confirmed in step 6.
 
-8. Update `plans/README.md`: add or update the row in the matching table (Features / Tasks / Bugs) with Name (linked), Description (one-line from Summary), and Blockers (from Risks & Open Questions, or "None").
+8. Body size: if the body would exceed **65 536** chars, post `## Approach` as the first comment and replace the section in the body with `## Approach` + a link to that comment (see `github-tracker.md`). Logs and evidence go in `<details>` comments, never in the body.
 
-9. Confirm the file path and summarize what was created or updated in one sentence.
+9. Report the issue URL (`https://github.com/idchrono/id-network/issues/N`) with its label, Status and Priority, and summarize what was created or updated in one sentence.
 
 ## Template
 
+The issue title is the plan title; the body starts at *Summary*. No YAML frontmatter — kind is the label, status is the project `Status`, dates are the issue's own metadata.
+
 ```markdown
----
-type: feature | task | bug
-status: draft
-created: YYYY-MM-DD
----
-
-# <Title>
-
 ## Summary
 
 One paragraph describing what this is about and why it matters.
@@ -82,4 +81,4 @@ Anything unresolved that could block progress.
 
 ## Completion criterion
 
-For creates: a file exists at `plans/<kind>/<slug>.md` with all sections filled, no duplicate or conflicting plan was missed, and `plans/README.md` has a matching row. For updates: the target plan reflects the requested changes and `plans/README.md` is consistent.
+For creates: an issue exists in `idchrono/id-network` with every template section filled and the kind label, it is on Project #1 with `Status` (Backlog/Ready per the rule) and the user-confirmed `Priority`, no duplicate or conflicting issue was missed, and its URL was reported. For updates: the target issue's body reflects the requested changes and its `Status` / `Priority` are still consistent with it.

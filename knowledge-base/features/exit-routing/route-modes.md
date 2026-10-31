@@ -4,14 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: One explicit route mode in routing.json (full | mesh) decides at connect time whether a session routes internet traffic or stays mesh-only. Full tunnel applies the app rules (app groups, each with ONE gateway — an exit node, this device, or not chosen), then the per-domain exit rules, then one unmatched-traffic target (auto | node | this device) — each section and each group with its own on/off switch (off = kept, not applied) — with keyless inference from FullTunnel, unknown stored values read as mesh, the FullTunnel:false mirror, the Linux SNAT port-range slots, the Android VPN membership + owner-uid lookup and the macOS socket-owner lookup (PCB list → pid → bundle id / path; "this device" through the pf-fed local relay in app mode, implemented but disabled) that carry an app's gateway, and the Android mesh fallback for target "this device" without a tunnel app.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: plan-switches
-    resource: plans/features/traffic-rules-switches.md
-    title: Traffic rules switches — "App groups" → "App rules", section switches (AppRulesEnabled / DomainRulesEnabled) and per-group Enabled, ActiveAppGroups / ActiveTunnelApps for every app-route reader, the unmatched-traffic line above App rules
   - id: plan-macos
-    resource: plans/features/macos-app-groups.md
-    title: Feature plan macos-app-groups (owner lookup + node pinning; app mode with direct verdicts carried by the local relay, gated on the macOS 26 relay spike; the reflection design failed)
+    resource: https://github.com/idchrono/id-network/issues/1
+    title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
   - id: mac-platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
     title: MacPlatform — IAppSplitTunnel / IAppFlowGateways / IAppLocalEgress, AppLocalPendingReason, OwnerTtlMs 30 s, NormalizeAppId (real path), InstallAppDirect / RemoveAppDirect / Reflect, CleanupRouting, RoutingProbe
@@ -33,9 +30,6 @@ sources:
   - id: mac-probe
     resource: src/IdNet.Core/Net/MacProbe.cs
     title: HasAppDirectBlock / AppDirectVerdict — the doctor's reading of the app-direct block
-  - id: plan-app-groups
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Feature plan traffic-rules-app-groups (app groups with their own gateway, the new rule order, Linux SNAT slots, Android membership + owner lookup, the Traffic rules sub-tab)
   - id: type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
     title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire / IsRemoved
@@ -234,7 +228,7 @@ A platform that can do only part of the order applies that part:
   behaves like the former domain mode — target "this device" → LOCAL base, auto/node → TUN base with direct carve-outs.
   The interface default of `AppExitNodesUnsupported` ("choosing an exit node per app is not available on this platform")
   covers Windows and test fakes.
-- **macOS** (plan macos-app-groups): `MacPlatform` is an `IAppSplitTunnel` + `IAppFlowGateways` + `IAppLocalEgress`;
+- **macOS** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `MacPlatform` is an `IAppSplitTunnel` + `IAppFlowGateways` + `IAppLocalEgress`;
   `AppExitNodesUnsupported` is null, `AppPaths` true, and `AppLocalUnsupported` = `AppLocalPendingReason` ("this device for
   app groups on macOS is awaiting verification on macOS 26"). So today a group can name a node (or keep "follow the
   Connection page target"), "this device" is refused, and app mode never starts: the session uses the same bases as Windows
@@ -357,7 +351,7 @@ of `PumpAsync` is not touched.
   pay one null check per packet and parse nothing. The contract: an answer is a node id, null (no opinion) or — macOS app
   mode only — `Gateway.Local` (`"local"`, `MeshNode.LocalGatewayId`); Linux and Android never answer `local` (their "this
   device" apps never enter the TUN), and without a wired `LocalEgress` a `local` answer falls through like an offline node.
-- **App mode** (plan macos-app-groups; only a platform implementing `IAppLocalEgress`, i.e. macOS, and only once its
+- **App mode** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1); only a platform implementing `IAppLocalEgress`, i.e. macOS, and only once its
   `AppLocalUnsupported` is null — not yet). `DesktopApp.ConnectAppMode()` (non-exit-node, stored mode Full, an
   `IAppLocalEgress` platform, `AppLocalUnsupported` null, `AppRoutes.From(Routing.ActiveAppGroups)` non-empty) sets
   `ConnectParams.AppMode`; `Engine.AppModeFor(p, platform)` re-checks `AppMode && RulesApply` plus the platform half at
@@ -444,9 +438,9 @@ mesh and exit-node sessions. A pure static half, `SessionAppRoutes(live, exitNod
   forgotten after 2 min (UDP) / 30 min (TCP) without a packet; inserting into a full cache drops the expired flows first,
   then the least recently seen — so a group's node change reaches new flows at once while open ones keep their node. A
   lookup exception answers null with at most one warning per minute. JNI posture: the four Java address objects are
-  disposed per call and no reference outlives it (plan bug android-webview-interceptor-jni-sigabrt must not get a new
+  disposed per call and no reference outlives it (plan bug [android-webview-interceptor-jni-sigabrt](https://github.com/idchrono/id-network/issues/2) must not get a new
   suspect). On Android 8–9 the resolver is never built and the hook answers null at once.
-- **The resolver is owner-keyed** (plan macos-app-groups): `AppFlowGatewayResolver(ownerOf, appsOf, routes, ownerTtlMs =
+- **The resolver is owner-keyed** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)): `AppFlowGatewayResolver(ownerOf, appsOf, routes, ownerTtlMs =
   DefaultOwnerTtlMs, reportLocal = false)` — `ownerOf: FlowKey → int?` (Android: uid; macOS: pid), `appsOf: int → app ids`,
   the owner cache trusting an answer for `ownerTtlMs` (default 10 min; macOS passes 30 s, pids are reused much sooner).
   With `ReportLocal` on (settable; macOS turns it on only after the relay and its pf block are installed), an owner app in
@@ -567,7 +561,7 @@ kext, Developer ID or Full Disk Access.
   > NATed the SYN out and its state reached ESTABLISHED, but xnu never delivered the un-NATed SYN-ACK to the app's socket —
   > it does not locally deliver an inbound packet whose destination pf rewrote from one local address (the WAN's) to
   > another (the overlay's), unlike FreeBSD. IP forwarding, the Application Firewall and NECP filters were ruled out. The
-  > relay replaced it (plan macos-app-groups, "Host verification & rollback").
+  > relay replaced it (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1), "Host verification & rollback").
 - **Without app groups** nothing changes on macOS: the LOCAL / TUN base with carve-outs, no `PfAppDirect` block, no sink.
 - **Cleanup.** `MacPlatform.CleanupRouting` (`cleanup-routing`) also runs `PfAppDirect.Remove()`, next to `PfDnsRedirect` and
   `PfNat`. The doctor's routing probe (`MacPlatform.RoutingProbe`) reads `/etc/pf.conf`: `MacProbe.HasAppDirectBlock` +
@@ -673,7 +667,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `app groups can use at most 8 different exit nodes (found N)` (`local` and `""` do not count);
   - any `allowedApps` key is a 400 `allowedApps was replaced by exitNodes.appGroups`, checked with the other pre-write
     validations;
-  - host capabilities (plan macos-app-groups, `RoutingApi.HostAppGroups`, run before the first slot is written, so these
+  - host capabilities (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1), `RoutingApi.HostAppGroups`, run before the first slot is written, so these
     400s also write nothing): a group whose gateway is `local` on a host with `AppLocalUnsupported` →
     `app group “X”: this device is not available on <platform> — <reason>` (macOS today); an app id starting with `/` on a
     host without `AppPaths` → `app “/x”: paths are not supported on this platform`; every other trimmed, non-empty id goes
@@ -826,7 +820,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - `RouteModeCliTests`, `DesktopWebApiTests`: removed names rejected with the exact messages, nothing written; app groups
   replace / keep / clear, each 400, a bad rule leaves the app groups unwritten, `allowedApps` → 400, the platform flags
   (`appLocal` / `appLocalReason` / `appPaths`), `local` and path ids refused, normalized ids stored.
-- macOS (plan macos-app-groups), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over layout-derived blobs — to be
+- macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over layout-derived blobs — to be
   replaced by recorded macOS 26 dumps —, `so_e_pid` ≠ `so_last_pid`, 50 ms reuse, `AppIdForExecutable`),
   `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `GatewayFor`
   pinning a Chrome-helper flow, relay start / re-install keeps it / failed install disposes it / remove disposes it,
@@ -851,7 +845,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   and after `kill -9` + `cleanup-routing`; on Android 10+ per-group nodes and "this device" apps (and the owner lookup's
   first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
   by a tunnel app, live target flip, upgrades from files with `apps`, `domains`, garbage and no key); on macOS 26 the
-  relay spike (plan macos-app-groups step 9 — until it passes "this device" stays disabled; the earlier reflection
+  relay spike (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1) step 9 — until it passes "this device" stays disabled; the earlier reflection
   spike failed), per-group exit IPs
   (helper processes included), a CLI tool by path, and a clean `/etc/pf.conf` after disconnect / `kill -9` +
   `cleanup-routing`.

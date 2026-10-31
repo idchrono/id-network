@@ -4,11 +4,8 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: The Mesh only route mode — the session joins the mesh with zero host footprint, peers reachable by overlay IP only; stored exit rules, app groups, DNS mode and observation wishes are ignored, and the choice applies at connect time only. Also what an unknown stored route mode reads as, and what Android runs for target "this device" when no app group uses the tunnel.
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: app-groups-plan
-    resource: plans/features/traffic-rules-app-groups.md
-    title: Traffic rules with app groups — the Android fallback counts tunnel apps only; the Traffic rules sub-tab (app groups included) is inert in mesh
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: '"Routing mode" native select (#route-mode) replacing the "Full tunnel" checkbox'

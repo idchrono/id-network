@@ -4,17 +4,11 @@ title: Domain capture mode (observe-only DNS + bulk rules)
 description: Turn on DNS observation with zero exit rules, record every resolved domain for the session, and create exit-rules in one shot from what was captured.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-28T11:18:06Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: full-tunnel-plan
-    resource: plans/features/full-tunnel-app-domain-rules.md
-    title: Full tunnel with app and domain rules — observation and capture run in every full-tunnel session
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Observation wish + onForwardedAnswer recording gated on ConnectParams.RulesApply (Full tunnel, not exit-node, not mesh-only)
-  - id: groups-plan
-    resource: plans/features/exit-rules-mandatory-groups-collapse.md
-    title: Feature plan (mandatory group membership + collapsible UI groups)
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/ExitRoutingPolicy.cs
     title: WantsObservation wish decoupled from rule count

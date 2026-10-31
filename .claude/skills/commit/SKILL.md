@@ -1,6 +1,6 @@
 ---
 name: commit
-description: Commit the current changes with a description in English, automatically archiving plans completed by the commit. Use when the user asks to commit, save changes, or says "commit".
+description: Commit the current changes with a description in English, automatically closing the GitHub issues completed by the commit. Use when the user asks to commit, save changes, or says "commit".
 disable-model-invocation: false
 ---
 
@@ -26,18 +26,18 @@ Commit staged or unstaged changes with an English-language commit message that m
 
 6. Confirm success by printing the new commit hash and first line.
 
-7. **Auto-archive completed plans.** After a successful commit, check every file under `plans/<kind>/` (not `plans/archive/`) that this run committed: if its frontmatter says `status: implemented`, archive it per `plans/README.md`. Skip when the result is only partial (`partially-implemented`, or an `## Implementation Result` with failed/blocked tasks) — report why instead. Remaining manual checks do NOT block archiving; note them in the Archive-table row as deployment-time verification (repo precedent). Steps, one commit per plan:
+7. **Close the issues this commit completes.** Work is tracked as issues on Project #1; every constant and MCP call (tool + arguments) is in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes.
 
-   a. In the plan file set frontmatter `status: completed`, keep `updated:` at today, and insert right after the title heading:
-      `## Status: Completed (<YYYY-MM-DD> — <impl-commit>)` where `<impl-commit>` is the implementing commit (the one just created when it carried code changes; otherwise this archive commit).
+   a. **Identify them before writing the message (step 4):** the issue an `implement` run in this conversation worked on, or open issues whose card is `In review` and whose work is in this diff (`list_project_items` with `"query": "status:\"In review\""`, then `issue_read`). Ask the user when unsure; when there are none, skip step 7.
 
-   b. Stage ALL of it together so git records a rename with content, not a bare 100% move followed by an orphan edit: `git mv plans/<kind>/<slug>.md plans/archive/<kind>/` then re-apply/keep the step-a edits and `git add` both the moved file and `plans/README.md`.
+   b. **Skip partial results.** An issue with label `blocked`, a `### Failed: …` comment, or an `## Implementation Result` comment with failed/blocked tasks is not closed — leave it open and tell the user why. Remaining manual checks do NOT block closing: they are deployment-time verification (repo precedent).
 
-   c. Update `plans/README.md`: remove the item's row from its open table (leave `_None open._` if it becomes empty) and prepend to the Archive table:
-      `| [<title>](archive/<kind>/<slug>.md) | <kind> | <YYYY-MM-DD> (<impl-commit>[; remaining manual checks remain as deployment-time verification]) |`.
+   c. **Message:** add one `Closes #N` line per completed issue to the commit body — pushing it to `master` closes the issue.
 
-   d. Commit with a message like `docs(plans): archive <slug>` and confirm the log shows `rename plans/{ => archive}/...` plus no leftover unstaged edit of that file.
+   d. **Close now unless the user is pushing now** (this skill never pushes): close via `issue_write` with `state: closed`, `state_reason: completed`, then comment `Completed in <full commit SHA> — <first line>` plus any remaining manual checks as deployment-time verification (`add_issue_comment`).
+
+   e. **Done fallback.** Once closed, the project workflow `Item closed` moves the card to `Done`. Read the item's `Status`; if it is not `Done`, set `Status` = `Done` with `update_project_item`.
 
 ## Completion criterion
 
-A new commit exists on HEAD whose message is in English and follows the repo's observed style, it carries no `Co-Authored-By:` or other attribution trailer, and no unintended files were staged. When step 7 triggered: every committed plan with `status: implemented` now lives under `plans/archive/<kind>/` as a git rename carrying its Completed status edit, both README tables match reality, and the archive commit(s) exist — nothing about those plans left unstaged.
+A new commit exists on HEAD whose message is in English and follows the repo's observed style, it carries no `Co-Authored-By:` or other attribution trailer, and no unintended files were staged. When step 7 triggered: the message carries `Closes #N` for every completed issue; each such issue is closed as `completed` with a comment citing the commit SHA (or will be closed by the push the user is making now) and its card is `Done`; issues with a partial result stay open, and the user was told why.

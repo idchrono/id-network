@@ -134,7 +134,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
     /// <summary>The uid owning the socket of <paramref name="flow"/>: <c>ConnectivityManager.getConnectionOwnerUid</c>, which answers the
     /// active VPN app for connections on its own interface — local = the TUN packet's source (this session's VPN address), remote = its
     /// destination. Null when the system knows no owner (<c>Process.INVALID_UID</c>); a refusal throws and the resolver logs it.
-    /// JNI hygiene (the open SIGABRT bug, plans/bugs/android-webview-interceptor-jni-sigabrt.md): the four Java objects built here are
+    /// JNI hygiene (the open SIGABRT bug, https://github.com/idchrono/id-network/issues/2): the four Java objects built here are
     /// ours and are disposed before returning; the ConnectivityManager is a system service the context caches, whose managed peer other
     /// code may share (IdNetVpnService keeps one) — disposing it would pull the reference from under them — so it is fetched per call
     /// and neither disposed nor stored. Nothing here keeps a Java reference past the call.</summary>

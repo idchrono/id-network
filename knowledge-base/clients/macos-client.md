@@ -4,11 +4,8 @@ title: macOS client (idnet-client-mac)
 description: macOS client built on the shared IdNet.Client.Core — utun TUN, ifconfig/route routing, three pf marker blocks (DNS redirection for direct-doh, exit-node NAT, app-direct relay redirect), traffic-rule app groups by socket-owner lookup (bundle id or executable path → the group's exit node; "this device" through a pf-fed local relay, implemented but disabled), launchd service mode, and the same web UI as the Linux client.
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
-  - id: traffic-rules-switches-plan
-    resource: plans/features/traffic-rules-switches.md
-    title: Traffic rules switches — "App rules" rename, App rules / Domain rules section switches and per-group switches; the resolver and ConnectAppMode read only the active app groups
   - id: platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
     title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
@@ -34,8 +31,8 @@ sources:
     resource: src/IdNet.Core/Net/PfDnsRedirect.cs
     title: PfDnsRedirect — the DNS rdr block, InsertInTranslationSection, EnsurePfEnabled
   - id: plan-app-groups
-    resource: plans/features/macos-app-groups.md
-    title: Feature plan macos-app-groups
+    resource: https://github.com/idchrono/id-network/issues/1
+    title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -193,7 +190,7 @@ stock file Apple's `anchor "com.apple/*"`) and never between the markers of an i
 ## App groups (app identity and the local relay)
 
 Routing → Traffic rules → **App rules** (the app groups; the section was named "App groups" before plan
-traffic-rules-switches) work on macOS (plan macos-app-groups) with the Linux cgroup v2 semantics, minus "this device" for
+traffic-rules-switches) work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus "this device" for
 now. Full mechanics: [route modes — macOS owner lookup and the local relay](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet

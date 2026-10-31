@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Deploy and run
-description: End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, host hardening of the server VPS (unattended-upgrades with 04:00 auto-reboot, key-only sshd drop-in + fail2ban, --firewall default-deny via scripts/open-firewall.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place.
+description: "End-to-end deployment guide: binary server deploy over SSH (deploy-server.sh / install-service-linux.sh), the target's root/passwordless-sudo requirement, host hardening of the server VPS (unattended-upgrades with 04:00 auto-reboot, key-only sshd drop-in + fail2ban, --firewall default-deny via scripts/open-firewall.sh), client release publishing from the admin web UI for self-updates, client join, verification, revocation, DNS, the UDP/TCP data-plane transport choice, setting the log level (IDNET_LOG_LEVEL / --log-level), backups/restore, update/rollback, migrating the legacy container deploys in place."
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-30T19:26:18Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
 sources:
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
@@ -363,7 +363,7 @@ no firewall (`INPUT ACCEPT`), root + password SSH (cloud-init's `/etc/ssh/sshd_c
 in this order: patching first (later steps then run on a patched openssh/openssl), then SSH, then the firewall. The
 commands target Debian/Ubuntu (Ubuntu 24.04 tested); `<host>` is your server, the example values (`7443`, `8789`, web
 port `8787`, NPM subnet `172.31.99.0/24`, mesh TUN `idnetE0`) are the defaults / a typical layout.
-Plan [vps-external-security-hardening](../../plans/tasks/vps-external-security-hardening.md) has the audit behind it.
+Plan vps-external-security-hardening (`plans/archive/tasks/vps-external-security-hardening.md`, removed from the tree — see git a120a62) has the audit behind it.
 
 ### Lockout safety (before every SSH or firewall step)
 
