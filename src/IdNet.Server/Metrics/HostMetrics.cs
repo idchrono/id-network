@@ -3,12 +3,14 @@ using System.Globalization;
 namespace IdNet.Server.Metrics;
 
 /// <summary>One whole-host sample (plan sqlite-storage-and-server-dashboard task 08): CPU busy %, RAM used/total,
-/// data-dir disk free/total and the 1/5/15-minute load average. Every field is individually optional — a source that
-/// cannot be read or parsed on this machine simply yields null while the rest of the sample stays intact, so one
-/// broken metric never voids the tick.<para/>
+/// data-dir disk free/total, the 1/5/15-minute load average and swap used/total (plan #8). Every field is individually
+/// optional — a source that cannot be read or parsed on this machine simply yields null while the rest of the sample
+/// stays intact, so one broken metric never voids the tick.<para/>
 /// <see cref="CpuPct"/> is the busy percentage over the interval since the previous <c>Sample()</c> call (the kernel
 /// counters are cumulative), so the FIRST sample of a process has it null by construction.
-/// <see cref="LoadAvg"/> is exactly three entries when present.</summary>
+/// <see cref="LoadAvg"/> is exactly three entries when present.
+/// <see cref="SwapTotalBytes"/> is 0 (not null) on a host with no swap configured; <see cref="SwapUsedBytes"/> is
+/// <c>SwapTotal − SwapFree</c> and null whenever either key is missing/malformed or free exceeds total.</summary>
 public readonly record struct HostSample(
     double? CpuPct,
     long? RamUsedBytes,
@@ -16,11 +18,14 @@ public readonly record struct HostSample(
     long? DiskFreeBytes,
     long? DiskTotalBytes,
     string? DiskPath,
-    IReadOnlyList<double>? LoadAvg);
+    IReadOnlyList<double>? LoadAvg,
+    long? SwapUsedBytes,
+    long? SwapTotalBytes);
 
 /// <summary>Reads the host's own vitals for the Dashboard (task 08). Linux sources: <c>/proc/stat</c> aggregate
 /// <c>cpu</c> line (busy % = delta between consecutive <see cref="Sample"/> calls, idle accounting included),
-/// <c>/proc/meminfo</c> (<c>MemTotal − MemAvailable</c>) and <c>/proc/loadavg</c>; disk usage via <see cref="DriveInfo"/>
+/// <c>/proc/meminfo</c> (RAM <c>MemTotal − MemAvailable</c>, swap <c>SwapTotal − SwapFree</c>, the file read once per
+/// sample) and <c>/proc/loadavg</c>; disk usage via <see cref="DriveInfo"/>
 /// resolved to the mount covering the server data directory.<para/>
 /// Posture: ANY read or parse failure yields null for just that field — this class never throws. On non-Linux hosts
 /// (no /proc) every source is skipped up front and each call returns an all-null sample object; disk numbers are part
@@ -65,14 +70,16 @@ public sealed class HostMetricsSampler
     {
         if (!_procFsOs)
         {
-            return new HostSample(null, null, null, null, null, null, null); // unsupported OS: empty object, no probing
+            return new HostSample(null, null, null, null, null, null, null, null, null); // unsupported OS: empty object, no probing
         }
 
         var cpuPct = SampleCpuPercent();
-        var (ramUsed, ramTotal) = SampleMemory();
+        var memInfo = SafeInvoke(_readMemInfo); // one read feeds both RAM and swap, so they describe the same instant
+        var (ramUsed, ramTotal) = SampleMemory(memInfo);
+        var (swapUsed, swapTotal) = SampleSwap(memInfo);
         var (diskFree, diskTotal, diskPath) = SampleDisk();
         var loadAvg = SampleLoadAvg();
-        return new HostSample(cpuPct, ramUsed, ramTotal, diskFree, diskTotal, diskPath, loadAvg);
+        return new HostSample(cpuPct, ramUsed, ramTotal, diskFree, diskTotal, diskPath, loadAvg, swapUsed, swapTotal);
     }
 
     // ---- /proc/stat -----------------------------------------------------------------------------------------------
@@ -167,9 +174,8 @@ public sealed class HostMetricsSampler
 
     // ---- /proc/meminfo --------------------------------------------------------------------------------------------
 
-    private (long? Used, long? Total) SampleMemory()
+    private static (long? Used, long? Total) SampleMemory(string? text)
     {
-        var text = SafeInvoke(_readMemInfo);
         if (text is null)
         {
             return (null, null);
@@ -180,6 +186,23 @@ public sealed class HostMetricsSampler
         long? ramTotal = totalKb is { } t ? SaturateMultiply(t, 1024) : null;
         long? ramUsed = totalKb is { } t2 && availKb is { } a && a <= t2 ? SaturateMultiply(t2 - a, 1024) : null;
         return (ramUsed, ramTotal);
+    }
+
+    /// <summary>Swap used/total in bytes from the same meminfo text as RAM. A host without swap prints
+    /// <c>SwapTotal: 0 kB</c> / <c>SwapFree: 0 kB</c> → 0/0, not null. Used needs both keys and free ≤ total;
+    /// a swap parse failure never touches the RAM fields.</summary>
+    private static (long? Used, long? Total) SampleSwap(string? text)
+    {
+        if (text is null)
+        {
+            return (null, null);
+        }
+
+        var totalKb = ParseMemInfoKb(text, "SwapTotal:");
+        var freeKb = ParseMemInfoKb(text, "SwapFree:");
+        long? swapTotal = totalKb is { } t ? SaturateMultiply(t, 1024) : null;
+        long? swapUsed = totalKb is { } t2 && freeKb is { } f && f <= t2 ? SaturateMultiply(t2 - f, 1024) : null;
+        return (swapUsed, swapTotal);
     }
 
     /// <summary>Value in kB of one meminfo key ("MemTotal:"), or null when absent/malformed. The kernel prints whole

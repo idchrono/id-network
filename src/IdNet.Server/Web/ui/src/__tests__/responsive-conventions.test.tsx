@@ -55,11 +55,12 @@ const dashboard: DashboardResponse = {
     generatedAtUtc: "2026-01-15T12:00:00.000Z",
     host: {
         cpuPct: 12.5, ramUsedBytes: 2_000_000_000, ramTotalBytes: 8_000_000_000,
+        swapUsedBytes: 300_000_000, swapTotalBytes: 2_000_000_000,
         diskFreeBytes: 12_345_678, diskTotalBytes: 99_000_000_000, diskPath: "/var/lib/idnet",
         loadAvg: [0.12, 0.08, 0.03], rangeHours: 1, bucketSeconds: 60,
         history: [
-            { tsUtc: "2026-01-15T11:55:00.000Z", cpuPct: 8, ramUsedBytes: 1_900_000_000 },
-            { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 12.5, ramUsedBytes: 2_000_000_000 },
+            { tsUtc: "2026-01-15T11:55:00.000Z", cpuPct: 8, ramUsedBytes: 1_900_000_000, swapUsedBytes: 250_000_000 },
+            { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 12.5, ramUsedBytes: 2_000_000_000, swapUsedBytes: 300_000_000 },
         ],
     },
     traffic: {

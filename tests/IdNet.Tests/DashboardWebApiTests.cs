@@ -12,7 +12,7 @@ namespace IdNet.Tests;
 /// and per-month split from seeded traffic_monthly rows (union across months, missing side zeroed, names resolved at read time via the client
 /// records so unknown ids carry no name property); the December↔January boundary of the month-pair helper pinned directly (local-time bucketing
 /// happens at WRITE — the endpoint just selects the stored "yyyy-MM" strings); the host block (plan #6): `range` 1h/4h/12h (default 1h, else
-/// 400) and `since` (malformed → 400), per-minute bucket history (avg/max CPU, avg RAM, nulls omitted per point) oldest→newest, `since`
+/// 400) and `since` (malformed → 400), per-minute bucket history (avg/max CPU, avg RAM/swap, nulls omitted per point) oldest→newest, `since`
 /// re-sending its own bucket plus newer ones and clamped to the window start, gauges from the newest RAW sample, host omitted when no sample
 /// is in the window but kept (empty history) on a delta with nothing newer; the no-store case answering 200 WITHOUT a host field, empty rows
 /// and zero storage files created; auth enforced like every other /api route (401 without/with-a-wrong token, checked before the query).</summary>
@@ -263,6 +263,57 @@ public class DashboardWebApiTests : IAsyncLifetime
         if (host.TryGetProperty("loadAvg", out var load)) // live /proc read — environment-dependent presence, shape-pinned when present
         {
             Assert.Equal(3, load.GetArrayLength());
+        }
+    }
+
+    [Fact]
+    public async Task Swap_Gauges_Come_From_Newest_Sample_And_History_Carries_Rounded_Swap_Average_In_Full_And_Delta()
+    {
+        // 11:00 bucket — swap 100/101/101 → avg 100.67 → 101; 11:59 bucket — swap 300/500 → avg 400; the 11:59:55 row
+        // (500 of 5000) is the newest RAW sample, so the gauges are 500/5000 — not the bucket average, not the older total.
+        var t = FakeNowUtc;
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-60).AddSeconds(10), 10, 1000, 8000, 1, 2, 100, 4000));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-60).AddSeconds(20), 10, 1000, 8000, 1, 2, 101, 4000));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-60).AddSeconds(30), 10, 1000, 8000, 1, 2, 101, 4000));
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-1).AddSeconds(55), 60, 6000, 8000, 7000, 10000, 500, 5000)); // newest → gauges
+        _samples.Insert(new HostSampleStore.Sample(t.AddMinutes(-1).AddSeconds(5), 40, 5000, 8000, 6000, 10000, 300, 4000));
+
+        using (var full = await GetAsync()) // full answer
+        {
+            var host = full.RootElement.GetProperty("host");
+            Assert.Equal(500, host.GetProperty("swapUsedBytes").GetInt64());
+            Assert.Equal(5000, host.GetProperty("swapTotalBytes").GetInt64());
+            var history = host.GetProperty("history").EnumerateArray().ToArray();
+            Assert.Equal(["2026-10-30T11:00:00.000Z", "2026-10-30T11:59:00.000Z"], HistoryTs(host));
+            Assert.Equal(["cpuMaxPct", "cpuPct", "ramUsedBytes", "swapUsedBytes", "tsUtc"], KeySet(history[0]));
+            Assert.Equal(101, history[0].GetProperty("swapUsedBytes").GetInt64()); // 100.67 rounded to a long
+            Assert.Equal(400, history[1].GetProperty("swapUsedBytes").GetInt64());
+        }
+
+        using (var delta = await GetAsync("/api/dashboard?since=2026-10-30T11:59:00.000Z")) // `since` delta: same projection
+        {
+            var host = delta.RootElement.GetProperty("host");
+            Assert.Equal(500, host.GetProperty("swapUsedBytes").GetInt64());
+            Assert.Equal(5000, host.GetProperty("swapTotalBytes").GetInt64());
+            var point = Assert.Single(host.GetProperty("history").EnumerateArray());
+            Assert.Equal(400, point.GetProperty("swapUsedBytes").GetInt64());
+        }
+    }
+
+    [Fact]
+    public async Task Swap_Properties_Are_Omitted_Not_Null_When_Stored_Swap_Is_Null()
+    {
+        SeedHostSamples(); // every seeded row leaves swap null (a host without swap, or an unread figure)
+
+        foreach (var path in new[] { "/api/dashboard", "/api/dashboard?since=2026-10-30T11:59:00.000Z" }) // full and delta
+        {
+            using var doc = await GetAsync(path);
+            var host = doc.RootElement.GetProperty("host");
+            Assert.False(host.TryGetProperty("swapUsedBytes", out _));  // absent, never `null` or a fake 0
+            Assert.False(host.TryGetProperty("swapTotalBytes", out _));
+            var history = host.GetProperty("history").EnumerateArray().ToArray();
+            Assert.NotEmpty(history);
+            Assert.All(history, p => Assert.False(p.TryGetProperty("swapUsedBytes", out _)));
         }
     }
 

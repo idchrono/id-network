@@ -88,6 +88,70 @@ public class HostMetricsSamplerTests
     }
 
     [Fact]
+    public void MemInfo_Swap_Yields_Total_And_Used_Minus_SwapFree_In_Bytes()
+    {
+        var sample = Sampler(mem: "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\nSwapCached:     1024 kB\nSwapTotal:   4194300 kB\nSwapFree:    3145724 kB\n").Sample();
+        Assert.Equal(4194300L * 1024, sample.SwapTotalBytes);
+        Assert.Equal((4194300L - 3145724L) * 1024, sample.SwapUsedBytes); // SwapCached must not be mistaken for a swap key
+    }
+
+    [Fact]
+    public void MemInfo_Zero_Swap_Is_Zero_Over_Zero_Not_Null()
+    {
+        var sample = Sampler(mem: MemFixture + "\nSwapFree:              0 kB\n").Sample();
+        Assert.Equal(0L, sample.SwapTotalBytes);
+        Assert.Equal(0L, sample.SwapUsedBytes); // no swap configured is a real 0/0, distinct from "unreadable"
+    }
+
+    [Theory]
+    [InlineData("SwapFree:    3145724 kB\n")]  // SwapTotal missing
+    [InlineData("SwapTotal:   4194300 kB\n")]  // SwapFree missing
+    public void MemInfo_Missing_Swap_Key_Omits_Swap_But_Keeps_Ram(string swapLines)
+    {
+        var sample = Sampler(mem: "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\n" + swapLines).Sample();
+        Assert.Null(sample.SwapUsedBytes);
+        Assert.Equal(16384256L * 1024, sample.RamTotalBytes);
+        Assert.Equal((16384256L - 8192128L) * 1024, sample.RamUsedBytes);
+        if (swapLines.StartsWith("SwapTotal:", StringComparison.Ordinal))
+        {
+            Assert.Equal(4194300L * 1024, sample.SwapTotalBytes); // total alone is still known
+        }
+        else
+        {
+            Assert.Null(sample.SwapTotalBytes);
+        }
+    }
+
+    [Theory]
+    [InlineData("SwapTotal:   lots kB\nSwapFree:    3145724 kB\n", true)]  // malformed total → both null
+    [InlineData("SwapTotal:   4194300 MB\nSwapFree:    3145724 kB\n", true)] // unexpected unit → both null
+    [InlineData("SwapTotal:   4194300 kB\nSwapFree:    -12 kB\n", false)]   // malformed free → used null, total kept
+    public void MemInfo_Malformed_Swap_Value_Omits_Swap_And_Keeps_Ram(string swapLines, bool totalMalformed)
+    {
+        var sample = Sampler(mem: "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\n" + swapLines).Sample();
+        Assert.Null(sample.SwapUsedBytes);
+        if (totalMalformed)
+        {
+            Assert.Null(sample.SwapTotalBytes);
+        }
+        else
+        {
+            Assert.Equal(4194300L * 1024, sample.SwapTotalBytes);
+        }
+
+        Assert.Equal(16384256L * 1024, sample.RamTotalBytes);
+        Assert.Equal((16384256L - 8192128L) * 1024, sample.RamUsedBytes);
+    }
+
+    [Fact]
+    public void MemInfo_SwapFree_Above_SwapTotal_Omits_Used_Keeps_Total()
+    {
+        var sample = Sampler(mem: "SwapTotal:   1000 kB\nSwapFree:    2000 kB\n").Sample();
+        Assert.Equal(1000L * 1024, sample.SwapTotalBytes);
+        Assert.Null(sample.SwapUsedBytes); // never report a negative used figure
+    }
+
+    [Fact]
     public void LoadAvg_Parses_First_Three_Columns()
     {
         var sample = Sampler(load: "0.52 0.58 0.79 1/1583 12345\n").Sample();
@@ -130,6 +194,8 @@ public class HostMetricsSamplerTests
         Assert.Null(s.CpuPct);
         Assert.Null(s.RamTotalBytes);
         Assert.Null(s.RamUsedBytes);
+        Assert.Null(s.SwapTotalBytes);
+        Assert.Null(s.SwapUsedBytes);
         Assert.Null(s.LoadAvg);
     }
 
@@ -145,6 +211,8 @@ public class HostMetricsSamplerTests
         Assert.Null(s.DiskTotalBytes);
         Assert.Null(s.DiskPath);
         Assert.Null(s.LoadAvg);
+        Assert.Null(s.SwapUsedBytes);
+        Assert.Null(s.SwapTotalBytes);
     }
 
     [Fact]
@@ -237,7 +305,7 @@ internal static class HostSampleRows
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
         connection.Open();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total FROM host_samples ORDER BY ts_utc ASC;";
+        command.CommandText = "SELECT ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total, swap_used, swap_total FROM host_samples ORDER BY ts_utc ASC;";
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -247,7 +315,9 @@ internal static class HostSampleRows
                 reader.IsDBNull(2) ? null : reader.GetInt64(2),
                 reader.IsDBNull(3) ? null : reader.GetInt64(3),
                 reader.IsDBNull(4) ? null : reader.GetInt64(4),
-                reader.IsDBNull(5) ? null : reader.GetInt64(5)));
+                reader.IsDBNull(5) ? null : reader.GetInt64(5),
+                reader.IsDBNull(6) ? null : reader.GetInt64(6),
+                reader.IsDBNull(7) ? null : reader.GetInt64(7)));
         }
 
         return result;
@@ -411,6 +481,124 @@ public class HostSampleStoreTests : IDisposable
         Assert.Equal(new HostSampleStore.Sample(FrozenNow, 42.5, 1000, 2000, null, 4000), latest.Value);
     }
 
+    [Fact]
+    public void Insert_And_Latest_Round_Trip_Swap_Values_And_Nulls()
+    {
+        var store = OpenStore();
+        var path = Path.Combine(_dir, "idnet.db");
+
+        store.Insert(new HostSampleStore.Sample(FrozenNow.AddSeconds(-1), 10, 100, 200, 300, 400, 1024, 4096));
+        Assert.Equal(new HostSampleStore.Sample(FrozenNow.AddSeconds(-1), 10, 100, 200, 300, 400, 1024, 4096), store.Latest());
+
+        store.Insert(new HostSampleStore.Sample(FrozenNow, 20, 100, 200, 300, 400, null, null)); // unreadable swap → NULLs
+        var latest = store.Latest();
+        Assert.NotNull(latest);
+        Assert.Null(latest.Value.SwapUsedBytes);
+        Assert.Null(latest.Value.SwapTotalBytes);
+
+        var rows = HostSampleRows.All(path);
+        Assert.Equal(1024L, rows[0].SwapUsedBytes);
+        Assert.Equal(4096L, rows[0].SwapTotalBytes);
+        Assert.Null(rows[1].SwapUsedBytes);
+        Assert.Null(rows[1].SwapTotalBytes);
+    }
+
+    [Fact]
+    public void Buckets_Average_Swap_Used_Over_Non_Null_Rows_And_Null_When_All_Swap_Rows_Are_Null()
+    {
+        var store = OpenStore();
+        var m1 = FrozenNow.AddMinutes(-2); // 11:58:00
+        var m2 = FrozenNow.AddMinutes(-1); // 11:59:00
+        store.Insert(new HostSampleStore.Sample(m1.AddSeconds(5), 10, 1000, 8000, null, null, 1000, 4000));
+        store.Insert(new HostSampleStore.Sample(m1.AddSeconds(10), 10, 1000, 8000, null, null, null, null)); // ignored by AVG
+        store.Insert(new HostSampleStore.Sample(m1.AddSeconds(15), 10, 1000, 8000, null, null, 3000, 4000));
+        store.Insert(new HostSampleStore.Sample(m2.AddSeconds(5), 10, 1000, 8000, null, null, null, null));
+        store.Insert(new HostSampleStore.Sample(m2.AddSeconds(10), 10, 1000, 8000, null, null, null, null));
+
+        var buckets = store.Buckets(m1, TimeSpan.FromMinutes(1));
+
+        Assert.Equal(2, buckets.Count);
+        Assert.Equal(2000.0, buckets[0].SwapUsedAvgBytes!.Value, precision: 9);
+        Assert.Null(buckets[1].SwapUsedAvgBytes); // all-NULL swap bucket → null, not a fabricated zero
+        Assert.Equal(1000.0, buckets[1].RamUsedAvgBytes!.Value, precision: 9);
+    }
+
+    [Fact]
+    public void Open_Drops_And_Recreates_An_Old_Schema_Table_Without_Swap_Columns()
+    {
+        var path = Path.Combine(_dir, "idnet.db");
+        ExecuteRaw(path, """
+            CREATE TABLE host_samples (
+                ts_utc    INTEGER NOT NULL,
+                cpu_pct   REAL    NULL,
+                ram_used  INTEGER NULL,
+                ram_total INTEGER NULL,
+                disk_free INTEGER NULL,
+                disk_total INTEGER NULL
+            );
+            CREATE INDEX host_samples_ts ON host_samples(ts_utc);
+            INSERT INTO host_samples (ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total) VALUES (1, 5, 1, 2, 3, 4);
+            """);
+        Assert.DoesNotContain("swap_used", ColumnNames(path)); // precondition: genuinely the old schema
+        Assert.Equal(1L, RowCount(path)); // counted raw: HostSampleRows.All reads the swap columns this table lacks
+
+        _ = OpenStore();
+
+        var columns = ColumnNames(path);
+        Assert.Contains("swap_used", columns);
+        Assert.Contains("swap_total", columns);
+        Assert.Empty(HostSampleRows.All(path)); // old row went with the dropped table
+    }
+
+    [Fact]
+    public void Fresh_Db_Gets_Swap_Columns_And_Reopening_A_Current_Db_Keeps_Its_Rows()
+    {
+        var path = Path.Combine(_dir, "idnet.db");
+        var store = OpenStore();
+        var columns = ColumnNames(path);
+        Assert.Contains("swap_used", columns);
+        Assert.Contains("swap_total", columns);
+        store.Insert(Row(FrozenNow, cpuPct: 7));
+
+        _ = OpenStore(); // second open on an already-current schema: no drop
+
+        Assert.Equal(FrozenNow, Assert.Single(HostSampleRows.All(path)).TimestampUtc);
+    }
+
+    private static void ExecuteRaw(string dbPath, string sql)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private static long RowCount(string dbPath)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM host_samples;";
+        return (long)command.ExecuteScalar()!;
+    }
+
+    private static List<string> ColumnNames(string dbPath)
+    {
+        var result = new List<string>();
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT name FROM pragma_table_info('host_samples');";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            result.Add(reader.GetString(0));
+        }
+
+        return result;
+    }
+
     private static HostSampleStore.Sample Row(DateTime tsUtc, double? cpuPct = null) => new(tsUtc, cpuPct, 1, 2, 3, 4);
 }
 
@@ -466,6 +654,23 @@ public class HostMetricsReporterTests : IDisposable
         Assert.Equal(FrozenNow.AddMinutes(2), rows[1].TimestampUtc);
         Assert.Null(rows[0].CpuPct);                    // first tick has no delta yet
         Assert.Equal(25.0, rows[1].CpuPct!.Value, precision: 9);
+    }
+
+    [Fact]
+    public void Tick_Persists_Swap_Used_And_Total_From_The_Meminfo_Fixture()
+    {
+        var path = Path.Combine(_dir, "idnet.db");
+        var store = new HostSampleStore(path, clock: () => FrozenNow);
+        const string mem = "MemTotal:   16384256 kB\nMemAvailable: 8192128 kB\nSwapTotal:   4194300 kB\nSwapFree:    3145724 kB\n";
+        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => null, () => mem, () => null, osIsLinux: true);
+        var reporter = new HostMetricsReporter("unused-dir", store, clock: () => FrozenNow, sampler: sampler);
+
+        reporter.Tick();
+
+        var row = Assert.Single(HostSampleRows.All(path));
+        Assert.Equal(4194300L * 1024, row.SwapTotalBytes);
+        Assert.Equal((4194300L - 3145724L) * 1024, row.SwapUsedBytes);
+        Assert.Equal(16384256L * 1024, row.RamTotalBytes); // swap rides alongside RAM, not instead of it
     }
 
     [Fact]

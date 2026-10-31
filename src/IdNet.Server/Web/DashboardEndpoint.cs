@@ -17,18 +17,19 @@ public sealed record DashboardSources(MetricsStore? Traffic, HostSampleStore? Sa
 
 /// <summary>The admin Dashboard feed (plan sqlite-storage-and-server-dashboard task 09): GET /api/dashboard answers
 /// <c>{ generatedAtUtc, host?, traffic }</c>. Wire shape (camelCase like every other /api route, nulls omitted per the
-/// shared contract): <c>host</c> = { cpuPct, ramUsedBytes, ramTotalBytes, diskFreeBytes, diskTotalBytes, diskPath,
-/// loadAvg[], rangeHours, bucketSeconds, history: [{ tsUtc, cpuPct, cpuMaxPct, ramUsedBytes }] } (plan #6).<para/>
+/// shared contract): <c>host</c> = { cpuPct, ramUsedBytes, ramTotalBytes, swapUsedBytes, swapTotalBytes, diskFreeBytes,
+/// diskTotalBytes, diskPath, loadAvg[], rangeHours, bucketSeconds, history: [{ tsUtc, cpuPct, cpuMaxPct, ramUsedBytes,
+/// swapUsedBytes }] } (plan #6, swap: plan #8).<para/>
 /// Query <c>range</c> ∈ {1h, 4h, 12h} (absent → 1h; anything else → 400 "bad range") selects the window
 /// [now − range, now]; optional <c>since</c> (ISO-8601, naive = UTC; malformed → 400 "bad since") asks for a delta.
 /// <c>history</c> is <see cref="HostSampleStore.Buckets"/> at <see cref="BucketSize"/> (1 min) from
 /// <c>max(floorMinute(since ?? windowStart), floorMinute(windowStart))</c>, oldest→newest: <c>tsUtc</c> = bucket start,
-/// <c>cpuPct</c>/<c>ramUsedBytes</c> = bucket averages, <c>cpuMaxPct</c> = bucket peak. A client re-polling with
+/// <c>cpuPct</c>/<c>ramUsedBytes</c>/<c>swapUsedBytes</c> = bucket averages, <c>cpuMaxPct</c> = bucket peak. A client re-polling with
 /// <c>since</c> = its last bucket's tsUtc gets that (possibly still filling) bucket re-sent plus newer ones; a
 /// <c>since</c> older than the window is clamped to the window start. The gauges come from the newest RAW sample
 /// (<see cref="HostSampleStore.Latest"/>), not a bucket average; when there is no store, no sample, or the newest sample
 /// predates the window, the WHOLE host block is OMITTED, never faked with zeros — a delta with nothing newer keeps
-/// <c>host</c> with <c>history: []</c>. Because host_samples persists only ts/cpu/ram/disk-bytes, the two figures
+/// <c>host</c> with <c>history: []</c>. Because host_samples persists only ts/cpu/ram/swap/disk-bytes, the two figures
 /// it cannot carry — <c>diskPath</c> and <c>loadAvg</c> — are read LIVE per request through a fresh
 /// <see cref="HostMetricsSampler"/> on the data dir (that sampler never throws; an unsupported OS just yields nulls →
 /// fields omitted).<para/>
@@ -140,6 +141,8 @@ internal static class DashboardEndpoint
             cpuPct = latest.CpuPct,
             ramUsedBytes = latest.RamUsedBytes,
             ramTotalBytes = latest.RamTotalBytes,
+            swapUsedBytes = latest.SwapUsedBytes,
+            swapTotalBytes = latest.SwapTotalBytes,
             diskFreeBytes = latest.DiskFreeBytes,
             diskTotalBytes = latest.DiskTotalBytes,
             diskPath,
@@ -152,6 +155,7 @@ internal static class DashboardEndpoint
                 cpuPct = b.CpuAvgPct,
                 cpuMaxPct = b.CpuMaxPct,
                 ramUsedBytes = b.RamUsedAvgBytes is { } ram ? (long?)Math.Round(ram) : null,
+                swapUsedBytes = b.SwapUsedAvgBytes is { } swap ? (long?)Math.Round(swap) : null,
             }).ToArray(),
         };
     }

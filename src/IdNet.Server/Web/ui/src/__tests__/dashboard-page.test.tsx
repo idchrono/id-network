@@ -20,11 +20,12 @@ const full: DashboardResponse = {
     generatedAtUtc: "2026-01-15T12:00:00.000Z",
     host: {
         cpuPct: 12.5, ramUsedBytes: 2_000_000_000, ramTotalBytes: 8_000_000_000,
+        swapUsedBytes: 512 * 1024 ** 2, swapTotalBytes: 2 * 1024 ** 3,
         diskFreeBytes: 40 * 1024 ** 3, diskTotalBytes: 100 * 1024 ** 3, diskPath: "/var/lib/idnet",
         loadAvg: [0.12, 0.08, 0.03], rangeHours: 1, bucketSeconds: 60,
         history: [
-            { tsUtc: "2026-01-15T11:59:00.000Z", cpuPct: 8, ramUsedBytes: 1_900_000_000 },
-            { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 12.5, ramUsedBytes: 2_000_000_000 },
+            { tsUtc: "2026-01-15T11:59:00.000Z", cpuPct: 8, ramUsedBytes: 1_900_000_000, swapUsedBytes: 768 * 1024 ** 2 },
+            { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 12.5, ramUsedBytes: 2_000_000_000, swapUsedBytes: 512 * 1024 ** 2 },
         ],
     },
     traffic: {
@@ -46,8 +47,8 @@ describe("Dashboard tab", () => {
         expect(root.querySelector("#dash-disk .dash-val")?.textContent).toContain("40.00 GB");
         expect(root.querySelector("#dash-disk p")?.textContent).toContain("/var/lib/idnet");
         expect(root.querySelector("#dash-load .dash-val")?.textContent).toContain("0.12 · 0.08 · 0.03");
-        const sparks = root.querySelectorAll(".sparkline polyline"); // cpu + ram history series as inline SVG
-        expect(sparks.length).toBe(2);
+        const sparks = root.querySelectorAll(".sparkline polyline"); // cpu + ram + swap history series as inline SVG
+        expect(sparks.length).toBe(3);
         expect(sparks[0].getAttribute("points")).toContain(",");
     });
 
@@ -232,6 +233,57 @@ describe("Dashboard sparklines", () => {
         cleanup();
         ({ view } = await renderAuthed({ "/api/dashboard": withHistory([at("11:59", 44), at("12:00", 30, 35)]) }));
         expect(view.container.querySelector("#dash-cpu .sparkline")?.getAttribute("aria-label")).toBe("cpu % over the last 1 h — peak 44.0%");
+    });
+});
+
+// Plan #8: a swap card cloned from memory, right after it — used / total + sparkline with a peak label when swap exists,
+// a muted "no swap configured" line when the total is 0, and "— / —" like other null gauges when the total is unknown.
+describe("Dashboard swap card", () => {
+    const withSwap = (swapUsedBytes: number | null | undefined, swapTotalBytes: number | null | undefined): DashboardResponse => ({
+        ...full,
+        host: { ...full.host!, swapUsedBytes, swapTotalBytes },
+    });
+    const text = (el: Element | null | undefined): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
+
+    it("sits immediately after the memory card", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": full });
+        const swap = view.container.querySelector("#dash-swap");
+        expect(swap).not.toBeNull();
+        expect(view.container.querySelector("#dash-ram")?.nextElementSibling).toBe(swap);
+        expect(text(swap?.querySelector("h2"))).toBe("swap");
+    });
+
+    it("with swap configured: used / total and a sparkline labelled swap used … — peak …", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": full });
+        const card = view.container.querySelector("#dash-swap")!;
+        expect(text(card.querySelector(".dash-val"))).toBe("512.0 MB / 2.00 GB");
+        const spark = card.querySelector(".sparkline");
+        expect(spark).not.toBeNull();
+        expect(card.querySelectorAll(".sparkline polyline").length).toBe(1);
+        const label = spark?.getAttribute("aria-label") ?? "";
+        expect(label).toContain("swap used");
+        expect(label).toContain("peak");
+        expect(label).toBe("swap used over the last 1 h — peak 768.0 MB"); // peak is the window's max bucket, not the latest gauge
+    });
+
+    it("total 0: a muted 'no swap configured' line and no sparkline", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": withSwap(0, 0) });
+        const card = view.container.querySelector("#dash-swap")!;
+        const line = card.querySelector("p.dim");
+        expect(text(line)).toBe("no swap configured");
+        expect(card.querySelector(".dash-val")).toBeNull();
+        expect(card.querySelector(".sparkline")).toBeNull();
+    });
+
+    it("total unknown (null or omitted): '— / —' and no sparkline", async () => {
+        for (const total of [null, undefined]) {
+            const { view } = await renderAuthed({ "/api/dashboard": withSwap(undefined, total) });
+            const card = view.container.querySelector("#dash-swap")!;
+            expect(text(card.querySelector(".dash-val"))).toBe("— / —");
+            expect(card.querySelector(".sparkline")).toBeNull();
+            expect(card.textContent).not.toContain("no swap configured");
+            cleanup();
+        }
     });
 });
 

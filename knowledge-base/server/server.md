@@ -4,8 +4,17 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:54:39Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:06:00Z }
 sources:
+  - id: plan-dashboard-swap
+    resource: https://github.com/idchrono/id-network/issues/8
+    title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
+  - id: host-metrics-sampler
+    resource: src/IdNet.Server/Metrics/HostMetrics.cs
+    title: HostMetricsSampler — /proc/stat CPU deltas, one /proc/meminfo read for RAM (MemTotal − MemAvailable) and swap (SwapTotal − SwapFree), /proc/loadavg, DriveInfo disk; per-field nulls, never throws
+  - id: host-sample-store
+    resource: src/IdNet.Storage/HostSampleStore.cs
+    title: HostSampleStore — host_samples (cpu/ram/disk/swap), Latest(), minute Buckets (avg cpu/ram/swap, max cpu), 7-day prune; an outdated table without the swap columns is dropped and recreated on open
   - id: plan-dashboard-traffic-total
     resource: https://github.com/idchrono/id-network/issues/7
     title: 'Server Dashboard: "total" row in the device traffic table'
@@ -50,7 +59,7 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), client-side <tfoot> total row over 2+ traffic rows
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -160,16 +169,28 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
   runs at shutdown; failed writes are restored to the ledger for retry. Month keys are `"yyyy-MM"` computed once per
   tick in **server local time** (raw bookkeeping stays UTC elsewhere). Traffic therefore **survives restarts**; the
   rollup table is never pruned.
-* **Host metrics.** `HostMetricsSampler` reads whole-host Linux figures — CPU % from `/proc/stat` deltas, RAM from
-  `/proc/meminfo` (`MemTotal − MemAvailable`), load avg from `/proc/loadavg`, disk free/total via `DriveInfo` on the
-  data-dir mount. Any unreadable source nulls just that field; off-Linux everything is null and nothing throws.
-  `HostMetricsReporter` samples every **5 s** into `host_samples` (its own cadence, no longer tied to the persister's
-  60 s heartbeat) and keeps **7 days** of raw rows; the retention prune runs at most once per 60 s (the first tick
-  prunes; the throttle is stamped on the attempt, so a failing prune warns once per interval).
+* **Host metrics.** `HostMetricsSampler` reads whole-host Linux figures — CPU % from `/proc/stat` deltas, RAM and
+  swap from ONE `/proc/meminfo` read per sample (RAM `MemTotal − MemAvailable`; swap used `SwapTotal − SwapFree`, plan
+  [#8](https://github.com/idchrono/id-network/issues/8)), load avg from `/proc/loadavg`, disk free/total via `DriveInfo`
+  on the data-dir mount. Any unreadable source nulls just that field; off-Linux everything is null and nothing throws.
+  Swap specifics: a host with no swap reports `SwapTotal: 0 kB` → total **0** / used **0** (not null); used needs both
+  keys and `SwapFree ≤ SwapTotal`, otherwise it is null; a missing or malformed swap key nulls only the swap fields,
+  never RAM. `SwapFree` excludes `SwapCached`, so "used" matches `free(1)` and slightly overstates pressure on hosts
+  with a large swap cache.
+  `HostMetricsReporter` samples every **5 s** into `host_samples` (`ts_utc, cpu_pct, ram_used, ram_total, disk_free,
+  disk_total, swap_used, swap_total`; its own cadence, no longer tied to the persister's 60 s heartbeat) and keeps
+  **7 days** of raw rows; the retention prune runs at most once per 60 s (the first tick prunes; the throttle is
+  stamped on the attempt, so a failing prune warns once per interval).
+* **`host_samples` schema upgrades: drop and recreate, never migrate.** On open, `HostSampleStore` probes
+  `pragma_table_info('host_samples')`; a table that exists but lacks either swap column (written by an older build) is
+  **dropped** (its index goes with it) and recreated with the full schema — there is no `ALTER TABLE` / migration path
+  (all migration code went in #5). This is acceptable because the table is a disposable rolling 7-day window, not a
+  record of anything durable: the first start after the upgrade only loses host history, so the Dashboard sparklines
+  start empty and refill. A fresh DB is created with the full schema directly; a current table is left untouched.
 * **The endpoint answer**: `GET /api/dashboard?range=1h|4h|12h[&since=…]` →
   `{ generatedAtUtc, host?, traffic: { currentMonth, previousMonth, rows[] } }` — the newest raw sample drives the
-  gauges; `history[]` is the selected range aggregated into per-minute buckets (avg CPU + peak `cpuMaxPct`, avg RAM;
-  `rangeHours`, `bucketSeconds` = 60), and `since=` returns only the buckets from the cursor's minute on. No sample in
+  gauges (incl. `swapUsedBytes` / `swapTotalBytes`); `history[]` is the selected range aggregated into per-minute
+  buckets (avg CPU + peak `cpuMaxPct`, avg RAM, avg swap used; `rangeHours`, `bucketSeconds` = 60), and `since=` returns only the buckets from the cursor's minute on. No sample in
   the window → the whole `host` block is omitted, never faked. Rows union node ids seen in either month, missing
   side zeroed; device names resolve at read time from the client records so renames never rewrite history. The SPA
   footnote states the honest scope plainly: **only traffic relayed through this server is counted — direct
@@ -182,6 +203,12 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
   points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`.
+* **Swap card (SPA).** The host row's `#dash-swap` card (`<h2>swap</h2>`, plan
+  [#8](https://github.com/idchrono/id-network/issues/8)) sits right after `#dash-ram` (memory) and is cloned from it,
+  branching on `host.swapTotalBytes`: **> 0** → `used / total` (`formatBytes`) plus a time-axis sparkline of
+  `history[].swapUsedBytes` labelled `swap used over the last … — peak …`; **0** → a muted `no swap configured` line
+  and no sparkline (stating why there is no number, layout stays stable); **null / omitted** (unknown) → `— / —` like
+  the other null gauges, also without a sparkline.
 * **Traffic table total row (SPA).** With **2+ device rows**, the per-device traffic table (`#traffic`) gets a
   `<tfoot>` row labelled **`total`** (`tr.dash-total`: bold, heavier top rule; on compact cards the footer is shown as
   one more card with the rule on its top edge). It is summed **client-side** in `DashboardPage.tsx` — exact byte sums
