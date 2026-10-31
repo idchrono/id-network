@@ -35,7 +35,7 @@ public static class ClientApiRegistry
     /// <summary>Self-update mirror + apply pipeline (task 03).</summary>
     public static IReadOnlyList<ApiClientRoute> Updates { get; } = UpdatesApi.Routes;
 
-    /// <summary>Per-app VPN allowlist candidates — android-only capability, 404 wherever none is registered (task 09).</summary>
+    /// <summary>Per-app tunnel allowlist candidates — android-only capability, 404 wherever none is registered (task 09).</summary>
     public static IReadOnlyList<ApiClientRoute> Apps { get; } = AppsApi.Routes;
 
     /// <summary>Diagnostics ("doctor") run + last report (plan diagnostics-doctor-page task 06).</summary>

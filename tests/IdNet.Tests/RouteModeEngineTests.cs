@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 /// <see cref="RouteMode.Full"/> session applies the rules — it hands the rule hooks to the MeshNode, observes DNS, creates the
 /// local-exit router and accepts <c>SelectGateway("local")</c>; the unmatched-traffic target decides the base (missing = auto
 /// and a node → TUN-default, <c>local</c> → LOCAL-default). On a platform without per-destination routing (Android-like)
-/// a <c>local</c> target turns into a per-app VPN when an app group uses the tunnel (no fallback warning) and into a mesh-only
+/// a <c>local</c> target turns into a per-app tunnel when an app group uses the tunnel (no fallback warning) and into a mesh-only
 /// connect when none does ("this device" groups don't count, plan traffic-rules-app-groups). Mesh-only itself stays covered by
 /// <see cref="MeshOnlyModeTests"/>. End-to-end against a real CoordinationServer behind a recording platform, in the
 /// <c>MeshOnlyModeTests</c> style.</summary>
@@ -28,7 +28,7 @@ public sealed class RouteModeEngineTests
 
     private const string ReapplyLine = "exit routing: settings changed mid-session";
     private const string FallbackLine = "local exit node not supported on recording";
-    private const string PerAppVpnLine = "local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)";
+    private const string PerAppVpnLine = "local exit: unmatched traffic of non-selected apps goes direct (per-app tunnel)";
     private const string NoTunnelAppsMeshLine = "route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only (only the mesh is reachable, internet goes direct)";
 
     // ---- engine: full tunnel, target auto / node (TUN-default) ------------------------------------------------------------
@@ -174,7 +174,7 @@ public sealed class RouteModeEngineTests
         await using var fx = MeshServerFixture.Create();
         var platform = new RecordingPlatform { LocalExitReason = "no per-destination routing here" };
         var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(null, []); // auto target: every app in the VPN
+        engine.ExitRouting = new ExitRoutingPolicy(null, []); // auto target: every app in the tunnel
         try
         {
             Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.System));
@@ -182,7 +182,7 @@ public sealed class RouteModeEngineTests
 
             Assert.Equal(1, platform.Count("setup-full-tunnel"));
             Assert.Equal(0, platform.Count("setup-local-exit-base"));
-            Assert.Equal(Engine.AppliesAtNextConnect, engine.SelectGateway(Gateway.Local)); // the VPN's shape is baked at connect
+            Assert.Equal(Engine.AppliesAtNextConnect, engine.SelectGateway(Gateway.Local)); // the tunnel's shape is baked at connect
             Assert.NotEqual(Gateway.Local, engine.ActiveGatewayNodeId);                       // nothing switched
             Assert.Null(engine.SelectGateway(null));                                          // same side of the boundary: fine
 
@@ -245,10 +245,10 @@ public sealed class RouteModeEngineTests
 
         Assert.True(app.App.AppsOnlyVpn);                  // the hosts' allowlist provider reads this
         Assert.True(app.App.Engine.AppsOnlyVpn);
-        Assert.Equal(fallbackBefore, CountLog(FallbackLine)); // no "falling back to full tunnel" warning for a per-app VPN
+        Assert.Equal(fallbackBefore, CountLog(FallbackLine)); // no "falling back to full tunnel" warning for a per-app tunnel
         Assert.Equal(RouteMode.Full, app.App.Engine.RouteMode);
         Assert.Equal("full", StateRouteMode(app.App));     // /api/state: the live effective mode
-        Assert.Equal(1, app.Platform.Count("setup-full-tunnel")); // the base stays full tunnel; the VPN restricts the apps
+        Assert.Equal(1, app.Platform.Count("setup-full-tunnel")); // the base stays full tunnel; the tunnel restricts the apps
         Assert.Equal(["org.example.browser"], app.App.SessionAppRoutes().TunnelApps.Keys);
         var membership = AppVpnMembership.For(app.App.AppsOnlyVpn, app.App.SessionAppRoutes()); // what AppHost's provider bakes at Establish
         Assert.Equal(["org.example.browser"], membership.Allowed);
@@ -320,7 +320,7 @@ public sealed class RouteModeEngineTests
 
         Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video]));
         Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
-        Assert.True(android.App.ConnectAppsOnlyVpn()); // only the tunnel app enters the VPN; the "this device" app goes direct with the rest
+        Assert.True(android.App.ConnectAppsOnlyVpn()); // only the tunnel app enters the tunnel; the "this device" app goes direct with the rest
 
         using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the groups
         Assert.Null(desktop.App.Routing.MergeExitBlock(true, Gateway.Local, [], [], [direct]));
@@ -357,7 +357,7 @@ public sealed class RouteModeEngineTests
         Assert.False(android.App.ConnectAppsOnlyVpn());
         Assert.True(android.App.SessionAppRoutes().IsEmpty);
         var membership = AppVpnMembership.For(android.App.AppsOnlyVpn, android.App.SessionAppRoutes());
-        Assert.Null(membership.Allowed);    // every app in the VPN…
+        Assert.Null(membership.Allowed);    // every app in the tunnel…
         Assert.Null(membership.Disallowed); // …the "this device" group no longer carves its app out
         Assert.Equal(2, android.App.Routing.AppGroups.Count); // the stored groups are untouched
 

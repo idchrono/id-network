@@ -16,7 +16,7 @@ using IdNet.Core;
 // and Android (src/IdNet.Client.Droid).
 
 const string Usage = """
-    idnet-server — lightweight self-hosted mesh VPN, server side (Linux)
+    idnet-server — self-hosted Home Lab Network, server side (Linux)
 
       idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
@@ -48,7 +48,7 @@ const string Usage = """
                                sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>, which backups tar whole.
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
-                               regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
+                               regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
         --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
                                the flag wins; default debug). stdout (journald) always gets info and above only.
 

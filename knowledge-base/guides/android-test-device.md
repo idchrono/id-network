@@ -35,7 +35,7 @@ same state — `adb devices` lists the device, the APK is installed, the device 
 | Setup cost | SDK + system image (~2 GB), hardware acceleration | Developer options + USB driver (Windows) |
 | Network | NAT behind the host (`10.0.2.2` = host loopback) | Its own Wi-Fi/LTE — the real thing |
 | Good for | UI flows, join/import, connect/disconnect, DNS modes, regressions, CI-like loops | Handover, battery/Doze, OEM quirks, UDP loss on real networks |
-| Known quirk | Some API 35/36 images race netd on a fresh VPN interface — the "dead-on-arrival" path in [android-client.md](../clients/android-client.md#in-session-auto-reconnect) was found exactly here | OEMs (Xiaomi, Huawei, Samsung) add extra install/debug toggles and kill background services |
+| Known quirk | Some API 35/36 images race netd on a fresh tunnel interface — the "dead-on-arrival" path in [android-client.md](../clients/android-client.md#in-session-auto-reconnect) was found exactly here | OEMs (Xiaomi, Huawei, Samsung) add extra install/debug toggles and kill background services |
 
 ## 1. Toolchain (once per dev machine)
 
@@ -95,7 +95,7 @@ adb shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 1; done'
 ```
 
 `-no-snapshot-load` (cold boot) is worth it when chasing tunnel bugs — a restored snapshot carries over a stale
-VPN/netd state. `adb emu kill` stops a headless emulator.
+tunnel/netd state. `adb emu kill` stops a headless emulator.
 
 ### Emulator networking — what to know
 
@@ -143,7 +143,7 @@ adb pair  <phone-ip>:<pairing-port>   # enter the 6-digit code shown on the phon
 adb connect <phone-ip>:<debug-port>   # the port shown on the Wireless debugging screen (differs from the pairing port)
 ```
 
-**Caveat for VPN tests:** wireless adb runs over the LAN. A **full-tunnel** connect routes the LAN into the mesh too,
+**Caveat for tunnel tests:** wireless adb runs over the LAN. A **full-tunnel** connect routes the LAN into the mesh too,
 so the adb session drops the moment the tunnel comes up — test full tunnels **over USB**. (The Routing page's
 *Local subnets* carve-outs would be the fix on desktop, but they do not take effect on Android yet — the missing
 `ExcludeRoute` binding gap in [android-client.md](../clients/android-client.md#known-issues--platform-limitations).)
@@ -176,7 +176,7 @@ Notes:
 
 ```bash
 adb shell pm grant network.idnet.app android.permission.POST_NOTIFICATIONS   # Android 13+ notification prompt
-adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # pre-accept the VPN consent dialog
+adb shell appops set network.idnet.app ACTIVATE_VPN allow                     # pre-accept the tunnel consent dialog
 ```
 
 ## 5. Join the device to a test mesh
@@ -216,16 +216,16 @@ config (hostnames are resolved by the Engine at connect time). Alternatives: ope
 same `…/config` URL or the raw config JSON from the join page's "Download config" (paste into the textarea); or paste
 the link there directly. A burned or expired link is gone — mint a new device.
 
-Then flip **Connect** on the Connection page (accept the VPN dialog unless pre-granted).
+Then flip **Connect** on the Connection page (accept the tunnel consent dialog unless pre-granted).
 
 ## 6. Verify and diagnose from the terminal
 
 ```bash
 adb logcat -s idnet                       # the app log (AppLog mirrors every line to logcat tag "idnet")
 adb logcat -s idnet > .tmp/droid.log      # capture a run for incident analysis (scratch files go to .tmp/)
-adb shell ip addr show tun0               # overlay address 100.64.x.y on the VPN interface
+adb shell ip addr show tun0               # overlay address 100.64.x.y on the tunnel interface
 adb shell dumpsys connectivity | grep -i -A3 vpn
-adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the VPN like any app — not when an app allowlist is set)
+adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the tunnel like any app — not when an app allowlist is set)
 adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit node
 adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 ```

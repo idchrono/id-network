@@ -228,7 +228,7 @@ public static class UpdateFlow
         }
     }
 
-    /// <summary>Connects the download socket outside the VPN: resolve, protect, then connect. A failed protect is logged, not fatal — with no live
+    /// <summary>Connects the download socket outside the tunnel: resolve, protect, then connect. A failed protect is logged, not fatal — with no live
     /// session there is no tunnel to escape and the socket is direct anyway.</summary>
     private static async ValueTask<Stream> ConnectDirectAsync(SocketsHttpConnectionContext context, CancellationToken ct)
     {

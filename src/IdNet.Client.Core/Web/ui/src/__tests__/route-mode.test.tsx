@@ -67,9 +67,9 @@ describe("route-mode helpers", () => {
     const st = { state: "connected" as const, platform: ANDROID };
     expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("mesh");
     expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(tunnelGroup(["com.a"])), exitDefault: "local" })).toBe("full");
-    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved({ ...tunnelGroup(["com.a"]), gateway: "local" }), exitDefault: "local" })).toBe("mesh"); // a "this device" group carries nothing into the VPN
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved({ ...tunnelGroup(["com.a"]), gateway: "local" }), exitDefault: "local" })).toBe("mesh"); // a "this device" group carries nothing into the tunnel
     expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved({ ...tunnelGroup(["com.a"]), gateway: "" }), exitDefault: "local" })).toBe("full"); // "not chosen" still uses the tunnel
-    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "" })).toBe("full"); // auto: every app in the VPN
+    expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "" })).toBe("full"); // auto: every app in the tunnel
     expect(nextConnectRouteMode({ st, routeMode: "full", exitSaved: saved(), exitDefault: "gw1" })).toBe("full");
     expect(nextConnectRouteMode({ st: { ...st, platform: PLATFORM_ALL }, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("full"); // per-destination routing: domains still apply
     expect(nextConnectRouteMode({ st: { ...st, exitNode: true }, routeMode: "full", exitSaved: saved(), exitDefault: "local" })).toBe("full"); // an exit node ignores apps/domains
@@ -93,7 +93,7 @@ describe("route-mode helpers", () => {
     expect(unmatchedTargetLabel("local", GATEWAYS)).toBe("this device (direct)");
     expect(unmatchedTargetLabel("gw1", GATEWAYS)).toBe("frankfurt");
     expect(localTargetOffered(PLATFORM_ALL)).toBe(true);
-    expect(localTargetOffered(ANDROID)).toBe(true); // per-app VPN
+    expect(localTargetOffered(ANDROID)).toBe(true); // per-app tunnel
     expect(localTargetOffered({ name: "Linux", apps: false, localExit: true })).toBe(true);
     expect(localTargetOffered(WINDOWS_NO_WFP)).toBe(false);
     expect(localTargetOffered(null)).toBe(false);
@@ -442,7 +442,7 @@ describe("Routing page gating", () => {
     expect(c.querySelector("#exit-rules-inert")?.textContent).toBe(
       "domain rules are not available on Android — VpnService routes are fixed at connect; rules are kept, not applied",
     );
-    expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false])); // the per-app VPN is exactly what Android CAN do
+    expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false])); // the per-app tunnel is exactly what Android CAN do
     expect(c.querySelector("#app-groups-inert")).toBeNull();
   });
 });

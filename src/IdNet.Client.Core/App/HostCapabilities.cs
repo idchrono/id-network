@@ -12,7 +12,7 @@ public sealed record LaunchableApp(string Label, string Package);
 /// flat allowlist (<see cref="DesktopApp.SessionAppRoutes()"/>). <see cref="TunnelApps"/>: the apps whose traffic uses the tunnel,
 /// each mapped to its group's exit node id or <c>""</c> (no node chosen — the app follows the Connection page target), in group
 /// order; <see cref="LocalApps"/>: the "this device" apps, which leave outside the tunnel. An app sits in at most one of the two.
-/// Linux marks the tunnel apps' cgroup scopes (<see cref="IAppSplitTunnel.AppRoutesProvider"/>); Android turns both into its VPN
+/// Linux marks the tunnel apps' cgroup scopes (<see cref="IAppSplitTunnel.AppRoutesProvider"/>); Android turns both into its tunnel
 /// membership (<see cref="AppVpnMembership"/>).</summary>
 public sealed record AppRoutes(IReadOnlyDictionary<string, string> TunnelApps, IReadOnlySet<string> LocalApps)
 {
@@ -54,7 +54,7 @@ public sealed record AppRoutes(IReadOnlyDictionary<string, string> TunnelApps, I
     }
 }
 
-/// <summary>Host capability seam for the per-app VPN allowlist UI (plan android-web-ui-parity task 09): Android answers it over
+/// <summary>Host capability seam for the per-app tunnel allowlist UI (plan android-web-ui-parity task 09): Android answers it over
 /// PackageManager's launchable activities; Linux answers it over <c>.desktop</c> files through <see cref="IAppSplitTunnel"/>; other
 /// desktops register NOTHING, and without a provider <c>GET /api/apps</c> answers 404 and <c>/api/state.platform.apps</c> is false,
 /// so the shared SPA never renders the card there either. Deliberately AspNetFree and
@@ -105,7 +105,7 @@ public interface IAppFlowGateways
 }
 
 /// <summary>Optional host capability for the macOS app mode (plan macos-app-groups): a platform whose "this device" apps' flows DO enter
-/// the TUN (no cgroups, no per-app VPN) implements this NEXT TO <see cref="Platform.IClientPlatform"/> to send a direct verdict out the
+/// the TUN (no cgroups, no per-app tunnel) implements this NEXT TO <see cref="Platform.IClientPlatform"/> to send a direct verdict out the
 /// physical interface through a local relay in the daemon (macOS: <c>MacLocalRelay</c> — TCP is written back into the TUN and a pf
 /// block <c>route-to</c>s it over <c>lo0</c> and <c>rdr</c>s it to the relay's listener; UDP and ICMP echo leave on the relay's own
 /// sockets; every upstream socket is scoped to the WAN). <see cref="Tunnel.Engine"/> runs a session in app mode only when it is a rule-applying one, the platform

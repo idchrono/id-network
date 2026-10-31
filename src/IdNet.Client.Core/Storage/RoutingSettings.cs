@@ -313,7 +313,7 @@ public sealed class RoutingSettings : IDisposable
     public IReadOnlyList<AppGroup> AppGroups { get { lock (_gate) { return _appGroups.ToList(); } } }
 
     /// <summary>The apps that use the tunnel (plan traffic-rules-app-groups): the members of every group whose gateway is not
-    /// <c>local</c> — a node or not chosen — in group order: the per-app VPN allowlist (EMPTY means no app is selected). Android
+    /// <c>local</c> — a node or not chosen — in group order: the per-app tunnel allowlist (EMPTY means no app is selected). Android
     /// bakes it into every <c>VpnService.Builder.Establish()</c> via <c>AddAllowedApplication</c>; Linux marks these apps' cgroup
     /// scopes. Connect-time only: like <see cref="RouteMode"/>, edits shape the NEXT connect, not the live session.</summary>
     public IReadOnlyList<string> TunnelApps { get { lock (_gate) { return TunnelAppsOf(_appGroups); } } }

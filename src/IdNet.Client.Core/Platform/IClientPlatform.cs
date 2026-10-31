@@ -37,7 +37,7 @@ public interface IClientPlatform
 
     /// <summary>The hook Engine hands to <c>MeshNode.Options.ProtectSocket</c>: exempt one of THIS session's own sockets
     /// from the tunnel it just created, called before each control/data connect (Android: <c>VpnService.protect(fd)</c>
-    /// keeps idnet's traffic out of its own VPN route). Null (default) = nothing to do — desktops escape their tunnel
+    /// keeps idnet's traffic out of its own tunnel route). Null (default) = nothing to do — desktops escape their tunnel
     /// by other means (SO_MARK / table carve-outs), so Engine passes exactly what it passed before this member existed.</summary>
     Func<System.Net.Sockets.Socket, bool>? SocketProtector => null;
 
@@ -128,7 +128,7 @@ public interface IClientPlatform
 
     /// <summary>Why an app group cannot send its apps directly out "this device" (<c>local</c>) on this host, or null when it can
     /// (plan macos-app-groups). Default null — Linux (cgroup v2: the group's apps never enter the TUN) and Android (excluded from the
-    /// VPN) are unchanged; macOS phase 1 names what is missing. A host whose app list works mirrors it to
+    /// tunnel) are unchanged; macOS phase 1 names what is missing. A host whose app list works mirrors it to
     /// <c>/api/state.platform.appLocal</c> / <c>appLocalReason</c>, and <c>PUT /api/routing</c> refuses an app group whose gateway is
     /// <c>local</c> while it is set. Lives here next to <see cref="AppExitNodesUnsupported"/> for the same reason: Android is not an
     /// <c>IAppSplitTunnel</c>.</summary>

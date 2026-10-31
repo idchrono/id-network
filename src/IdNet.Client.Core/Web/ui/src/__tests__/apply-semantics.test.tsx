@@ -51,7 +51,7 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local" })).toEqual(["subnets"]);
     const savedTunnel = { ...none, appGroups: [appGrp("a1", "Browsers", "gw1", ["com.a"])] };
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: savedTunnel })).toEqual(["subnets", "mode"]); // …until a tunnel app is SAVED
-    // plan traffic-rules-app-groups: only the saved app groups count — a "this device" group carries nothing into the VPN
+    // plan traffic-rules-app-groups: only the saved app groups count — a "this device" group carries nothing into the tunnel
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...none, appGroups: [appGrp("a2", "Local", "local", ["com.a"])] } })).toEqual(["subnets"]);
     expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last

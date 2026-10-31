@@ -49,7 +49,7 @@ public sealed record ConnectParams(
     // full-tunnel-app-domain-rules: Full applies the exit rules, DNS observation/capture and the local-exit router (the app
     // list is a platform concern); Mesh ignores them. The default keeps old call sites and tests on full tunnel.
     RouteMode RouteMode = RouteMode.Full,
-    // Plan full-tunnel-app-domain-rules: a per-app VPN session — a platform without per-destination routing (Android) whose
+    // Plan full-tunnel-app-domain-rules: a per-app tunnel session — a platform without per-destination routing (Android) whose
     // unmatched target is this device and whose app list is non-empty: only the selected apps enter the tunnel, the rest goes
     // direct. Computed by DesktopApp at connect; the engine only words its log by it (the full-tunnel base stays).
     bool AppsOnlyVpn = false,
@@ -333,7 +333,7 @@ public sealed class Engine
     /// Null while idle; a settings change applies at the next connect, so this can differ from the stored mode.</summary>
     public RouteMode? RouteMode => _session is { } s ? (s.Params.MeshOnly ? Storage.RouteMode.Mesh : s.Params.RouteMode) : null;
 
-    /// <summary>The LIVE session's per-app VPN flag (plan full-tunnel-app-domain-rules, <see cref="ConnectParams.AppsOnlyVpn"/>);
+    /// <summary>The LIVE session's per-app tunnel flag (plan full-tunnel-app-domain-rules, <see cref="ConnectParams.AppsOnlyVpn"/>);
     /// false while idle.</summary>
     public bool AppsOnlyVpn => _session?.Params.AppsOnlyVpn ?? false;
 
@@ -352,7 +352,7 @@ public sealed class Engine
     internal bool LocalEgressWired => _session?.Node.LocalEgress is not null;
 
     /// <summary>What <see cref="SelectGateway"/> returns when a pick cannot switch the live session (plan
-    /// full-tunnel-app-domain-rules): on a platform without per-destination routing the VPN's shape (every app vs only the
+    /// full-tunnel-app-domain-rules): on a platform without per-destination routing the tunnel's shape (every app vs only the
     /// selected ones) is baked at connect, so a flip between this device and a node applies at the next connect. The web
     /// API answers it as a success with <c>appliesAtNextConnect</c>, not as an error.</summary>
     public const string AppliesAtNextConnect = "this exit target applies at the next connect — reconnect to switch";
@@ -577,7 +577,7 @@ public sealed class Engine
             return $"unknown gateway '{nodeIdHex}'";
         }
 
-        // Plan full-tunnel-app-domain-rules: without per-destination routing (Android) the VPN's shape is baked at connect — every
+        // Plan full-tunnel-app-domain-rules: without per-destination routing (Android) the tunnel's shape is baked at connect — every
         // app (a node / auto target) or only the selected ones (this device). A pick that crosses that boundary cannot switch
         // live: nothing changes now, the stored target applies at the next connect. Auto-pick falls back to the policy default.
         if (_platform.LocalExitUnsupported is not null && s.Params.RulesApply
@@ -714,7 +714,7 @@ public sealed class Engine
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
-                ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its VPN route; null everywhere else (identical to the pre-platform-hook behavior)
+                ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its tunnel route; null everywhere else (identical to the pre-platform-hook behavior)
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
                 RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = plain selection pick order
                 Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
@@ -1346,10 +1346,10 @@ public sealed class Engine
                 else if (wantLocalBase && _platform.LocalExitUnsupported is { } noLe)
                 {
                     // Never dead-end this host's internet because the OS lacks per-destination routing: the full-tunnel base stays.
-                    // A per-app VPN session (Android) honours "this device" by restricting the VPN to the selected apps instead.
+                    // A per-app tunnel session (Android) honours "this device" by restricting the tunnel to the selected apps instead.
                     if (s.Params.AppsOnlyVpn)
                     {
-                        AppLog.Info("local exit: unmatched traffic of non-selected apps goes direct (per-app VPN)");
+                        AppLog.Info("local exit: unmatched traffic of non-selected apps goes direct (per-app tunnel)");
                     }
                     else
                     {

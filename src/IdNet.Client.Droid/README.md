@@ -34,7 +34,7 @@ Primary flow — join a mesh whose server you manage (its web UI mints your devi
 
 1. Make sure **both TCP and UDP** 7443 of the server are reachable from the phone — see knowledge-base/guides/deploy-run.md for the classic "TCP forwarded, UDP isn't" trap.
 2. In the server's web UI, **Add device** (name only) → a **one-time join link** + **QR code** appear (single-use, 10-minute expiry).
-3. On the phone: scan the QR with the camera → the join page opens in the browser → tap **"Open in idnet app"** → the app's `idnet://join` intent filter (`JoinActivity`) fetches the config (burning the link), imports it as the active profile and lands you on the SPA's Connection page with a toast → flip the Connect toggle → accept the system VPN dialog when asked. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
+3. On the phone: scan the QR with the camera → the join page opens in the browser → tap **"Open in idnet app"** → the app's `idnet://join` intent filter (`JoinActivity`) fetches the config (burning the link), imports it as the active profile and lands you on the SPA's Connection page with a toast → flip the Connect toggle → accept the system connection-request dialog when asked. The app connects with the imported node key, so the server admits it from its `clients.json` record (and "Revoke" later disables exactly this device).
    - Copy-paste or file instead? The Connection page's import modal takes a link URL or raw config JSON (textarea or `.json` file picker).
    - There is no other join flow — a profile without an imported config can't connect.
 

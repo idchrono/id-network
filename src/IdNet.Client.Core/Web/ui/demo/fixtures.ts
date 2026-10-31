@@ -136,7 +136,7 @@ const PEER_NAMES = [
   "test-phone-android-15",
   "mac-mini-studio-recording-booth-left-rack",
   "sensor-hub",
-  "vpn-tester",
+  "lab-tester",
   "old-desktop-to-decommission-after-the-move-2026",
   "camera-front",
   "camera-back",

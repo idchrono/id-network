@@ -7,7 +7,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>TunDnsResponder (Android, plan dns-two-mode-unification — resurrected from the archived
-/// android-dns-over-https design, adapted to the no-fallback rules): the DNS packets that ride the VPN tunnel fd are
+/// android-dns-over-https design, adapted to the no-fallback rules): the DNS packets that ride the tunnel fd are
 /// recognised (TunIp), answered from the directory / the DoH client in that order, and the replies come back as IP
 /// packets with valid checksums. A pinned DoH provider host is answered from a pre-resolved cache so the provider's
 /// own name never recurses through the responder that serves its requests. There is NO plain-UDP fallback: a DoH

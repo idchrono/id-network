@@ -84,8 +84,8 @@ function UnmatchedTargetLine() {
 
 // The one "how it works" for both sections (it replaced the Rules tab's hint and the Apps tab's per-OS hints); the app paragraph
 // follows the host: Linux (menu apps, live edits while app rules are on), macOS (plan macos-app-groups: per-connection attribution — new
-// connections only, WebKit / background downloads may escape it, CLI tools by path), a per-app VPN (Android: next connect, outside the
-// VPN), or none.
+// connections only, WebKit / background downloads may escape it, CLI tools by path), a per-app tunnel (Android: next connect, outside the
+// tunnel), or none.
 function TrafficRulesHint() {
   const p = useStore(
     (x) => ({
@@ -128,8 +128,8 @@ function TrafficRulesHint() {
         </>
       ) : p.apps && p.localExit !== true ? (
         <>
-          Only apps with a launcher icon are listed. Which apps use the VPN applies at the next connect; “this device” apps stay outside
-          the VPN and cannot reach the mesh. A group's exit-node change reaches new connections at once (Android 10 or newer). Domain
+          Only apps with a launcher icon are listed. Which apps use the tunnel applies at the next connect; “this device” apps stay outside
+          the tunnel and cannot reach the mesh. A group's exit-node change reaches new connections at once (Android 10 or newer). Domain
           rules are kept here but not applied — this device has no per-destination routing.{" "}
         </>
       ) : (

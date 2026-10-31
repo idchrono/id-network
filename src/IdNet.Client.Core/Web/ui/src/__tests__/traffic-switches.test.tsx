@@ -254,7 +254,7 @@ describe("disabled states", () => {
 describe("the effective view", () => {
   it("Android + this device target: the 'only the mesh' warning follows the draft's section and group switches", async () => {
     const { c } = await openTraffic(ANDROID10, routing({}, { default: "local" }));
-    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // Browsers (gw1) carries an app into the VPN
+    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // Browsers (gw1) carries an app into the tunnel
     act(() => appSwitch(c)!.click());
     expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull(); // section off: no tunnel app
     act(() => appSwitch(c)!.click());

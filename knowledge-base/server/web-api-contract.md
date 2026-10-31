@@ -195,7 +195,7 @@ are rejected at redemption. An expired/used link is gone — no re-issue (revoke
 
 The server's best-known public IPv4 — the address stamped into new client configs and join links (plan
 auto-server-address), so the operator never types the server's public address. Resolution order:
-1. **pin** — `--public-ip` / `IDNET_PUBLIC_IP`; always wins (the escape hatch for VPN / CGNAT / multiple-egress
+1. **pin** — `--public-ip` / `IDNET_PUBLIC_IP`; always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
    setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);
 2. **http** — an IP-echo probe (`https://ifconfig.me/ip`, fallback `https://api.ipify.org`) at startup, refreshed
    ~every 10 min (a dynamic WAN IP follows along; a failed refresh keeps the stale value);

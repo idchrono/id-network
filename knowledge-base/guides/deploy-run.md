@@ -224,7 +224,7 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
 - **`direct-doh`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
   device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
   and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
-  DNS override; Android points the VPN's resolver at the in-tunnel responder). Failures degrade to `system`
+  DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`
   automatically.
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
