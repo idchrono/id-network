@@ -8,7 +8,7 @@
 //     verdict), so GET /api/events is refused and EventBridge carries the identical EventStreams frames over pushed
 //     evaluateJavascript calls instead (/__idnet/es-open|es-close control requests from the SPA's bridge transport).
 //   • POST /api/connect + /api/disconnect drive IdNetVpnService rather than calling RequestConnect in-place: only the
-//     service instance can Establish()/Protect(), and connect first walks the system VPN-consent dialog via the shell.
+//     service instance can Establish()/Protect(), and connect first walks the system tunnel-consent dialog via the shell.
 //   • JSON request bodies mirror into X-Idnet-Body-B64 from the injected fetch patch because WebResourceRequest
 //     .getBody() is not reachable via JNI on this WebView build (task-04 gotcha 3); getBody stays the primary channel.
 using System.Text;
@@ -104,7 +104,7 @@ internal static class ApiDispatcher
 
     // ---- tunnel lifecycle: consent + service handoff ----------------------------------------------------------
 
-    /// <summary>The VPN-consent handoff (the task's design point): the SPA just POSTs /api/connect like on desktop;
+    /// <summary>The tunnel-consent handoff (the task's design point): the SPA just POSTs /api/connect like on desktop;
      /// here a missing system consent is surfaced as the VpnService.Prepare dialog BEFORE the request resolves, and an
      /// accepted dialog proceeds to start the service — one user action end to end. Denied/timed-out → an ordinary API
      /// error the page toasts, so no bespoke failure UI exists.</summary>
@@ -126,19 +126,19 @@ internal static class ApiDispatcher
 
         if (!granted)
         {
-            Log("connect: VPN permission denied or timed out");
-            return Json(StatusForbidden, JsonSerializer.SerializeToUtf8Bytes(new { error = "VPN permission denied" }, ApiJson.Options));
+            Log("connect: tunnel permission denied or timed out");
+            return Json(StatusForbidden, JsonSerializer.SerializeToUtf8Bytes(new { error = "tunnel permission denied" }, ApiJson.Options));
         }
 
         StartVpnService(IdNetVpnService.ActionConnect, profileId); // the service attaches the platform and calls RequestConnect there
-        Log($"connect: vpn service started{(profileId is null ? "" : $" for profile {profileId}")}");
+        Log($"connect: tunnel service started{(profileId is null ? "" : $" for profile {profileId}")}");
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options)); // same 202 shape as desktop TunnelApi
     }
 
     private static WebResourceResponse Disconnect()
     {
         StartVpnService(IdNetVpnService.ActionStop, profileId: null); // clears the desire + tears down in-service, then stops self
-        Log("disconnect: vpn service stop requested");
+        Log("disconnect: tunnel service stop requested");
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
     }
 

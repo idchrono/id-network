@@ -41,16 +41,16 @@ export function appLocalWhy(platform?: PlatformInfo | null): string {
   return platform?.appLocalReason?.trim() || "this device is not available for app rules here";
 }
 
-// "this device" for an app group on a per-app VPN (no per-destination routing: Android): its apps stay OUTSIDE the VPN — no mesh either.
-export const APP_LOCAL_OUTSIDE_VPN = "outside the VPN — no mesh access";
+// "this device" for an app group on a per-app tunnel (no per-destination routing: Android): its apps stay OUTSIDE the tunnel — no mesh either.
+export const APP_LOCAL_OUTSIDE_VPN = "outside the tunnel — no mesh access";
 
 // The app-group gateway picker's options (plan traffic-rules-app-groups), shared by the group header rows and the new-app-group modal.
 // "follow the Connection page target" (gateway "" — a group that never chose) is listed while it is the
 // current value and stays SELECTABLE only on a host that cannot pick a node per app (Android 8–9: the one way to put apps into the
 // tunnel there); where nodes can be picked it shows disabled — the row highlights "pick an exit node" and the save refuses it. "this
 // device" needs the app list (platform.apps) and a host that can send an app group's traffic out directly (platform.appLocal — false on
-// macOS until its reflection ships: listed, so a stored pick still renders, but disabled with appLocalReason); on a per-app VPN its
-// apps are outside the VPN, without mesh access (said in the tooltip, and next to the select by the row). The nodes need
+// macOS until its reflection ships: listed, so a stored pick still renders, but disabled with appLocalReason); on a per-app tunnel its
+// apps are outside the tunnel, without mesh access (said in the tooltip, and next to the select by the row). The nodes need
 // platform.appExitNodes — else they stay listed (a stored pick still renders) but disabled with the host's reason.
 export function AppGatewayOptions({ platform, gwOpts, current }: { platform?: PlatformInfo | null; gwOpts: GatewayOption[]; current: string }) {
   const nodesOk = platform?.appExitNodes === true;

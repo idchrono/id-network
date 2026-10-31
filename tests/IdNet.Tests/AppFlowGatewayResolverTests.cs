@@ -24,7 +24,7 @@ public sealed class AppFlowGatewayResolverTests
     private const int EmptyUid = 10_106;   // a uid without packages
     private const int SharedUid = 10_107;  // several packages under one shared uid
 
-    private static readonly uint Self = LanCidr.ToUInt32(IPAddress.Parse("100.64.0.7"));  // the session's VPN address
+    private static readonly uint Self = LanCidr.ToUInt32(IPAddress.Parse("100.64.0.7"));  // the session's tunnel address
     private static readonly uint Web = LanCidr.ToUInt32(IPAddress.Parse("203.0.113.10"));
 
     private readonly Dictionary<int, int> _owners = [];      // source port → the uid owning that socket (absent: unknown owner)
@@ -114,7 +114,7 @@ public sealed class AppFlowGatewayResolverTests
 
     [Theory]
     [InlineData(BrowserUid)] // its group names no node ("") — the Connection page target decides
-    [InlineData(MapsUid)]    // a "this device" app: outside the VPN — should one reach the TUN anyway, no opinion
+    [InlineData(MapsUid)]    // a "this device" app: outside the tunnel — should one reach the TUN anyway, no opinion
     [InlineData(OtherUid)]   // an app in no group
     [InlineData(EmptyUid)]   // a uid without packages
     [InlineData(null)]       // the system knows no owner (Process.INVALID_UID)

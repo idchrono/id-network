@@ -164,15 +164,15 @@ Android has no desktop-style redirect — its `direct-doh` is answered inside th
 - The per-device choice lives in `routing.json` (`dnsMode` = `"direct-doh"` | `"system"`, default `system`; a stored
   `"gateway"` or anything else reads as `system`), with a DoH provider slot (`dohProvider`, the same preset table) —
   edited on the SPA DNS page like desktops.
-- `direct-doh`: the provider host is **pre-resolved over the ordinary network before `Establish()`** (the VPN is not up
+- `direct-doh`: the provider host is **pre-resolved over the ordinary network before `Establish()`** (the tunnel is not up
   yet), the phone's resolver is pointed INTO the tunnel and a `TunDnsResponder`
   (`src/IdNet.Core/Dns/TunDnsResponder.cs`, with the `TunIp` IPv4/UDP codec) consumes the device's DNS packets off the
   tunnel fd: `<device>.<network>.idnet` from the live member directory, the pinned provider host from the
   pre-resolved cache (recursion guard), and foreign names over `DohClient` on **protected sockets**
-  (`VpnService.protect` — direct egress outside the VPN). **No plain-UDP fallback** — a DoH failure answers SERVFAIL,
+  (`VpnService.protect` — direct egress outside the tunnel). **No plain-UDP fallback** — a DoH failure answers SERVFAIL,
   the same posture as the desktop resolver.
 - **The carrier ladder**: rung 1 is the canonical `AddDnsServer("127.0.0.1")`; some devices (proven on Samsung One UI)
-  reject loopback VPN DNS servers outright from `VpnService.check`, so the platform falls back to carrying the resolver
+  reject loopback tunnel DNS servers outright from `VpnService.check`, so the platform falls back to carrying the resolver
   on an UNOWNED address inside the overlay subnet (queries then arrive as ordinary routed packets; our own interface IP
   would be delivered in-kernel and never reach the fd). Core supports this via `TunIp.TryParseDnsQuery(…, alsoAcceptDestination)`
   + `TunDnsResponder(carrierAddress:)` — claim queries aimed at the carrier and reply FROM that exact address.
@@ -220,7 +220,7 @@ rejection, file shape, garbage tolerance) plus the `/api/routing` slot roundtrip
 `DesktopWebApiTests`; Android's responder in `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
 pinned-host recursion guard). Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-routing`
 after a killed client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked
-probes/exec in `WinDnsOverrideTests`), on-device Android VPN+DoH.
+probes/exec in `WinDnsOverrideTests`), on-device Android tunnel + DoH.
 
 # Caveats
 

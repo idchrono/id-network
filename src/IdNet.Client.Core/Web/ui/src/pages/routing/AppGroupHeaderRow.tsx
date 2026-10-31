@@ -5,8 +5,8 @@
 // LOCAL state owned by AppGroupsEditor, name-keyed, default all folded); a rename tells the editor so an open group stays open. No ↑/↓:
 // the order of app groups means nothing to the user. Deleting a group takes its apps with it (they leave every group); a non-empty
 // group asks first. The gateway select is AppGatewayOptions: a "not chosen" group (follows the Connection page target) on a host that
-// picks a node per app is highlighted with "pick an exit node" — the save refuses it until one is picked; on a per-app VPN (Android) a
-// "this device" group says that its apps stay outside the VPN, without mesh access. Everything is disabled in Mesh only (inert).
+// picks a node per app is highlighted with "pick an exit node" — the save refuses it until one is picked; on a per-app tunnel (Android) a
+// "this device" group says that its apps stay outside the tunnel, without mesh access. Everything is disabled in Mesh only (inert).
 // Plan traffic-rules-switches: a checkbox before the name ("enable group <name>", id minted on the uid) is the group's own switch — a
 // draft; off dims the row (tr.off) and tags it "off": its apps stay members and editable but act as if in no group once saved.
 import { useEffect, useState } from "react";
@@ -68,7 +68,7 @@ export default function AppGroupHeaderRow({
   };
 
   const needsPick = g.gateway === "" && platform?.appExitNodes === true; // a "not chosen" group where a node can be picked
-  const outsideVpn = g.gateway === LOCAL_EXIT && platform?.localExit !== true; // a per-app VPN: "this device" apps are outside it
+  const outsideVpn = g.gateway === LOCAL_EXIT && platform?.localExit !== true; // a per-app tunnel: "this device" apps are outside it
 
   return (
     // a section header in the compact card layout (.rt-section) — the member rows below it are the cards

@@ -1,9 +1,9 @@
 // The Connection card's "Exit node" setting line — since plan full-tunnel-app-domain-rules Full tunnel's TARGET picker: where traffic goes
 // that neither an app group nor a domain rule (both on the Routing page's Traffic rules, plan traffic-rules-app-groups) claims. Options: "auto (first
 // available)", the mesh exit-nodes, and "this device (direct)" where the host can send traffic out its own internet — per-destination
-// routing (platform.localExit) or a per-app VPN (platform.apps; on Android "this device" means only the selected apps use the tunnel).
+// routing (platform.localExit) or a per-app tunnel (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
-// live-selected (POST /api/gateway/select) when a Full-tunnel session runs; a host that bakes the VPN's shape at connect answers
+// live-selected (POST /api/gateway/select) when a Full-tunnel session runs; a host that bakes the tunnel's shape at connect answers
 // "applies at the next connect" instead (the select thunk toasts that). Mesh only — no line, the dim hint instead. The full
 // explanation lives in a collapsed Hint, not inline.
 // Plan exit-node-picker-in-connection-card: this was the separate Exit Node card (a section.card-block with its own .net-head and "Exit Node"

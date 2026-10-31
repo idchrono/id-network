@@ -229,7 +229,7 @@ public sealed class TunException(int errno, string message) : Exception($"{messa
 /// <summary>An ITun stand-in usable before the real device exists: packets written to it are buffered (bounded), and
 /// reads block until a real inner ITun is attached — then everything flows through. Solves Android's chicken-and-egg:
 /// VpnService.Builder needs the overlay IP, but MeshNode only receives that after registering with its TUN in place.
-/// Also supports hot-swapping the inner device (e.g. Android VPN DNS reconfiguration) via <see cref="Swap"/>: the old
+/// Also supports hot-swapping the inner device (e.g. Android tunnel DNS reconfiguration) via <see cref="Swap"/>: the old
 /// device is disposed, writes route to the new one immediately, and the reader loop picks up the new device automatically.</summary>
 public sealed class DeferredTun : ITun
 {

@@ -16,7 +16,7 @@ namespace IdNet.Client.Droid;
 /// launcher icons and the FGS notification's tap intent (<c>GetLaunchIntentForPackage</c>) keep landing here.
 ///
 /// This activity owns exactly two native affordances the page cannot do itself:
-///   • the VPN consent handoff — POST /api/connect arrives on a network thread, we hop to the UI thread for
+///   • the tunnel consent handoff — POST /api/connect arrives on a network thread, we hop to the UI thread for
 ///     VpnService.Prepare(), show the system dialog when consent is missing, and only then resolve the request
 ///     (accepted → the service starts and connects; denied → an ordinary API error the page toasts);
 ///   • the one-shot startup toast channel from JoinActivity's deep-link import (ExtraStartupToast).</summary>
@@ -160,7 +160,7 @@ public sealed class MainActivity : Activity
         }
     }
 
-    // ─────────────────────────── VPN consent handoff ───────────────────────────
+    // ─────────────────────────── tunnel consent handoff ───────────────────────────
 
     private const int RequestCodePrepare = 42;
     private static readonly TimeSpan AnswerMeMillis = TimeSpan.FromMilliseconds(120_000); // OS dialog + reading a deep-link toast
@@ -196,7 +196,7 @@ public sealed class MainActivity : Activity
                 Complete(pending, granted: true, "granted (tunnel permission already remembered by the system)");
                 return;
             }
-            StartActivityForResult(prepare, RequestCodePrepare); // the system's per-app VPN consent dialog
+            StartActivityForResult(prepare, RequestCodePrepare); // the system's per-app tunnel consent dialog
         }
         catch (Exception ex)
         {

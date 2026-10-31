@@ -13,7 +13,7 @@
 // /api/apps is fetched once, the first time the Traffic rules sub-tab is actually shown (labels + the picker; a failed enumeration
 // leaves the ids without labels). Node options need `appExitNodes` (Linux cgroup v2, Android 10+) — else they are disabled with
 // `appExitNodesReason` (Android 8–9); "this device" needs `appLocal !== false` — else it is disabled and the host's `appLocalReason` shows
-// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app VPN
+// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app tunnel
 // (Android: no per-destination routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next
 // connect would reach only the mesh — computed from the draft's EFFECTIVE view (activeAppGroups: the section switch and each group's), so
 // the warning shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badges;
@@ -48,7 +48,7 @@ export default function AppGroupsEditor() {
       gateways: x.st.gateways,
       // Wording only: Linux and macOS re-read the app groups while app mode is on (edits reach new connections live); Android bakes them at connect.
       live: ["linux", "macos"].includes(String(x.st.platform?.name || "").toLowerCase()),
-      // A per-app VPN (no per-destination routing: Android) with "this device" as the unmatched target: only tunnel apps use the VPN at all.
+      // A per-app tunnel (no per-destination routing: Android) with "this device" as the unmatched target: only tunnel apps use the tunnel at all.
       appsOnlyTarget: x.st.platform?.localExit !== true && unmatchedTarget(x.exitDefault) === LOCAL_EXIT,
       mesh: x.routeMode === "mesh",
       shown: x.page === "routing" && x.routingSub === "rules",

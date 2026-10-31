@@ -6,7 +6,7 @@ using Serilog.Events;
 namespace IdNet.Client.Droid;
 
 /// <summary>Process-wide ring buffer of timestamped, leveled lines, shown in the app's log panel and mirrored to logcat.
-/// Deliberately static and lock-based: it must be writable from the VPN service's worker threads as well as the UI.
+/// Deliberately static and lock-based: it must be writable from the tunnel service's worker threads as well as the UI.
 /// Levels follow the desktop client (plan log-levels-serilog): <see cref="Debug"/> (every diag channel), <see cref="Info"/>
 /// (lifecycle), <see cref="Warn"/> (degradation / retry / fallback), <see cref="Error"/> (did not happen, will not heal).
 /// Logcat output goes through a Serilog logger with a tiny logcat sink (priority = level, tag `idnet`); there is NO file sink —
@@ -40,7 +40,7 @@ public static class AppLog
 
     public static void Error(string message) => Log(LogLevel.Error, message);
 
-    /// <summary>Logs at a level chosen at runtime (e.g. the VPN service's notification lines); the four named methods are the usual entry points.</summary>
+    /// <summary>Logs at a level chosen at runtime (e.g. the tunnel service's notification lines); the four named methods are the usual entry points.</summary>
     internal static void Log(LogLevel level, string message)
     {
         if (level < CanonicalLogFormatter.ToLogLevel(LevelSwitch.MinimumLevel))

@@ -13,14 +13,14 @@ namespace IdNet.Client.App;
 /// <para/>
 /// A NEW flow is resolved once: the routes are read live; when no tunnel app's group names a node nothing is asked (the answer is null
 /// whoever owns the flow); otherwise owner key → its app ids → the FIRST of them that is a tunnel app → its group's node. A group that
-/// names no node (<c>""</c>), a "this device" app (it never enters the VPN anyway), an app in no group, an unknown owner, an owner
+/// names no node (<c>""</c>), a "this device" app (it never enters the tunnel anyway), an app in no group, an unknown owner, an owner
 /// without app ids and a failed lookup all answer null — no opinion: the flow takes the usual exit pick. Never <c>"local"</c> — unless
 /// <see cref="ReportLocal"/> is on (plan macos-app-groups: macOS app mode, where "this device" apps DO enter the TUN): then an owner app
 /// in <see cref="AppRoutes.LocalApps"/> answers <see cref="Gateway.Local"/>, and a flow is resolved whenever some group names a node OR
 /// lists a "this device" app.
 /// <para/>
 /// The answer, null included, is cached per flow — protocol + source port + destination + destination port (the source address is
-/// always this session's VPN address) — so a flow costs one lookup, and a routes change reaches NEW flows only: open connections keep
+/// always this session's tunnel address) — so a flow costs one lookup, and a routes change reaches NEW flows only: open connections keep
 /// their node. A flow is forgotten after <see cref="UdpIdleMs"/> (UDP) / <see cref="TcpIdleMs"/> (TCP) without a packet; at most
 /// <see cref="MaxFlows"/> are kept — inserting into a full cache first drops every expired flow, then, when every flow is still live,
 /// the least recently seen one (it is resolved anew on its next packet). An owner's app ids are trusted for the owner TTL — a
@@ -66,7 +66,7 @@ public sealed class AppFlowGatewayResolver : IAppFlowGateways
     private long? _lastWarnMs;       // null until the first warning
     private int _suppressedWarnings; // failures since the last warning, reported with the next one
 
-    /// <summary>What names a flow in the cache: its 5-tuple without the source address (always this session's VPN address).</summary>
+    /// <summary>What names a flow in the cache: its 5-tuple without the source address (always this session's tunnel address).</summary>
     private readonly record struct FlowCacheKey(byte Protocol, int SrcPort, uint DstIp, int DstPort);
 
     /// <summary>One cached answer: the node (null = no opinion) and when the flow last sent a packet.</summary>

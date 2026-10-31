@@ -7,7 +7,7 @@ namespace IdNet.Server.Net;
 /// <summary>The server's best-known WAN (public) IPv4 address, stamped into generated client configs and join links
 /// (plan auto-server-address) — the operator should not have to know or type the server's public address.
 /// Three sources, by priority:
-/// 1. <c>pin</c> — the --public-ip / IDNET_PUBLIC_IP value; always wins (the escape hatch for VPN, multiple egress
+/// 1. <c>pin</c> — the --public-ip / IDNET_PUBLIC_IP value; always wins (the escape hatch for tunneled egress, multiple egress
 ///    IPs and CGNAT, where auto-detection cannot work).
 /// 2. <c>http</c> — an IP-echo probe (ifconfig.me, then api.ipify.org) at startup and on a refresh loop; works
 ///    anywhere with egress internet, including Docker (where the observed UDP source is the container IP).

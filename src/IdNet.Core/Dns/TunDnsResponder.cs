@@ -5,7 +5,7 @@ using IdNet.Core.Logging;
 
 namespace IdNet.Core.Dns;
 
-/// <summary>Raw IPv4/UDP codec for DNS traffic that rides the VPN tunnel fd (Android, plan dns-two-mode-unification,
+/// <summary>Raw IPv4/UDP codec for DNS traffic that rides the tunnel fd (Android, plan dns-two-mode-unification,
 /// resurrected from the archived android-dns-over-https design). When the phone's resolver is pointed at 127.0.0.1,
 /// its queries reach us as ordinary IP packets on the tunnel file descriptor — the responder must recognise them, and
 /// its replies must come back as IP packets with correct IPv4 + UDP checksums (the kernel validates them on the way
@@ -155,10 +155,10 @@ public static class TunIp
     private static void WriteU16(byte[] d, int at, ushort v) { d[at] = (byte)(v >> 8); d[at + 1] = (byte)v; }
 }
 
-/// <summary>Answers the device's DNS on raw IP packets read from the VPN tunnel fd (Android, plan
+/// <summary>Answers the device's DNS on raw IP packets read from the tunnel fd (Android, plan
 /// dns-two-mode-unification, resurrected from the archived android-dns-over-https design): the platform points the
 /// phone's resolver at 127.0.0.1, so every DNS query arrives as a UDP/53-to-127.0.0.1 packet on the tunnel descriptor
-/// instead of leaking out of the VPN. <see cref="Consume"/> runs in the tunnel's read loop — true means "that was
+/// instead of leaking out of the tunnel. <see cref="Consume"/> runs in the tunnel's read loop — true means "that was
 /// ours, the reply is on its way" and the packet must NOT be forwarded to the mesh; false means ordinary tunnel
 /// traffic. Resolution: <c>&lt;device&gt;.&lt;network&gt;.idnet</c> from the live member directory (the same rules as
 /// <see cref="DnsServer"/>), the pinned DoH provider host from a pre-resolved cache (recursion guard), and foreign

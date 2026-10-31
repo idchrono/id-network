@@ -193,7 +193,7 @@ public sealed class IdNetVpnService : VpnService
         var nm = NotificationManager.FromContext(this)!;
         const string ChannelId = "idnet-vpn";
         if (nm.GetNotificationChannel(ChannelId) is null)
-            nm.CreateNotificationChannel(new NotificationChannel(ChannelId, "idnet VPN", NotificationImportance.Low));
+            nm.CreateNotificationChannel(new NotificationChannel(ChannelId, "idnet tunnel", NotificationImportance.Low));
 
         var tap = PackageManager!.GetLaunchIntentForPackage(PackageName!);
         var pending = PendingIntent.GetActivity(this, 0, tap, PendingIntentFlags.Immutable)!;

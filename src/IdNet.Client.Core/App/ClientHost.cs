@@ -259,7 +259,7 @@ public static class ClientHost
     /// and gets a fresh reader of the app groups' routes, gated on the session's route mode (<see cref="DesktopApp.SessionAppRoutes()"/>,
     /// plan traffic-rules-app-groups); every session start then logs the connect note (<see cref="AppGroupsConnectNote"/>).
     /// Unsupported (cgroup v1) or a platform without the capability → Apps stays null: 404 + the Routing page explains itself.
-    /// Android does not come through here (its AppHost wires its own inventory and VPN membership).</summary>
+    /// Android does not come through here (its AppHost wires its own inventory and tunnel membership).</summary>
     internal static void WireAppSplitTunnel(DesktopApp app, IClientPlatform platform)
     {
         if (platform is not IAppSplitTunnel split)

@@ -44,13 +44,13 @@ Connection page ([route modes](../features/exit-routing/route-modes.md)) has two
 app groups and the per-domain exit rules (both on Routing → Traffic rules) and an unmatched-traffic target (auto / a node /
 this device), and **Mesh only** ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)), the overlay-ranges-only
 shape. Mesh traffic is unaffected by app groups, rules and the target (on Android, apps of a "this device" group sit
-outside the VPN and cannot reach peers at all):
+outside the tunnel and cannot reach peers at all):
 
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
 | **Mesh only** | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface; nothing else on the host is touched. |
-| **Full tunnel** (default) | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Peer-to-peer traffic is still addressed straight at the peer. Only *internet* egress changes. On Android the apps of a "this device" group are left out of the VPN (`AddDisallowedApplication`) and reach no peer. |
-| **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the VPN at all | The phone restricts the VPN to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect runs Mesh only. |
+| **Full tunnel** (default) | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Peer-to-peer traffic is still addressed straight at the peer. Only *internet* egress changes. On Android the apps of a "this device" group are left out of the tunnel (`AddDisallowedApplication`) and reach no peer. |
+| **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the tunnel at all | The phone restricts the tunnel to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect runs Mesh only. |
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live
 peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and **system-wide
@@ -141,10 +141,10 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    lists on Windows; on Android the "Resolve names over DoH" checkbox), and that the client is not in
    [mesh-only mode](../features/exit-routing/mesh-only-mode.md) — there names never resolve by design (overlay IPs
    only).
-5. **Android per-app VPN**: with Full tunnel's target set to "this device" and app groups using the tunnel, the SSH/RDP
+5. **Android per-app tunnel**: with Full tunnel's target set to "this device" and app groups using the tunnel, the SSH/RDP
    *app itself* must be in such a group (a node or "follow the Connection page target") — otherwise its traffic never
-   enters the VPN and "can't connect" means "never tunneled". Add the app (Routing → Traffic rules → "+ add app") or pick
-   auto / a node as the target, which puts every app but the "this device" groups' in the VPN; an app in a "this device"
+   enters the tunnel and "can't connect" means "never tunneled". Add the app (Routing → Traffic rules → "+ add app") or pick
+   auto / a node as the target, which puts every app but the "this device" groups' in the tunnel; an app in a "this device"
    group never reaches peers.
 6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel (Linux slots 96–101); a broken
    state can blackhole overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect.
