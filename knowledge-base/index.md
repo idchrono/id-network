@@ -4,7 +4,7 @@ okf_version: "0.2"
 
 # idnet Knowledge Base
 
-Technical documentation for **idnet**, a lightweight self-hosted mesh VPN written in C# / .NET 10.
+Technical documentation for **idnet**, a self-hosted **Home Lab Network** written in C# / .NET 10 — one private, end-to-end encrypted network for every device of a home lab. Start with the [README](README.md) for the overview and source layout.
 
 ## Core — mesh engine & protocol (`core/`)
 
@@ -26,7 +26,7 @@ Technical documentation for **idnet**, a lightweight self-hosted mesh VPN writte
 * [Linux desktop client (idnet-client-linux)](clients/desktop-client.md) — Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.
 * [macOS client (idnet-client-mac)](clients/macos-client.md) — macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.
 * [Windows client (idnet-client-win)](clients/windows-client.md) — Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
-* [Android client (IdNet.Client.Droid)](clients/android-client.md) — .NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as VPN membership, in-tunnel DNS modes and the join-link flow.
+* [Android client (IdNet.Client.Droid)](clients/android-client.md) — .NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.
 
 ## Feature: exit routing (`features/exit-routing/`)
 

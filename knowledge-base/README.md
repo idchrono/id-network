@@ -1,8 +1,9 @@
 # idnet — Knowledge Base
 
-Technical documentation for **idnet**, a lightweight self-hosted mesh VPN (a minimal Tailscale-alike) written in C# /
-.NET 10. It joins several devices into one private IPv4 overlay (the `default` network, `100.64.0.0/16`) with
-end-to-end encryption and NAT traversal through a small coordination + relay server you run on your own VPS. The
+Technical documentation for **idnet**, a self-hosted **Home Lab Network** written in C# / .NET 10. It joins the
+devices of a home lab — servers, NAS boxes, workstations, laptops, phones — into one private IPv4 overlay (the
+`default` network, `100.64.0.0/16`) with end-to-end encryption and NAT traversal through a small coordination + relay
+server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
 always-on **embedded exit node** — the mesh's internet exit (NAT egress out the server). DNS is client-side: every
 device resolves the `<name>.default.idnet` zone itself and chooses how foreign names leave ([client DNS
@@ -44,7 +45,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
                  ClientSettings.cs ServiceArgs.cs ShutdownGuard.cs StartupLogLevel.cs
-                 HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android VPN membership and the owner lookup (Android uid, macOS pid)
+                 HostCapabilities.cs AppVpnMembership.cs AppFlowGatewayResolver.cs   # app inventory / app routes / IAppFlowGateways / IAppLocalEgress seams + the pure Android tunnel membership and the owner lookup (Android uid, macOS pid)
   Cli/           CliOptions.cs CliOutput.cs PeersCommand.cs AccessRulesCommand.cs ExitRulesCommand.cs PortForwardsCommand.cs DiagCommand.cs RouteModeCommand.cs
   Diagnostics/   DiagModels.cs IDiagCheck.cs DiagContext.cs DiagRunner.cs DiagSuite.cs Checks/   # layered doctor checks (features/observability/diagnostics-doctor.md)
   Platform/      IClientPlatform.cs IClientDiagnostics.cs    # the OS seam: TUN, routing, system DNS, exit-node role (+ read-only doctor probes on Linux/Mac/Win)

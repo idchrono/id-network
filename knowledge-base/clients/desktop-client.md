@@ -435,7 +435,7 @@ device" disabled with its reason (macos: `appLocal: false`, `appPaths: true`), i
 `GET /api/apps`, three app groups (one not chosen; on macos a "cli-tools" group with path ids instead of the "this device"
 one) and the server's `exitNodes.appGroups` 400s, plus the host checks (`local` refused where
 `appLocal === false`, path ids refused without `appPaths`).
-Not emulated: the Android native bridge (`/__idnet/*`), self-update, the VPN itself. `npm run build` and `npm test`
+Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
 **The bundle** `Web/static/index.html` is generated from these sources by `scripts/ui-build.sh` (`npm ci` if needed +

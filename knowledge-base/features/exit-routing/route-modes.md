@@ -47,7 +47,7 @@ sources:
     title: AppRoutes (TunnelApps → node id or "", LocalApps), IAppSplitTunnel.AppRoutesProvider, IAppFlowGateways (may answer local), IAppLocalEgress
   - id: membership
     resource: src/IdNet.Client.Core/App/AppVpnMembership.cs
-    title: Android VPN membership — Allowed (apps-only VPN) or Disallowed ("this device" apps), never both
+    title: Android tunnel membership — Allowed (apps-only tunnel) or Disallowed ("this device" apps), never both
   - id: resolver
     resource: src/IdNet.Client.Core/App/AppFlowGatewayResolver.cs
     title: Per-flow app gateway (Android 10+ uid, macOS pid) — owner → app ids → tunnel app → node (or local with ReportLocal); flow cache 8 192 (UDP 2 min / TCP 30 min idle), owner cache DefaultOwnerTtlMs 10 min (macOS 30 s)
@@ -134,7 +134,7 @@ sources:
     title: MESH_ONLY_HINT + routingInertHint (mesh, or a host without per-destination routing)
   - id: tests
     resource: tests/IdNet.Tests/RouteModeEngineTests.cs
-    title: Mode matrix (Full + target auto/node/local, Android per-app VPN + the no-tunnel-app fallback, exit-node sessions, session app routes, the flow-hook gate, the advertised-subnet hand-off) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, AppFlowGatewayPickTests, AppFlowFragmentAffinityTests, AppGatewaySlotsTests, Linux*Tests, AppVpnMembershipTests, AppFlowGatewayResolverTests, ui route-mode / app-groups tests
+    title: Mode matrix (Full + target auto/node/local, Android per-app tunnel + the no-tunnel-app fallback, exit-node sessions, session app routes, the flow-hook gate, the advertised-subnet hand-off) — plus RoutingSettingsTests, RouteModeCliTests, DesktopWebApiTests, AppFlowGatewayPickTests, AppFlowFragmentAffinityTests, AppGatewaySlotsTests, Linux*Tests, AppVpnMembershipTests, AppFlowGatewayResolverTests, ui route-mode / app-groups tests
 ---
 
 # Purpose
@@ -187,12 +187,12 @@ For internet-bound traffic of a Full-tunnel session, the first match wins:
 Decided before the order, for every app: LAN traffic (`LocalSubnets` bypass) stays physical, mesh traffic stays in the mesh,
 and a destination inside a LAN subnet some gateway advertises ([LAN access](lan-subnet-access.md)) goes to that subnet's
 advertiser — only it can reach that LAN, so it outranks an app group's node too. On Linux a "this device" app still reaches
-the mesh and the advertised LANs; on Android it is outside the VPN and reaches neither. Exit-node sessions ignore apps and
+the mesh and the advertised LANs; on Android it is outside the tunnel and reaches neither. Exit-node sessions ignore apps and
 domains exactly as before.
 
 Pinning a flow to its app's node needs the app's identity on the data path, which packets inside the tunnel do not carry:
 Linux encodes the group's node in the SNAT source-port range ([Linux slots](#linux-ip-rule-and-snat-slots)), Android 10+
-asks the system which app owns each new flow ([owner lookup](#app-routes-vpn-membership-and-the-flow-hook)), macOS reads
+asks the system which app owns each new flow ([owner lookup](#app-routes-tunnel-membership-and-the-flow-hook)), macOS reads
 the socket's owner from the kernel's PCB list ([macOS owner lookup](#macos-owner-lookup-and-the-local-relay)). Only IPv4
 TCP/UDP flows carry it: a node group's other traffic (ICMP…) enters the tunnel without a node of its own (node rule › picked
 node › auto).
@@ -216,11 +216,11 @@ A platform that can do only part of the order applies that part:
 
 | | Linux (cgroup v2) | Linux (cgroup v1) | macOS | Windows | Android 10+ | Android 8–9 |
 |---|---|---|---|---|---|---|
-| App rules — app groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | ✅ `.app` bundles + CLI tools by path (`platform.appPaths`), per new flow | — (no app inventory) | ✅ VPN membership, next connect | ✅ VPN membership, next connect |
+| App rules — app groups (`platform.apps`) | ✅ systemd scopes, live edits | — (`appsReason`) | ✅ `.app` bundles + CLI tools by path (`platform.appPaths`), per new flow | — (no app inventory) | ✅ tunnel membership, next connect | ✅ tunnel membership, next connect |
 | A group's own exit node (`platform.appExitNodes`) | ✅ SNAT port-range slot | — | ✅ socket-owner (pid) lookup per new flow | — | ✅ owner-uid lookup per new flow | — (`appExitNodesReason`) |
-| Group gateway "this device" (`platform.appLocal`) | ✅ direct; mesh + advertised LANs stay reachable | — | ⏸ implemented (app mode + local relay) but **disabled** — `appLocalReason` until the macOS 26 relay spike passes | — | ✅ outside the VPN, no mesh | ✅ outside the VPN, no mesh |
+| Group gateway "this device" (`platform.appLocal`) | ✅ direct; mesh + advertised LANs stay reachable | — | ⏸ implemented (app mode + local relay) but **disabled** — `appLocalReason` until the macOS 26 relay spike passes | — | ✅ outside the tunnel, no mesh | ✅ outside the tunnel, no mesh |
 | Domain rules, DNS observation, capture | ✅ | ✅ | ✅ | ✅ | — (`localExitReason`) | — (`localExitReason`) |
-| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base (app mode: TUN base + local relay) | ✅ LOCAL base | ✅ = only the tunnel apps use the VPN | ✅ = only the tunnel apps use the VPN |
+| Target "this device (direct)" | ✅ LOCAL base | ✅ LOCAL base | ✅ LOCAL base (app mode: TUN base + local relay) | ✅ LOCAL base | ✅ = only the tunnel apps use the tunnel | ✅ = only the tunnel apps use the tunnel |
 | Mesh only | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Saving the app groups
@@ -241,8 +241,8 @@ A platform that can do only part of the order applies that part:
   route still takes a node app's flow to that destination direct. App-group edits reach new flows live (the resolver reads
   the routes per new flow). See [macOS owner lookup and the local relay](#macos-owner-lookup-and-the-local-relay).
 - **Android** (`Platform.LocalExitUnsupported` set — VpnService bakes routes at `Establish()`): domain rule controls are
-  disabled with `platform.localExitReason`. Which apps use the VPN is baked at `Establish()` (next connect) from the app
-  groups: target "this device" + a tunnel app → an apps-only VPN (`AddAllowedApplication` for the tunnel apps, everything
+  disabled with `platform.localExitReason`. Which apps use the tunnel is baked at `Establish()` (next connect) from the app
+  groups: target "this device" + a tunnel app → an apps-only tunnel (`AddAllowedApplication` for the tunnel apps, everything
   else direct); any other Full session → every app except the "this device" apps (`AddDisallowedApplication`). Target
   "this device" with no tunnel app → the connect runs mesh only and logs why (see [Connect](#connect-the-effective-mode)).
   Android 10+ (API 29) pins each new flow to its group's node with `ConnectivityManager.getConnectionOwnerUid`; Android 8–9
@@ -290,7 +290,7 @@ everything stored, listed and editable.
   Domain rules is off; `Default` (the target) is untouched. The usual `Policy.Changed` hot swap carries it into a live
   Full-tunnel session — the rule hooks, the observation wish and the `LocalExitRouter` "this device" carve-outs all follow.
 - **App side**: `RoutingSettings.ActiveAppGroups` (App rules on → the enabled groups; off → none) and `ActiveTunnelApps`
-  feed every app-route reader — `DesktopApp.SessionAppRoutes()` (Linux scope watcher, macOS resolver, Android VPN
+  feed every app-route reader — `DesktopApp.SessionAppRoutes()` (Linux scope watcher, macOS resolver, Android tunnel
   membership), `ConnectRouteMode`, `ConnectAppsOnlyVpn` and `ConnectAppMode`. `AppGroups` / `TunnelApps` stay the stored
   values the API and the UI show. Timing is today's app-group timing: "any active tunnel app vs none" applies at the next
   connect; other changes reach a live Linux / macOS session within seconds; Android bakes membership at the next connect.
@@ -364,7 +364,7 @@ of `PumpAsync` is not touched.
   `DnsStatus.ObservationActive` require `RulesApply` ([domain capture mode](domain-capture-mode.md)).
 - **Hot reload.** `OnExitRoutingChanged` returns early for sessions without `RulesApply`. App-group edits do not go
   through it (the policy fingerprint ignores them): the Linux scope watcher and the Android / macOS owner lookups read the session's
-  app routes live, and the Android VPN membership waits for the next connect.
+  app routes live, and the Android tunnel membership waits for the next connect.
 - **Advertised LANs.** `Engine.OnAdvertisedSubnetsChanged` re-applies the local-exit router and, for every `RulesApply`
   session, calls `IClientPlatform.AdvertisedSubnetsChanged()` (default no-op; Linux re-syncs the "this device" apps'
   advertised-LAN rules in either base). The session's `TunnelRouting.AdvertisedSubnets` is a live reader of the node's
@@ -382,7 +382,7 @@ of `PumpAsync` is not touched.
   `Engine.AppliesAtNextConnect` ("this exit target applies at the next connect — reconnect to switch"), which
   `POST /api/gateway/select` answers as 200 `{ ok, appliesAtNextConnect: true, message }`.
 
-## App routes, VPN membership and the flow hook
+## App routes, tunnel membership and the flow hook
 
 Both hosts read the app groups through `DesktopApp.SessionAppRoutes()`: `AppRoutes.From(Routing.ActiveAppGroups)` (only the groups that apply — App rules on AND the group
 on) — `TunnelApps` (app → its group's node id, or `""` when not
@@ -396,16 +396,16 @@ mesh and exit-node sessions. A pure static half, `SessionAppRoutes(live, exitNod
   node ([below](#linux-ip-rule-and-snat-slots)). Every session start logs a connect note such as
   `app groups: 2 apps via node gw-eu, 1 app via the Connection page target (no node chosen) · 1 app on this device`
   (nothing without app routes).
-- **Android — VPN membership.** `AppHost` wires
+- **Android — tunnel membership.** `AppHost` wires
   `VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes())`, read fresh at every
-  `Establish()`: an apps-only VPN → `Allowed` = the tunnel apps (`AddAllowedApplication`); any other session → `Disallowed`
+  `Establish()`: an apps-only tunnel → `Allowed` = the tunnel apps (`AddAllowedApplication`); any other session → `Disallowed`
   = the "this device" apps (`AddDisallowedApplication`; idnet's own package is never disallowed, unknown packages are
-  skipped with a warning); never both (the builder refuses a mix); both null → every app in the VPN. Membership changes
+  skipped with a warning); never both (the builder refuses a mix); both null → every app in the tunnel. Membership changes
   apply at the next connect.
 - **Android — owner lookup (API 29+).** `AndroidPlatform : IAppFlowGateways` delegates to the pure
   `AppFlowGatewayResolver` (Client.Core), fed by `AppRoutesProvider = () => app.SessionAppRoutes()`. A NEW flow reads the
   routes live — when no tunnel app's group names a node nothing is asked — then
-  `ConnectivityManager.getConnectionOwnerUid(TCP|UDP, (source = the VPN address, source port), (destination, port))` →
+  `ConnectivityManager.getConnectionOwnerUid(TCP|UDP, (source = the tunnel address, source port), (destination, port))` →
   uid (`Process.INVALID_UID` → no opinion) → `PackageManager.getPackagesForUid` (cached 10 min — uids are reused after an
   uninstall) → the first package that is a tunnel app → its group's node (`""` → no opinion; never `local`). The answer,
   null included, is cached per flow — protocol + source port + destination + destination port, at most 8 192 flows,
@@ -492,7 +492,7 @@ kext, Developer ID or Full Disk Access.
   - **ICMP echo.** An unfragmented echo request is `Consumed` and sent out one `SOCK_DGRAM` / `IPPROTO_ICMP` socket per
     relay (same factory); the request is remembered as (remote, id, seq) for 10 s (1 024 entries), and the reply is rebuilt
     with the app's ORIGINAL id and sequence and written into the utun.
-  - **Dropped:** IP fragments of UDP / ICMP, other IP protocols (GRE, ESP — other VPN clients), ICMP other than echo and
+  - **Dropped:** IP fragments of UDP / ICMP, other IP protocols (GRE, ESP — other tunneling software), ICMP other than echo and
     malformed packets — counted per reason and warned at most once a minute. With target "this device" + app groups that is
     all such host traffic.
 
@@ -826,7 +826,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - Builds on [exit-node domain routing](exit-node-domain-routing.md), [local exit node](local-exit-node.md),
   [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md),
   [LAN access through an exit node](lan-subnet-access.md) and the
-  [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android VPN membership](../../clients/android-client.md) /
+  [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux) / [Android tunnel membership](../../clients/android-client.md) /
   [macOS client](../../clients/macos-client.md#app-groups-app-identity-and-the-local-relay).
 - No protocol or server change: an app's node is decided on the client and its traffic reaches that node as ordinary
   exit traffic.

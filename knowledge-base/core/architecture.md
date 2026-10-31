@@ -107,4 +107,4 @@ If a direct UDP path is unavailable, `MeshNode.SendFrameAsync` sends the same en
 
 ## Overlay addressing
 
-Every member gets an IPv4 from the hosted network's overlay subnet — `100.64.0.0/16` (the CGNAT range Tailscale also uses; the server hosts exactly this one `default` network) — assigned sequentially by the server starting at `.1`. The subnet is routed through each node's TUN (`ip route replace 100.64.0.0/16 dev idnetN`). Because a TUN device carries raw IP packets (no Ethernet/ARP), one aggregate route suffices — the agent demultiplexes by destination address to pick the peer session.
+Every member gets an IPv4 from the hosted network's overlay subnet — `100.64.0.0/16` (the RFC 6598 shared address space; the server hosts exactly this one `default` network) — assigned sequentially by the server starting at `.1`. The subnet is routed through each node's TUN (`ip route replace 100.64.0.0/16 dev idnetN`). Because a TUN device carries raw IP packets (no Ethernet/ARP), one aggregate route suffices — the agent demultiplexes by destination address to pick the peer session.
