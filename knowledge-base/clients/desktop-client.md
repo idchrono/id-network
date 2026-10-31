@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -779,7 +782,7 @@ coordination server, relay-only — for networks where UDP is lossy, policed or 
 
 ```
 idnet-client-linux --config /etc/idnet/office.json [--web off] [--transport udp|tcp]
-idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…'   # the one-time join link
+idnet-client-linux --config 'https://admin.example.com/join/AbC…'   # the one-time join link
 ```
 
 `--config FILE|URL` (a bare positional path/url works too) is the whole setup: it imports the profile, connects in

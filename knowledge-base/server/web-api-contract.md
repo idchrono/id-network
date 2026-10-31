@@ -4,8 +4,14 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:06:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
+  - id: clients-endpoints
+    resource: src/IdNet.Server/Web/ClientsEndpoints.cs
+    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -61,7 +67,7 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   flags win; plan admin-public-exposure-hardening task 04): `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
   from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their
   forwarded headers dropped entirely. Then login lockout keys on the real client address and join links use the
-  forwarded scheme (`https://…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged).
+  forwarded scheme on the proxy's public host (`https://<domain>/join/…`). Unset ⇒ forwarded headers are never trusted (direct-connect behavior unchanged).
   Setup guide: [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 - With two-factor authentication **off** (the default), every request must send `Authorization: Bearer <admin-token>`
   when a token is configured (serve flag/env — T3). Missing/bad token → `401`. **SSE exception:** `EventSource` cannot
@@ -174,13 +180,17 @@ UI or the clipboard anymore):
 ```json
 {
   "client": { "clientId": "c-9f2b7c", "name": "office-phone", "networkId": "default" },
-  "joinLink": "http://203.0.113.7:8787/join/AbC…",
+  "joinLink": "https://admin.example.com/join/AbC…",
   "joinExpiresAtUtc": "2026-09-21T03:41:00Z"
 }
 ```
 
-The link is built server-side: `{request-scheme}://{serverHost}:{web-port}/join/{token}` (same address resolution
-as the config — the auto-detected WAN address, request `Host` as last resort — and the resolved web listen port).
+The link is built server-side from the **request origin** — `{request-scheme}://{request-host}/join/{token}`, i.e. the
+origin the admin UI was opened on (`Host` as sent, port included only when the browser sent one), so it works wherever
+the admin's browser reached the server (plan #13). Behind `--web-trust-proxy` the scheme follows `X-Forwarded-Proto`,
+giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
+follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials.
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
@@ -196,7 +206,8 @@ are rejected at redemption. An expired/used link is gone — no re-issue (revoke
 
 ### GET /api/server/address — the auto-detected WAN address (admin)
 
-The server's best-known public IPv4 — the address stamped into new client configs and join links (plan
+The server's best-known public IPv4 — the address stamped into new client configs (their `server` field; join links
+follow the request origin instead) (plan
 auto-server-address), so the operator never types the server's public address. Resolution order:
 1. **pin** — `--public-ip` / `IDNET_PUBLIC_IP`; always wins (the escape hatch for tunneled egress / CGNAT / multiple-egress
    setups, where auto-detection cannot work — a pin may be any IPv4, including a CGNAT one);

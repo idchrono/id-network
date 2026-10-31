@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
     title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
@@ -115,7 +118,7 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   show whether the exit is up.
 
-- The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
+- The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
   (CGNAT, no egress).
 - The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
@@ -150,7 +153,8 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 
 In the browser: **Add device** → enter a name → the server mints the
 device's X25519 node key, stores the record, and shows a **one-time join link**
-(`http://<server>:<web-port>/join/<token>`) with a **QR code** and a live expiry countdown. The link is the credential
+(`{scheme}://{host}/join/<token>` — the origin you opened the admin UI on: `http://127.0.0.1:8787/…` through the
+`ssh -L` tunnel, `https://<domain>/…` behind the [reverse proxy](web-admin-public-exposure.md)) with a **QR code** and a live expiry countdown. The link is the credential
 (it hands over the device's private key): 128-bit random token, **single-use** (the first import burns it), **valid
 10 minutes**, never persisted or logged. The admin UI no longer shows the key itself — only the link.
 
@@ -171,7 +175,7 @@ Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edit
 is needed:
 
 ```bash
-sudo idnet-client-linux --config 'http://vps.example.com:8787/join/AbC…' --web off
+sudo idnet-client-linux --config 'https://admin.example.com/join/AbC…' --web off
 # log shows, e.g.: mesh up: idnet0 = 100.64.x.y/16
 ```
 

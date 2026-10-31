@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -264,7 +267,7 @@ differences are in the payloads, not the shape:
 
 ```
 idnet-client-mac --config /etc/idnet/office.json [--web off]
-idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
+idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
 `--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full

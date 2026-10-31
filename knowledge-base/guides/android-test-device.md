@@ -4,8 +4,11 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-10-26T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: droid-readme
     resource: src/IdNet.Client.Droid/README.md
     title: Android toolchain + build commands (verified combo)
@@ -185,9 +188,9 @@ You need a running server ([deploy-run.md](deploy-run.md)) whose control port **
 UDP** from where the device sits. The address baked into minted configs is the server's public IP (auto-detected;
 pin it with `--public-ip` / `IDNET_PUBLIC_IP` — e.g. a host LAN IP for a server in a local VM).
 
-The admin web UI binds the server's loopback only (`127.0.0.1:8787`), so the join link it shows
-(`http://<server>:8787/join/<token>`) is generally **not** reachable from the device as printed. On a dev machine,
-forward it and hand the device the config URL directly — no camera, no QR:
+The admin web UI binds the server's loopback only (`127.0.0.1:8787`), and the join link follows the origin you opened
+it on (`http://127.0.0.1:8787/join/<token>` through the tunnel below), so it is generally **not** reachable from the
+device as printed. On a dev machine, forward it and hand the device the config URL directly — no camera, no QR:
 
 ```bash
 ssh -L 8787:127.0.0.1:8787 vps            # skip if the server runs on this machine

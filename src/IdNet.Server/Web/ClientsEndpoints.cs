@@ -7,7 +7,8 @@ namespace IdNet.Server.Web;
 
 /// <summary>The client (device) lifecycle area: configured clients merged with live presence, "Add device"
 /// (plan SPLIT T6), the one-time join links (plan join-links — PUBLIC endpoints, the URL token IS the credential),
-/// and revoke. Wire shapes: knowledge-base/server/web-api-contract.md.</summary>
+/// and revoke. A join link follows the origin the admin used (behind a trusted proxy: the public https origin),
+/// while the client config still dials the detected WAN address. Wire shapes: knowledge-base/server/web-api-contract.md.</summary>
 internal static class ClientsEndpoints
 {
     // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.
@@ -49,8 +50,10 @@ internal static class ClientsEndpoints
             (string Token, DateTime ExpiresAtUtc) link;
             try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
             catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
-            var webPort = Uri.TryCreate(app.Urls.FirstOrDefault(), UriKind.Absolute, out var listen) ? listen.Port : o.Port; // resolved listen port (port 0 is real after Start), same source as WebServer.BaseUrl
-            var linkUrl = $"{ctx.Request.Scheme}://{serverHost}:{webPort}/join/{link.Token}";
+            // The link follows the origin the admin used (scheme + Host as sent; HostString carries a port only when
+            // the client sent one) — behind a trusted proxy (--web-trust-proxy) that is the public https origin.
+            // Not serverHost: the WAN address is for the tunnel, the web host may only be reachable via the proxy.
+            var linkUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/join/{link.Token}";
             return ApiResults.Ok(ctx, new
             {
                 client = new { cfg.ClientId, name = cfg.Name ?? name, networkId = cfg.Network },

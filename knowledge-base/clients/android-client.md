@@ -4,8 +4,11 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
 sources:
+  - id: plan-join-link-origin
+    resource: https://github.com/idchrono/id-network/issues/13
+    title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -144,7 +147,7 @@ All state lives as the shared Client.Core JSON files under the app-private files
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 
-1. On the server's web UI, **Add device** (name only — the control channel is always sealed, so a config carries no stealth setting) → a **one-time join link** (`http://<server>:<web-port>/join/<token>`) with QR code and expiry countdown (single-use, 10 minutes).
+1. On the server's web UI, **Add device** (name only — the control channel is always sealed, so a config carries no stealth setting) → a **one-time join link** (`{scheme}://{host}/join/<token>` — the origin the admin UI was opened on, e.g. `https://<domain>/join/<token>` behind the reverse proxy) with QR code and expiry countdown (single-use, 10 minutes).
 2. Scan the QR → browser → **"Open in idnet app"** fires `idnet://join?url=<…/join/<token>/config>` → **`JoinActivity`** (unchanged intent filter: VIEW + BROWSABLE, scheme=idnet host=join; NoHistory so back can't re-burn the link) fetches and imports through `DesktopApp.ImportFromUrlAsync` (this consumes the token; re-import of the same device updates in place), then lands the shell — success shows as an SPA toast via the document-start extra on cold starts or the `idnet-shell-message` event on a live one; errors end in a native toast + main screen.
 3. **Connect** in the Connection page → consent handoff → tunnel up. The imported node key rides along, so the server admits this device from its `clients.json`.
 

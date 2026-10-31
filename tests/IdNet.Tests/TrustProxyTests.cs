@@ -166,8 +166,8 @@ public sealed class TrustProxyTests : IAsyncLifetime
     [Fact]
     public async Task Forwarded_Probe_Scheme_Reaches_Join_Links_Only_From_Trusted_Peer()
     {
-        // X-Forwarded-Proto effect end-to-end: join-link URLs are built from ctx.Request.Scheme (ClientsEndpoints), so
-        // behind NPM they must flip to https:// ONLY when the peer is trusted.
+        // X-Forwarded-Proto effect end-to-end: join-link URLs are built from ctx.Request.Scheme + Host (ClientsEndpoints),
+        // so behind NPM they must flip to https:// ONLY when the peer is trusted.
         var (_, httpTrusted) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
         using var reqT = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
         {
@@ -191,5 +191,43 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Created, resP.StatusCode);
         var linkP = JsonDocument.Parse(await resP.Content.ReadAsStringAsync()).RootElement.GetProperty("joinLink").GetString()!;
         Assert.StartsWith("http://", linkP); // byte-for-byte today's behavior when the option is absent
+    }
+
+    /// <summary>POSTs /api/clients as NPM would forward it (public <c>Host</c> + <c>X-Forwarded-Proto: https</c>) and
+    /// returns the minted join link.</summary>
+    private static async Task<string> CreateClientBehindProxyAsync(HttpClient http, string name)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/api/clients")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new { name }), Encoding.UTF8, "application/json"),
+        };
+        req.Headers.Host = "admin.example.com";
+        req.Headers.TryAddWithoutValidation("X-Forwarded-Proto", "https");
+        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + Token);
+        using var res = await http.SendAsync(req);
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        return doc.RootElement.GetProperty("joinLink").GetString()!;
+    }
+
+    [Fact]
+    public async Task Trusted_Proxy_Join_Link_Is_Exactly_The_Public_Https_Origin()
+    {
+        // Behind NPM (issue #13): trusted peer ⇒ forwarded proto + the public Host, no listen port, no WAN IP.
+        var (_, http) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
+        var link = await CreateClientBehindProxyAsync(http, "phone");
+        var token = link[(link.Length - 22)..];
+        Assert.Equal("https://admin.example.com/join/" + token, link);
+    }
+
+    [Fact]
+    public async Task Untrusted_Peer_Join_Link_Keeps_Http_But_Follows_The_Host()
+    {
+        // Middleware present, peer (loopback) NOT in the trust list ⇒ X-Forwarded-Proto is ignored; the host always
+        // follows the Host header as sent.
+        var (_, http) = StartServer(["10.0.0.1"], joinLinks: new JoinLinkStore());
+        var link = await CreateClientBehindProxyAsync(http, "tablet");
+        var token = link[(link.Length - 22)..];
+        Assert.Equal("http://admin.example.com/join/" + token, link);
     }
 }
