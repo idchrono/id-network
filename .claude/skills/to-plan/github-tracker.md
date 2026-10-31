@@ -1,6 +1,6 @@
 # GitHub tracker reference
 
-Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills.
+Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills.
 
 ## Constants
 
@@ -21,8 +21,8 @@ Only `Status` and `Priority` are used; leave every other project field (`Size`, 
 | Backlog | Draft — *Risks & Open Questions* still hold unresolved decisions |
 | Ready | Ready to implement |
 | In progress | `implement` running. A partial result stays here with label `blocked` + a reason comment |
-| In review | `implement` finished; changes are uncommitted, awaiting the user's review |
-| Done | Issue closed — set by the project workflow `Item closed` (if it is off, set `Done` yourself) |
+| In review | `implement` finished; awaiting the user's review, the commit on a work branch and the merge of its PR into `master` |
+| Done | Issue closed — by the `Closes #N` in a commit when its PR is merged into `master`; set by the project workflow `Item closed` (if it is off, set `Done` yourself) |
 
 `Priority`: `P0` · `P1` · `P2` — proposed by `to-plan`, confirmed with the user.
 
