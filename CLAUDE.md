@@ -61,5 +61,5 @@ Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private
 
 - Kind labels `feature` / `task` / `bug`; label `blocked` = `implement` stopped on a failure or a missing decision (reason in a comment).
 - `Status`: Backlog = draft with open decisions · Ready = ready to implement · In progress = `implement` running · In review = finished, awaiting review / commit / PR merge into `master` · Done = issue closed. `Priority`: `P0` · `P1` · `P2`.
-- Managed only by the `to-plan` / `implement` / `commit` skills through the GitHub MCP server (`.mcp.json`, `opencode.json`; header `X-MCP-Toolsets` must include `projects`), authenticated by user env `GITHUB_PAT` (classic PAT, scopes `repo, project, read:org`).
+- Managed only by the `to-plan` / `implement` / `commit` / `to-pull-request` skills through the GitHub MCP server (`.mcp.json`, `opencode.json`; header `X-MCP-Toolsets` must include `projects`), authenticated by user env `GITHUB_PAT` (classic PAT, scopes `repo, project, read:org`).
 - Constants, field meanings and MCP recipes: `.claude/skills/to-plan/github-tracker.md`.

@@ -1,6 +1,6 @@
 # GitHub tracker reference
 
-Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills.
+Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills.
 
 ## Constants
 

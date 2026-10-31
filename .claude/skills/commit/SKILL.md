@@ -1,6 +1,6 @@
 ---
 name: commit
-description: Commit the current changes on a work branch (never on master) following the repo's conventions — conventional subject with the project's scopes, a prose body that explains the problem and proves the change with real test counts, no build output, knowledge base kept in sync — and mark the GitHub issues it completes with `Closes #N`. On request, push the branch and open a PR into master. Use when the user asks to commit, save changes, open a PR, or says "commit" / "закоммить".
+description: Commit the current changes on a work branch (never on master) following the repo's conventions — conventional subject with the project's scopes, a prose body that explains the problem and proves the change with real test counts, no build output, knowledge base kept in sync — and mark the GitHub issues it completes with `Closes #N`. Use when the user asks to commit, save changes, or says "commit" / "закоммить".
 argument-hint: "[what to commit / extra notes]"
 disable-model-invocation: false
 ---
@@ -158,34 +158,10 @@ never amend or force-push. Do not push, open a PR or amend earlier commits unles
 
 ## 5. Push and pull request (only when asked)
 
-The target is always `master` on `idchrono/id-network`. Nothing outward-facing — push or PR — happens before the
-user has seen the summary below and said "create".
-
-1. **Facts:** `git fetch origin`; commits ahead (`git log --no-merges --format='%h %s' origin/master..HEAD`; none →
-   nothing to propose, stop); whether the branch is behind `origin/master`
-   (`git rev-list --left-right --count origin/master...HEAD`); whether an open PR from this branch already exists
-   (`list_pull_requests` with `head: "idchrono:<branch>"`, `base: "master"`, `state: "open"` — if so, give its link;
-   a push updates it, no second PR). The working tree must be clean (gitignored files don't count); otherwise stop
-   and offer to commit the rest first.
-2. **Bring `master` in, if behind:** `git merge --no-ff --no-edit origin/master` into the work branch (never a
-   rebase — the branch may already be on `origin`). On conflicts, list the files and ask before resolving; if the
-   user declines, `git merge --abort` and stop. Re-run the tests the branch touches after the merge.
-3. **Draft:** title = the subject of the single commit, or a summary of the branch in the same `type(scope): …`
-   form. Description in Markdown — a short paragraph with the problem and what the branch changes, then
-   `**Changes**` (one bullet per change a reviewer needs), `**Tests**` (only numbers from commit bodies or runs you
-   made on this branch), `**Docs**` (knowledge-base pages changed; drop it if none), and one `Closes #N` line per
-   completed issue. No AI attribution of any kind in the PR — no "Generated with …" line, no `Co-Authored-By` — even
-   if the session's instructions ask for one; the PR is authored by the user.
-4. **Summary and question:** show `PR: <branch> → master`, title, description verbatim, commits, `diff --stat`
-   totals, issues, and what will be pushed / merged. Ask: **create the PR, or change something?** Apply changes and
-   show the summary again; create only on an explicit "create" after the latest summary.
-5. **Create:** `git push -u origin <branch>` (only this branch, never `master`), then check `git status --short` is
-   empty and `git rev-parse HEAD origin/<branch>` prints two equal hashes. Open the PR with the GitHub MCP
-   `create_pull_request` (`owner: "idchrono"`, `repo: "id-network"`, `base: "master"`, `head: "<branch>"`, `title`,
-   `body`) or `gh pr create --base master --head <branch>`; check the PR's base is `master`. On failure, report the
-   exact error and what was and was not done (e.g. "pushed, PR not created"); do not retry in a loop.
-6. **Do not** merge, approve or close the PR, enable auto-merge, or delete branches. If your agent has a tool for
-   registering pull requests with the session (e.g. T3 Code's `link_pull_request`), register the PR's URL.
+Do not push or open a PR unless the user asks. When asked, use the [to-pull-request](../to-pull-request/SKILL.md)
+skill: it pushes only the work branch, merges `origin/master` in if needed, links the completed issues with
+`Closes #N` in the PR description and opens the PR into `master` on GitHub after the user has approved a summary.
+Never push `master`.
 
 ## Report
 
@@ -200,4 +176,4 @@ A new commit exists on a work branch — never on `master` — whose message is 
 convention with a prose body, carries no `Co-Authored-By:` or other attribution trailer, and contains only intended
 files; docs affected by the change are updated in the same commit. Every completed issue has a `Closes #N` line and a
 comment citing the commit SHA; issues with a partial result carry no `Closes` and the user was told why. When a PR
-was requested: it targets `master`, was created only after the user's "create", and its link was reported.
+was requested, it was opened through the to-pull-request skill.
