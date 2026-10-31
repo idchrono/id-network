@@ -60,6 +60,6 @@ All project documentation lives in **`knowledge-base/`** (one file per concept, 
 Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private), tracked on the board [Project #1 `id-network`](https://github.com/users/idchrono/projects/1) (user-owned, `owner_type: user`, `project_number: 1`). There is no `plans/` directory — never create one.
 
 - Kind labels `feature` / `task` / `bug`; label `blocked` = `implement` stopped on a failure or a missing decision (reason in a comment).
-- `Status`: Backlog = draft with open decisions · Ready = ready to implement · In progress = `implement` running · In review = finished, changes uncommitted awaiting review · Done = issue closed. `Priority`: `P0` · `P1` · `P2`.
+- `Status`: Backlog = draft with open decisions · Ready = ready to implement · In progress = `implement` running · In review = finished, awaiting review / commit / PR merge into `master` · Done = issue closed. `Priority`: `P0` · `P1` · `P2`.
 - Managed only by the `to-plan` / `implement` / `commit` skills through the GitHub MCP server (`.mcp.json`, `opencode.json`; header `X-MCP-Toolsets` must include `projects`), authenticated by user env `GITHUB_PAT` (classic PAT, scopes `repo, project, read:org`).
 - Constants, field meanings and MCP recipes: `.claude/skills/to-plan/github-tracker.md`.

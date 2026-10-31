@@ -76,7 +76,7 @@ Other kinds in use: `Rename`, `Archive`, `Note`. An optional topic in parenthese
 
 ## Process
 
-1. Run `git diff --name-only HEAD~1` to identify changed files. If no code files changed (only docs, configs, or `knowledge-base/`), stop.
+1. Identify changed files: the uncommitted diff (`git diff --name-only HEAD` plus untracked files) when run before a commit, otherwise `git diff --name-only HEAD~1`. If no code files changed (only docs, configs, or `knowledge-base/`), stop.
 
 2. For each changed code file, determine which concepts in `knowledge-base/` are affected by scanning frontmatter `sources` and body references (`grep -rl <TypeOrFile> knowledge-base/`).
 
@@ -97,8 +97,8 @@ Other kinds in use: `Rename`, `Archive`, `Note`. An optional topic in parenthese
 
 ## Trigger from commit skill
 
-After a successful commit, check if any staged files are code (not purely docs/config/knowledge-base). If so, run this skill's process before returning to the user.
+The commit skill runs this **before** committing, on the uncommitted diff: if any of the files to be committed are code (not purely docs/config/knowledge-base), run this skill's process so the doc updates land in the same commit. The hash is not known yet, so `log.md` entries cite the issue (`#N`) instead of a commit.
 
 ## Completion criterion
 
-All code changes from the last commit are reflected in `knowledge-base/`: every new module has a concept, every modified module's concept is current, `log.md` records the changes, `index.md` lists all concepts under their group's section, every relative link resolves, and no knowledge files exist outside `knowledge-base/`.
+All code changes being committed (or from the last commit) are reflected in `knowledge-base/`: every new module has a concept, every modified module's concept is current, `log.md` records the changes, `index.md` lists all concepts under their group's section, every relative link resolves, and no knowledge files exist outside `knowledge-base/`.
