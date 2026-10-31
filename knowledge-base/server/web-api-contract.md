@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:13:00Z }
 sources:
+  - id: plan-dashboard-ranges
+    resource: https://github.com/idchrono/id-network/issues/6
+    title: 'Server Dashboard: 5 s host sampling, 1/4/12 h ranges with per-minute buckets, incremental visibility-gated refresh'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -20,7 +23,7 @@ sources:
     title: GET /api/logs — SQLite store (<data>/idnet.db) + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap); GET/PUT /api/logs/level; POST /api/logs/clean; GET /api/logs/archive (.log.gz)
   - id: dashboard-endpoint
     resource: src/IdNet.Server/Web/DashboardEndpoint.cs
-    title: GET /api/dashboard — {generatedAtUtc, host?, traffic{currentMonth, previousMonth, rows[]}} from HostSampleStore/MetricsStore; names at read time; months = server-local yyyy-MM
+    title: GET /api/dashboard?range=1h|4h|12h&since= — {generatedAtUtc, host?{gauges from HostSampleStore.Latest, rangeHours, bucketSeconds, history = minute Buckets}, traffic{currentMonth, previousMonth, rows[]}}; names at read time; months = server-local yyyy-MM
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
     title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp)
@@ -538,14 +541,23 @@ admin UI drives it preview-first (bounded query → confirm naming count + oldes
 
 ### GET /api/dashboard — host gauges + per-device monthly traffic
 
-The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; server doc:
+The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; ranges, minute buckets and deltas per
+[#6](https://github.com/idchrono/id-network/issues/6); server doc:
 [server.md](server.md#dashboard-traffic--host-metrics)):
+
+`GET /api/dashboard?range=1h|4h|12h[&since=<ISO-8601>]`
+
+* `range` — the host history window `[now − range, now]`; absent → `1h`; any other value → `400 bad range`.
+* `since` — optional delta cursor (ISO-8601; no offset = UTC); unparseable → `400 bad since`. History then starts at
+  `max(floorMinute(since), floorMinute(now − range))`: the (possibly still filling) bucket containing `since` is
+  re-sent plus every newer one, and a `since` older than the window is clamped to the window start. The SPA passes
+  its last cached bucket's `tsUtc`.
 
 ```json
 { "generatedAtUtc": "2026-10-31T08:00:00.000Z",
   "host": { "cpuPct": 12.5, "ramUsedBytes": 506…,"ramTotalBytes": 823…,"diskFreeBytes": …,"diskTotalBytes": …,
-            "diskPath": "/var/lib/idnet", "loadAvg": [0.21, 0.18, 0.12],
-            "history": [ { "tsUtc": "…", "cpuPct": 9.1, "ramUsedBytes": … }, … ] },
+            "diskPath": "/var/lib/idnet", "loadAvg": [0.21, 0.18, 0.12], "rangeHours": 1, "bucketSeconds": 60,
+            "history": [ { "tsUtc": "…", "cpuPct": 9.1, "cpuMaxPct": 23.4, "ramUsedBytes": … }, … ] },
   "traffic": { "currentMonth": "2026-10", "previousMonth": "2026-09",
     "rows": [ { "nodeIdHex": "3f2a…", "name": "alice-laptop",
                 "current":  { "txBytes": …, "rxBytes": …, "exitTxBytes": …, "exitRxBytes": … },
@@ -557,10 +569,14 @@ The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; serve
   node id seen in either month (ordered by `nodeIdHex`), the missing side zeroes all four counters; `name` resolves at
   READ time from the client records (same merge as `GET /api/clients`) — unknown ids omit it, renames never rewrite
   history. No store wired → empty rows with valid month keys, still `200`.
-* `host` comes from the last 24 h of `host_samples`: latest row drives the gauges, oldest→newest rows become
-  `history[]` (`tsUtc` + per-point nulls omitted). **No samples yet (or no store) → the whole `host` property is
-  omitted**, never faked with zeros. `diskPath` and `loadAvg` are read LIVE per request (persisted rows don't carry
-  them; off-Linux they simply omit themselves). Counters cover everything the server RELAYS for that node plus the
+* `host` gauges (`cpuPct`, `ramUsedBytes`, `ramTotalBytes`, `diskFreeBytes`, `diskTotalBytes`) come from the newest
+  RAW row of `host_samples` (`HostSampleStore.Latest()`), not from a bucket average. `history[]` is per-minute buckets
+  (`bucketSeconds` = 60, UTC-epoch aligned, oldest→newest; 60–720 points per range): `tsUtc` = bucket start,
+  `cpuPct` / `ramUsedBytes` = bucket averages, `cpuMaxPct` = the bucket's peak CPU; per-point nulls are omitted and
+  minutes with no rows are simply absent (the client renders the gap). `rangeHours` echoes the window. **No store, no
+  sample, or a newest sample older than the window start → the whole `host` property is omitted**, never faked with
+  zeros; a delta with nothing newer keeps `host` with `history: []`. `diskPath` and `loadAvg` are read LIVE per
+  request (persisted rows don't carry them; off-Linux they simply omit themselves). Counters cover everything the server RELAYS for that node plus the
   exit subset (`exitTxBytes`/`exitRxBytes`); direct peer-to-peer transfers that never transit the server are not
   counted anywhere here.
 
@@ -618,7 +634,7 @@ a toast meanwhile).
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |
 | POST /api/logs/clean | `ServerLog.Store.Prune(now−7d)` on the `SqliteLogStore` (bounds read before the delete) |
 | GET /api/logs/archive | `/download`'s rendered-match stream gzipped in memory (application/gzip, `logs-<stamp>.log.gz`) |
-| GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Recent(24 h)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
+| GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Latest()` / `Buckets(from, 1 min)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)

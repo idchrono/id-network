@@ -4,8 +4,9 @@
 // exactly how vanilla's globals behaved under its imperative render*() calls.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from "react";
 import type { ReactNode } from "react";
-import type { BackupEvent, BackupsResponse, ClientRow, DownloadsResponse, PresenceEvent } from "./types";
+import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn } from "./api";
+import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
 
 export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works.
 // Semantics since plan server-web-2fa-totp: this key holds the admin token OR a live login SESSION token — whatever
@@ -36,6 +37,7 @@ export interface Store {
     activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — a reload always lands on the dashboard)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
+    dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
 }
 
 type Action =
@@ -52,7 +54,10 @@ type Action =
     | { type: "server-address-rev" } // SSE `address` while add-device is open — the card watches this and re-GETs
     | { type: "set-tab"; tab: TabId } // tab bar click — switch active tab
     | { type: "backups-data"; data: BackupsResponse | null } // loadBackups() result stored for the backups tab
-    | { type: "downloads-data"; data: DownloadsResponse | null }; // loadDownloads() result stored for the downloads tab
+    | { type: "downloads-data"; data: DownloadsResponse | null } // loadDownloads() result stored for the downloads tab
+    | { type: "dashboard-range"; rangeHours: DashboardRange } // range selector — the cache is kept (a narrower range slices it)
+    | { type: "dashboard-full"; resp: DashboardResponse; rangeHours: DashboardRange } // full GET /api/dashboard?range=Xh
+    | { type: "dashboard-delta"; resp: DashboardResponse }; // delta GET …&since= — merged into the cached history
 
 function reducer(s: Store, a: Action): Store {
     switch (a.type) {
@@ -86,6 +91,12 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, backupsData: a.data };
         case "downloads-data":
             return { ...s, downloadsData: a.data };
+        case "dashboard-range":
+            return { ...s, dashboard: { ...s.dashboard, rangeHours: a.rangeHours } };
+        case "dashboard-full":
+            return { ...s, dashboard: applyFullResponse(s.dashboard, a.resp, a.rangeHours) };
+        case "dashboard-delta":
+            return { ...s, dashboard: applyDeltaResponse(s.dashboard, a.resp) };
     }
 }
 
@@ -103,6 +114,7 @@ function initStore(): Store {
         activeTab: "dashboard", // plan sqlite-storage-and-server-dashboard task 10 — the dashboard is the landing tab
         backupsData: null,
         downloadsData: null,
+        dashboard: emptyDashboardCache(),
     };
 }
 
@@ -121,6 +133,9 @@ export interface Admin {
     setTab(tab: TabId): void; // tab bar click — switch active tab
     loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
     loadDownloads(): Promise<void>; // GET /api/downloads and store result in store.downloadsData (no modal)
+    setRange(rangeHours: DashboardRange): void; // dashboard range selector — keeps the history cache
+    applyFull(resp: DashboardResponse, rangeHours: DashboardRange): void; // replace the dashboard history (cache now covers rangeHours)
+    applyDelta(resp: DashboardResponse): void; // merge a since= delta into the dashboard history and trim by server time
 }
 
 const Ctx = createContext<Admin | null>(null);
@@ -322,6 +337,15 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             setTab,
             loadBackups: () => loadBackups(),
             loadDownloads: () => loadDownloads(),
+            setRange(rangeHours) {
+                dispatch({ type: "dashboard-range", rangeHours });
+            },
+            applyFull(resp, rangeHours) {
+                dispatch({ type: "dashboard-full", resp, rangeHours });
+            },
+            applyDelta(resp) {
+                dispatch({ type: "dashboard-delta", resp });
+            },
         }),
         [store, api, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads],
     );

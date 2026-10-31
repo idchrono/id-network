@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T20:13:00Z }
 sources:
+  - id: plan-dashboard-ranges
+    resource: https://github.com/idchrono/id-network/issues/6
+    title: 'Server Dashboard: 5 s host sampling, 1/4/12 h ranges with per-minute buckets, incremental visibility-gated refresh'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -35,13 +38,16 @@ sources:
     title: ServerLog — Debug/Info/Warn/Error, stdout mirror info+, ring + SQLite store at <data>/idnet.db (Serilog engine via ILogStore); LevelSource
   - id: dashboard-endpoint
     resource: src/IdNet.Server/Web/DashboardEndpoint.cs
-    title: GET /api/dashboard — host gauges + history from HostSampleStore.Recent(24 h) (block omitted when no samples), per-device current/previous-month traffic rows from MetricsStore, names resolved at read time
+    title: GET /api/dashboard?range=1h|4h|12h&since= — gauges from HostSampleStore.Latest(), per-minute history from HostSampleStore.Buckets (block omitted when no sample in the window), per-device current/previous-month traffic rows from MetricsStore, names resolved at read time
   - id: traffic-ledger
     resource: src/IdNet.Core/Coordination/TrafficLedger.cs
     title: TrafficLedger — allocation-free per-node byte tap over ALL relayed frames (+ exit subset mirroring _exitTraffic attribution); TakeDelta drains
   - id: metrics-persisters
     resource: src/IdNet.Server/Metrics/TrafficPersister.cs
-    title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (60 s whole-host sample → host_samples, 7-day prune)
+    title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
+  - id: dashboard-page
+    resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice)
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -154,13 +160,25 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
 * **Host metrics.** `HostMetricsSampler` reads whole-host Linux figures — CPU % from `/proc/stat` deltas, RAM from
   `/proc/meminfo` (`MemTotal − MemAvailable`), load avg from `/proc/loadavg`, disk free/total via `DriveInfo` on the
   data-dir mount. Any unreadable source nulls just that field; off-Linux everything is null and nothing throws.
-  `HostMetricsReporter` samples every 60 s into `host_samples` with a **7-day prune**.
-* **The endpoint answer**: `{ generatedAtUtc, host?, traffic: { currentMonth, previousMonth, rows[] } }` — latest
-  sample drives the gauges + oldest→newest rows drive sparklines (`history[]`, last 24 h); no samples → the whole
-  `host` block is omitted, never faked. Rows union node ids seen in either month, missing side zeroed; device names
-  resolve at read time from the client records so renames never rewrite history. The SPA footnote states the honest
-  scope plainly: **only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible
-  here** (client-reported totals over the control channel were explicitly rejected as out of scope).
+  `HostMetricsReporter` samples every **5 s** into `host_samples` (its own cadence, no longer tied to the persister's
+  60 s heartbeat) and keeps **7 days** of raw rows; the retention prune runs at most once per 60 s (the first tick
+  prunes; the throttle is stamped on the attempt, so a failing prune warns once per interval).
+* **The endpoint answer**: `GET /api/dashboard?range=1h|4h|12h[&since=…]` →
+  `{ generatedAtUtc, host?, traffic: { currentMonth, previousMonth, rows[] } }` — the newest raw sample drives the
+  gauges; `history[]` is the selected range aggregated into per-minute buckets (avg CPU + peak `cpuMaxPct`, avg RAM;
+  `rangeHours`, `bucketSeconds` = 60), and `since=` returns only the buckets from the cursor's minute on. No sample in
+  the window → the whole `host` block is omitted, never faked. Rows union node ids seen in either month, missing
+  side zeroed; device names resolve at read time from the client records so renames never rewrite history. The SPA
+  footnote states the honest scope plainly: **only traffic relayed through this server is counted — direct
+  peer-to-peer transfers are not visible here** (client-reported totals over the control channel were explicitly
+  rejected as out of scope).
+* **Dashboard refresh (SPA).** A **1 h / 4 h / 12 h** selector (default 1 h) picks the range. The minute-bucket history
+  is cached in the admin store (`dashboardCache.ts`), so it survives tab switches: the first load of a range is a full
+  request, later ones are `since=` deltas (re-sending the still-filling minute), a narrower range is sliced locally and
+  only widening past the cached range triggers one more full request. The tab polls every **5 s**, only while it is
+  mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
+  Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
+  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`.
 
 
 ## Embedded exit node (`EmbeddedExitNode`)

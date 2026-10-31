@@ -146,6 +146,7 @@ tr.revoked td.name { text-decoration: line-through; }
 .sparkline { display: block; width: 100%; height: 40px; margin-top: 6px; }
 .sparkline polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .dashboard .dash-traffic-head { margin-top: 18px; }
+.dash-range { display: inline-flex; gap: 6px; align-self: center; } /* 1h/4h/12h selector — LogConsole's .log-console-chip pills, spaced */
 #traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
 .dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
 

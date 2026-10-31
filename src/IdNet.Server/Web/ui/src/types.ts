@@ -118,13 +118,15 @@ export interface LogsResponse {
 }
 
 // GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 10) — host gauges + per-device monthly traffic.
-// Wire shape mirrors DashboardEndpoint.cs exactly (camelCase, nulls omitted): `host` is OMITTED whole when no samples
-// exist yet; its diskPath/loadAvg ride a live sampler read, history[] is oldest→newest over the last 24 h. Month keys
+// Wire shape mirrors DashboardEndpoint.cs exactly (camelCase, nulls omitted): `host` is OMITTED whole when no sample
+// falls in the window; its diskPath/loadAvg ride a live sampler read, history[] is oldest→newest per-minute buckets over
+// the requested range (?range=1h|4h|12h; with ?since= only the bucket at floor(since) and newer). Month keys
 // are "yyyy-MM" in server-local time; every row carries all four counters on both sides (an absent month zeroes them).
 export interface DashboardHostPoint {
-    tsUtc: string;
-    cpuPct?: number | null;
-    ramUsedBytes?: number | null;
+    tsUtc: string; // bucket start, "yyyy-MM-ddTHH:mm:ss.fffZ"
+    cpuPct?: number | null; // bucket average
+    cpuMaxPct?: number | null; // bucket peak
+    ramUsedBytes?: number | null; // bucket average
 }
 
 export interface DashboardHost {
@@ -135,6 +137,8 @@ export interface DashboardHost {
     diskTotalBytes?: number | null;
     diskPath?: string | null; // live read — omitted when the data dir is unknown
     loadAvg?: number[] | null; // live read — omitted on unsupported OSes
+    rangeHours: number; // the window this response covers (1, 4 or 12)
+    bucketSeconds: number; // history bucket size (60)
     history: DashboardHostPoint[];
 }
 

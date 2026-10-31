@@ -10,15 +10,25 @@ namespace IdNet.Server.Web;
 /// <see cref="WebOptions"/> param instead of two so WebOptions stays tidy. Program.cs constructs it once where both
 /// stores are already built and passes each through exactly as it degraded them: an unopenable store simply arrives
 /// null and its half of the answer degrades (traffic rows empty, host block omitted), never an error.
-/// <see cref="DataDir"/> is the server data dir whose mount supplies the live disk-path figure.</summary>
-public sealed record DashboardSources(MetricsStore? Traffic, HostSampleStore? Samples, string? DataDir);
+/// <see cref="DataDir"/> is the server data dir whose mount supplies the live disk-path figure. <see cref="Clock"/> is
+/// "now" (UTC) for the host range window and <c>generatedAtUtc</c> (null = wall clock) — a seam so tests pin window
+/// membership against seeded samples instead of the real time.</summary>
+public sealed record DashboardSources(MetricsStore? Traffic, HostSampleStore? Samples, string? DataDir, Func<DateTime>? Clock = null);
 
 /// <summary>The admin Dashboard feed (plan sqlite-storage-and-server-dashboard task 09): GET /api/dashboard answers
 /// <c>{ generatedAtUtc, host?, traffic }</c>. Wire shape (camelCase like every other /api route, nulls omitted per the
 /// shared contract): <c>host</c> = { cpuPct, ramUsedBytes, ramTotalBytes, diskFreeBytes, diskTotalBytes, diskPath,
-/// loadAvg[], history: [{ tsUtc, cpuPct, ramUsedBytes }] } from <see cref="HostSampleStore.Recent"/>'s last-24 h window
-/// — latest row for the gauges, oldest→newest rows for sparklines; when no samples exist (or no store) the WHOLE host
-/// block is OMITTED, never faked with zeros. Because host_samples persists only ts/cpu/ram/disk-bytes, the two figures
+/// loadAvg[], rangeHours, bucketSeconds, history: [{ tsUtc, cpuPct, cpuMaxPct, ramUsedBytes }] } (plan #6).<para/>
+/// Query <c>range</c> ∈ {1h, 4h, 12h} (absent → 1h; anything else → 400 "bad range") selects the window
+/// [now − range, now]; optional <c>since</c> (ISO-8601, naive = UTC; malformed → 400 "bad since") asks for a delta.
+/// <c>history</c> is <see cref="HostSampleStore.Buckets"/> at <see cref="BucketSize"/> (1 min) from
+/// <c>max(floorMinute(since ?? windowStart), floorMinute(windowStart))</c>, oldest→newest: <c>tsUtc</c> = bucket start,
+/// <c>cpuPct</c>/<c>ramUsedBytes</c> = bucket averages, <c>cpuMaxPct</c> = bucket peak. A client re-polling with
+/// <c>since</c> = its last bucket's tsUtc gets that (possibly still filling) bucket re-sent plus newer ones; a
+/// <c>since</c> older than the window is clamped to the window start. The gauges come from the newest RAW sample
+/// (<see cref="HostSampleStore.Latest"/>), not a bucket average; when there is no store, no sample, or the newest sample
+/// predates the window, the WHOLE host block is OMITTED, never faked with zeros — a delta with nothing newer keeps
+/// <c>host</c> with <c>history: []</c>. Because host_samples persists only ts/cpu/ram/disk-bytes, the two figures
 /// it cannot carry — <c>diskPath</c> and <c>loadAvg</c> — are read LIVE per request through a fresh
 /// <see cref="HostMetricsSampler"/> on the data dir (that sampler never throws; an unsupported OS just yields nulls →
 /// fields omitted).<para/>
@@ -32,8 +42,19 @@ public sealed record DashboardSources(MetricsStore? Traffic, HostSampleStore? Sa
 /// like every other /api route.</summary>
 internal static class DashboardEndpoint
 {
-    /// <summary>The sparkline feed window — well inside the store's 7-day retention, sized for the SPA's day view.</summary>
-    internal static readonly TimeSpan HistoryWindow = TimeSpan.FromHours(24);
+    /// <summary>The selectable history windows (query <c>range</c>) in hours — all well inside the store's 7-day
+    /// retention. An absent <c>range</c> means <see cref="DefaultRange"/>.</summary>
+    internal static readonly IReadOnlyDictionary<string, int> RangeHours = new Dictionary<string, int>(StringComparer.Ordinal)
+    {
+        ["1h"] = 1,
+        ["4h"] = 4,
+        ["12h"] = 12,
+    };
+
+    internal const string DefaultRange = "1h";
+
+    /// <summary>History bucket size: one point per minute (twelve raw 5 s samples), 60–720 points per range.</summary>
+    internal static readonly TimeSpan BucketSize = TimeSpan.FromMinutes(1);
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -44,11 +65,30 @@ internal static class DashboardEndpoint
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
+            var rangeKey = ctx.Request.Query.TryGetValue("range", out var rawRange) ? rawRange.ToString() : DefaultRange;
+            if (!RangeHours.TryGetValue(rangeKey, out var rangeHours))
+            {
+                return ApiResults.Err(ctx, "bad range", StatusCodes.Status400BadRequest);
+            }
+
+            DateTime? since = null;
+            if (ctx.Request.Query.TryGetValue("since", out var rawSince))
+            {
+                if (!DateTime.TryParse(rawSince.ToString(), CultureInfo.InvariantCulture,
+                        DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsed))
+                {
+                    return ApiResults.Err(ctx, "bad since", StatusCodes.Status400BadRequest);
+                }
+
+                since = parsed;
+            }
+
+            var nowUtc = o.Dashboard?.Clock?.Invoke() ?? DateTime.UtcNow;
             var (current, previous) = MonthPair(DateTime.Now); // SERVER LOCAL: the writer's bucketing convention
             return ApiResults.Ok(ctx, new
             {
-                generatedAtUtc = IsoUtc(DateTime.UtcNow),
-                host = BuildHost(o.Dashboard), // null → property omitted entirely (WhenWritingNull)
+                generatedAtUtc = IsoUtc(nowUtc),
+                host = BuildHost(o.Dashboard, nowUtc, rangeHours, since), // null → property omitted entirely (WhenWritingNull)
                 traffic = BuildTraffic(o, current, previous),
             });
         });
@@ -65,23 +105,27 @@ internal static class DashboardEndpoint
 
     private static string MonthKey(DateTime firstOfMonth) => firstOfMonth.ToString("yyyy-MM", CultureInfo.InvariantCulture);
 
-    /// <summary>The host gauges + history from the samples store's recent window; null (= whole block omitted) when no
-    /// store is wired or the window holds no rows. Latest row wins the gauge fields; diskPath/loadAvg ride a live
-    /// sampler read because persisted rows do not carry them.</summary>
-    private static object? BuildHost(DashboardSources? src)
+    /// <summary>The host gauges + minute-bucket history for the requested range; null (= whole block omitted) when no
+    /// store is wired, no sample exists, or the newest sample predates the window. Gauges come from the newest raw row;
+    /// diskPath/loadAvg ride a live sampler read because persisted rows do not carry them.</summary>
+    private static object? BuildHost(DashboardSources? src, DateTime nowUtc, int rangeHours, DateTime? sinceUtc)
     {
         if (src?.Samples is not { } store)
         {
             return null; // no store → nothing honest to say about this host
         }
 
-        var recent = store.Recent(HistoryWindow); // oldest → newest by contract
-        if (recent.Count == 0)
+        var windowStart = nowUtc - TimeSpan.FromHours(rangeHours);
+        if (store.Latest() is not { } latest || latest.TimestampUtc < windowStart)
         {
-            return null; // no samples yet — omit rather than fake zeros
+            return null; // no sample in the window — omit rather than fake zeros
         }
 
-        var latest = recent[^1];
+        var windowFloor = FloorToBucket(windowStart);
+        var sinceFloor = FloorToBucket(sinceUtc ?? windowStart);
+        var from = sinceFloor > windowFloor ? sinceFloor : windowFloor; // a since older than the window is clamped to it
+        var history = store.Buckets(from, BucketSize); // oldest → newest by contract
+
         string? diskPath = null;
         double[]? loadAvg = null;
         if (src.DataDir is { Length: > 0 } dataDir)
@@ -100,9 +144,20 @@ internal static class DashboardEndpoint
             diskTotalBytes = latest.DiskTotalBytes,
             diskPath,
             loadAvg,
-            history = recent.Select(s => new { tsUtc = IsoUtc(s.TimestampUtc), cpuPct = s.CpuPct, ramUsedBytes = s.RamUsedBytes }).ToArray(),
+            rangeHours,
+            bucketSeconds = (int)BucketSize.TotalSeconds,
+            history = history.Select(b => new
+            {
+                tsUtc = IsoUtc(b.StartUtc),
+                cpuPct = b.CpuAvgPct,
+                cpuMaxPct = b.CpuMaxPct,
+                ramUsedBytes = b.RamUsedAvgBytes is { } ram ? (long?)Math.Round(ram) : null,
+            }).ToArray(),
         };
     }
+
+    // Floors a UTC instant to the start of its history bucket (UTC-epoch aligned, same as HostSampleStore.Buckets).
+    private static DateTime FloorToBucket(DateTime utc) => new(utc.Ticks - (utc.Ticks % BucketSize.Ticks), DateTimeKind.Utc);
 
     /// <summary>Per-node current/previous-month traffic from the rollup store. No store → empty rows with valid month
     /// keys (the SPA renders "no data" rather than an error). Names come from the client records at read time.</summary>

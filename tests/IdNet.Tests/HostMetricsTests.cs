@@ -1,5 +1,6 @@
 using IdNet.Server.Metrics;
 using IdNet.Storage;
+using Microsoft.Data.Sqlite;
 
 namespace IdNet.Tests;
 
@@ -225,9 +226,37 @@ public class HostMetricsRealBoxTests
     }
 }
 
-/// <summary><see cref="HostSampleStore"/> (task 08): insert/Recent window ordering oldest→newest, the exactly-7-days
-/// prune boundary under an injected clock, NULL round-trips, reopen persistence, and coexistence with SqliteLogStore +
-/// MetricsStore on one idnet.db — same file discipline as their own tests.</summary>
+/// <summary>Raw read-back of every host_samples row (oldest → newest) straight from the database file — the test-side
+/// inspection seam now that the store exposes only aggregated <see cref="HostSampleStore.Buckets"/> and
+/// <see cref="HostSampleStore.Latest"/> (plan #6 removed the raw-window Recent query).</summary>
+internal static class HostSampleRows
+{
+    public static IReadOnlyList<HostSampleStore.Sample> All(string dbPath)
+    {
+        var result = new List<HostSampleStore.Sample>();
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT ts_utc, cpu_pct, ram_used, ram_total, disk_free, disk_total FROM host_samples ORDER BY ts_utc ASC;";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            result.Add(new HostSampleStore.Sample(
+                DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(0)).UtcDateTime,
+                reader.IsDBNull(1) ? null : reader.GetDouble(1),
+                reader.IsDBNull(2) ? null : reader.GetInt64(2),
+                reader.IsDBNull(3) ? null : reader.GetInt64(3),
+                reader.IsDBNull(4) ? null : reader.GetInt64(4),
+                reader.IsDBNull(5) ? null : reader.GetInt64(5)));
+        }
+
+        return result;
+    }
+}
+
+/// <summary><see cref="HostSampleStore"/> (task 08 + plan #6): the exactly-7-days prune boundary under an injected
+/// clock, NULL round-trips, reopen persistence, coexistence with SqliteLogStore + MetricsStore on one idnet.db — same
+/// file discipline as their own tests — plus per-minute Buckets and Latest.</summary>
 public class HostSampleStoreTests : IDisposable
 {
     private static readonly DateTime FrozenNow = new(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
@@ -255,21 +284,6 @@ public class HostSampleStoreTests : IDisposable
     private HostSampleStore OpenStore(Func<DateTime>? clock = null) => new(Path.Combine(_dir, "idnet.db"), clock ?? (() => FrozenNow));
 
     [Fact]
-    public void Insert_Then_Recent_Returns_Window_Rows_Oldest_To_Newest()
-    {
-        var store = OpenStore();
-        store.Insert(Row(FrozenNow.AddMinutes(-3), cpuPct: 10));
-        store.Insert(Row(FrozenNow.AddMinutes(-1), cpuPct: 30));
-        store.Insert(Row(FrozenNow.AddMinutes(-2), cpuPct: 20)); // inserted out of order on purpose
-        store.Insert(Row(FrozenNow.AddMinutes(-90), cpuPct: 1)); // outside the window below
-        store.Insert(Row(FrozenNow, cpuPct: 4));                 // exactly at "now"
-
-        var recent = store.Recent(TimeSpan.FromMinutes(5));
-        Assert.Equal(new[] { 10.0, 20.0, 30.0, 4.0 }, recent.Select(r => r.CpuPct!.Value).ToArray());
-        Assert.Equal(4.0, Assert.Single(store.Recent(TimeSpan.Zero)).CpuPct!.Value); // zero window keeps only the boundary-inclusive cutoff row
-    }
-
-    [Fact]
     public void Prune_Boundary_Is_Exactly_Seven_Days_And_Reopen_Keeps_Fresh_Rows()
     {
         var path = Path.Combine(_dir, "idnet.db");
@@ -280,11 +294,12 @@ public class HostSampleStoreTests : IDisposable
         store.Insert(Row(FrozenNow));                                // this very tick
 
         Assert.Equal(1, store.Prune(TimeSpan.FromDays(7)));
-        Assert.Equal(3, store.Recent(TimeSpan.FromDays(30)).Count);
+        Assert.Equal(3, HostSampleRows.All(path).Count);
 
         // Reopen with a real wall clock near FrozenNow's era irrelevant — read back through an equal-clock instance.
         var reopened = new HostSampleStore(path, clock: () => FrozenNow);
-        var kept = reopened.Recent(TimeSpan.FromDays(30));
+        Assert.NotNull(reopened.Latest());
+        var kept = HostSampleRows.All(path);
         Assert.Equal(3, kept.Count); // schema re-creation on open is IF-NOT-EXISTS idempotent and data survived
         Assert.Equal(new[] { FrozenNow.AddDays(-7), FrozenNow.AddDays(-6).AddHours(-23), FrozenNow }, kept.Select(r => r.TimestampUtc).ToArray());
     }
@@ -296,7 +311,7 @@ public class HostSampleStoreTests : IDisposable
         store.Insert(new HostSampleStore.Sample(FrozenNow, null, null, null, null, null));
         store.Insert(new HostSampleStore.Sample(FrozenNow.AddSeconds(1), 42.5, null, 99, null, 88));
 
-        var rows = store.Recent(TimeSpan.FromMinutes(1));
+        var rows = HostSampleRows.All(Path.Combine(_dir, "idnet.db"));
         Assert.Equal(2, rows.Count);
         Assert.Null(rows[0].CpuPct);
         Assert.Null(rows[0].RamUsedBytes);
@@ -321,14 +336,87 @@ public class HostSampleStoreTests : IDisposable
 
         Assert.NotEmpty(logs.Query());
         Assert.Equal(7L, Assert.Single(traffic.GetTrafficByMonths(["2026-10"])["2026-10"]).Tx);
-        Assert.Single(host.Recent(TimeSpan.FromDays(30)));
+        Assert.Single(HostSampleRows.All(path));
+    }
+
+    [Fact]
+    public void Buckets_Group_Two_Minutes_With_Avg_Max_Cpu_And_Avg_Ram_Oldest_To_Newest()
+    {
+        var store = OpenStore();
+        var m1 = FrozenNow.AddMinutes(-2); // 11:58:00, minute-aligned
+        var m2 = FrozenNow.AddMinutes(-1); // 11:59:00
+        store.Insert(new HostSampleStore.Sample(m2.AddSeconds(10), 50, 3000, 8000, null, null)); // inserted out of order on purpose
+        store.Insert(new HostSampleStore.Sample(m1.AddSeconds(5), 10, 1000, 8000, null, null));
+        store.Insert(new HostSampleStore.Sample(m1.AddSeconds(35), 30, 2000, 8000, null, null));
+        store.Insert(new HostSampleStore.Sample(m2.AddSeconds(55), 70, 5000, 8000, null, null));
+
+        var buckets = store.Buckets(m1, TimeSpan.FromMinutes(1));
+
+        Assert.Equal(2, buckets.Count);
+        Assert.Equal(m1, buckets[0].StartUtc);
+        Assert.Equal(DateTimeKind.Utc, buckets[0].StartUtc.Kind);
+        Assert.Equal(20.0, buckets[0].CpuAvgPct!.Value, precision: 9);
+        Assert.Equal(30.0, buckets[0].CpuMaxPct!.Value, precision: 9);
+        Assert.Equal(1500.0, buckets[0].RamUsedAvgBytes!.Value, precision: 9);
+        Assert.Equal(m2, buckets[1].StartUtc);
+        Assert.Equal(60.0, buckets[1].CpuAvgPct!.Value, precision: 9);
+        Assert.Equal(70.0, buckets[1].CpuMaxPct!.Value, precision: 9);
+        Assert.Equal(4000.0, buckets[1].RamUsedAvgBytes!.Value, precision: 9);
+    }
+
+    [Fact]
+    public void Buckets_All_Null_Cpu_Rows_Yield_Null_Avg_And_Max_Not_Zero()
+    {
+        var store = OpenStore();
+        var minute = FrozenNow.AddMinutes(-1);
+        store.Insert(new HostSampleStore.Sample(minute.AddSeconds(5), null, 1000, 8000, null, null));
+        store.Insert(new HostSampleStore.Sample(minute.AddSeconds(10), null, 3000, 8000, null, null));
+
+        var bucket = Assert.Single(store.Buckets(minute, TimeSpan.FromMinutes(1)));
+
+        Assert.Null(bucket.CpuAvgPct);
+        Assert.Null(bucket.CpuMaxPct);
+        Assert.Equal(2000.0, bucket.RamUsedAvgBytes!.Value, precision: 9);
+    }
+
+    [Fact]
+    public void Buckets_Floor_Mid_Minute_From_To_The_Minute_Start()
+    {
+        var store = OpenStore();
+        var minute = FrozenNow.AddMinutes(-1); // 11:59:00
+        store.Insert(Row(minute.AddSeconds(-1), cpuPct: 99)); // 11:58:59 — previous minute → excluded
+        store.Insert(Row(minute.AddSeconds(5), cpuPct: 10));  // 11:59:05 — before fromUtc but same minute → included
+        store.Insert(Row(minute.AddSeconds(50), cpuPct: 30)); // 11:59:50 — after fromUtc → included
+
+        var bucket = Assert.Single(store.Buckets(minute.AddSeconds(30), TimeSpan.FromMinutes(1)));
+
+        Assert.Equal(minute, bucket.StartUtc);
+        Assert.Equal(20.0, bucket.CpuAvgPct!.Value, precision: 9);
+        Assert.Equal(30.0, bucket.CpuMaxPct!.Value, precision: 9);
+    }
+
+    [Fact]
+    public void Latest_Returns_Newest_Row_And_Null_On_Empty_Table()
+    {
+        var store = OpenStore();
+        Assert.Null(store.Latest());
+
+        store.Insert(new HostSampleStore.Sample(FrozenNow.AddSeconds(-10), 10, 100, 200, 300, 400));
+        store.Insert(new HostSampleStore.Sample(FrozenNow, 42.5, 1000, 2000, null, 4000)); // newest
+        store.Insert(new HostSampleStore.Sample(FrozenNow.AddSeconds(-5), 20, 500, 600, 700, 800)); // inserted last, older
+
+        var latest = store.Latest();
+
+        Assert.NotNull(latest);
+        Assert.Equal(new HostSampleStore.Sample(FrozenNow, 42.5, 1000, 2000, null, 4000), latest.Value);
     }
 
     private static HostSampleStore.Sample Row(DateTime tsUtc, double? cpuPct = null) => new(tsUtc, cpuPct, 1, 2, 3, 4);
 }
 
 /// <summary><see cref="HostMetricsReporter"/> (task 08): a tick maps sampler → clock-stamped store row and prunes the
-/// retention window; the loop starts and stops with its lifetime token; nothing throws through the tick.</summary>
+/// retention window at most once per minute (plan #6); the default cadence is 5 s; the loop starts and stops with its
+/// lifetime token; nothing throws through the tick.</summary>
 public class HostMetricsReporterTests : IDisposable
 {
     private static readonly DateTime FrozenNow = new(2026, 10, 30, 12, 0, 0, DateTimeKind.Utc);
@@ -372,8 +460,8 @@ public class HostMetricsReporterTests : IDisposable
         reporter.Tick(); // seeds CPU baseline; row lands with the injected clock's stamp
         reporter.Tick();
 
-        var rows = store.Recent(TimeSpan.FromDays(30));
-        Assert.Equal(2, rows.Count);                    // both fresh ticks… (the -8 d seed was pruned every tick)
+        var rows = HostSampleRows.All(path);
+        Assert.Equal(2, rows.Count);                    // both fresh ticks… (the -8 d seed was pruned on the first tick)
         Assert.Equal(FrozenNow.AddMinutes(1), rows[0].TimestampUtc); // oldest → newest, stamped by the reporter clock
         Assert.Equal(FrozenNow.AddMinutes(2), rows[1].TimestampUtc);
         Assert.Null(rows[0].CpuPct);                    // first tick has no delta yet
@@ -381,9 +469,49 @@ public class HostMetricsReporterTests : IDisposable
     }
 
     [Fact]
+    public void Default_Cadence_Is_Five_Seconds_With_Minute_Prune_Throttle_And_Seven_Day_Retention()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(5), HostMetricsReporter.DefaultCadence);
+        Assert.Equal(TimeSpan.FromSeconds(60), HostMetricsReporter.PruneInterval);
+        Assert.Equal(TimeSpan.FromDays(7), HostMetricsReporter.Retention);
+    }
+
+    [Fact]
+    public void Prune_Runs_On_First_Tick_Then_Only_Once_Sixty_Seconds_Have_Passed()
+    {
+        // Store clock is frozen, so the retention cutoff stays FrozenNow − 7 d; the reporter clock alone drives the
+        // throttle. A stale row re-seeded before each tick shows whether that tick pruned.
+        var path = Path.Combine(_dir, "idnet.db");
+        var store = new HostSampleStore(path, clock: () => FrozenNow);
+        var sampler = new HostMetricsSampler(Path.GetTempPath(), () => null, () => null, () => null, osIsLinux: true);
+        var now = FrozenNow;
+        var reporter = new HostMetricsReporter("unused-dir", store, clock: () => now, sampler: sampler);
+        var seed = 0;
+
+        bool TickPruned(TimeSpan offset)
+        {
+            store.Insert(new HostSampleStore.Sample(FrozenNow.AddDays(-8).AddSeconds(++seed), 99, null, null, null, null));
+            now = FrozenNow + offset;
+            reporter.Tick();
+            return !HostSampleRows.All(path).Any(r => r.TimestampUtc < FrozenNow.AddDays(-7));
+        }
+
+        Assert.True(TickPruned(TimeSpan.Zero), "the very first tick prunes");
+        Assert.False(TickPruned(TimeSpan.FromSeconds(5)), "5 s after the last prune: throttled");
+        Assert.False(TickPruned(TimeSpan.FromSeconds(55)), "55 s after: still throttled");
+        Assert.False(TickPruned(TimeSpan.FromSeconds(59.999)), "just under 60 s: still throttled");
+        Assert.True(TickPruned(TimeSpan.FromSeconds(60)), "exactly 60 s after the last prune: prunes again");
+        Assert.False(TickPruned(TimeSpan.FromSeconds(65)), "throttle restarts from the latest prune");
+        Assert.True(TickPruned(TimeSpan.FromSeconds(125)), ">= 60 s after the latest prune: prunes again");
+
+        Assert.Equal(7, HostSampleRows.All(path).Count(r => r.TimestampUtc >= FrozenNow.AddDays(-1))); // every tick still inserted its own fresh row
+    }
+
+    [Fact]
     public void Tick_With_All_Null_Sample_Still_Lands_As_A_Heartbeat_Row_And_Never_Throws()
     {
-        var store = new HostSampleStore(Path.Combine(_dir, "idnet.db"), clock: () => FrozenNow);
+        var path = Path.Combine(_dir, "idnet.db");
+        var store = new HostSampleStore(path, clock: () => FrozenNow);
         var boom = new Func<string?>(() => throw new IOException("proc gone"));
         var sampler = new HostMetricsSampler(Path.GetTempPath(), boom, boom, boom, osIsLinux: true);
         var warnings = new List<string>();
@@ -391,7 +519,7 @@ public class HostMetricsReporterTests : IDisposable
 
         reporter.Tick(); // all sources unreadable → all-null row, zero warnings (sampling itself cannot fail)
 
-        var row = Assert.Single(store.Recent(TimeSpan.FromDays(1)));
+        var row = Assert.Single(HostSampleRows.All(path));
         Assert.Null(row.CpuPct);
         Assert.Empty(warnings);
     }
@@ -399,7 +527,8 @@ public class HostMetricsReporterTests : IDisposable
     [Fact]
     public async Task Start_Runs_On_Cadence_And_Stops_With_The_Lifetime_Token()
     {
-        var store = new HostSampleStore(Path.Combine(_dir, "idnet.db"), clock: () => FrozenNow);
+        var path = Path.Combine(_dir, "idnet.db");
+        var store = new HostSampleStore(path, clock: () => FrozenNow);
         var reporter = new HostMetricsReporter(Path.GetTempPath(), store, cadence: TimeSpan.FromMilliseconds(40), clock: () => FrozenNow);
 
         using var cts = new CancellationTokenSource();
@@ -408,6 +537,6 @@ public class HostMetricsReporterTests : IDisposable
         cts.Cancel();
         await loop.WaitAsync(TimeSpan.FromSeconds(5)); // prompt exit, no swallowed cancellation
 
-        Assert.InRange(store.Recent(TimeSpan.FromDays(365)).Count, 2, int.MaxValue); // several cadence ticks landed (never fewer than two in 150 ms)
+        Assert.InRange(HostSampleRows.All(path).Count, 2, int.MaxValue); // several cadence ticks landed (never fewer than two in 150 ms)
     }
 }
