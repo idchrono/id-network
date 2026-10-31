@@ -5,7 +5,7 @@
 // no visible text names itself through a .btn-label or an aria-label. Server tables also sit in a .table-wrap scroller for medium widths.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { BackupsResponse, ClientRow, DownloadsResponse, ProxySettings } from "../types";
+import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, ProxySettings } from "../types";
 import { renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
@@ -13,7 +13,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const TABS = ["Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]; // every tab the TabBar lists (plan server-web-2fa-totp added Security)
+const TABS = ["Dashboard", "Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]; // every tab the TabBar lists (plan server-web-2fa-totp added Security; sqlite-storage-and-server-dashboard task 10 added Dashboard)
 
 const clients: ClientRow[] = [
     { clientId: "c-1", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "10.0.0.2", clientVersion: "1.0", gateway: true, transport: "tcp", exitTraffic: { aa01: { txBytes: 1, rxBytes: 2 } } },
@@ -49,7 +49,28 @@ const proxy: ProxySettings = {
     allowedDevices: ["aa01"],
     status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.1:1080", activeConnections: 0 }] },
 };
-const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/proxy": proxy };
+// A full dashboard payload (plan sqlite-storage-and-server-dashboard task 10): host block with two history points so
+// sparklines render, plus one named device with an exit sub-line and one unnamed id without — both month columns filled.
+const dashboard: DashboardResponse = {
+    generatedAtUtc: "2026-01-15T12:00:00.000Z",
+    host: {
+        cpuPct: 12.5, ramUsedBytes: 2_000_000_000, ramTotalBytes: 8_000_000_000,
+        diskFreeBytes: 12_345_678, diskTotalBytes: 99_000_000_000, diskPath: "/var/lib/idnet",
+        loadAvg: [0.12, 0.08, 0.03],
+        history: [
+            { tsUtc: "2026-01-15T11:55:00.000Z", cpuPct: 8, ramUsedBytes: 1_900_000_000 },
+            { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 12.5, ramUsedBytes: 2_000_000_000 },
+        ],
+    },
+    traffic: {
+        currentMonth: "2026-01", previousMonth: "2025-12",
+        rows: [
+            { nodeIdHex: "aa01bb02cc03dd04", name: "laptop", current: { txBytes: 100, rxBytes: 200, exitTxBytes: 40, exitRxBytes: 50 }, previous: { txBytes: 10, rxBytes: 20, exitTxBytes: 0, exitRxBytes: 0 } },
+            { nodeIdHex: "bb02cc03dd04ee05", current: { txBytes: 1, rxBytes: 2, exitTxBytes: 0, exitRxBytes: 0 }, previous: { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 } },
+        ],
+    },
+};
+const SEED = { "/api/clients": { clients }, "/api/backups": backups, "/api/downloads": downloads, "/api/proxy": proxy, "/api/dashboard": dashboard };
 
 /** Each body td paired with its LOGICAL column index — earlier rowSpan/colSpan cells push later cells right, like the browser lays them out. */
 function cellsWithColumns(table: HTMLTableElement): { tr: Element; td: HTMLTableCellElement; col: number }[] {
@@ -132,6 +153,6 @@ describe("responsive conventions", () => {
 
     it("the seed renders each table-bearing tab with rows", async () => {
         const rows = await sweep(() => {});
-        expect(rows).toMatchObject({ Devices: 2, Backups: 1, Downloads: 2 }); // the sweep is only meaningful if the tables had rows to check
+        expect(rows).toMatchObject({ Dashboard: 2, Devices: 2, Backups: 1, Downloads: 2 }); // the sweep is only meaningful if the tables had rows to check
     });
 });

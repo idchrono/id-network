@@ -59,7 +59,8 @@ if ($FrameworkDependent) {
     $publishArgs += @("--no-self-contained")
 } else {
     $compress = if ($NoCompress) { "false" } else { "true" }
-    $publishArgs += @("--self-contained", "-r", $Runtime, "-p:PublishSingleFile=true", "-p:EnableCompressionInSingleFile=$compress")
+    $publishArgs += @("--self-contained", "-r", $Runtime, "-p:PublishSingleFile=true", "-p:EnableCompressionInSingleFile=$compress",
+                      "-p:IncludeNativeLibrariesForSelfExtract=true")  # embeds native deps (wintun.dll, e_sqlite3) -> single file
 }
 & dotnet @publishArgs
 if ($LASTEXITCODE -ne 0) { Write-Error "dotnet publish failed (exit $LASTEXITCODE)." ; exit 1 }

@@ -13,6 +13,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+    <!-- plan sqlite-storage-and-server-dashboard task 12: the desktop log store (idnet.db) opened at this entry point. -->
+    <ProjectReference Include="..\IdNet.Storage\IdNet.Storage.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="IdNet.Tests" />

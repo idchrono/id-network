@@ -45,6 +45,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
     private readonly bool _enableDataLink; // false = behave like a pre-data-link server: no Registered.DataToken, every DataLinkHello refused
+    private readonly TrafficLedger? _traffic; // plan sqlite-storage-and-server-dashboard task 07: additive per-node byte tap over ALL relayed frames (null = disabled — zero added work). Never replaces _exitTraffic below.
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private CancellationTokenSource _cts = new();
 
@@ -220,7 +221,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// server predating the feature (no token, hellos refused) — clients then stay on UDP.</param>
     /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible WITHOUT IDNET_VERBOSE, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound (legacy behaviour). Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
-    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null)
+    /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
+    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -235,6 +237,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         _endpointObserved = endpointObserved;
         _updateAnnouncement = updateAnnouncement;
         _enableDataLink = enableDataLink;
+        _traffic = traffic; // null = per-node byte tap disabled (see ctor param doc)
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _net = new Net(network);
         if (assignedIps is not null)
@@ -483,6 +486,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
             wasGateway = member.IsGateway;                                              // gateway advertisement may change
             member.IsGateway = reg.Gateway;
+            _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
             member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
             if (!string.IsNullOrEmpty(reg.ClientVersion))
             {
@@ -649,6 +653,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                         {
                             Interlocked.Increment(ref _udpRelayed);
                             AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length);
+                            _traffic?.Tap(env.SrcId, env.DstId, r.Buffer.Length); // task 07 additive ledger tap — allocation-free (Interlocked/volatile only), runs AFTER RelayTo like the adjacent accounting call, never spanning it
                         }
                         else { Interlocked.Increment(ref _udpDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
                     }
@@ -814,6 +819,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 {
                     Interlocked.Increment(ref _linkRelayed);
                     AccountExitTraffic(env.SrcId, env.DstId, frame.Length);
+                    _traffic?.Tap(env.SrcId, env.DstId, frame.Length); // task 07 additive ledger tap — same attribution as the UDP path; allocation-free, after RelayTo, never spanning it
                 }
                 else { Interlocked.Increment(ref _linkDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
             }
@@ -1026,6 +1032,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 gone = m;
                 overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
                 _net.Leases[nodeIdHex] = (overlayIp, DateTime.UtcNow); // lease the address for a quick reconnect
+                _traffic?.SetMember(nodeIdHex, present: false, gateway: false); // task 07 mirror: departure clears exit classification under the same gate (pending byte counters survive until TakeDelta)
             }
         }
 

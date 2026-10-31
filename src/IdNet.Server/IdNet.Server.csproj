@@ -16,6 +16,8 @@
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
+    <!-- SQLite log store behind ServerLog (plan sqlite-storage-and-server-dashboard task 05): the server persists its logs to <data>/idnet.db. -->
+    <ProjectReference Include="..\IdNet.Storage\IdNet.Storage.csproj" />
   </ItemGroup>
   <ItemGroup>
     <!-- The UI ships inside the binary (single-file deploy stays intact; no web/ folder next to the exe). -->

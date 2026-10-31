@@ -20,6 +20,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\IdNet.Core\IdNet.Core.csproj" />
+    <!-- SqliteLogStoreTests exercises the SQLite log store directly (plan sqlite-storage-and-server-dashboard task 01). -->
+    <ProjectReference Include="..\..\src\IdNet.Storage\IdNet.Storage.csproj" />
     <!-- WebApiTests exercises the embedded ASP.NET control plane (plan T3/T4, now in IdNet.Server) over real HTTP. -->
     <ProjectReference Include="..\..\src\IdNet.Server\IdNet.Server.csproj" />
     <!-- DesktopWebApiTests / DesktopProfileTests exercise the shared client: web UI, engine and profile store. -->

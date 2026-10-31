@@ -26,10 +26,14 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + macOS app-direct relay redirect
   Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
+  Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam (day files deleted — plan sqlite-storage-and-server-dashboard)
+  Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
 src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded exit node (Linux, loopback-only web)
   Program.cs EmbeddedExitNode.cs Net/GatewayIface.cs Net/PublicAddress.cs
   Backup/        BackupService.cs TarGz.cs
-  Web/           WebServer.cs *Endpoints.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
+  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
   App/           DesktopApp.cs ClientHost.cs        # orchestrator + binary host (one-shot commands, service mode, web UI)
@@ -47,6 +51,7 @@ src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
                                  MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # app groups: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" local relay
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
+                                 ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, legacy migration, APK update flow) — see its README.md
 src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console (plan log-search-console); not a csproj, consumed at bundle time only
 src/IdNet.WebShared/responsive/        # responsive.css (compact/medium zones, coarse-pointer sizing, sheets, card tables) + PageMenu.tsx (compact ☰ menu) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only

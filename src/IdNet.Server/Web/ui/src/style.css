@@ -136,6 +136,19 @@ tr.revoked td.name { text-decoration: line-through; }
 .mesh-url-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mesh-url-row button { font-size: 12px; padding: 3px 10px; }
 
+/* ---- dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — host stat cards + inline-SVG sparklines ---- */
+.dash-grid { display: flex; flex-wrap: wrap; gap: 12px; }
+.dash-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; flex: 1 1 190px; min-width: 190px; }
+.dash-card h2 { font-size: 12px; margin: 0 0 6px; }
+.dash-card p { margin: 4px 0 0; font-size: 13px; }
+.dash-val { font-family: var(--mono); font-size: 20px; }
+.dash-val.mono { font-size: 15px; } /* the load-avg trio fits at a smaller size than the single-value cards */
+.sparkline { display: block; width: 100%; height: 40px; margin-top: 6px; }
+.sparkline polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.dashboard .dash-traffic-head { margin-top: 18px; }
+#traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
+.dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
+
 .badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
 .badge.tcp { margin-left: 8px; }
 .badge.latest { color: var(--accent); border-color: var(--accent-dim); margin-left: 6px; }

@@ -16,11 +16,12 @@ describe("PageMenu in the server App", () => {
         const root = view.container;
         const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
         expect(t).not.toBeNull();
-        expect(t.textContent).toContain("Devices");
-        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]);
+        expect(t.textContent).toContain("Dashboard"); // the toggle names the current tab — Dashboard is the landing tab now
+        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Dashboard", "Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]);
 
         fireEvent.click(t);
         expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
+            "dashboard",
             "devices",
             "backups",
             "downloads",

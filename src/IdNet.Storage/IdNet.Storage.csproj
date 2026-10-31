@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- SQLite persistence behind the Core ILogStore seam (plan sqlite-storage-and-server-dashboard): referenced only by the
+         server/desktop host projects and tests, so IdNet.Client.Core/Droid never pull native libe_sqlite3 into the APK. -->
+    <ProjectReference Include="../IdNet.Core/IdNet.Core.csproj" />
+    <!-- 10.0.9 resolves offline from the local NuGet cache (Microsoft.Data.Sqlite.Core + the SQLitePCLRaw e_sqlite3 bundle). -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" />
+    <!-- Upgrade over Microsoft.Data.Sqlite's transitive SQLitePCLRaw 2.1.x: lib.e_sqlite3 ≤2.1.11 carries GHSA-2m69-gcr7-jv3q
+         (NU1903 audit warning); the 3.0.3 bundle takes the native library from SourceGear.sqlite3 (cached), keeping restore offline. -->
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Let the test project reach internal test seams (fake-clock retention hooks). -->
+    <InternalsVisibleTo Include="IdNet.Tests" />
+  </ItemGroup>
+
+</Project>

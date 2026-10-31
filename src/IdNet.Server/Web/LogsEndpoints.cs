@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -8,24 +10,32 @@ using IdNet.Server.Logging;
 
 namespace IdNet.Server.Web;
 
-/// <summary>The server log query area (plan file-logging-incident-analysis task 04, extended by log-search-console phase 2): GET /api/logs
-/// exposes the day files under `<dataDir>/logs` plus <see cref="ServerLog"/>'s live ring to the loopback admin UI. Wire shape: every success
+/// <summary>The server log query area (plan file-logging-incident-analysis task 04, extended by log-search-console phase 2 and the SQLite
+/// cutover of plan sqlite-storage-and-server-dashboard task 05): GET /api/logs exposes <see cref="ServerLog.Store"/>'s persisted rows plus
+/// <see cref="ServerLog"/>'s live ring to the loopback admin UI. Wire shape: every success
 /// answers `{ entries: [{ tsUtc, level, message }], truncated[, nextCursor] }` — `tsUtc` is the canonical file timestamp form
 /// (`2026-10-19T12:33:05.123Z`, byte-for-byte what a rendered day-file line carries), `level` is the lowercase token (debug|info|warn|error, same
 /// strings as the client's /api/logs), `truncated` says entries beyond the returned window exist (or may) and `nextCursor` appears ONLY on
-/// paged sort=newest answers. Legacy contract unchanged: no params → newest ~500 lines (today's file tail merged with the live ring); any of
-/// from/to/level/q (or the new filter params) switches to a filtered query over ALL day files via <see cref="LogFileReader"/> capped at 5000.
+/// paged sort=newest answers. Legacy contract unchanged: no params → newest ~500 lines (today's stored tail merged with the live ring); any of
+/// from/to/level/q (or the new filter params) switches to a filtered query over ALL stored entries via <see cref="ILogStore.Query"/> capped at 5000.
 /// Additive params: `qnot` excludes matching messages, `re=1` makes `q` a .NET regex over the message only, `ci=1` case-insensitizes q/qnot
 /// substring compares, `levels=info,warn,error` an explicit set that takes precedence over the legacy floor `level`, `sort=newest|oldest`
 /// (default oldest — every pre-existing response keeps its exact behavior), `limit` clamped to [1, 5000], and `cursor` (opaque base64
 /// `<yyyyMMdd>:<offset>` from a previous answer, valid only with sort=newest). GET /api/logs/download streams chronologically-rendered
-/// matches as a text/plain attachment (same filters minus paging; ~64 MiB cap then a final `[truncated at 64 MiB]` line). The logs directory
-/// is only ever ServerLog.LogDirectory and the reader opens nothing but `<prefix>-YYYYMMDD.log` names inside it — dates/enums/cursors are
-/// parsed or shape-validated before any file IO beyond day-file-name selection, so query params cannot steer paths anywhere. Auth exactly
-/// like every other /api route; the full contract lives in knowledge-base/server/web-api-contract.md.</summary>
+/// matches as a text/plain attachment (same filters minus paging; ~64 MiB cap then a final `[truncated at 64 MiB]` line). The store is only
+/// ever ServerLog.Store (null before Initialize → ring-only, no storage IO) and every param is parsed or shape-validated into typed query
+/// values before any read runs, so nothing a request carries can steer storage access anywhere. Auth exactly
+/// like every other /api route; the full contract lives in knowledge-base/server/web-api-contract.md.
+/// Log management (plan sqlite-storage-and-server-dashboard task 06): GET/PUT /api/logs/level reads/applies the live level through
+/// <see cref="ServerLog.MinimumLevel"/>, reporting its source (`flag` &gt; `env` &gt; `settings` &gt; `default`; a successful PUT makes it
+/// `settings`) and persisting via WebOptions.Settings. POST /api/logs/clean prunes rows older than 7 days through
+/// <see cref="ILogStore.Prune"/> and answers {olderThanDays, deleted, oldestUtc, newestUtc} for what WAS deleted (bounds null when nothing
+/// matched). GET /api/logs/archive streams the download route's content gzipped as logs-&lt;stamp&gt;.log.gz (application/gzip), same filters,
+/// same rendered lines, same ~64 MiB rendered-byte budget + marker inside the archive.</summary>
 internal static class LogsEndpoints
 {
     private const long DownloadCapBytes = 64L * 1024 * 1024; // rendered-text budget for one download; past it a marker line closes the file.
+    private const int CleanOlderThanDays = 7; // POST /api/logs/clean's fixed horizon — same retention the store's own prune-on-open keeps.
 
     public static void Map(WebApplication app, WebOptions o)
     {
@@ -60,15 +70,15 @@ internal static class LogsEndpoints
                 }
             }
 
-            int limit = LogFileReader.DefaultMaxEntries; // absent → the reader's own cap, exactly as before the param existed.
+            int limit = ILogStore.DefaultMaxEntries; // absent → the store's own cap (the same 5000 the file reader had), exactly as before the param existed.
             if (HasValue(query["limit"]))
             {
                 if (!int.TryParse(query["limit"], NumberStyles.Integer, CultureInfo.InvariantCulture, out limit) || limit < 1)
                 {
-                    return ApiResults.Err(ctx, $"bad 'limit' — expected an integer between 1 and {LogFileReader.DefaultMaxEntries}", StatusCodes.Status400BadRequest);
+                    return ApiResults.Err(ctx, $"bad 'limit' — expected an integer between 1 and {ILogStore.DefaultMaxEntries}", StatusCodes.Status400BadRequest);
                 }
 
-                limit = Math.Min(limit, LogFileReader.DefaultMaxEntries); // over-cap values clamp instead of erroring.
+                limit = Math.Min(limit, ILogStore.DefaultMaxEntries); // over-cap values clamp instead of erroring.
             }
 
             string? cursor = HasValue(query["cursor"]) ? query["cursor"].ToString() : null;
@@ -85,11 +95,11 @@ internal static class LogsEndpoints
                 }
             }
 
-            var dir = ServerLog.LogDirectory; // null before Initialize (early boot / bare test hosts): ring-only answer, no file IO at all.
+            var store = ServerLog.Store; // null before Initialize (early boot / bare test hosts): ring-only answer, no storage IO at all.
 
             if (sort == "newest")
             {
-                return QueryNewest(ctx, f, dir, limit, cursor);
+                return QueryNewest(ctx, f, store, limit, cursor);
             }
 
             List<LogEntry> merged;
@@ -100,17 +110,17 @@ internal static class LogsEndpoints
                 // level sets, regex and ci stay caller-side so one forward pass serves every combination without over-filtering.
                 LogLevel? minLevel = f.Levels is null && f.HasFloor ? f.FloorLevel : null;
                 string? contains = !f.RegexOn && f.CaseSensitive && !string.IsNullOrEmpty(f.Contains) ? f.Contains : null;
-                IReadOnlyList<LogEntry> fileMatches = dir is not null
-                    ? LogFileReader.Query(dir, ServerLog.FilePrefix, f.FromUtc, f.ToUtc, minLevel, contains: contains, maxEntries: limit)
-                    : []; // at most `limit` — the reader's scan stops there, so truncation below stays honest.
+                IReadOnlyList<LogEntry> fileMatches = store is not null
+                    ? store.Query(f.FromUtc, f.ToUtc, minLevel, contains: contains, maxEntries: limit)
+                    : []; // at most `limit` — the query stops there, so truncation below stays honest.
                 truncated = fileMatches.Count >= limit; // scan stopped at the cap: more matches may exist beyond it (exact-cap answers over-report true, never miss a truncation).
                 merged = [.. fileMatches.Where(e => LevelOk(e.Level, f) && TextOk(f, e.Message))];
             }
             else
             {
-                // Newest ~500 view: today's whole tail from the reader + the ring. maxEntries=int.MaxValue so TakeLast below can pick the NEWEST window — capping at 500 here would bias toward the earliest lines of today.
-                IReadOnlyList<LogEntry> fileTail = dir is not null
-                    ? LogFileReader.Query(dir, ServerLog.FilePrefix, fromUtc: DateTime.UtcNow.Date, maxEntries: int.MaxValue)
+                // Newest ~500 view: today's whole stored tail + the ring. maxEntries=int.MaxValue so TakeLast below can pick the NEWEST window — capping at 500 here would bias toward the earliest lines of today.
+                IReadOnlyList<LogEntry> fileTail = store is not null
+                    ? store.Query(fromUtc: DateTime.UtcNow.Date, maxEntries: int.MaxValue)
                     : [];
                 merged = [.. fileTail];
             }
@@ -195,83 +205,231 @@ internal static class LogsEndpoints
             ctx.Response.ContentType = "text/plain; charset=utf-8";
             ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"server-logs-{stamp}.log\"";
 
-            var dir = ServerLog.LogDirectory;
-            IEnumerable<LogEntry> files = dir is not null
-                ? LogFileReader.Enumerate(dir, ServerLog.FilePrefix, f.FromUtc, f.ToUtc) // lazy forward scan; only its timestamp window pre-filters…
-                : [];
-            files = files.Where(e => LevelOk(e.Level, f) && TextOk(f, e.Message)); // …levels and text predicates ride on top, still lazily under the byte budget.
-            List<LogEntry> ring = [.. ServerLog.Recent()
-                .Where(e => InWindow(e.TimestampUtc, f) && LevelOk(e.Level, f) && TextOk(f, e.Message))
-                .OrderBy(e => e.TimestampUtc)]; // ascending for the merge; deduped against file lines on the shared key as we go.
-
-            var seen = new HashSet<(long Ticks, LogLevel Level, string Message)>();
-            using var fe = files.GetEnumerator();
-            bool hasFile = fe.MoveNext();
-            int ri = 0;
-            long bytes = 0;
-            bool capped = false;
             await using var writer = new StreamWriter(ctx.Response.Body, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true);
             writer.NewLine = "\n"; // canonical LF line endings, identical to the day files.
-            while (true)
-            {
-                LogEntry entry;
-                bool tookFile;
-                if (ri < ring.Count && (!hasFile || ring[ri].TimestampUtc < fe.Current.TimestampUtc))
-                {
-                    entry = ring[ri++]; // strict `<` keeps same-ms ties file-then-ring — the established stable order.
-                    tookFile = false;
-                }
-                else if (hasFile)
-                {
-                    entry = fe.Current;
-                    tookFile = true;
-                }
-                else
-                {
-                    break;
-                }
-
-                if (tookFile)
-                {
-                    hasFile = fe.MoveNext();
-                }
-
-                if (!seen.Add((entry.TimestampUtc.Ticks, entry.Level, entry.Message)))
-                {
-                    continue; // a ring copy of an already-written flushed line collapses to one occurrence.
-                }
-
-                var line = entry.Render();
-                int lineBytes = Encoding.UTF8.GetByteCount(line) + 1; // + the newline.
-                if (bytes + lineBytes > DownloadCapBytes)
-                {
-                    capped = true;
-                    break;
-                }
-
-                await writer.WriteLineAsync(line);
-                bytes += lineBytes;
-            }
-
-            if (capped)
-            {
-                await writer.WriteLineAsync("[truncated at 64 MiB]");
-            }
-
+            await WriteRenderedMatchesAsync(f, writer);
             await writer.FlushAsync();
+        });
+
+        // GET /api/logs/archive?from=&to=&level=&q=&qnot=&re=&ci=&levels= — the download route's gzip sibling (plan
+        // sqlite-storage-and-server-dashboard task 06): same auth, same filters, byte-for-byte the same rendered lines and merge/dedupe/
+        // budget discipline, just wrapped in an in-box GZipStream and named logs-<stamp>.log.gz. The ~64 MiB cap counts RENDERED bytes
+        // before compression (same marker line inside the archive), so both answers carry the same content for the same query.
+        app.MapGet("/api/logs/archive", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                await WriteErrAsync(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+                return;
+            }
+
+            if (ParseFilters(ctx.Request.Query, out var f) is (string filterErr, int filterStatus))
+            {
+                await WriteErrAsync(ctx, filterErr, filterStatus);
+                return;
+            }
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
+            ctx.Response.ContentType = "application/gzip";
+            ctx.Response.Headers.ContentDisposition = $"attachment; filename=\"logs-{stamp}.log.gz\"";
+
+            // Buffered on purpose: GZipStream finalizes with a SYNCHRONOUS trailer write that Kestrel's response stream rejects
+            // ("Synchronous operations are disallowed"), so the archive is gzipped into memory first — bounded exactly like /download:
+            // WriteRenderedMatchesAsync stops at ~64 MiB of rendered text, and gzip never inflates beyond its input plus framing.
+            using var ms = new MemoryStream();
+            using (var gz = new GZipStream(ms, CompressionMode.Compress, leaveOpen: true))
+            await using (var writer = new StreamWriter(gz, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true))
+            {
+                writer.NewLine = "\n";
+                await WriteRenderedMatchesAsync(f, writer); // sync-safe here: everything lands in ms, streamed out below.
+            }
+
+            ctx.Response.ContentLength = ms.Length; // exact size known up front — chunked encoding not needed.
+            await ctx.Response.Body.WriteAsync(ms.GetBuffer(), 0, (int)ms.Length);
+        });
+
+        // GET /api/logs/level — where the live level stands and WHERE it came from (plan sqlite-storage-and-server-dashboard task 06):
+        // `flag` (--log-level) and `env` (IDNET_LOG_LEVEL) are hard overrides for this process, `settings` is settings.json (startup seed
+        // or a previous PUT), `default` means nobody configured anything. Auth exactly like every other /api route.
+        app.MapGet("/api/logs/level", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            return LevelAnswer(ctx);
+        });
+
+        // PUT /api/logs/level {"level":"debug|info|warn|error"} — applies immediately through ServerLog's LoggingLevelSwitch (ring + store
+        // sink follow without a restart), persists the canonical token via SettingsStore so the next start WITHOUT flag/env picks it up,
+        // and answers the GET shape with source now "settings" — the effective level genuinely comes from there from now on; a startup
+        // override only re-asserts itself at the NEXT boot, which is what makes the flag an in-process-only hard override. A bad or missing
+        // token → 400 with the established `bad 'level' — expected debug|info|warn|error` wording; nothing changes then. Without a wired
+        // SettingsStore (bare test hosts) the switch still moves but persistence is skipped.
+        app.MapPut("/api/logs/level", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            string? raw = null;
+            try
+            {
+                using var doc = await JsonDocument.ParseAsync(ctx.Request.Body);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.String)
+                {
+                    raw = lv.GetString();
+                }
+            }
+            catch (JsonException)
+            {
+                raw = null; // malformed body reads exactly like a missing level: one 400 wording for every bad request shape.
+            }
+
+            if (!IdNetLogging.TryParseLevel(raw, out var level))
+            {
+                return ApiResults.Err(ctx, "bad 'level' — expected debug|info|warn|error", StatusCodes.Status400BadRequest);
+            }
+
+            ServerLog.MinimumLevel = level;   // the LoggingLevelSwitch: ring gate + store sink move on the next line logged.
+            if (o.Settings is not null)
+            {
+                o.Settings.LogLevel = level;  // canonical lowercase token under settings.json's "logLevel" key.
+            }
+
+            ServerLog.LevelSource = "settings";
+            return LevelAnswer(ctx);
+        });
+
+        // POST /api/logs/clean — on-demand retention trigger (plan sqlite-storage-and-server-dashboard task 06): deletes everything strictly
+        // older than 7 days through ILogStore.Prune and reports what WAS deleted: count plus the inclusive ts range of the removed rows
+        // (null/omitted per the API's WhenWritingNull contract when nothing matched). The range is captured before the delete because after
+        // it the evidence is gone. No body; no store attached yet → a zero answer, never an error.
+        app.MapPost("/api/logs/clean", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            var cutoff = DateTime.UtcNow.AddDays(-CleanOlderThanDays);
+            int deleted = 0;
+            DateTime? oldest = null, newest = null;
+            var store = ServerLog.Store;
+            if (store is not null)
+            {
+                foreach (var entry in store.Enumerate(toUtc: cutoff)) // lazy forward pass over exactly the doomed window (`<` below drops the boundary row Prune keeps — Enumerate's window is inclusive, Prune's cut strict)
+                {
+                    if (entry.TimestampUtc >= cutoff)
+                    {
+                        continue;
+                    }
+
+                    oldest ??= entry.TimestampUtc; // forward order: first hit is the oldest, last one the newest of the deleted set.
+                    newest = entry.TimestampUtc;
+                }
+
+                deleted = store.Prune(cutoff);
+            }
+
+            return ApiResults.Ok(ctx, new
+            {
+                olderThanDays = CleanOlderThanDays,
+                deleted,
+                oldestUtc = oldest is null ? null : IsoUtc(oldest.Value),
+                newestUtc = newest is null ? null : IsoUtc(newest.Value),
+            });
         });
     }
 
-    /// <summary>sort=newest: one page via <see cref="LogFileReader.QueryBackward"/> plus head-side ring merge on a first page whose window
-    /// reaches now — unflushed live lines appear above the file content exactly once (shared dedupe key), and pages carrying a cursor are
-    /// pure-file so nothing shown above can reappear or slip.</summary>
-    private static IResult QueryNewest(HttpContext ctx, Filters f, string? dir, int limit, string? cursor)
+    /// <summary>The GET/PUT /api/logs/level answer shape: effective lowercase token + source string (<see cref="ServerLog.LevelSource"/>).</summary>
+    private static IResult LevelAnswer(HttpContext ctx) => ApiResults.Ok(ctx, new
+    {
+        level = Token(ServerLog.MinimumLevel),
+        source = ServerLog.LevelSource,
+    });
+
+    /// <summary>Streams every filter-matching line in canonical render form chronologically — shared by /download and /archive so both carry
+    /// byte-identical content for one query: lazy store scan under the caller-side level/text predicates, ascending ring merge deduped on the
+    /// exact (ts-ms, level, message) key with file-before-ring tie order, hard stop at ~64 MiB of RENDERED bytes followed by the final
+    /// `[truncated at 64 MiB]` marker line.</summary>
+    private static async Task WriteRenderedMatchesAsync(Filters f, StreamWriter writer)
+    {
+        var store = ServerLog.Store;
+        IEnumerable<LogEntry> files = store is not null
+            ? store.Enumerate(f.FromUtc, f.ToUtc) // lazy forward scan; only its timestamp window pre-filters…
+            : [];
+        files = files.Where(e => LevelOk(e.Level, f) && TextOk(f, e.Message)); // …levels and text predicates ride on top, still lazily under the byte budget.
+        List<LogEntry> ring = [.. ServerLog.Recent()
+            .Where(e => InWindow(e.TimestampUtc, f) && LevelOk(e.Level, f) && TextOk(f, e.Message))
+            .OrderBy(e => e.TimestampUtc)]; // ascending for the merge; deduped against file lines on the shared key as we go.
+
+        var seen = new HashSet<(long Ticks, LogLevel Level, string Message)>();
+        using var fe = files.GetEnumerator();
+        bool hasFile = fe.MoveNext();
+        int ri = 0;
+        long bytes = 0;
+        bool capped = false;
+        while (true)
+        {
+            LogEntry entry;
+            bool tookFile;
+            if (ri < ring.Count && (!hasFile || ring[ri].TimestampUtc < fe.Current.TimestampUtc))
+            {
+                entry = ring[ri++]; // strict `<` keeps same-ms ties file-then-ring — the established stable order.
+                tookFile = false;
+            }
+            else if (hasFile)
+            {
+                entry = fe.Current;
+                tookFile = true;
+            }
+            else
+            {
+                break;
+            }
+
+            if (tookFile)
+            {
+                hasFile = fe.MoveNext();
+            }
+
+            if (!seen.Add((entry.TimestampUtc.Ticks, entry.Level, entry.Message)))
+            {
+                continue; // a ring copy of an already-written flushed line collapses to one occurrence.
+            }
+
+            var line = entry.Render();
+            int lineBytes = Encoding.UTF8.GetByteCount(line) + 1; // + the newline.
+            if (bytes + lineBytes > DownloadCapBytes)
+            {
+                capped = true;
+                break;
+            }
+
+            await writer.WriteLineAsync(line);
+            bytes += lineBytes;
+        }
+
+        if (capped)
+        {
+            await writer.WriteLineAsync("[truncated at 64 MiB]");
+        }
+    }
+
+    /// <summary>sort=newest: one page via <see cref="ILogStore.QueryBackward"/> plus head-side ring merge on a first page whose window
+    /// reaches now — unflushed live lines appear above the persisted content exactly once (shared dedupe key), and pages carrying a cursor are
+    /// pure-store so nothing shown above can reappear or slip.</summary>
+    private static IResult QueryNewest(HttpContext ctx, Filters f, ILogStore? store, int limit, string? cursor)
     {
         IReadOnlySet<LogLevel>? levels = f.Levels ?? (!f.HasFloor ? null : new HashSet<LogLevel>(Enum.GetValues<LogLevel>().Where(l => l >= f.FloorLevel)));
         var pq = new LogPageQuery(f.FromUtc, f.ToUtc, levels, NullIfEmpty(f.Contains), NullIfEmpty(f.Exclude), f.CaseSensitive, f.RegexOn, limit);
-        var (fileEntries, nextCursor, workCapped) = dir is not null
-            ? LogFileReader.QueryBackward(dir, ServerLog.FilePrefix, pq, cursor)
-            : ((IReadOnlyList<LogEntry>)[], null, false); // no directory yet → ring-only answer below.
+        var (fileEntries, nextCursor, workCapped) = store is not null
+            ? store.QueryBackward(pq, cursor)
+            : ((IReadOnlyList<LogEntry>)[], null, false); // no store yet → ring-only answer below.
 
         bool truncated = workCapped || nextCursor is not null; // more matches exist past this window: resumable via nextCursor, or cut by the reader's scan caps.
         List<LogEntry> page = [.. fileEntries]; // newest-first as scanned.
@@ -307,8 +465,8 @@ internal static class LogsEndpoints
         });
     }
 
-    /// <summary>Parses + validates every shared filter param of both routes (query and download) BEFORE any file IO beyond day-file-name
-    /// selection: bad dates/level tokens/regex produce the established `bad '<param>' — …` 400 wording; `qnot`, `re=1`, `ci=1` extend the text
+    /// <summary>Parses + validates every shared filter param of both routes (query and download) BEFORE any storage read runs: bad
+    /// dates/level tokens/regex produce the established `bad '<param>' — …` 400 wording; `qnot`, `re=1`, `ci=1` extend the text
     /// predicate; `levels=a,b` is an explicit set that takes precedence over the legacy floor `level` (the floor still has to parse).</summary>
     private static (string Error, int Status)? ParseFilters(IQueryCollection query, out Filters f)
     {
@@ -454,7 +612,7 @@ internal static class LogsEndpoints
     }
 
     /// <summary>Shape check mirroring the reader's cursor codec (which itself answers an undecodable cursor with an empty page): base64 of
-    /// `<yyyyMMdd>:<-1|offset>` with a real calendar date — garbage never reaches file IO.</summary>
+    /// `<yyyyMMdd>:<-1|offset>` with a real calendar date — garbage never reaches a storage read.</summary>
     private static bool IsValidCursor(string cursor)
     {
         string raw;

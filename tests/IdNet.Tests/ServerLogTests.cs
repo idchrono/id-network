@@ -1,12 +1,14 @@
 using IdNet.Core.Logging;
 using IdNet.Server.Logging;
+using IdNet.Storage;
 
 namespace IdNet.Tests;
 
-/// <summary>The server file-logging helper (plan file-logging-incident-analysis task 03): Info/Warn/Error mirror to stdout EXACTLY the
+/// <summary>The server logging helper (plan file-logging-incident-analysis task 03, SQLite cutover plan
+/// sqlite-storage-and-server-dashboard task 05): Info/Warn/Error mirror to stdout EXACTLY the
 /// message text a raw Console.WriteLine would have written — no prefix ever leaks, journald output unchanged — while entries land in the
-/// live ring AND the shared Serilog daily file log (`server-YYYYMMDD.log` under `<data>/logs`) whose lines round-trip through LogEntry's
-/// parser with their levels. Before Initialize and after Shutdown there is no sink: mirror + ring only, never a write to any directory.
+/// live ring AND the shared SQLite store log (`<data>/idnet.db`) whose rows round-trip with their levels and create NO day files anymore.
+/// Before Initialize and after Shutdown there is no writer: mirror + ring only, never a write to any directory.
 /// One class on purpose: it mutates the process-wide ServerLog state AND swaps Console.Out briefly (captured text filtered by GUID
 /// markers against foreign output), so its tests run serialized; every test resets before and after via ctor/Dispose.</summary>
 [Collection("server-log")] // ServerLog is a process-wide static — LogsWebApiTests drives the same ring/sink through HTTP, so both classes share this collection instead of racing it under xunit's class-parallel default.
@@ -17,10 +19,10 @@ public class ServerLogTests : IDisposable
     public void Dispose() => ServerLog.ResetForTests();   // never leave an attached sink or buffered lines behind for other suites.
 
     [Fact]
-    public void Info_Warn_Error_Mirror_Identical_Text_To_Stdout_And_Round_Trip_Through_The_Day_File()
+    public void Info_Warn_Error_Mirror_Identical_Text_To_Stdout_And_Round_Trip_Through_The_Store()
     {
-        var root = TempRoot("file");
-        ServerLog.Initialize(root); // production layout: the sink lives at <root>/logs.
+        var root = TempRoot("store");
+        ServerLog.Initialize(root); // production layout: the store lives at <root>/idnet.db.
 
         var mark = Guid.NewGuid().ToString("N")[..8];
         var msgs = new[] { $"svr-info-{mark}", $"svr-warn-{mark}", $"svr-error-{mark}" };
@@ -44,25 +46,24 @@ public class ServerLogTests : IDisposable
             .ToList();
         Assert.Equal(msgs, mirrored);
 
-        ServerLog.Shutdown(); // flush-and-stop so everything enqueued is on disk when we read below — the ring stays intact for the merge-parity check.
+        ServerLog.Shutdown(); // drain-and-stop so everything enqueued is persisted when we read below — the ring stays intact for the merge-parity check.
 
         try
         {
-            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log"); // the core sink's UTC-day naming under our prefix.
-            Assert.True(File.Exists(path), $"expected day file {path} after initialize + flush");
-            var entries = ParsedLines(path).Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).ToList();
+            Assert.Empty(Directory.GetFiles(root, "server-*.log", SearchOption.AllDirectories)); // task 05 cutover: this path never creates a day file.
+            var entries = ServerLog.Store!.Query(contains: mark).ToList(); // Store stays readable after Shutdown (the old LogDirectory posture).
 
-            Assert.Equal(3, entries.Count); // exactly the three lines — no mirror/file duplication, every line parseable (no corrupt output).
+            Assert.Equal(3, entries.Count); // exactly the three lines — no mirror/store duplication, every row round-tripped.
             for (var i = 0; i < msgs.Length; i++)
             {
                 var expectedLevel = i switch { 1 => LogLevel.Warn, 2 => LogLevel.Error, _ => LogLevel.Info };
-                Assert.Equal(msgs[i], entries[i].Message);              // chronological order preserved into the file…
-                Assert.Equal(expectedLevel, entries[i].Level);          // …with levels round-tripping through LogEntry.TryParse.
+                Assert.Equal(msgs[i], entries[i].Message);              // chronological order preserved into the store…
+                Assert.Equal(expectedLevel, entries[i].Level);          // …with levels surviving the SQLite round-trip.
                 Assert.Equal(DateTimeKind.Utc, entries[i].TimestampUtc.Kind);
             }
 
             var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).ToList();
-            Assert.Equal(entries.Select(e => e.Render()), ring.Select(e => e.Render())); // buffer and file hold the identical structured lines task 04 dedupes on.
+            Assert.Equal(entries.Select(e => e.Render()), ring.Select(e => e.Render())); // buffer and store hold the identical structured lines /api/logs dedupes on.
         }
         finally
         {
@@ -102,30 +103,33 @@ public class ServerLogTests : IDisposable
     public void Before_Initialize_And_After_Shutdown_No_File_Is_Written_But_Mirror_And_Ring_Work()
     {
         var mark = Guid.NewGuid().ToString("N")[..8];
-        Assert.Null(ServerLog.LogDirectory); // uninitialized: task 04 has nothing to read yet.
+        Assert.Null(ServerLog.Store); // uninitialized: /api/logs has nothing persisted to read yet.
 
         ServerLog.Info($"pre-init-{mark}"); // Program's CLI/error paths run here — mirror + ring only, no data dir exists yet.
-        Assert.Contains(ServerLog.Recent(), e => e.Message == $"pre-init-{mark}" && e.Level == LogLevel.Info); // buffered with its level even without a sink (stdout mirroring is proven by the levels test).
+        Assert.Contains(ServerLog.Recent(), e => e.Message == $"pre-init-{mark}" && e.Level == LogLevel.Info); // buffered with its level even without a writer (stdout mirroring is proven by the levels test).
 
         var root = TempRoot("nofile");
-        ServerLog.Initialize(root); // Initialize is itself the test seam: any directory works (Program passes <data>).
-        Assert.Equal(Path.GetFullPath(Path.Combine(root, "logs")), ServerLog.LogDirectory); // task 04's query dir; files are server-YYYYMMDD.log under it.
-
-        var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
         try
         {
-            Assert.False(File.Exists(path));      // attach alone opens nothing — day files open on first append.
-            ServerLog.Info($"attached-{mark}");    // buffered through the sink's channel…
+            Assert.False(Directory.Exists(root)); // nothing logged before Initialize created anything.
+            ServerLog.Initialize(root); // Initialize is itself the test seam: any directory works (Program passes <data>).
+            Assert.NotNull(ServerLog.Store);  // task 05's query handle; rows live in idnet.db under it.
 
-            ServerLog.Shutdown();                  // …flush-and-stop is the sync point: everything enqueued is on disk when it returns.
-            var lines = ParsedLines(path);         // (tail-while-open is FileShare behavior, covered by task 01's own suite.)
-            Assert.Contains(lines, e => e.Message == $"attached-{mark}" && e.Level == LogLevel.Info); // level round-trips through LogEntry.TryParse.
-            Assert.DoesNotContain(lines, e => e.Message == $"pre-init-{mark}"); // buffer-only: never reached a file.
+            var dbPath = Path.Combine(root, "idnet.db");
+            Assert.True(File.Exists(dbPath)); // unlike the lazy day file, the SQLite store opens (creating schema) at attach.
+
+            ServerLog.Info($"attached-{mark}");   // buffered through the writer's channel…
+
+            ServerLog.Shutdown();                  // …drain-and-stop is the sync point: everything enqueued is committed when it returns.
+            var rows = ServerLog.Store!.Query();   // Store stays readable after Shutdown for /api/logs.
+            Assert.Contains(rows, e => e.Message == $"attached-{mark}" && e.Level == LogLevel.Info); // level round-trips through the store.
+            Assert.DoesNotContain(rows, e => e.Message == $"pre-init-{mark}"); // buffer-only: never reached persistence.
+            Assert.Empty(Directory.GetFiles(root, "server-*.log", SearchOption.AllDirectories)); // and no day file was ever written.
 
             ServerLog.Info($"after-shutdown-{mark}"); // detached again → mirror + ring only…
 
-            Assert.DoesNotContain(ParsedLines(path), e => e.Message == $"after-shutdown-{mark}"); // the closed sink wrote nothing more,
-            Assert.Contains(ServerLog.Recent(), e => e.Message == $"after-shutdown-{mark}");      // but the live line is still in the ring for /api/logs.
+            Assert.DoesNotContain(ServerLog.Store!.Query(), e => e.Message == $"after-shutdown-{mark}"); // the closed writer persisted nothing more,
+            Assert.Contains(ServerLog.Recent(), e => e.Message == $"after-shutdown-{mark}");              // but the live line is still in the ring for /api/logs.
         }
         finally
         {
@@ -162,8 +166,8 @@ public class ServerLogTests : IDisposable
             Assert.Equal([$"inf-{mark}"], mirrored); // journald never sees debug (console minimum = max(info, debug) = info)…
 
             Assert.Contains(ServerLog.Recent(), e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug); // …the ring does…
-            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
-            Assert.Contains(ParsedLines(path), e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug);  // …and so does the file.
+            var stored = ServerLog.Store!.Query(contains: mark);
+            Assert.Contains(stored, e => e.Message == $"dbg-{mark}" && e.Level == LogLevel.Debug);         // …and so does the store.
         }
         finally
         {
@@ -200,9 +204,8 @@ public class ServerLogTests : IDisposable
             var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
             Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], ring); // below the switch: not buffered for the web ui…
 
-            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
-            var file = ParsedLines(path).Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
-            Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], file); // …and not written.
+            var stored = ServerLog.Store!.Query().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).Select(e => e.Message).ToList();
+            Assert.Equal([$"lv-warn-{mark}", $"lv-error-{mark}"], stored); // …and not persisted.
 
             var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
                 .Where(l => l.Contains(mark, StringComparison.Ordinal)).ToList();
@@ -215,10 +218,43 @@ public class ServerLogTests : IDisposable
     }
 
     [Fact]
-    public void Size_Cap_Keeps_The_Ring_Filling_After_The_Day_File_Is_Full()
+    public void Info_Writes_Store_Rows_And_Creates_No_Day_File()
     {
-        var root = TempRoot("cap");
-        ServerLog.Initialize(root, sizeCapBytes: 2_000);
+        // Task 05 cutover AC: logging through ServerLog lands rows in <data>/idnet.db and NEVER produces a server-YYYYMMDD.log day file.
+        var root = TempRoot("dbonly");
+        try
+        {
+            ServerLog.Initialize(root);
+            var mark = Guid.NewGuid().ToString("N")[..8];
+            ServerLog.Info($"sqlite-row-{mark}");
+            ServerLog.Warn($"sqlite-row-warn-{mark}");
+            ServerLog.Shutdown(); // drain: both lines are committed when it returns.
+
+            Assert.True(File.Exists(Path.Combine(root, "idnet.db")));
+            Assert.False(Directory.Exists(Path.Combine(root, "logs"))); // the old <data>/logs layout is not created on this path anymore…
+            Assert.Empty(Directory.GetFiles(root, "server-*.log", SearchOption.AllDirectories)); // …and no day file appears anywhere under data.
+
+            var rows = new SqliteLogStore(Path.Combine(root, "idnet.db")).Query(contains: mark); // own store instance proves durability through the file.
+            Assert.Equal(2, rows.Count);                                                       // chronological…
+            Assert.Equal($"sqlite-row-{mark}", rows[0].Message);
+            Assert.Equal(LogLevel.Info, rows[0].Level);
+            Assert.Equal($"sqlite-row-warn-{mark}", rows[1].Message);
+            Assert.Equal(LogLevel.Warn, rows[1].Level);
+            Assert.Equal(DateTimeKind.Utc, rows[0].TimestampUtc.Kind);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void Store_Backend_Keeps_Every_Line_Regardless_Of_Daily_Volume()
+    {
+        // Replaces the day-file size-cap test (task 05): SQLite has no per-day byte cap — retention prunes by age instead — so a debug
+        // burst that would have capped a day file must land COMPLETELY while the ring keeps filling too.
+        var root = TempRoot("volume");
+        ServerLog.Initialize(root);
 
         var mark = Guid.NewGuid().ToString("N")[..8];
         var originalOut = Console.Out;
@@ -227,7 +263,7 @@ public class ServerLogTests : IDisposable
             Console.SetOut(TextWriter.Null);
             for (var i = 0; i < 200; i++)
             {
-                ServerLog.Debug($"cap-{mark}-{i:D3}");
+                ServerLog.Debug($"vol-{mark}-{i:D3}");
             }
         }
         finally
@@ -241,11 +277,10 @@ public class ServerLogTests : IDisposable
             var ring = ServerLog.Recent().Where(e => e.Message.Contains(mark, StringComparison.Ordinal)).ToList();
             Assert.Equal(200, ring.Count); // every line still reaches the live ring (/api/logs, UI)…
 
-            var path = Path.Combine(root, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
-            var file = ParsedLines(path);
-            Assert.InRange(file.Count(e => e.Message.Contains(mark, StringComparison.Ordinal)), 1, 199); // …the file only up to the cap…
-            Assert.Single(file, e => e.Level == LogLevel.Warn && e.Message.StartsWith("log writer: daily size cap of 2000 bytes reached", StringComparison.Ordinal));
-            Assert.InRange(new FileInfo(path).Length, 2_000, 2_300); // …± one line plus the marker.
+            var stored = ServerLog.Store!.Query(contains: mark);
+            Assert.Equal(200, stored.Count); // …and all of it persists — no size-cap marker or kept-out lines on this backend.
+            Assert.DoesNotContain(stored, e => e.Message.StartsWith("log writer: daily size cap", StringComparison.Ordinal));
+            Assert.Empty(Directory.GetFiles(root, "server-*.log", SearchOption.AllDirectories)); // and nothing wrote a day file.
         }
         finally
         {
@@ -256,18 +291,4 @@ public class ServerLogTests : IDisposable
     private static int MaxEntries => ServerLog.MaxEntries; // read through the seam so retuning the cap never silently breaks this test.
 
     private static string TempRoot(string tag) => Path.Combine(Path.GetTempPath(), $"idnet-serverlog-{tag}-{Guid.NewGuid():N}");
-
-    private static List<LogEntry> ParsedLines(string path)
-    {
-        var lines = new List<LogEntry>();
-        foreach (var line in File.ReadAllLines(path))
-        {
-            if (LogEntry.TryParse(line, out var entry) && entry is not null) // corrupt/foreign lines skipped exactly like the query reader does.
-            {
-                lines.Add(entry);
-            }
-        }
-
-        return lines;
-    }
 }

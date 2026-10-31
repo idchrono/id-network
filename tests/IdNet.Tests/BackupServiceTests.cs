@@ -144,6 +144,38 @@ public class BackupServiceTests
     }
 
     [Fact]
+    public async Task Create_Excludes_Root_IdNet_Db_Files_But_Archives_Nested_Decoy()
+    {
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        File.WriteAllText(Path.Combine(td.Path, "idnet.db"), "sqlite-main-db-bytes");
+        File.WriteAllText(Path.Combine(td.Path, "idnet.db-wal"), "live-wal-bytes");
+        File.WriteAllText(Path.Combine(td.Path, "idnet.db-shm"), "shm-header-bytes");
+        Directory.CreateDirectory(Path.Combine(td.Path, "sub"));
+        File.WriteAllText(Path.Combine(td.Path, "sub", "idnet.db"), "unrelated nested file of that name");
+        var svc = new BackupService(td.Path);
+
+        // a live WAL SQLite database cannot be archived consistently, and logs/metrics are not
+        // credentials — the three root idnet.db* files are never archived (a restore comes up with
+        // empty logs/metrics)
+        var info = await svc.CreateAsync();
+        var files = ExtractTar(ReadArchive(svc, info));
+        foreach (var name in new[] { "idnet.db", "idnet.db-wal", "idnet.db-shm" })
+        {
+            Assert.False(files.ContainsKey(name), $"root {name} leaked into the archive: {string.Join(", ", files.Keys)}");
+        }
+
+        // neighboring data-dir files are still archived as before
+        Assert.True(files.ContainsKey("networks.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("clients.json"), "neighbors must still be archived");
+        Assert.True(files.ContainsKey("backups.json"), "the manifest itself is part of the snapshot");
+        Assert.Equal("artifact-bytes", Encoding.UTF8.GetString(files["updates/u-1a2b3c_idnet-desktop"]));
+
+        // only the exact data-dir-root entries are skipped; a nested same-named file is not ours and stays in
+        Assert.Equal("unrelated nested file of that name", Encoding.UTF8.GetString(files["sub/idnet.db"]));
+    }
+
+    [Fact]
     public async Task Custom_Directory_Outside_The_Data_Dir_Is_Honored()
     {
         using var td = new TempDataDir();

@@ -5,6 +5,7 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
 using IdNet.Core.Net;
 using IdNet.Core.Protocol;
+using IdNet.Core.Settings;
 using IdNet.Client.Diagnostics;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
@@ -192,6 +193,12 @@ public sealed class DesktopApp
     /// <summary>The CLI's <c>--transport udp|tcp</c> override (plan tcp-data-transport); null = routing.json's machine-wide
     /// <see cref="RoutingSettings.Transport"/> decides at each connect. Set once at start-up by ClientHost.</summary>
     public DataTransport? TransportOverride { get; set; }
+
+    /// <summary>The persisted settings document behind PUT /api/logs/level (plan sqlite-storage-and-server-dashboard task 13):
+    /// ClientHost opens <see cref="ClientSettings.OpenDefault"/> once at start-up and assigns it here. Null on hosts wired without one
+    /// (bare test apps, Android's WebView dispatcher) — the level switch still moves but persistence is skipped, exactly like the
+    /// server's unwired WebOptions.Settings stance.</summary>
+    public SettingsStore? Settings { get; set; }
 
     // ---- plan client-auto-update: autoUpdate switch -------------------------------------------------
 

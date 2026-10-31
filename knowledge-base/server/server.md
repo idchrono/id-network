@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node), and data-dir backups.
+description: VPS coordination server with registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (loopback + a mesh listener on the embedded exit node's overlay IP — the server's ONE embedded mesh node) whose default landing tab is a Dashboard (per-device monthly traffic over ALL relayed frames + host CPU/RAM/disk from SQLite-sampled metrics), SQLite-backed logging in <data>/idnet.db, and data-dir backups (the live DB excluded).
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-26T14:40:35Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
 sources:
   - id: admin-ui-style
     resource: src/IdNet.Server/Web/ui/src/style.css
@@ -29,7 +29,19 @@ sources:
     title: WebServer.StartMeshListener — the mesh admin listener
   - id: serverlog
     resource: src/IdNet.Server/Logging/ServerLog.cs
-    title: ServerLog — Debug/Info/Warn/Error, stdout mirror info+, ring + <data>/logs day files (Serilog engine)
+    title: ServerLog — Debug/Info/Warn/Error, stdout mirror info+, ring + SQLite store at <data>/idnet.db (Serilog engine via ILogStore); LevelSource
+  - id: dashboard-endpoint
+    resource: src/IdNet.Server/Web/DashboardEndpoint.cs
+    title: GET /api/dashboard — host gauges + history from HostSampleStore.Recent(24 h) (block omitted when no samples), per-device current/previous-month traffic rows from MetricsStore, names resolved at read time
+  - id: traffic-ledger
+    resource: src/IdNet.Core/Coordination/TrafficLedger.cs
+    title: TrafficLedger — allocation-free per-node byte tap over ALL relayed frames (+ exit subset mirroring _exitTraffic attribution); TakeDelta drains
+  - id: metrics-persisters
+    resource: src/IdNet.Server/Metrics/TrafficPersister.cs
+    title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (60 s whole-host sample → host_samples, 7-day prune)
+  - id: storage
+    resource: src/IdNet.Storage/SqliteLogStore.cs
+    title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -89,7 +101,7 @@ first in `index.tsx` (the same file the client uses; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
 
 - **compact (<600 px)**: the `.tab-bar`, `<h1>` and the token button give way to the shared ☰ `PageMenu` (items = the
-  exported `TABS`: Devices, Backups, Downloads, Proxy, Logs; footer = **change token**) in a sticky header; every table
+  exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs; footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
   modals are full-screen sheets with a sticky action bar (the inner `.card` of an action/device-added modal is flattened
@@ -105,14 +117,49 @@ artifact uploads and backup archives answer stub payloads).
 
 ## Logging
 
-`ServerLog` writes `debug | info | warn | error` lines to a 500-entry ring (the admin Logs tab, `GET /api/logs`) and
-`<data>/logs/server-YYYYMMDD.log` (UTC dates, 7-day retention, 256 MiB daily cap), mirroring info and above to stdout
-(journald). `--log-level LEVEL` / env `IDNET_LOG_LEVEL` sets the minimum kept (default `debug` during trial operation;
-an invalid value exits 2 before the data dir is touched). Every diag channel — CoordinationServer telemetry (presence
-evictions, data-link refusals, the minute `dropped=` stats), public-address detection, the embedded exit node's
-bootstrap — goes to `ServerLog.Debug` unconditionally, so it is in the files and the Logs tab but never in the journal.
-`--verbose` / `IDNET_VERBOSE` are deprecated and ignored. Details: [file logging](../features/logging/file-logging.md),
+`ServerLog` writes `debug | info | warn | error` lines to a 500-entry ring (the admin Logs tab default view,
+`GET /api/logs`) and persists them through the shared `ILogStore` seam into **`<data>/idnet.db`** — a SQLite database
+in WAL mode (`SqliteLogStore`, table `logs`; 7-day retention pruned at open and each UTC day rollover; no daily size
+cap). The same file also holds `traffic_monthly` and `host_samples` (own store instances per table; see
+[Dashboard](#dashboard-traffic--host-metrics)). Info and above still mirror to stdout (journald); debug never leaves
+for the journal. Level precedence: `--log-level LEVEL` > env `IDNET_LOG_LEVEL` > `<data>/settings.json` (`"logLevel"`)
+> code default `debug`; flag/env are hard overrides for the boot, an invalid value exits 2 before the data dir is
+touched. The level is **realtime**: `GET/PUT /api/logs/level` moves the switch without a restart and persists via
+`SettingsStore` (source shown in the UI), and `POST /api/logs/clean` + `GET /api/logs/archive` cover on-demand pruning
+and gzipped exports. Every diag channel — CoordinationServer telemetry (presence evictions, data-link refusals, the
+minute `dropped=` stats), public-address detection, the embedded exit node's bootstrap — goes to `ServerLog.Debug`
+unconditionally, so it is in the database and the Logs tab but never in the journal. `--verbose` / `IDNET_VERBOSE` are
+deprecated and ignored. Details: [logging](../features/logging/file-logging.md),
 level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
+
+## Dashboard (traffic + host metrics)
+
+Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** tab — the **first and default landing
+tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoint, `GET /api/dashboard`
+([contract](web-api-contract.md#get-apidashboard--host-gauges--per-device-monthly-traffic)):
+
+* **Traffic accounting.** A `TrafficLedger` tap sits in **both relay paths** of `CoordinationServer`
+  (`UdpLoopAsync` after `RelayTo`, `DataLinkLoopAsync` same) — allocation-free atomic counters attributing **tx on the
+  sender / rx on the receiver for EVERY frame the server relays**, plus an internet-exit subset (`exit_tx`/`exit_rx`)
+  attributed exactly like the pre-existing `_exitTraffic` client↔gateway pair accounting (which is untouched — the
+  Devices column and `GET /api/clients` behave as before). Member/gateway classification mirrors registration and
+  departure under the registry gate so it can never diverge.
+* **Persistence.** `TrafficPersister` drains the ledger deltas every **60 s** (same cadence as the stats loop) and
+  UPSERTs them into `traffic_monthly(node_id, month, tx, rx, exit_tx, exit_rx)` in `<data>/idnet.db`; a final flush
+  runs at shutdown; failed writes are restored to the ledger for retry. Month keys are `"yyyy-MM"` computed once per
+  tick in **server local time** (raw bookkeeping stays UTC elsewhere). Traffic therefore **survives restarts**; the
+  rollup table is never pruned.
+* **Host metrics.** `HostMetricsSampler` reads whole-host Linux figures — CPU % from `/proc/stat` deltas, RAM from
+  `/proc/meminfo` (`MemTotal − MemAvailable`), load avg from `/proc/loadavg`, disk free/total via `DriveInfo` on the
+  data-dir mount. Any unreadable source nulls just that field; off-Linux everything is null and nothing throws.
+  `HostMetricsReporter` samples every 60 s into `host_samples` with a **7-day prune**.
+* **The endpoint answer**: `{ generatedAtUtc, host?, traffic: { currentMonth, previousMonth, rows[] } }` — latest
+  sample drives the gauges + oldest→newest rows drive sparklines (`history[]`, last 24 h); no samples → the whole
+  `host` block is omitted, never faked. Rows union node ids seen in either month, missing side zeroed; device names
+  resolve at read time from the client records so renames never rewrite history. The SPA footnote states the honest
+  scope plainly: **only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible
+  here** (client-reported totals over the control channel were explicitly rejected as out of scope).
+
 
 ## Embedded exit node (`EmbeddedExitNode`)
 
@@ -239,10 +286,13 @@ On TCP disconnect (`HandleControlAsync` finally), the member is removed and `Pee
 single **tar.gz snapshot** of the whole credential-bearing data dir — `networks.json` (incl. the `default` network's
 PSK), `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the
 retired self-node build a stale `server-node.json` is swept in as an inert leftover), and the `backups.json`
-manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors) and **minus the
+manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors), **minus the
 root-level `security.json`**: the base32 TOTP secret must not ride in downloadable archives (plan
 admin-public-exposure-hardening task 02), so restoring any archive brings the web admin up with **2FA OFF** —
-re-enroll via the Security tab or clear state with `--web-totp-reset`. It is a **full credential
+re-enroll via the Security tab or clear state with `--web-totp-reset` — and **minus the live SQLite store
+`idnet.db`, `idnet.db-wal`, `idnet.db-shm`** (plan sqlite-storage-and-server-dashboard): a hot WAL database cannot be
+archived consistently, and logs/traffic-metrics are not credential material, so restoring comes up with **empty logs
+and empty traffic/host history** (the current month's counters restart accumulating from zero). It is a **full credential
 dump**: restoring it is restoring the entire server's identity, so the download is Bearer-gated and served
 `no-store`. The tar is written by the dependency-free **`TarGz`** writer (`src/IdNet.Server/Backup/TarGz.cs`, ustar
 records, deterministic member order, no external `tar` binary).
@@ -293,9 +343,9 @@ Plan tcp-data-transport: a node running the **tcp** transport carries all its da
 - **Capability.** `OnRegister` mints `Member.DataToken` (32 random bytes) on every registration and sends it lowercase-hex in `Registered.DataToken`. The ctor's `enableDataLink` (default `true`) = `false` reproduces a pre-feature server: no token, every hello refused — clients then stay on UDP.
 - **Accept** (`AcceptDataLinkAsync`). A `DataLinkHello` is honoured only as the FIRST frame of a connection (after any other frame → close). The node is looked up by its id in the (single) member store and the token compared with `CryptographicOperations.FixedTimeEquals` against the current registration's; unknown node / mismatch / non-hex / disabled → diag `data-link: … refused — …` and close (no reply). Success → `DataLinkAccepted` written through the connection's mode-aware stream (sealed when the hello was), then the connection leaves the control loop.
 - **Bind** (`DataLinkLoopAsync`). The link replaces (and closes) any previous link of that member and clears `ObservedUdp`; when an endpoint was known, `PeerJoined` is re-broadcast so peers drop the stale UDP address. The member's `DataLink` object owns a bounded `Channel` (1024 frames, `DropOldest`) and a single writer task (`DataLinkFraming.WriteAsync` on the raw socket) — enqueue never blocks, so a stalled consumer only loses its OWN oldest frames and never stalls relay to other members.
-- **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; `TryParseAnyNetwork` (plain or any network's stealth box); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic`, i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
+- **Read loop.** Raw `DataLinkFraming.ReadAsync` frames; each refreshes `LastSeenUtc`; `TryParseAnyNetwork` (plain or any network's stealth box); a `srcId` other than the bound node → dropped (anti-spoof); `WhoAmI` ignored; everything else → `RelayTo` + `AccountExitTraffic` (+ the additive `TrafficLedger.Tap` byte counter — see [Dashboard](#dashboard-traffic--host-metrics)), i.e. the UDP default branch incl. the same-network check. EOF / protocol error / reset → unbind (only if still the current link).
 - **Teardown.** `RemoveMember` (leave, presence reap, revoke/eviction) and `DisposeAsync` close the member's link.
-- **Visibility.** The per-minute stats diag gains `data-link: rx=… relayed=… dropped=…` (dropped also counts queue overflow); `MemberSnapshot.Transport` and the web API's `DeviceStatus.Transport` read `tcp` while a link is bound, else `udp` — the admin UI shows a `tcp` badge ([web-api-contract.md](web-api-contract.md#get-apinetworksidclients--configured-clients-iclientadmingetclients--live-presence)).
+- **Visibility.** The per-minute stats diag gains `data-link: rx=… relayed=… dropped=…` (dropped also counts queue overflow); `MemberSnapshot.Transport` and the web API's `DeviceStatus.Transport` read `tcp` while a link is bound, else `udp` — the admin UI shows a `tcp` badge ([web-api-contract.md](web-api-contract.md#get-apiclients--configured-clients-iclientadmingetclients--live-presence)).
 - **Load.** Every tcp node's traffic, exit traffic included, transits the server, with one extra TCP connection per tcp node — size VPS bandwidth/CPU accordingly ([deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport)).
 
 ## Hole-punch signaling (`OnPunchRequest`)

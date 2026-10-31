@@ -108,7 +108,7 @@ network's) — nothing else to distribute; the network is the config's. There is
 `nodeKeyHex`/`clientId`/`network` (the removed legacy form) fails `ClientConfig.Parse`, and a profile lacking a node
 key or network is refused at connect with a hint to re-import a fresh config.
 
-The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally async UTC day files under `<config dir>/logs/`, see [file logging](../features/logging/file-logging.md)): connect/disconnect,
+The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally into a SQLite store at `<config dir>/idnet.db`, see [logging](../features/logging/file-logging.md)): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and debug-level event diagnostics (the
 `MeshNode.Options.Diag` sink → `AppLog.Debug`, no prefix) —
 handshake establishment, unanswered-handshake retries and failures, stale-session teardown, control-plane reconnects,

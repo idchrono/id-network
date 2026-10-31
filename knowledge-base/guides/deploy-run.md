@@ -106,7 +106,7 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 - **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
   encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
   roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; the per-minute stats counters
-  (debug lines in `<data>/logs` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
+  (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   show whether the exit is up.
 
 - The **server address** stamped into new configs and join links is auto-detected (IP-echo, then the observed
@@ -124,9 +124,10 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   `deploy-server.sh --trust-proxy <IP|CIDR>` (forwarded verbatim to the installer → one `--web-trust-proxy` entry each
   in the server unit's `ExecStart`).
 - **Backups** are a server feature in the web UI (schedule/retention, Create now, Download) — the archive is a
-  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except that root-level `security.json`
-  (the TOTP secret) is deliberately excluded: restoring brings the web admin up with 2FA OFF, re-enroll via the
-  Security tab or `--web-totp-reset`. Restore it with
+  full credential dump of `/var/lib/idnet` (0600, sha-256 in the listing) except two deliberate exclusions: root-level
+  `security.json` (the TOTP secret) — restoring brings the web admin up with 2FA OFF, re-enroll via the Security tab or
+  `--web-totp-reset` — and the live SQLite store `idnet.db*` (logs + traffic/host metrics; a hot WAL database cannot be
+  archived consistently), so a restored node comes up with **empty logs and empty dashboard history**. Restore it with
   `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
   data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
 - **Update** = re-run the script: binary and unit are replaced in place; a token pinned in an older unit's
@@ -252,16 +253,23 @@ install migrate in place — server via section 2's migration note; client by re
 
 ## Log level
 
-Every node keeps `debug | info | warn | error` lines; the configured level is the minimum written to its day files,
-ring and web UI Logs view ([file logging](../features/logging/file-logging.md#levels)). Resolution: `--log-level LEVEL`
-flag, else env **`IDNET_LOG_LEVEL`**, else the code default **`debug`**. An invalid value refuses to start (usage
-error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or the configured
-level if higher), so read debug lines from the files or the Logs UIs.
+Every node keeps `debug | info | warn | error` lines; the effective level is the minimum written to its SQLite log
+store, ring and web UI Logs view ([file logging](../features/logging/file-logging.md#levels)). Resolution:
+`--log-level LEVEL` flag, else env **`IDNET_LOG_LEVEL`**, else the persisted setting (`settings.json` under the data
+dir on the server / config dir on a client), else the code default **`debug`**. An invalid flag/env value refuses to
+start (usage error, exit 2). The stdout/stderr mirror — what journald sees — never carries debug (minimum `info`, or
+the configured level if higher), so read debug lines from the Logs UIs or the database.
+
+**The level is realtime**: each side's Web UI Logs view has a level selector (`PUT /api/logs/level`) that takes effect
+without a restart and persists to settings.json — surviving reboots as long as no flag/env overrides it (a startup
+flag/env wins for the whole boot and the UI says so with a warning). Use the env/flag route below when you want a
+setting that survives even UI changes and re-deploys pinned in the unit.
 
 **Current stage: stabilization / trial operation.** The default `debug` is deliberate — every node writes the full
 diagnostic trail without any setting. **At the end of trial operation** (operator decision) switch deployed nodes to
-`info` by setting `IDNET_LOG_LEVEL=info` and restarting them — no rebuild, no redeploy. A later release will flip the
-code default to `info` (separate future task); nodes that already set the env are unaffected by it.
+`info` — either flip it live from each web UI (persists; nothing to restart), or set `IDNET_LOG_LEVEL=info` and
+restart them — no rebuild, no redeploy. A later release will flip the code default to `info` (separate future task);
+nodes that already configured a level are unaffected by it.
 
 | node | how to set the level |
 |---|---|
@@ -269,7 +277,7 @@ code default to `info` (separate future task); nodes that already set the env ar
 | Linux desktop client (systemd) | same drop-in on `idnet-client-linux`: `Environment=IDNET_LOG_LEVEL=info`; foreground runs: `--log-level info` or the env |
 | macOS client | `--log-level info` on the command line, or `IDNET_LOG_LEVEL` in the environment of the process (e.g. the LaunchDaemon's `EnvironmentVariables`) |
 | Windows service | add `"--log-level","info"` to the generated `service-args.json` beside the exe (re-running the installer regenerates the file, dropping the edit), or set the service's own environment: `reg add HKLM\SYSTEM\CurrentControlSet\Services\idnet-client-win /v Environment /t REG_MULTI_SZ /d IDNET_LOG_LEVEL=info`; restart the service |
-| Android | not configurable — changes only with a release that ships a different default |
+| Android | no flag/env and nothing persists: the in-app Logs view can move the level for the current run only; the default changes only with a release |
 
 **`IDNET_VERBOSE` / `--verbose` are deprecated and ignored**: still accepted so old units start, but they no longer
 change anything — diagnostics follow the log level. Remove them from units at the next touch.

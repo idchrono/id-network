@@ -18,7 +18,11 @@ public sealed record StartOptions(
     // exit node included); null = not given, so routing.json decides at each connect.
     DataTransport? Transport = null,
     // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL, default debug (both resolved here).
-    LogLevel LogLevel = IdNetLogging.DefaultLevel);
+    LogLevel LogLevel = IdNetLogging.DefaultLevel,
+    // Plan sqlite-storage-and-server-dashboard task 13: the RAW --log-level value when the flag was given (null when absent) — ClientHost's
+    // startup precedence (flag > env > settings.json > default, see App.StartupLogLevel) needs the raw presence signal that the resolved
+    // LogLevel above cannot express. opts.LogLevel stays the effective flag > env > default answer for every other reader.
+    string? LogLevelFlag = null);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -172,7 +176,7 @@ internal static class CliOptions
             return (null, $"{logLevelError}\n{usage}");
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel, logLevelFlag), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

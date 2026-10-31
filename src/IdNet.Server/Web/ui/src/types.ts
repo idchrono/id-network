@@ -117,6 +117,51 @@ export interface LogsResponse {
     truncated: boolean;
 }
 
+// GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 10) — host gauges + per-device monthly traffic.
+// Wire shape mirrors DashboardEndpoint.cs exactly (camelCase, nulls omitted): `host` is OMITTED whole when no samples
+// exist yet; its diskPath/loadAvg ride a live sampler read, history[] is oldest→newest over the last 24 h. Month keys
+// are "yyyy-MM" in server-local time; every row carries all four counters on both sides (an absent month zeroes them).
+export interface DashboardHostPoint {
+    tsUtc: string;
+    cpuPct?: number | null;
+    ramUsedBytes?: number | null;
+}
+
+export interface DashboardHost {
+    cpuPct?: number | null;
+    ramUsedBytes?: number | null;
+    ramTotalBytes?: number | null;
+    diskFreeBytes?: number | null;
+    diskTotalBytes?: number | null;
+    diskPath?: string | null; // live read — omitted when the data dir is unknown
+    loadAvg?: number[] | null; // live read — omitted on unsupported OSes
+    history: DashboardHostPoint[];
+}
+
+export interface TrafficMonthSide {
+    txBytes: number;
+    rxBytes: number;
+    exitTxBytes: number;
+    exitRxBytes: number;
+}
+
+export interface TrafficDeviceRow {
+    nodeIdHex: string;
+    name?: string | null; // resolved at read time from the client records — unknown ids carry none
+    current: TrafficMonthSide;
+    previous: TrafficMonthSide;
+}
+
+export interface DashboardResponse {
+    generatedAtUtc: string;
+    host?: DashboardHost | null; // whole block absent until the sampler has written samples
+    traffic: {
+        currentMonth: string;
+        previousMonth: string;
+        rows: TrafficDeviceRow[];
+    };
+}
+
 // PUT /api/downloads/artifact/{version}/{name} echoes integrity data — app.js resolves it but never reads fields.
 export interface StagedArtifactResult {
     version: string;

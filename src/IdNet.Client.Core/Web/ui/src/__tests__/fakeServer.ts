@@ -5,6 +5,10 @@
 // LOG_SEED_KEY by a small mirror of task-04's contract (levels/q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor
 // → {entries[, truncated][, nextCursor]}), so Search-console paging can be tested without a real server. The legacy
 // no-param "/api/logs" row keeps answering its frozen shape untouched for every existing consumer.
+// Since plan sqlite-storage-and-server-dashboard task 14 the log-management routes answer live like StatsLogApi: GET/PUT
+// /api/logs/level keeps state across calls (seeded from the override row; a valid PUT moves it and flips source to "settings",
+// anything else gets the endpoint's 400 wording), POST /api/logs/clean reports the seed's >7-day rows with their bounds, and
+// GET /api/logs/archive?<filters> streams those matches as rendered text typed application/gzip.
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, vi } from "vitest";
@@ -118,10 +122,50 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   history.replaceState(null, "", "/"); // no #/tab left over from a previous test — every test starts on connection
   const table = { ...RESPONSES, ...overrides };
   const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
+  // Live log-level state for /api/logs/level (plan sqlite-storage-and-server-dashboard task 14 tests): seeded from that override row and
+  // mutated by PUT exactly like StatsLogApi — a valid token moves the level and flips source to "settings", anything else answers the
+  // endpoint's own 400 wording and changes nothing. POST /api/logs/clean reports the seed's strictly-older-than-7-days rows (+bounds).
+  const lvlSeed = (table["/api/logs/level"] ?? {}) as { level?: string; source?: string };
+  const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
   FakeEventSource.last = null;
   FakeEventSource.constructed = 0;
   const fetchMock = vi.fn(async (path: string, _init?: RequestInit) => {
-    void _init; // recorded by the mock for request-body assertions
+    if (path === "/api/logs/level") {
+      if (_init?.method === "PUT") {
+        let want = "";
+        try {
+          want = String((JSON.parse(String(_init.body)) as { level?: string }).level ?? "");
+        } catch {
+          /* malformed body reads like a missing level — one 400 wording, mirrors the endpoint */
+        }
+        if (!["debug", "info", "warn", "error"].includes(want)) return { status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "bad 'level' — expected debug|info|warn|error" }) };
+        logLevel.level = want;
+        logLevel.source = "settings";
+      }
+      return { status: 200, ok: true, statusText: "OK", json: async () => ({ ...logLevel }) };
+    }
+    if (path === "/api/logs/clean" && _init?.method === "POST") {
+      const cutoff = Date.now() - 7 * 86_400_000; // the endpoint's fixed CleanOlderThanDays horizon
+      const doomed = seed.map((e) => (e.tsUtc ? Date.parse(e.tsUtc) : NaN)).filter((t) => !Number.isNaN(t) && t < cutoff).sort((a, b) => a - b);
+      return {
+        status: 200,
+        ok: true,
+        statusText: "OK",
+        json: async () => ({ olderThanDays: 7, deleted: doomed.length, ...(doomed.length > 0 && { oldestUtc: new Date(doomed[0]).toISOString(), newestUtc: new Date(doomed[doomed.length - 1]).toISOString() }) }),
+      };
+    }
+    const ar = /^\/api\/logs\/archive(?:\?(.*))?$/.exec(path); // task-13's gzip sibling: same filters as the paged route, rendered content typed application/gzip
+    if (ar) {
+      const pq = new URLSearchParams(ar[1] ?? "");
+      pq.set("limit", "5000"); // attachment routes page by nothing — serve the whole filtered set chronologically
+      pq.delete("cursor");
+      pq.delete("sort");
+      const res = servePagedLogs(pq, seed);
+      if (res.status !== 200) return { status: res.status, ok: false, statusText: "Bad Request", json: async () => ({ error: res.error }) };
+      const rows = (res.body?.entries ?? []) as SeedEntry[];
+      const text = rows.map((e) => `${String(e.tsUtc ?? "")} ${e.level && e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`).join("\n") + "\n";
+      return { status: 200, ok: true, statusText: "OK", blob: async () => new Blob([text], { type: "application/gzip" }), json: async () => ({}) };
+    }
     if (!(path in table)) {
       const m = /^\/api\/logs\?(.*)$/.exec(path); // filtered console requests fall through to the seeded paged responder…
       if (m) {

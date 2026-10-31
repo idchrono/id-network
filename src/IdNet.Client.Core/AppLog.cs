@@ -8,26 +8,25 @@ namespace IdNet.Client;
 /// stderr (so a systemd-managed run shows up in the journal). Deliberately static and lock-based: it must be
 /// writable from the engine's worker threads as well as the web server. Lines carry levels (plan
 /// file-logging-incident-analysis): <see cref="Debug"/>, <see cref="Info"/>, <see cref="Warn"/>/<see cref="Error"/>;
-/// every entry also lands in an optional Serilog daily file log (<see cref="IdNetLogging.CreateDailyFileLog(string, string, LoggingLevelSwitch?, long)"/>),
-/// attached ONLY from desktop process entry paths via <see cref="AttachFileSink"/> — Android's separate buffer-only AppLog never
-/// reaches this class. <see cref="MinimumLevel"/> (`--log-level` / IDNET_LOG_LEVEL, default debug) gates the ring, the UI live
-/// tail and the file; the stderr mirror applies <see cref="IdNetLogging.ConsoleMinimumFor"/> = max(info, that level).</summary>
+/// every entry also lands in an optional SQLite log store (<see cref="IdNetLogging.CreateStoreLog"/>) over the host-supplied
+/// <see cref="ILogStore"/> (`&lt;ConfigPaths.Directory&gt;/idnet.db`), attached ONLY from desktop process entry paths via
+/// <see cref="AttachStore"/> — Android's separate buffer-only AppLog never reaches this class, and neither does a desktop
+/// run whose store failed to open at the entry point (<see cref="Store"/> stays null → ring-only).
+/// <see cref="MinimumLevel"/> (`--log-level` / IDNET_LOG_LEVEL, default debug) gates the ring, the UI live
+/// tail and the store; the stderr mirror applies <see cref="IdNetLogging.ConsoleMinimumFor"/> = max(info, that level).</summary>
 public static class AppLog
 {
     private const int MaxLines = 500;
 
-    /// <summary>The daily-file name prefix: `<dir>/idnet-YYYYMMDD.log` (the sink and the /api/logs reader agree on it).</summary>
-    internal const string FilePrefix = "idnet";
-
     // One ring slot keeps BOTH renderings of a line so they can never drift: `Legacy` is today's exact format for the
-    // UI snapshot + stderr mirror, `Entry` is the structured (UTC ms + level) form for files and /api/logs queries.
+    // UI snapshot + stderr mirror, `Entry` is the structured (UTC ms + level) form for the store and /api/logs queries.
     private sealed record Line(LogEntry Entry, string Legacy);
 
     private static readonly object Gate = new();
     private static readonly Queue<Line> Lines = new();
-    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // shared by the ring gate and the file logger.
-    private static DailyFileLog? _file; // null until a desktop entry path attaches it (Android stays buffer-only).
-    private static string _logDir = Path.Combine(ConfigPaths.Directory, "logs");
+    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // shared by the ring gate and the store writer.
+    private static StoreLog? _writer;     // null until a desktop entry path attaches a store (Android stays buffer-only).
+    private static ILogStore? _store;     // what /api/logs queries through; cleared again by DetachStore → ring-only answers.
 
     /// <summary>Raised after every line, from whichever thread logged it — subscribers must marshal.</summary>
     public static event Action? Changed;
@@ -40,6 +39,12 @@ public static class AppLog
         get => CanonicalLogFormatter.ToLogLevel(LevelSwitch.MinimumLevel);
         set => LevelSwitch.MinimumLevel = CanonicalLogFormatter.ToSerilogLevel(value);
     }
+
+    /// <summary>Where the current minimum level came from — mirrors <c>ServerLog.LevelSource</c> (plan sqlite-storage-and-server-dashboard
+    /// task 13): <c>"flag"</c> (<c>--log-level</c>, hard override for this process) | <c>"env"</c> (IDNET_LOG_LEVEL, same) |
+    /// <c>"settings"</c> (settings.json seed or a successful PUT /api/logs/level) | <c>"default"</c>. ClientHost seeds it once at start-up
+    /// through <see cref="App.StartupLogLevel"/>; GET /api/logs/level reports it verbatim.</summary>
+    internal static volatile string LevelSource = "default";
 
     public static void Debug(string message) => Log(LogLevel.Debug, message);
 
@@ -68,7 +73,7 @@ public static class AppLog
                 }
             }
 
-            Volatile.Read(ref _file)?.Write(entry); // never blocks: Serilog's async buffer absorbs bursts and counts drops.
+            Volatile.Read(ref _writer)?.Write(entry); // never blocks: Serilog's async buffer absorbs bursts and counts drops.
         }
 
         if (level >= IdNetLogging.ConsoleMinimumFor(minimum))
@@ -123,29 +128,32 @@ public static class AppLog
         }
     }
 
-    /// <summary>The directory holding the daily sink files (`<ConfigPaths.Directory>/logs` unless a test seam moved it).</summary>
-    internal static string LogDirectory => Volatile.Read(ref _logDir);
+    /// <summary>The SQLite log store behind the writer — null while nothing is attached (the ring-only posture: Android, and desktop
+    /// runs whose store failed to open), set by <see cref="AttachStore"/> and cleared again by <see cref="DetachStore"/>.
+    /// The /api/logs endpoints query through here.</summary>
+    internal static ILogStore? Store => Volatile.Read(ref _store);
 
-    /// <summary>Attaches (or re-attaches, flushing any previous first) the Serilog daily file log. Desktop process entry paths ONLY:
-    /// ClientHost.RunAsync calls this — Android's IdNetVpnService never does and keeps its buffer-only behavior.</summary>
-    internal static void AttachFileSink(string? directory = null)
+    /// <summary>Attaches (or re-attaches, flushing any previous writer first) a Serilog-backed writer over <paramref name="store"/>
+    /// (<see cref="IdNetLogging.CreateStoreLog"/>, same pipeline shape as the old daily-file sink). Desktop process entry paths ONLY:
+    /// ClientHost.RunAsync calls this when the host opened a store — Android's IdNetVpnService never does and keeps its
+    /// buffer-only behavior.</summary>
+    internal static void AttachStore(ILogStore store)
     {
-        if (directory is not null)
-        {
-            Volatile.Write(ref _logDir, Path.GetFullPath(directory)); // test seam: point the sink + queries at a scratch dir.
-        }
-
-        var file = IdNetLogging.CreateDailyFileLog(LogDirectory, FilePrefix, LevelSwitch);
-        var previous = Interlocked.Exchange(ref _file, file);
+        ArgumentNullException.ThrowIfNull(store);
+        var writer = IdNetLogging.CreateStoreLog(store, LevelSwitch); // shares the ring gate's switch, so ring and store filter identically.
+        var previous = Interlocked.Exchange(ref _writer, writer);
+        Volatile.Write(ref _store, store);
         try { previous?.Dispose(); } catch { /* flush-on-replace is best effort */ }
     }
 
-    /// <summary>Detaches and closes the current file log (flush + close; queued lines are written first). Idempotent —
-    /// called from ClientHost's shutdown path so the last lines hit disk on a graceful stop.</summary>
-    internal static void DetachFileSink()
+    /// <summary>Detaches and closes the current store writer (drain + close; queued lines land in the store first — the exact
+    /// flush discipline the old DetachFileSink had). Idempotent — called from ClientHost's shutdown path so the last lines are
+    /// persisted on a graceful stop. Clears <see cref="Store"/> afterwards, returning /api/logs to ring-only answers.</summary>
+    internal static void DetachStore()
     {
-        var file = Interlocked.Exchange(ref _file, null);
-        try { file?.Dispose(); } catch { /* teardown must never fail over log flushing */ }
+        var writer = Interlocked.Exchange(ref _writer, null);
+        try { writer?.Dispose(); } catch { /* teardown must never fail over log flushing */ }
+        Volatile.Write(ref _store, null); // detached state == Android posture: no file part anywhere, ring only.
     }
 
     private static DateTime TruncateToMilliseconds(DateTime utc) => new(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);

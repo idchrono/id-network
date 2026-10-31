@@ -1,20 +1,23 @@
 ---
 type: Reference
 title: Web management API contract
-description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the day files + live ring, the embedded exit node's merged status fields, and the auth/TOTP session credential.
+description: REST/SSE JSON shapes for the server web UI, flat client CRUD (single network), join links, backups, release downloads, log queries over the SQLite store + live ring (incl. realtime level, clean and gzip archive routes), the dashboard feed (host gauges + per-device monthly traffic), the embedded exit node's merged status fields, and the auth/TOTP session credential.
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
 sources:
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
     title: GET /api/server/mesh (merged single-node shape)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
-    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; UseForwardedHeaders atop MapRoutes for --web-trust-proxy (plan admin-public-exposure-hardening task 04)
+    title: WebServer.MeshPortSnapshot — the mesh listener's bound port; UseForwardedHeaders atop MapRoutes for --web-trust-proxy (plan admin-public-exposure-hardening task 04); DashboardEndpoint mapped after MeshStatusEndpoint
   - id: logs-endpoint
     resource: src/IdNet.Server/Web/LogsEndpoints.cs
-    title: GET /api/logs — day files + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap)
+    title: GET /api/logs — SQLite store (<data>/idnet.db) + live ring query ({entries,truncated[,nextCursor]}, facet params qnot/re/ci/levels + sort/limit/cursor paging); GET /api/logs/download streaming attachment (~64 MiB cap); GET/PUT /api/logs/level; POST /api/logs/clean; GET /api/logs/archive (.log.gz)
+  - id: dashboard-endpoint
+    resource: src/IdNet.Server/Web/DashboardEndpoint.cs
+    title: GET /api/dashboard — {generatedAtUtc, host?, traffic{currentMonth, previousMonth, rows[]}} from HostSampleStore/MetricsStore; names at read time; months = server-local yyyy-MM
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
     title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp)
@@ -465,14 +468,14 @@ empty. Bad stamp → `400`; version not published → `404`; the delete would re
 
 ### GET /api/logs — server log query
 
-The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; feature doc: [file logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
+The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; storage moved onto SQLite by plan sqlite-storage-and-server-dashboard without changing this contract; feature doc: [logging](../features/logging/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
 
 ```json
 { "entries": [ { "tsUtc": "2026-10-19T12:33:05.123Z", "level": "warn", "message": "[mesh] ! refused from …" } ],
   "truncated": false, "nextCursor": "MjAyNjEwMTk6MTA0ODU3Ng==" }
 ```
 
-`tsUtc` is the canonical file timestamp form (byte-for-byte what a rendered day-file line carries), `level` one of `debug|info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: today's whole file tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL day files via `LogFileReader`. Params (all parsed before any file IO beyond day-file-name selection):
+`tsUtc` is the canonical timestamp form (byte-for-byte what a rendered log line carries), `level` one of `debug|info|warn|error`; `nextCursor` appears ONLY on paged `sort=newest` answers with older content remaining (`WhenWritingNull` keeps every pre-existing response byte-identical). **No params** → newest ~500 lines: the latest stored rows' tail merged with the live ring, deduped on exact `(timestamp-ms, level, message)`, chronological; when more existed beyond that window they are dropped from the top and `truncated` is true. Any filter param switches to a query over ALL retained rows via `ILogStore.Query`. Params (all parsed before any store IO):
 
 | param | contract | invalid → |
 |---|---|---|
@@ -484,13 +487,81 @@ The day files under `<data>/logs/server-YYYYMMDD.log` plus `ServerLog`'s live ri
 | `ci`, `re` | flags: presence means on, an explicit `0` keeps them off | — |
 | `sort` | `newest` \| `oldest` (default `oldest` — legacy responses unchanged) | `400 bad 'sort' — expected newest\|oldest` |
 | `limit` | integer ≥ 1, values above 5000 clamp silently to 5000 | non-integer or < 1 → `400 bad 'limit' …` |
-| `cursor` | opaque base64 `<yyyyMMdd>:<offset>` from a previous paged answer; ONLY valid with `sort=newest`; shape-checked before IO, undecodable-but-well-formed answers an empty page | wrong shape / no sort=newest → `400 bad 'cursor' …` |
+| `cursor` | opaque base64 `<yyyyMMdd>:<offset>` from a previous paged answer (payload is server-internal: today it encodes a per-day row-id cutoff); ONLY valid with `sort=newest`; shape-checked before IO, undecodable-but-well-formed answers an empty page | wrong shape / no sort=newest → `400 bad 'cursor' …` |
 
-Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `LogFileReader.QueryBackward` (reverse ~256 KiB block reads, resumable cursors, ~32 MiB / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same auth gate as every other `/api` route — admin token with 2FA off, live session with it on) → `401`. Query params never steer file IO: only `<prefix>-YYYYMMDD.log` names inside the logs directory are ever opened.
+Filtered oldest-first results cap at `limit` and hitting the cap sets `truncated`. `sort=newest` pages via `ILogStore.QueryBackward` (descending keyset read, resumable cursors, ~500 000 rows scanned / ~1000 ms work caps per page): `truncated = workCapped || nextCursor !== null`, and only a first page whose window reaches now merges unflushed ring lines in at the head. The cursor's wire shape is unchanged from the day-file era; its payload is now an opaque per-day row-id cutoff rather than a byte offset — clients must not decode it. Garbage timestamp/level/regex/cursor → `400 { "error": … }`; unauthenticated (same auth gate as every other `/api` route — admin token with 2FA off, live session with it on) → `401`. Params are bound as SQL parameters or caller-side predicates over the store; they can never steer storage IO.
 
 ### GET /api/logs/download — filtered log dump
 
-Same auth and same filter params (`from/to/level/levels/q/qnot/re/ci`; `sort/limit/cursor` ignored), streaming EVERY matching entry rendered canonically (`[ISO ms] [level] message`, LF endings) chronologically as `text/plain; charset=utf-8` attachment named `server-logs-<yyyyMMdd'T'HHmmss'Z'>.log` — lazy over `LogFileReader.Enumerate`, ring entries merged deduped like the filtered view, stopping at **~64 MiB** with a final `[truncated at 64 MiB]` marker line. Errors before streaming answer plain `{ "error": … }` JSON with the status. The admin UI's download button carries the console's committed filters through an authorized fetch-blob click.
+Same auth and same filter params (`from/to/level/levels/q/qnot/re/ci`; `sort/limit/cursor` ignored), streaming EVERY matching entry rendered canonically (`[ISO ms] [level] message`, LF endings) chronologically as `text/plain; charset=utf-8` attachment named `server-logs-<yyyyMMdd'T'HHmmss'Z'>.log` — lazy over `ILogStore.Enumerate`, ring entries merged deduped like the filtered view, stopping at **~64 MiB** with a final `[truncated at 64 MiB]` marker line. Errors before streaming answer plain `{ "error": … }` JSON with the status. The admin UI's download button carries the console's committed filters through an authorized fetch-blob click.
+
+### GET /api/logs/archive — gzipped log dump
+
+Same auth, same filter params as `/download`. Answers the exact same rendered content **gzipped**: `Content-Type: application/gzip`, `Content-Disposition: attachment; filename="logs-<yyyyMMdd'T'HHmmss'Z'>.log.gz"`, exact `Content-Length` (the archive is buffered in memory — bounded by the same ~64 MiB rendered budget — because GZipStream's synchronous trailer write is rejected by Kestrel). Gunzips to byte-identical output of `/download` for one query. Errors before streaming answer plain `{ "error": … }` JSON.
+
+### GET /api/logs/level — effective level + its source
+
+```json
+{ "level": "debug", "source": "settings" }
+```
+
+`level` is the live minimum kept everywhere (ring, store, SSE), lowercase token; `source` names what decided it:
+`flag` (`--log-level`), `env` (`IDNET_LOG_LEVEL`), `settings` (`<data>/settings.json` — startup seed or a previous
+PUT) or `default` (nobody configured anything). Precedence is exactly flag > env > settings > default, and a present
+flag/env is a hard override **for this process**. Auth like every other route. Feature doc:
+[logging](../features/logging/file-logging.md).
+
+### PUT /api/logs/level — change the level live
+
+Body `{"level":"debug|info|warn|error"}` (tokens case-insensitive). Applies immediately through the shared
+`LoggingLevelSwitch` — ring gate and store sink follow on the next line logged, no restart — persists the canonical
+lowercase token under `settings.json`'s `"logLevel"` key, flips `source` to `"settings"`, and answers the GET shape.
+A bad, missing or malformed body → `400 bad 'level' — expected debug|info|warn|error` with nothing changed (one
+unified wording for every bad request shape; there is deliberately no 415 content-type guard). A startup flag/env
+override is NOT undone in the running process — it re-asserts at the NEXT boot while the new value stays persisted;
+the admin UI shows that warning whenever the current source is `flag`/`env`.
+
+### POST /api/logs/clean — delete entries older than 7 days
+
+No body. Fixed horizon matching the store's own retention: deletes every entry **strictly** older than now − 7 days
+through `ILogStore.Prune` and reports what WAS deleted — the range is captured before the delete because after it the
+evidence is gone:
+
+```json
+{ "olderThanDays": 7, "deleted": 4213, "oldestUtc": "2026-10-22T03:11:07.500Z", "newestUtc": "2026-10-23T22:40:19.004Z" }
+```
+
+Nothing matched → `{ "olderThanDays": 7, "deleted": 0 }` (`oldestUtc`/`newestUtc` null-omitted). Never an error; the
+admin UI drives it preview-first (bounded query → confirm naming count + oldest doomed line → POST → toast with
+`deleted`).
+
+### GET /api/dashboard — host gauges + per-device monthly traffic
+
+The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; server doc:
+[server.md](server.md#dashboard-traffic--host-metrics)):
+
+```json
+{ "generatedAtUtc": "2026-10-31T08:00:00.000Z",
+  "host": { "cpuPct": 12.5, "ramUsedBytes": 506…,"ramTotalBytes": 823…,"diskFreeBytes": …,"diskTotalBytes": …,
+            "diskPath": "/var/lib/idnet", "loadAvg": [0.21, 0.18, 0.12],
+            "history": [ { "tsUtc": "…", "cpuPct": 9.1, "ramUsedBytes": … }, … ] },
+  "traffic": { "currentMonth": "2026-10", "previousMonth": "2026-09",
+    "rows": [ { "nodeIdHex": "3f2a…", "name": "alice-laptop",
+                "current":  { "txBytes": …, "rxBytes": …, "exitTxBytes": …, "exitRxBytes": … },
+                "previous": { "txBytes": …, "rxBytes": …, "exitTxBytes": …, "exitRxBytes": … } } ] } }
+```
+
+* `month` keys are `"yyyy-MM"` in **server local time** (the writer's bucketing convention); the endpoint only selects
+  the two current strings, December rolls to `("2025-12","2025-11")` style pairs with no special case. Rows union every
+  node id seen in either month (ordered by `nodeIdHex`), the missing side zeroes all four counters; `name` resolves at
+  READ time from the client records (same merge as `GET /api/clients`) — unknown ids omit it, renames never rewrite
+  history. No store wired → empty rows with valid month keys, still `200`.
+* `host` comes from the last 24 h of `host_samples`: latest row drives the gauges, oldest→newest rows become
+  `history[]` (`tsUtc` + per-point nulls omitted). **No samples yet (or no store) → the whole `host` property is
+  omitted**, never faked with zeros. `diskPath` and `loadAvg` are read LIVE per request (persisted rows don't carry
+  them; off-Linux they simply omit themselves). Counters cover everything the server RELAYS for that node plus the
+  exit subset (`exitTxBytes`/`exitRxBytes`); direct peer-to-peer transfers that never transit the server are not
+  counted anywhere here.
 
 ### GET /api/events — presence stream (SSE)
 
@@ -541,8 +612,12 @@ a toast meanwhile).
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
-| GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/logs/server-YYYYMMDD.log` day files via `LogFileReader.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console) |
-| GET /api/logs/download | same sources via lazy `LogFileReader.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
+| GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |
+| GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
+| GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |
+| POST /api/logs/clean | `ServerLog.Store.Prune(now−7d)` on the `SqliteLogStore` (bounds read before the delete) |
+| GET /api/logs/archive | `/download`'s rendered-match stream gzipped in memory (application/gzip, `logs-<stamp>.log.gz`) |
+| GET /api/dashboard | `MetricsStore.GetTrafficByMonths(current, previous)` + `HostSampleStore.Recent(24 h)` from `<data>/idnet.db`; names via `WebOptions.Clients` at read time; live `HostMetricsSampler` for diskPath/loadAvg |
 | GET /api/events | `INetworkRegistry.PresenceChanged` + `PublicAddress.Changed` + `BackupService.Completed` + `DownloadsState.Changed` |
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)

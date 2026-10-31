@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using IdNet.Core.Logging;
+using IdNet.Storage;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -9,8 +10,9 @@ namespace IdNet.Tests;
 /// the masked shape, and an operator-supplied short code earns exactly one leveled Warn at startup. The masking edges pin
 /// <see cref="AdminToken.MaskToken"/> directly; the live half runs the REAL idnet-server binary as a child process (same harness style as
 /// LogLevelConfigTests / DownloadEndpointTests) with `--web 0` on ephemeral ports + a temp data dir, then asserts over BOTH captured console
-/// output AND the flushed `<data>/logs/server-YYYYMMDD.log`: no line — stdout or day file — ever contains the full token, the masked form is
-/// present, the weak-token warn appears exactly once at level Warn for `--web-token short1`, and NOT AT ALL when the token is generated.</summary>
+/// output AND the flushed `<data>/idnet.db` rows (plan sqlite-storage-and-server-dashboard task 05): no line — stdout or stored row — ever
+/// contains the full token, the masked form is present, the weak-token warn appears exactly once at level Warn for `--web-token short1`,
+/// and NOT AT ALL when the token is generated.</summary>
 public class AdminTokenLogTests
 {
     private const string WeakMarker = "operator-supplied admin code is only"; // ASCII head of the Program.cs weak-token Warn line.
@@ -50,12 +52,12 @@ public class AdminTokenLogTests
             // Exactly one leveled Warn for the weak code (mirror ⇒ it is on the console exactly once).
             Assert.Single(run.All(), l => l.Contains(WeakMarker));
 
-            // Day file (per-line AutoFlush; bounded re-read covers the async sink's last in-flight line): same contract, plus the Warn level.
-            var path = Path.Combine(data, "logs", $"server-{DateTime.UtcNow:yyyyMMdd}.log");
-            var entries = await ReadEntriesAsync(path, mustContain: "admin code:");
-            Assert.DoesNotContain(entries, e => e.Message.Contains(token, StringComparison.Ordinal)); // no day-file line carries the full token → GET /api/logs can never serve it back.
+            // Persisted store (per-commit writes; bounded re-read covers the async writer's last in-flight line): same contract, plus the Warn level.
+            var dbPath = Path.Combine(data, "idnet.db");
+            var entries = await ReadEntriesAsync(dbPath, mustContain: "admin code:");
+            Assert.DoesNotContain(entries, e => e.Message.Contains(token, StringComparison.Ordinal)); // no stored row carries the full token → GET /api/logs can never serve it back.
             Assert.Contains(entries, e => e.Level == LogLevel.Info && e.Message.Contains("admin code: shor"));
-            Assert.Single(entries, e => e.Level == LogLevel.Warn && e.Message.Contains(WeakMarker)); // ONE warn line, correctly leveled into the ring/file too.
+            Assert.Single(entries, e => e.Level == LogLevel.Warn && e.Message.Contains(WeakMarker)); // ONE warn line, correctly leveled into the ring/store too.
         }
         finally
         {
@@ -92,23 +94,26 @@ public class AdminTokenLogTests
         try { Directory.Delete(dir, recursive: true); } catch { /* best effort */ }
     }
 
-    /// <summary>Reads + parses the day file until one line contains <paramref name="mustContain"/> (bounded): the ServerLog sink writes through
-    /// an async channel, so right after Kill the last accepted lines may lag their console mirror by milliseconds.</summary>
-    private static async Task<List<LogEntry>> ReadEntriesAsync(string path, string mustContain, int timeoutMs = 10_000)
+    /// <summary>Reads the child server's SQLite log rows until one contains <paramref name="mustContain"/> (bounded): ServerLog writes through
+    /// an async channel, so right after Kill the last accepted lines may lag their console mirror by milliseconds. A read-only store handle
+    /// over the same file shares the WAL with the child (per-op pooled connections + busy timeout), so committed inserts show up live.</summary>
+    private static async Task<List<LogEntry>> ReadEntriesAsync(string dbPath, string mustContain, int timeoutMs = 10_000)
     {
         var deadline = Environment.TickCount64 + timeoutMs;
+        SqliteLogStore? store = null;
         List<LogEntry> entries = [];
         while (true)
         {
-            if (File.Exists(path))
+            if (File.Exists(dbPath))
             {
-                entries = [];
-                foreach (var line in File.ReadAllLines(path))
+                try
                 {
-                    if (LogEntry.TryParse(line, out var e) && e is not null) // corrupt/foreign lines skipped exactly like the query reader does.
-                    {
-                        entries.Add(e);
-                    }
+                    store ??= new SqliteLogStore(dbPath); // opens once the child has created the file; a momentary lock just retries below.
+                    entries = [.. store.Query()];
+                }
+                catch (Exception)
+                {
+                    // The child is still attaching its own store: poll again.
                 }
 
                 if (entries.Any(en => en.Message.Contains(mustContain, StringComparison.Ordinal)))

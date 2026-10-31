@@ -21,7 +21,7 @@ export interface ToastItem {
 // #conn's three visual states: empty until the first setConn(), then ● live / ○ reconnecting.
 export type ConnLive = "init" | "live" | "down";
 
-export type TabId = "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
+export type TabId = "dashboard" | "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
 
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here
@@ -33,7 +33,7 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // #modal-card body while a modal is open
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
-    activeTab: TabId; // which tab is selected in the tab bar (default "devices")
+    activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — a reload always lands on the dashboard)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
 }
@@ -100,7 +100,7 @@ function initStore(): Store {
         modalTag: null,
         modalNode: null,
         serverAddressRev: 0,
-        activeTab: "devices",
+        activeTab: "dashboard", // plan sqlite-storage-and-server-dashboard task 10 — the dashboard is the landing tab
         backupsData: null,
         downloadsData: null,
     };

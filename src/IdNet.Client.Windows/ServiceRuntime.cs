@@ -121,6 +121,7 @@ public static class ServiceRuntime
         return await ClientHost.RunAsync(args, new ClientHostOptions(WinPlatform.ServiceName, usage, new WinPlatform())
         {
             TokenFile = Path.Combine(AppContext.BaseDirectory, "web-token.txt"), // the operator retrieves the auto-generated web token from beside the exe (plan windows-client-real-service)
+            LogStore = DesktopLogStorage.TryOpen(),                             // plan sqlite-storage-and-server-dashboard task 12: same idnet.db persistence as interactive runs; failure → ring-only, never fatal.
         }, StopCts.Token);
     }
 

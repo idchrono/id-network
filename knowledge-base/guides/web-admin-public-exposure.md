@@ -105,7 +105,7 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 
 | area | before | now |
 |---|---|---|
-| startup log lines | full admin code printed (`admin code: <token>`) in all three web-UI lines | masked everywhere: first 4 chars + `…` (`AdminToken.MaskToken`, `src/IdNet.Server/Program.cs`) — journald, `<data>/logs` and the Logs tab all see only the mask |
+| startup log lines | full admin code printed (`admin code: <token>`) in all three web-UI lines | masked everywhere: first 4 chars + `…` (`AdminToken.MaskToken`, `src/IdNet.Server/Program.cs`) — journald, the stored logs in `<data>/idnet.db` and the Logs tab all see only the mask |
 | weak operator codes | accepted silently | one startup Warn below 16 chars (length only; recommends ≥32 random), non-fatal |
 | backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Security tab or clear state with `--web-totp-reset` |
 | auth/config POSTs with missing or malformed JSON body / Content-Type | raw 500 on some routes; login failures could bypass lockout accounting | defined client errors: `POST /api/auth/login` counts it as a failed login (uniform 1 s delay, 401, toward lockout); `/api/security/totp/confirm·disable`, `POST /api/clients`, `PATCH /api/backups/config`, `PUT /api/proxy` answer their existing 400s (`AuthEndpoints.cs`, `ClientsEndpoints.cs`, `BackupsEndpoints.cs`, `ProxyEndpoints.cs`) |

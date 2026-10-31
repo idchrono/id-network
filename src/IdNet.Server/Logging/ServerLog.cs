@@ -1,36 +1,40 @@
 using IdNet.Core.Logging;
+using IdNet.Storage;
 using Serilog.Core;
 
 namespace IdNet.Server.Logging;
 
-/// <summary>Process-wide server logger (plan file-logging-incident-analysis task 03): every call mirrors to stdout EXACTLY as the raw
-/// Console.WriteLine it replaced did — same string, same order, so journald output is unchanged — while also landing in a live ring and
-/// one shared Serilog daily file log (<see cref="IdNetLogging"/>) writing `<dataDir>/logs/server-YYYYMMDD.log` (flush-per-line).
-/// <see cref="MinimumLevel"/> (`--log-level` / IDNET_LOG_LEVEL, default debug) gates ring + file; the stdout mirror applies
+/// <summary>Process-wide server logger (plan file-logging-incident-analysis task 03, storage cutover plan
+/// sqlite-storage-and-server-dashboard task 05): every call mirrors to stdout EXACTLY as the raw Console.WriteLine it replaced did —
+/// same string, same order, so journald output is unchanged — while also landing in a live ring and the shared SQLite store log
+/// (<see cref="IdNetLogging.CreateStoreLog"/>) writing `<dataDir>/idnet.db` through an async buffer. <see cref="MinimumLevel"/>
+/// (`--log-level` / IDNET_LOG_LEVEL, default debug) gates ring + store; the stdout mirror applies
 /// <see cref="IdNetLogging.ConsoleMinimumFor"/> = max(info, that level), so debug lines never reach journald. Before
 /// <see cref="Initialize"/> runs there is no data dir to write into, so calls mirror + buffer only; Program initializes it right after
-/// the directory resolves. Task 04's /api/logs endpoint merges <see cref="Recent"/> with files read from <see cref="LogDirectory"/>
-/// under <see cref="FilePrefix"/>.</summary>
+/// the directory resolves. The /api/logs endpoint merges <see cref="Recent"/> with queries against <see cref="Store"/>.</summary>
 public static class ServerLog
 {
-    /// <summary>Daily-file name prefix: `<dir>/server-YYYYMMDD.log` — the sink and task 04's query reader agree on it.</summary>
-    internal const string FilePrefix = "server";
-
-    internal const int MaxEntries = 500; // live ring, ~one screenful per level: enough for /api/logs to serve recent lines without file IO (internal so the tests pin eviction against it).
+    internal const int MaxEntries = 500; // live ring, ~one screenful per level: enough for /api/logs to serve recent lines without store IO (internal so the tests pin eviction against it).
 
     private static readonly object Gate = new();
     private static readonly Queue<LogEntry> Ring = new();
-    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // ring gate + file logger minimum.
-    private static DailyFileLog? _file;    // null before Initialize and after Shutdown — mirror + ring only then, never blocking either way.
-    private static string? _logDirectory;  // full path holding the day files while initialized (kept readable after Shutdown).
+    private static readonly LoggingLevelSwitch LevelSwitch = new(CanonicalLogFormatter.ToSerilogLevel(IdNetLogging.DefaultLevel)); // ring gate + store logger minimum.
+    private static StoreLog? _writer;   // null before Initialize and after Shutdown — mirror + ring only then, never blocking either way.
+    private static ILogStore? _store;   // stays readable after Shutdown (the detached-writer posture of the old LogDirectory).
 
-    /// <summary>Minimum level kept in the ring (/api/logs live part) and the daily file; Program sets it from `--log-level` /
+    /// <summary>Minimum level kept in the ring (/api/logs live part) and the store log; Program sets it from `--log-level` /
     /// IDNET_LOG_LEVEL before Initialize. The stdout mirror applies max(info, it) (<see cref="IdNetLogging.ConsoleMinimumFor"/>).</summary>
     internal static LogLevel MinimumLevel
     {
         get => CanonicalLogFormatter.ToLogLevel(LevelSwitch.MinimumLevel);
         set => LevelSwitch.MinimumLevel = CanonicalLogFormatter.ToSerilogLevel(value);
     }
+
+    /// <summary>Where the currently effective <see cref="MinimumLevel"/> came from (plan sqlite-storage-and-server-dashboard task 06):
+    /// <c>"flag"</c> (<c>--log-level</c>, hard override for this process) | <c>"env"</c> (IDNET_LOG_LEVEL, same) | <c>"settings"</c>
+    /// (settings.json — at startup or after a successful PUT /api/logs/level) | <c>"default"</c>. Program seeds it once during startup;
+    /// the level endpoint reports and updates it. Volatile: read on web threads while startup/PUT write.</summary>
+    internal static volatile string LevelSource = "default";
 
     public static void Debug(string message) => Log(LogLevel.Debug, message);
 
@@ -47,7 +51,7 @@ public static class ServerLog
         var minimum = MinimumLevel;
         if (level >= minimum)
         {
-            var entry = new LogEntry(TruncateToMilliseconds(DateTime.UtcNow), level, message); // ms precision == on-disk render, so ring entries dedupe identically against file lines in /api/logs.
+            var entry = new LogEntry(TruncateToMilliseconds(DateTime.UtcNow), level, message); // ms precision == stored render, so ring entries dedupe identically against store rows in /api/logs.
 
             lock (Gate)
             {
@@ -58,16 +62,16 @@ public static class ServerLog
                 }
             }
 
-            Volatile.Read(ref _file)?.Write(entry); // never blocks: Serilog's async buffer absorbs bursts and counts drops.
+            Volatile.Read(ref _writer)?.Write(entry); // never blocks: Serilog's async buffer absorbs bursts and counts drops.
         }
 
         if (level >= IdNetLogging.ConsoleMinimumFor(minimum))
         {
-            try { Console.WriteLine(message); } catch { /* console may be gone (broken pipe / daemonized) — ring + file still keep the line */ }
+            try { Console.WriteLine(message); } catch { /* console may be gone (broken pipe / daemonized) — ring + store still keep the line */ }
         }
     }
 
-    /// <summary>The buffered live lines, oldest first — up to MaxEntries of them. Task 04's endpoint merges this with its file query and
+    /// <summary>The buffered live lines, oldest first — up to MaxEntries of them. The endpoint merges this with its store query and
     /// dedupes; task 07 may surface counts/levels from it too.</summary>
     internal static IReadOnlyList<LogEntry> Recent()
     {
@@ -77,39 +81,40 @@ public static class ServerLog
         }
     }
 
-    /// <summary>The directory holding `server-YYYYMMDD.log` — null before the first Initialize. Task 04 reads its queries from here.</summary>
-    internal static string? LogDirectory => Volatile.Read(ref _logDirectory);
+    /// <summary>The SQLite log store behind the writer — null before the first Initialize (ring-only answers), readable after Shutdown.
+    /// The /api/logs endpoints query through here.</summary>
+    internal static ILogStore? Store => Volatile.Read(ref _store);
 
-    /// <summary>Attaches the shared daily file log under `<dataDir>/logs`. Called ONCE by Program right after the data dir resolves, before
-    /// anything logs through it; a re-attach (the test seam) flushes-and-replaces any previous sink.</summary>
-    internal static void Initialize(string dataDir) => Initialize(dataDir, IdNetLogging.DailySizeCapBytes);
-
-    /// <summary>Test seam: <see cref="Initialize(string)"/> with a tiny per-day size cap.</summary>
-    internal static void Initialize(string dataDir, long sizeCapBytes)
+    /// <summary>Attaches the shared SQLite log store at `<dataDir>/idnet.db`. Called ONCE by Program right after the data dir resolves,
+    /// before anything logs through it; a re-attach (the test seam) flushes-and-replaces any previous writer.</summary>
+    internal static void Initialize(string dataDir)
     {
-        var directory = Path.GetFullPath(Path.Combine(dataDir, "logs"));
-        Volatile.Write(ref _logDirectory, directory);
-
-        var file = IdNetLogging.CreateDailyFileLog(directory, FilePrefix, LevelSwitch, sizeCapBytes); // day files open on first append.
-        var previous = Interlocked.Exchange(ref _file, file);
+        var store = new SqliteLogStore(Path.Combine(dataDir, "idnet.db")); // creates file + schema on open; retention prune runs there.
+        var writer = IdNetLogging.CreateStoreLog(store, LevelSwitch);
+        var previous = Interlocked.Exchange(ref _writer, writer);
+        Volatile.Write(ref _store, store);
         try { previous?.Dispose(); } catch { /* flush-on-replace is best effort */ }
     }
 
-    /// <summary>Best-effort shutdown flush: drains everything queued and closes the day file (per-line AutoFlush means a missed call only
-    /// loses drop-marker bookkeeping, never lines already accepted). Later calls go back to mirror + ring.</summary>
+    /// <summary>Best-effort shutdown flush: drains everything queued into the store and checkpoints the WAL (per-commit writes already
+    /// survive process death — this only pushes them out of the write-ahead log). Later calls go back to mirror + ring while
+    /// <see cref="Store"/> stays readable for queries.</summary>
     internal static void Shutdown()
     {
-        var file = Interlocked.Exchange(ref _file, null);
-        try { file?.Dispose(); } catch { /* teardown must never fail over log flushing */ }
+        var writer = Interlocked.Exchange(ref _writer, null);
+        try { writer?.Dispose(); } catch { /* teardown must never fail over log flushing */ }
+        try { Volatile.Read(ref _store)?.Flush(); } catch { /* checkpoint is a nudge, not a guarantee */ }
     }
 
-    /// <summary>Test seam: full state reset — close the file log (flushing it), clear the ring, back to uninitialized and the default level. Every test class
+    /// <summary>Test seam: full state reset — drain and detach the store log, clear the ring, back to uninitialized and the default level. Every test class
     /// touching ServerLog calls this before AND after its tests so nothing leaks into parallel suites.</summary>
     internal static void ResetForTests()
     {
-        Shutdown();
-        Volatile.Write(ref _logDirectory, null);
+        var writer = Interlocked.Exchange(ref _writer, null);
+        Volatile.Write(ref _store, null);
+        try { writer?.Dispose(); } catch { /* flush-on-reset is best effort */ }
         MinimumLevel = IdNetLogging.DefaultLevel;
+        LevelSource = "default"; // matches the reset switch — whatever source a test simulated is gone with it.
 
         lock (Gate)
         {

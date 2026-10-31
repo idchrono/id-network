@@ -2,7 +2,9 @@
 // table, plus an EventSource stub — with a stored token App boots straight into loadClients + connectSse. Exact keys win; `/api/logs…` URLs
 // fall through to a small mirror of task-03's endpoint contract computed FROM the seeded LOG_SEED_KEY entries (levels set vs legacy floor
 // precedence, q/qnot/ci/re/from/to/sort/limit + offset-encoded cursor → {entries[, truncated][, nextCursor]}), and GET /api/logs/download…
-// streams those matches as rendered text/plain lines via blob(). The legacy no-param "/api/logs" row keeps answering its frozen shape
+// streams those matches as rendered text/plain lines via blob(). Since plan sqlite-storage-and-server-dashboard task 11 the level bar's
+// GET/PUT /api/logs/level answer from a live state (seeded from that override row), POST /api/logs/clean prunes the seed's >7-day rows, and
+// GET /api/logs/archive… answers with the download route's exact rendered content typed application/gzip. The legacy no-param "/api/logs" row keeps answering its frozen shape
 // untouched, and filtered requests still echo it when no seed was given, so every pre-existing consumer keeps working unchanged.
 // Since task-05 of server-web-2fa-totp it also answers /api/auth/status from a live totpRequired toggle and runs POST /api/auth/login
 // against ADMIN_TOKEN [+ VALID_CODE], handing out SESSION_TOKEN on success — see renderAtGate/stubServer({signedIn,requireTotp}).
@@ -39,6 +41,13 @@ export class FakeEventSource {
 
 /** Override key holding the WireLogEntry[] seed that paged GET /api/logs?<filters> answers are computed from ([] default). */
 export const LOG_SEED_KEY = "/api/logs:paged";
+
+// Default GET /api/dashboard answer for tests (plan sqlite-storage-and-server-dashboard task 10): no host samples,
+// empty traffic rows, valid month keys — exactly what a fresh server says. Exported so tab-sweeping tests can seed richer rows.
+export const DASHBOARD_EMPTY = {
+    generatedAtUtc: "2026-01-15T12:00:00.000Z",
+    traffic: { currentMonth: "2026-01", previousMonth: "2025-12", rows: [] },
+};
 
 // ---- auth mode for the fake server (plan server-web-2fa-totp task 05) -----------------------------------------
 // The gate test drives POST /api/auth/login with these; setTotpRequired flips the mode mid-test (e.g. retry after a
@@ -204,14 +213,45 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
     if (opts.signedIn !== false) localStorage.setItem(TOKEN_KEY, "t"); // a stored token signs in on load — same path as a returning admin
     totpRequiredMode = opts.requireTotp === true; // auth mode starts off unless the test asks for the 2FA gate
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
-    const table: Record<string, unknown> = { "/api/clients": { clients: [] }, ...overrides };
+    // The dashboard row is defaulted since plan sqlite-storage-and-server-dashboard task 10 made DashboardPage the
+    // landing tab — every renderAuthed mounts and polls it; overrides replace it wholesale like every other entry.
+    const table: Record<string, unknown> = { "/api/clients": { clients: [] }, "/api/dashboard": DASHBOARD_EMPTY, ...overrides };
     const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
     // Live TOTP state for /api/security/* — seeded from the override row and mutated across POSTs like SecurityService.
     const secSeed = (table["/api/security/status"] ?? {}) as { enabled?: boolean; hasPendingSetup?: boolean };
     const security: SecurityState = { enabled: secSeed.enabled === true, pending: secSeed.hasPendingSetup === true };
+    // Live log-level state for /api/logs/level (plan sqlite-storage-and-server-dashboard task 11 tests): seeded from that override row,
+    // mutated by PUT exactly like LogsEndpoints — valid token moves the level and flips source to "settings", anything else answers the
+    // endpoint's own 400 wording and changes nothing. POST /api/logs/clean prunes strictly-older-than-7-days seed rows and reports the
+    // deleted range (bounds omitted when nothing matched — the API's WhenWritingNull contract).
+    const lvlSeed = (table["/api/logs/level"] ?? {}) as { level?: string; source?: string };
+    const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
         const p = String(path);
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
+        if (p === "/api/logs/level") {
+            if (_init?.method === "PUT") {
+                let want = "";
+                try {
+                    want = String((JSON.parse(String(_init.body)) as { level?: string }).level ?? "");
+                } catch {
+                    /* malformed body reads like a missing level — one 400 wording, mirrors the endpoint */
+                }
+                if (!["debug", "info", "warn", "error"].includes(want)) return jsonErr(400, "bad 'level' — expected debug|info|warn|error");
+                logLevel.level = want;
+                logLevel.source = "settings";
+            }
+            return jsonOk({ ...logLevel });
+        }
+        if (p === "/api/logs/clean" && _init?.method === "POST") {
+            const cutoff = Date.now() - 7 * 86_400_000; // the endpoint's fixed CleanOlderThanDays horizon
+            const doomed = seed.filter((e) => !Number.isNaN(stampOf(e)) && stampOf(e) < cutoff).map(stampOf).sort((a, b) => a - b);
+            return jsonOk({
+                olderThanDays: 7,
+                deleted: doomed.length,
+                ...(doomed.length > 0 && { oldestUtc: new Date(doomed[0]).toISOString(), newestUtc: new Date(doomed[doomed.length - 1]).toISOString() }),
+            });
+        }
         let body = table[p];
         if (body === undefined) {
             // ---- /api/auth/* (plan server-web-2fa-totp): status answers the live toggle, login validates token [+ code] ----
@@ -235,11 +275,12 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
                     : { status: 401, ok: false, statusText: "Unauthorized", json: async () => ({ error: "invalid credentials" }) }; // uniform, mirrors the server
             }
             const dl = /^\/api\/logs\/download(?:\?(.*))?$/.exec(p);
+            const ar = /^\/api\/logs\/archive(?:\?(.*))?$/.exec(p); // task 06's gzip sibling: same filters + rendered content, gzipped server-side
             const pg = /^\/api\/logs\?(.*)$/.exec(p);
-            if (dl) {
-                const filtered = applyFilters(new URLSearchParams(dl[1] ?? ""), seed);
+            if (dl || ar) {
+                const filtered = applyFilters(new URLSearchParams((dl ?? ar)![1] ?? ""), seed);
                 return filtered.status === 200
-                    ? { status: 200, ok: true, statusText: "OK", blob: async () => new Blob([renderDownload(filtered.rows ?? [])], { type: "text/plain" }), json: async () => ({}) }
+                    ? { status: 200, ok: true, statusText: "OK", blob: async () => new Blob([renderDownload(filtered.rows ?? [])], { type: dl ? "text/plain" : "application/gzip" }), json: async () => ({}) }
                     : { status: filtered.status, ok: false, statusText: "Bad Request", json: async () => ({ error: filtered.error }) };
             }
             if (pg) {

@@ -1,6 +1,7 @@
 using System.Net;
 using Microsoft.AspNetCore.Builder;
 using IdNet.Core.Coordination;
+using IdNet.Core.Settings; // SettingsStore in WebOptions (plan sqlite-storage-and-server-dashboard task 06)
 using IdNet.Server.Backup;
 using IdNet.Server.Net;
 using Microsoft.AspNetCore.Hosting;
@@ -41,8 +42,12 @@ namespace IdNet.Server.Web;
 /// every other /api route while TOTP is enabled — null in tests that don't wire it, keeping today's bare-token behavior.
 /// <see cref="TrustProxy"/> is the parsed <c>--web-trust-proxy</c> list (plan admin-public-exposure-hardening task 04):
 /// when set, forwarded-headers processing (X-Forwarded-For + X-Proto trusted ONLY from those peers) runs before every
-/// route on both hosts; null registers no such middleware — byte-for-byte the pre-feature behavior.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null);
+/// route on both hosts; null registers no such middleware — byte-for-byte the pre-feature behavior. <see cref="Settings"/> is the shared
+/// <c>&lt;data&gt;/settings.json</c> store (plan sqlite-storage-and-server-dashboard task 06) that PUT /api/logs/level persists through —
+/// null in tests that don't wire it, where the level still applies live but nothing is persisted. <see cref="Dashboard"/> is the ONE
+/// combined handle for GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 09) — monthly traffic + host-sample stores plus the
+/// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.</summary>
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file
@@ -236,6 +241,7 @@ public sealed class WebServer : IAsyncDisposable
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
+        DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)
         AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----

@@ -1,7 +1,7 @@
 // The app shell from index.html: the token gate (#gate) always mounted next to the authed view (#app), toggled with
 // .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged. Tabbed UI:
-// the header keeps only title + connection indicator + logout; a TabBar below it switches between Devices / Backups /
-// Downloads / Proxy / Logs pages rendered inline in <main>. ModalHost stays mounted for AddDeviceFlow.
+// the header keeps only title + connection indicator + logout; a TabBar below it switches between Dashboard / Devices
+// / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. ModalHost stays mounted for AddDeviceFlow.
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { TOKEN_KEY, useAdmin } from "./store";
@@ -11,6 +11,7 @@ import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
 import TabBar, { TABS } from "./components/TabBar";
 import PageMenu from "@shared/responsive/PageMenu";
+import DashboardPage from "./components/DashboardPage";
 import DevicesPage from "./components/DevicesPage";
 import BackupsPage from "./components/BackupsPage";
 import DownloadsPage from "./components/DownloadsPage";
@@ -149,6 +150,7 @@ export default function App() {
                 <TabBar />
 
                 <main>
+                    {store.activeTab === "dashboard" && <DashboardPage />}
                     {store.activeTab === "devices" && <DevicesPage />}
                     {store.activeTab === "backups" && <BackupsPage />}
                     {store.activeTab === "downloads" && <DownloadsPage />}

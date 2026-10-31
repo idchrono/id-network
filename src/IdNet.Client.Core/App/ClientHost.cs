@@ -1,19 +1,24 @@
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using IdNet.Core.Coordination;
+using IdNet.Core.Logging;
 using IdNet.Core.Net;
 using IdNet.Client.Cli;
 using IdNet.Client.Platform;
 using IdNet.Client.Web;
 using IdNet.Core;
+using IdNet.Core.Settings;
 
 namespace IdNet.Client.App;
 
 /// <summary>What a platform binary tells <see cref="ClientHost"/> about itself: its name (used in the one-shot
 /// commands' messages), its own usage text, the OS layer the tunnel engine drives — and, in service mode only, the
 /// file an auto-generated web token is persisted to (plan windows-client-real-service: a session-0 process has no
-/// console to print the token to, so the service's operator retrieves it from disk; null on interactive runs).</summary>
-public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform, string? TokenFile = null);
+/// console to print the token to, so the service's operator retrieves it from disk; null on interactive runs).
+/// <paramref name="LogStore"/> is the desktop SQLite log store the host opened at its entry point (plan
+/// sqlite-storage-and-server-dashboard task 12; `<ConfigPaths.Directory>/idnet.db`) — ClientHost attaches/detaches it around
+/// the run; null (Android hosts, or a host whose store failed to open) keeps AppLog ring-only.</summary>
+public sealed record ClientHostOptions(string Binary, string Usage, IClientPlatform Platform, string? TokenFile = null, ILogStore? LogStore = null);
 
 /// <summary>The client binary itself, minus the operating system: one-shot commands, the single-instance control
 /// channel (<see cref="InstanceChannels"/>) and its <c>idnet://</c> hand-off, service mode (<c>--config FILE|URL</c>),
@@ -68,9 +73,19 @@ public static class ClientHost
         var (opts, parseError) = CliOptions.Parse(args, o.Usage);
         if (parseError is not null || opts is null) { Console.Error.WriteLine(parseError!); return 2; }
 
-        // plan log-levels-serilog: --log-level / IDNET_LOG_LEVEL (resolved by CliOptions, default debug) gates the ring, the web UI
-        // live tail and the daily file; the stderr mirror shows max(info, that level).
-        AppLog.MinimumLevel = opts.LogLevel;
+        // plan log-levels-serilog + sqlite-storage-and-server-dashboard task 13: startup level precedence mirrors the server (task 06) —
+        // explicit --log-level beats IDNET_LOG_LEVEL, both beat <config dir>/settings.json (PUT /api/logs/level persists there), which
+        // beats the built-in default. A present flag/env is a HARD override for this process: a UI change survives restarts without ever
+        // clobbering operator intent at the CLI. The stderr mirror shows max(info, the effective level).
+        var settings = ClientSettings.OpenDefault();
+        var (seedLevel, seedSource) = StartupLogLevel.Resolve(opts.LogLevelFlag, Environment.GetEnvironmentVariable(IdNetLogging.LevelEnvVar),
+            settings.Get<string?>(SettingsStore.LogLevelKey, null));
+        AppLog.MinimumLevel = seedLevel;
+        AppLog.LevelSource = seedSource;
+        if (settings.RecoveredFromCorruptFile) // surface once what Open did silently: the file was reset, forensics moved aside.
+        {
+            AppLog.Warn("settings.json was unreadable — moved aside to settings.json.corrupt, defaults in effect");
+        }
 
         // ---- single instance (plan join-links) ---------------------------------------------------------------
         // The idnet:// URL-scheme handler spawns a second process, so exactly one process may own the app: the owner
@@ -97,13 +112,18 @@ public static class ClientHost
             return 1;
         }
 
-        // plan file-logging-incident-analysis: desktop processes mirror every log line into daily UTC files under
-        // `<config dir>/logs/idnet-YYYYMMDD.log` (async, never blocks the caller). This is THE attach point — every platform
-        // binary and service mode runs through here; Android's IdNetVpnService has its own buffer-only AppLog and never does.
-        AppLog.AttachFileSink();
+        // plan sqlite-storage-and-server-dashboard task 12: desktop processes persist every log line into the host-supplied SQLite
+        // store (`<config dir>/idnet.db`) through an async writer (never blocks the caller). This is THE attach point — every platform
+        // binary and service mode runs through here; Android's IdNetVpnService has its own buffer-only AppLog and never does. A null
+        // LogStore (the host's store failed to open — clients must not die over logging storage) stays ring-only.
+        if (o.LogStore is { } logStore)
+        {
+            AppLog.AttachStore(logStore);
+        }
 
         AppLog.Info($"{o.Binary} v{AppVersion.Current} starting on {o.Platform.Name}");
         var app = new DesktopApp(platform: o.Platform);
+        app.Settings = settings; // plan sqlite-storage-and-server-dashboard task 13: PUT /api/logs/level persists through this document.
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
         WireAppSplitTunnel(app, o.Platform); // plan linux-per-app-split-tunnel: GET /api/apps + platform.apps where the OS can split by app
@@ -214,7 +234,7 @@ public static class ClientHost
             app.Stats.FinalFlush(); // the session-end flush races the async teardown; the force-write is the backstop
             app.Dispose();          // stop the access-rules file watcher (plan mesh-inter-device-access)
             instance.Dispose();     // stop the control listener + unlink the socket (the next start re-probes either way)
-            AppLog.DetachFileSink(); // flush + close the daily file log so every line up to here is on disk before exit.
+            AppLog.DetachStore(); // drain + close the store writer so every line up to here is persisted before exit.
             done.TrySetResult();
         }
 

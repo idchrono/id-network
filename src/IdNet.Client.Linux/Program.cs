@@ -1,6 +1,9 @@
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Updates;
+using IdNet.Core.Logging;
+using IdNet.Storage;
 
 // idnet-client-linux — the idnet mesh client for Linux desktops (the IdNet.Client.Droid analogue): profiles, one-time config
 // import, connect/disconnect and a local web UI (same pattern as the server's admin UI).
@@ -81,4 +84,10 @@ if (args.Length > 0 && args[0] == "run")
 
 SelfInstall.CleanupLeftovers(); // plan client-auto-update: a crashed update attempt may have left <exe>.new/.old behind — remove it early (best effort), before anything else that could fail
 
-return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-linux", Usage, new LinuxPlatform()) { });
+// plan sqlite-storage-and-server-dashboard task 12: logs persist into `<config dir>/idnet.db`; opening it must never be fatal —
+// on failure the client keeps running ring-only (one warning line says so) because broken logging storage may not kill the tunnel.
+ILogStore? logStore = null;
+try { logStore = new SqliteLogStore(Path.Combine(ConfigPaths.Directory, "idnet.db")); }
+catch (Exception ex) { AppLog.Warn($"log storage unavailable ({ex.Message}) — keeping this run's logs in memory + stderr only"); }
+
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-linux", Usage, new LinuxPlatform()) { LogStore = logStore });

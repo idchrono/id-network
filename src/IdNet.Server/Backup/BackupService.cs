@@ -26,11 +26,13 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// binary, same data dir); there is no target-side backup timer or script.
 ///
 /// A backup is a tar.gz of the whole data dir (networks.json with every network's PSK, clients.json,
-/// the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, and
-/// the root-level security.json (its base32 TOTP secret must not ride in downloadable archives —
-/// audit finding #4). Consequence: restoring an archive brings the web admin up with 2FA OFF; re-enroll
-/// via the UI or --web-totp-reset after a restore. The stores persist atomically (tmp+rename), so a
-/// snapshot is always a set of complete files. The manifest (backups.json) is reconciled against the
+/// the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
+/// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
+/// finding #4), and the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
+/// consistently; logs/metrics are not credentials). Consequence: restoring an archive brings the web
+/// admin up with 2FA OFF (re-enroll via the UI or --web-totp-reset) and empty logs/metrics. The stores
+/// persist atomically (tmp+rename), so a snapshot is always a set of complete files. The manifest
+/// (backups.json) is reconciled against the
 /// directory at load — a manually deleted file drops out of the list.
 ///
 /// A backup is a FULL CREDENTIAL DUMP: archives are 0600 on the target and the download endpoint is
@@ -44,6 +46,13 @@ public class BackupService
     public const string DefaultFileNamePrefix = "idnet-backup-";
     private const string ManifestName = "backups.json";
     private const string SecurityJsonName = "security.json"; // holds the TOTP secret — never archived
+
+    // Root-level file names that never get archived: security.json plus the live SQLite store (idnet.db
+    // and its WAL sidecars). A hot WAL database cannot be snapshotted consistently into a tar, and
+    // logs/metrics are not credentials — a restore simply comes up with empty logs/metrics. Matching is
+    // exact relative-path equality against the data-dir root only (same mechanism as security.json);
+    // nested files of those names belong to other data and stay in the archive.
+    private static readonly string[] RootExcludedNames = [SecurityJsonName, "idnet.db", "idnet.db-wal", "idnet.db-shm"];
     private const string TmpSuffix = ".tmp";
     private const string PartSuffix = ".part"; // a <name>.part never looks like a finished archive
     private const int SchedulerIdleSeconds = 60; // re-read the config this often while disabled
@@ -401,7 +410,8 @@ public class BackupService
     }
 
     /// <summary>Walk the data dir (all directories + files, minus the backup dir, *.tmp and the root-level
-    /// security.json) and write the ustar archive into <paramref name="part"/>. Directory entries precede
+    /// excluded names in <see cref="RootExcludedNames"/>) and write the ustar archive into
+    /// <paramref name="part"/>. Directory entries precede
     /// files. SHA-256 is computed over the archive bytes as they are written.</summary>
     private void CreateArchive(string dir, string fileName, string part, out long size, out string sha)
     {
@@ -413,13 +423,15 @@ public class BackupService
         };
         // The root security.json carries the base32 TOTP secret: a downloadable archive containing it
         // would be a full 2FA bypass (audit finding #4), so it never gets archived. A restore therefore
-        // comes up with 2FA off — re-enroll via the UI or --web-totp-reset. Nested dirs may keep files
-        // of that name (not ours); only the exact data-dir-root entry is skipped.
+        // comes up with 2FA off — re-enroll via the UI or --web-totp-reset. Likewise the root idnet.db*
+        // files are the live WAL SQLite store — unarchivable while hot, and logs/metrics are not
+        // credentials, so a restore comes up with empty logs/metrics. Only exact data-dir-root entries
+        // are skipped; nested dirs may keep files of those names (not ours).
         var directories = Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories)
                                    .Where(d => !isBackupPath(d)).ToArray();
         var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
                              .Where(f => !isBackupPath(f) && !f.EndsWith(TmpSuffix, StringComparison.OrdinalIgnoreCase))
-                             .Where(f => Path.GetRelativePath(root, f) != SecurityJsonName)
+                             .Where(f => Array.IndexOf(RootExcludedNames, Path.GetRelativePath(root, f)) < 0)
                              .ToArray();
 
         using var shaAlg = SHA256.Create();

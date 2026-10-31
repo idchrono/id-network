@@ -17,11 +17,20 @@
 // same endpoint with from/to around a row's ts. No follow source here — SSE lives in Live. The console serializes its
 // committed query into "#/logs/search?q=…" via replaceState (router matchers strip the "?…"), keeping Back/Forward sane.
 // It lazy-mounts on the first visit so entering the app never fires a Search request nobody asked for, then stays mounted.
+//
+// Log-management controls (plan sqlite-storage-and-server-dashboard task 14, mirroring the server admin UI's task 11): a level bar loads
+// GET /api/logs/level at mount and PUTs on change (source badge + a warning while a startup flag/env override will re-assert itself next
+// restart); "clean older than 7 days" previews with one bounded oldest-first query over /api/logs, confirms BEFORE any POST through the
+// accessible useConfirm dialog (this SPA bans native confirm — modal-confirm.test.tsx scans for it), then toasts the deleted count; and a
+// .gz button hits /api/logs/archive with the exact committed search filters resolved off the hash (sort/limit/cursor are paging — never
+// ride on an attachment). The client endpoint answers oldest-sort queries without `truncated`, so a full preview page reads "~N+".
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import LogConsole from "@shared/logconsole/LogConsole";
 import type { PageParams, PageResult, WireLogEntry as SharedWireLogEntry } from "@shared/logconsole/types";
+import { buildParams, parseQuery } from "@shared/logconsole/queryState";
 import { useClient } from "../client";
 import Modal from "../components/Modal";
+import { useConfirm } from "../components/Confirm";
 import { shallowEqual, useStore } from "../store";
 import type { LogsSub } from "../store";
 import { adjacentIncident, effectiveLogLevel, incidentCopyText, incidentFetchRanges, incidentIndices, incidentWindow, isAtBottom, isoUtcMs } from "../utils";
@@ -39,6 +48,9 @@ const SUB_TABS: { sub: LogsSub; label: string }[] = [
 ];
 
 const SEARCH_HASH_BASE = "#/logs/search"; // the route segment LogConsole owns; its params serialize under it
+const LEVEL_TOKENS = ["debug", "info", "warn", "error"]; // GET/PUT /api/logs/level wire tokens (StatsLogApi contract)
+const CLEAN_OLDER_THAN_DAYS = 7; // POST /api/logs/clean's fixed horizon — mirrors StatsLogApi.CleanOlderThanDays
+const CLEAN_PREVIEW_LIMIT = 500; // bounded preview page for the confirm dialog; a full page reads "~N+" (`truncated` absent on oldest-sort)
 const entryKey = (e: WireLogEntry): string => `${String(e.tsUtc)}|${String(e.level)}|${e.message}`; // the server's own dedupe key
 const tsMsOf = (ts: string | null | undefined): number => {
   const t = Date.parse(String(ts ?? ""));
@@ -54,7 +66,8 @@ function mergeEntries(prev: WireLogEntry[], incoming: WireLogEntry[]): WireLogEn
 }
 
 export default function LogsPage({ hidden }: { hidden: boolean }) {
-  const { copyText, api, d } = useClient();
+  const { copyText, api, d, getState, toast } = useClient();
+  const ask = useConfirm(); // accessible promise confirm — native dialogs are banned in this SPA (modal-confirm.test.tsx)
   const logsSub = useStore((x) => x.logsSub); // one source of truth with App's hash sync (routingSub precedent)
   const logLines = useStore((x) => x.logLines); // the only slices this page renders — a stats frame never touches them
   const logMeta = useStore((x) => x.logMeta, shallowEqual);
@@ -97,6 +110,116 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
     const res = await api<{ entries?: SharedWireLogEntry[] }>("/api/logs?" + q.toString());
     return Array.isArray(res?.entries) ? res.entries : [];
   }, [api]);
+
+  // ---- log-management controls (plan sqlite-storage-and-server-dashboard task 14, mirroring the server admin UI's task 11) ----------
+
+  // Level bar: GET /api/logs/level at mount answers {level, source}; the select PUTs immediately and adopts the server's answer
+  // (source flips to "settings"). A flag/env startup override wins again at the NEXT boot — hence the warning while those show.
+  const [levelInfo, setLevelInfo] = useState<{ level: string; source: string } | null>(null);
+  const [cleaning, setCleaning] = useState(false); // clean preview→confirm→POST round trip in flight — button disabled meanwhile
+  useEffect(() => {
+    void api<{ level?: unknown; source?: unknown }>("/api/logs/level")
+      .then((res) => {
+        if (typeof res?.level === "string") setLevelInfo({ level: res.level, source: String(res.source ?? "") });
+      })
+      .catch(() => {
+        /* no route (old host) or a failed read → the selector stays hidden rather than lying about state */
+      });
+  }, [api]);
+
+  const changeLevel = useCallback(async (next: string): Promise<void> => {
+    try {
+      const res = await api<{ level?: unknown; source?: unknown }>("/api/logs/level", { method: "PUT", body: JSON.stringify({ level: next }) });
+      setLevelInfo({ level: String(res?.level ?? next), source: String(res?.source ?? "settings") });
+      toast(`log level → ${String(res?.level ?? next)}`);
+    } catch (e) {
+      toast(`set log level failed: ${(e as Error).message}`, true); // controlled select reverts — state never moved
+    }
+  }, [api, toast]);
+
+  // Clean horizon mirrors POST /api/logs/clean's fixed 7-day cutoff (StatsLogApi.CleanOlderThanDays). The preview is one bounded
+  // filtered GET (`to` = cutoff, oldest-first default sort, capped page): row 0 is the oldest doomed line. This endpoint omits
+  // `truncated` on oldest-sort answers, so a full page alone bounds the count from below ("~N+").
+  const cleanOldLogs = useCallback(async (): Promise<void> => {
+    setCleaning(true);
+    try {
+      const cutoff = new Date(Date.now() - CLEAN_OLDER_THAN_DAYS * 86_400_000).toISOString();
+      const q = new URLSearchParams({ to: cutoff, limit: String(CLEAN_PREVIEW_LIMIT) }).toString();
+      const res = await api<{ entries?: SharedWireLogEntry[]; truncated?: boolean }>("/api/logs?" + q);
+      const rows = Array.isArray(res?.entries) ? res.entries : [];
+      if (rows.length === 0) {
+        toast(`no log lines older than ${CLEAN_OLDER_THAN_DAYS} days — nothing to delete`); // Android (no store) lands here too: valid empty answer, deleted:0 posture
+        return;
+      }
+      const n = `${rows.length}${res?.truncated === true || rows.length >= CLEAN_PREVIEW_LIMIT ? "+" : ""}`;
+      const ok = await ask({
+        title: "Clean logs",
+        message: `${n} persisted log lines are older than ${CLEAN_OLDER_THAN_DAYS} days (oldest ${String(rows[0]?.tsUtc ?? "?")}). Delete them? This cannot be undone.`,
+        confirmLabel: "delete lines",
+        danger: true,
+      });
+      if (!ok) return;
+      const done = await api<{ deleted?: number }>("/api/logs/clean", { method: "POST" });
+      toast(`deleted ${String(done?.deleted ?? 0)} log lines older than ${CLEAN_OLDER_THAN_DAYS} days`);
+    } catch (e) {
+      toast(`clean failed: ${(e as Error).message}`, true); // passthrough of the endpoint's own {error}, like search errors
+    } finally {
+      setCleaning(false);
+    }
+  }, [api, ask, toast]);
+
+  // Current filters = the Search console's last committed query (resolved through shared queryState so preset chips become concrete
+  // from/to bounds at click time). sort/limit/cursor are paging and ignored by the attachment routes — never sent. A bare "#/logs"
+  // hash parses to no params → an unfiltered archive, exactly what is on screen when nothing was ever searched.
+  const currentFilterParams = useCallback((): string => {
+    const p = buildParams(parseQuery(window.location.hash || ""), undefined, Date.now());
+    const q = new URLSearchParams();
+    if (p.from) q.set("from", p.from);
+    if (p.to) q.set("to", p.to);
+    if (p.levels?.length) q.set("levels", p.levels.join(","));
+    if (p.q) q.set("q", p.q);
+    if (p.qnot) q.set("qnot", p.qnot);
+    if (p.ci) q.set("ci", "1");
+    if (p.re) q.set("re", "1");
+    return q.toString();
+  }, []);
+
+  // Authorized blob download for one /api/logs/<route> attachment: api() parses JSON and a plain <a href> cannot carry auth — raw fetch
+  // with the store's token → object URL → programmatic click → revoke; 401 bounces to the gate like every other route (the api wrapper's
+  // own on401 never sees this fetch), non-ok passes the endpoint's {error} text through the toast.
+  const fetchAttachment = useCallback(async (route: string, fileName: string): Promise<void> => {
+    const qs = currentFilterParams();
+    try {
+      const token = getState().token;
+      const res = await fetch(`/api/logs/${route}${qs ? "?" + qs : ""}`, { headers: token ? { Authorization: "Bearer " + token } : {} });
+      if (res.status === 401) {
+        d({ type: "gate", message: "token rejected — enter a valid token" });
+        return;
+      }
+      if (!res.ok) {
+        let msg = "";
+        try {
+          msg = ((await res.json()) as { error?: string })?.error ?? "";
+        } catch { /* non-JSON body — fall through to the status text */ }
+        throw new Error(msg || "HTTP " + res.status);
+      }
+      const url = URL.createObjectURL(await res.blob());
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast(`download failed: ${(e as Error).message}`, true); // passthrough of the endpoint's own {error} text, like search errors
+    }
+  }, [currentFilterParams, getState, d, toast]);
+
+  // The gzip sibling (/api/logs/archive, task 13): same filters resolved at click time, served as logs-<stamp>.log.gz content-type
+  // application/gzip — the local name keeps this page's idnet-client-<stamp> download naming.
+  const downloadArchive = useCallback((): Promise<void> => fetchAttachment("archive", `idnet-client-${new Date().toISOString().replace(/[:.]/g, "-")}.log.gz`), [fetchAttachment]);
+
 
   // Incident modal state: the clicked line's index into loaded history (null closes), plus fetched deeper context kept in
   // page-local state so it never disturbs logLines — follow/filter/copy-all of the plain view stay exactly as they were.
@@ -193,6 +316,41 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
             </button>
           ))}
         </div>
+
+        {/* log-management controls (task 14): shared by both sub-tabs — the level and retention are process-wide, and the .gz carries the
+            Search console's last committed filters whatever sub-tab you happen to look at */}
+        <div className="btns" id="log-controls">
+          <button id="log-archive" className="ghost" title="the last committed search's content gzip-compressed" onClick={() => void downloadArchive()}>download .gz</button>
+          <button
+            id="log-clean"
+            className="ghost danger"
+            disabled={cleaning}
+            title={"delete persisted log lines older than " + CLEAN_OLDER_THAN_DAYS + " days — shows what would go first"}
+            onClick={() => void cleanOldLogs()}
+          >
+            {cleaning ? "checking…" : `clean older than ${CLEAN_OLDER_THAN_DAYS} days`}
+          </button>
+        </div>
+
+        {/* level management bar: effective level + its source; changing it PUTs immediately and applies live */}
+        {levelInfo && (
+          <div className="field" id="log-level-bar">
+            <label htmlFor="log-level">
+              {"client log level "}
+              <span className="badge" id="log-level-source">{`source: ${levelInfo.source}`}</span>
+            </label>
+            <select id="log-level" value={levelInfo.level} onChange={(e) => void changeLevel(e.target.value)}>
+              {LEVEL_TOKENS.map((l) => (
+                <option key={l} value={l}>{l}</option>
+              ))}
+            </select>
+            {(levelInfo.source === "flag" || levelInfo.source === "env") && (
+              <p className="warn-text" id="log-level-warning">
+                {"a startup override (--log-level / IDNET_LOG_LEVEL) wins again at the next restart — this change applies now, until then."}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Live stays mounted always — SSE buffer, follow state and the incident modal anchor are store/page state this very view owns */}
         <div id="logs-panel-live" role="tabpanel" data-logs-panel="live" aria-labelledby="subtab-live" className={logsSub === "live" ? undefined : " hidden"}>

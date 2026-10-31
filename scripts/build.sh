@@ -95,7 +95,8 @@ fi
 extra=()
 if [[ "$SELF_CONTAINED" == true ]]; then
   extra+=(--self-contained -r "$RID" \
-          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS")
+          -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS" \
+          -p:IncludeNativeLibrariesForSelfExtract=true)   # embeds native deps (e_sqlite3) -> single file
   [[ "$TRIM" == true ]] && extra+=(-p:PublishTrimmed=true)
 else
   extra+=(--no-self-contained)
@@ -116,7 +117,8 @@ publish_one() { # $1 = project, $2 = expected output name
 publish_mac() { # -> $OUT/idnet-client-mac (osx-arm64 only; straight into the artifacts dir, no per-arch subdir)
   local mextra=()
   if [[ "$SELF_CONTAINED" == true ]]; then
-    mextra+=(--self-contained -r osx-arm64 -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS")
+    mextra+=(--self-contained -r osx-arm64 -p:PublishSingleFile=true -p:EnableCompressionInSingleFile="$COMPRESS" \
+             -p:IncludeNativeLibrariesForSelfExtract=true)   # embeds native deps (libe_sqlite3.dylib) -> single file
     [[ "$TRIM" == true ]] && mextra+=(-p:PublishTrimmed=true)
   else
     mextra+=(--no-self-contained -r osx-arm64)

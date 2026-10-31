@@ -4,20 +4,21 @@ using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Web;
 using IdNet.Core.Logging;
+using IdNet.Storage;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The leveled client log (plan file-logging-incident-analysis): the legacy snapshot format survives byte-for-byte,
-/// Warn/Error carry levels through the structured API and into the attached Serilog daily file log's day file, unattached AppLog writes no
-/// files (the Android path stays buffer-only), and GET /api/logs keeps its legacy payload without filters while answering merged
-/// { entries } from files + live buffer with them. One class on purpose: it mutates the process-wide AppLog sink state, so every
-/// test here runs serialized against each other; foreign lines logged by parallel classes are dodged via GUID markers.
-/// [Collection("engine-session")]: the level-switch test flips the process-wide AppLog.MinimumLevel to info, which would silently
-/// drop the debug (diag-channel) lines the engine-session classes assert on (e.g. DesktopAlwaysSealedTests' sealing line).
-/// Tests that hand-write a day file the sink could also open use <see cref="PointLogDirectoryAt"/> (no live writer) or write it
-/// BEFORE attaching: the Serilog writer holds the current day file with FileShare.Read, so ANY foreign parallel-class line flushed
-/// while attached makes a later File.AppendAllLines on that file fail with a sharing violation (the old midwalk flake).</summary>
+/// <summary>The leveled client log (plan file-logging-incident-analysis, storage cutover plan
+/// sqlite-storage-and-server-dashboard task 12): the legacy snapshot format survives byte-for-byte, Warn/Error carry levels
+/// structurally, and every entry also lands in the attached SQLite store (`idnet.db` — day files are gone). A detached or
+/// never-attached AppLog writes nothing and stays buffer-only (the Android path), and GET /api/logs keeps its legacy payload
+/// without filters while answering merged { entries } from store + live buffer with them. One class on purpose: it mutates the
+/// process-wide AppLog store state, so every test here runs serialized against each other; foreign lines logged by parallel
+/// classes are dodged via GUID markers. [Collection("engine-session")]: the level-switch test flips the process-wide
+/// AppLog.MinimumLevel to info, which would silently drop the debug (diag-channel) lines the engine-session classes assert on
+/// (e.g. DesktopAlwaysSealedTests' sealing line). Seeding goes through a temp-dir <see cref="SqliteLogStore"/> written directly
+/// (the "already persisted" side); no file-handle sharing concerns remain — concurrent writers were always the store's model.</summary>
 [Collection("engine-session")]
 public class AppLogFileLoggingTests : IAsyncLifetime
 {
@@ -38,7 +39,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     public async Task DisposeAsync()
     {
-        AppLog.DetachFileSink(); // never leave a sink from this class attached behind the tests.
+        AppLog.DetachStore(); // never leave a store from this class attached behind the tests.
         _http?.Dispose();
         if (_web is not null)
         {
@@ -94,15 +95,16 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         Assert.Matches($@"^\d{{2}}:\d{{2}}:\d{{2}}\.\d{{3}} {mark}$", SnapshotLines().Single(l => l.EndsWith(mark, StringComparison.Ordinal)));
     }
 
-    // ---- file sink ------------------------------------------------------------------------------------------
+    // ---- store sink ------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Attached_Sink_Lands_Canonical_Leveled_Lines_In_The_Day_File()
+    public void Attached_Store_Lands_Canonical_Entries_In_Idnet_Db_And_No_Day_File_Appears()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-sink-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("store");
+        var dbPath = Path.Combine(dir, "idnet.db");
         var mark = Mark();
 
-        AppLog.AttachFileSink(dir); // test override of the default `<config>/logs` — production attaches with no argument.
+        AppLog.AttachStore(new SqliteLogStore(dbPath)); // production passes the host-opened `<ConfigPaths.Directory>/idnet.db` store.
         try
         {
             AppLog.Info($"fs-info-{mark}");
@@ -111,31 +113,32 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.DetachFileSink(); // flush-and-stop: everything enqueued is on disk when this returns.
+            AppLog.DetachStore(); // drain-and-stop: everything enqueued is in the store when this returns.
         }
 
-        var path = Path.Combine(dir, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log"); // the core sink's UTC-day naming under our prefix.
-        Assert.True(File.Exists(path), $"expected day file {path} after attach + dispose-flush");
-        var text = File.ReadAllText(path);
+        Assert.True(File.Exists(dbPath), $"expected SQLite log store {dbPath} after attach + detach-drain");
+        Assert.DoesNotContain(Directory.GetFiles(dir), f => f.EndsWith(".log", StringComparison.OrdinalIgnoreCase)); // no day file ever appears — persistence is idnet.db now (AC).
 
+        var reader = new SqliteLogStore(dbPath); // a FRESH opener proves the rows are durably committed in the database file…
         foreach (var msg in new[] { $"fs-info-{mark}", $"fs-warn-{mark}", $"fs-err-{mark}" })
         {
-            Assert.Contains(EntriesFor(msg).Render(), text); // the canonical `[ts] [level] message` line, exactly as LogEntry renders it.
+            var stored = Assert.Single(reader.Query(contains: msg));       // …exactly one row per line, and it round-trips canonical:
+            Assert.Equal(EntriesFor(msg).Render(), stored.Render());       // same ms timestamp + level + message as the ring entry renders.
         }
 
-        Directory.Delete(dir, recursive: true);
+        DeleteDir(dir);
     }
 
     [Fact]
-    public void Console_Minimum_Info_Keeps_Debug_Off_Stderr_But_In_Ring_And_File_At_The_Default_Level()
+    public void Console_Minimum_Info_Keeps_Debug_Off_Stderr_But_In_Ring_And_Store_At_The_Default_Level()
     {
         Assert.Equal(LogLevel.Debug, AppLog.MinimumLevel); // default while stabilizing (no --log-level / IDNET_LOG_LEVEL in tests).
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-sink-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("sink");
         var mark = Mark();
         var capture = new StringWriter();
         var originalErr = Console.Error;
 
-        AppLog.AttachFileSink(dir);
+        var store = OpenAttachedStore(dir);
         try
         {
             Console.SetError(capture); // foreign stderr lines from parallel classes are filtered out by the GUID marker below.
@@ -145,7 +148,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         finally
         {
             Console.SetError(originalErr);
-            AppLog.DetachFileSink();
+            AppLog.DetachStore();
         }
 
         var mirrored = capture.ToString().Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries)
@@ -155,21 +158,20 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
         Assert.Equal(LogLevel.Debug, EntriesFor($"cm-debug-{mark}").Level);               // …while debug still lands in the ring
         Assert.Contains(SnapshotLines(), l => l.EndsWith($" cm-debug-{mark}", StringComparison.Ordinal)); // (legacy snapshot too)
-        var lines = LogFileReader.Query(dir, AppLog.FilePrefix);
-        Assert.Contains(lines, e => e.Message == $"cm-debug-{mark}" && e.Level == LogLevel.Debug);     // …and in the day file.
+        Assert.Contains(store.Query(contains: $"cm-debug-{mark}"), e => e.Message == $"cm-debug-{mark}" && e.Level == LogLevel.Debug);     // …and in the store.
 
-        Directory.Delete(dir, recursive: true);
+        DeleteDir(dir);
     }
 
     [Fact]
-    public void Level_Switch_At_Info_Drops_Debug_From_Ring_And_File()
+    public void Level_Switch_At_Info_Drops_Debug_From_Ring_And_Store()
     {
         // Only debug is filtered here, and no production code logs at debug yet — parallel classes counting info lines are unaffected.
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-sink-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("sink");
         var mark = Mark();
 
         AppLog.MinimumLevel = LogLevel.Info; // what `--log-level info` / IDNET_LOG_LEVEL=info sets at start-up (ClientHost).
-        AppLog.AttachFileSink(dir);
+        var store = OpenAttachedStore(dir);
         try
         {
             AppLog.Debug($"ls-debug-{mark}");
@@ -178,76 +180,78 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         finally
         {
             AppLog.MinimumLevel = LogLevel.Debug;
-            AppLog.DetachFileSink();
+            AppLog.DetachStore();
         }
 
         Assert.DoesNotContain(AppLog.Entries(), e => e.Message == $"ls-debug-{mark}");                 // not in the ring / UI…
         Assert.Equal(LogLevel.Info, EntriesFor($"ls-info-{mark}").Level);
-        var messages = LogFileReader.Query(dir, AppLog.FilePrefix).Select(e => e.Message).Where(m => m.Contains(mark, StringComparison.Ordinal));
-        Assert.Equal([$"ls-info-{mark}"], messages);                                                    // …and not in the file.
+        var messages = store.Query(contains: mark).Select(e => e.Message);                              // GUID marker ⇒ only this test's rows.
+        Assert.Equal([$"ls-info-{mark}"], messages);                                                    // …and not in the store.
 
-        Directory.Delete(dir, recursive: true);
+        DeleteDir(dir);
     }
 
     [Fact]
-    public void Unattached_AppLog_Writes_No_Files_And_Keeps_Buffer_Behavior()
+    public void Detached_AppLog_Writes_Nothing_And_Keeps_Buffer_Behavior()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-nosink-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("nostore");
         var mark = Mark();
+        var dbPath = Path.Combine(dir, "idnet.db");
 
-        AppLog.AttachFileSink(dir); // prove the pipeline works once, then detach and show later lines never reach disk…
+        var store = new SqliteLogStore(dbPath);
+        AppLog.AttachStore(store); // prove the pipeline works once, then detach and show later lines never reach the store…
         try
         {
             AppLog.Info($"ns-pre-{mark}");
         }
         finally
         {
-            AppLog.DetachFileSink();
+            AppLog.DetachStore();
         }
 
-        var path = Path.Combine(dir, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log");
-        Assert.Contains(EntriesFor($"ns-pre-{mark}").Render(), File.ReadAllText(path)); // the attached line landed.
+        Assert.Contains(store.Query(contains: $"ns-pre-{mark}"), e => e.Message == $"ns-pre-{mark}" && e.Render() == EntriesFor($"ns-pre-{mark}").Render()); // the attached line landed.
+        Assert.Null(AppLog.Store); // detaching clears the query seam too — /api/logs goes back to ring-only (the Android posture).
 
-        AppLog.Info($"ns-post-{mark}");  // …and it does not: an unattached AppLog only touches buffer + stderr, exactly as before files existed (the Android path).
+        AppLog.Info($"ns-post-{mark}");  // …and it does not: a detached AppLog only touches buffer + stderr, exactly as before stores existed (the Android path).
 
-        Assert.DoesNotContain("ns-post", File.ReadAllText(path));
-        Assert.Single(Directory.GetFiles(dir)); // still just the one day file — nothing opened or created while detached.
+        Assert.DoesNotContain(store.Query(contains: $"ns-post-{mark}"), e => e.Message == $"ns-post-{mark}");
+        Assert.Empty(Directory.GetFiles(dir, "*.log")); // nothing file-based opened or created while detached.
 
         var snapshot = SnapshotLines();
         Assert.Contains(snapshot, l => l.EndsWith($" ns-post-{mark}", StringComparison.Ordinal)); // buffer kept it (legacy format).
 
-        Directory.Delete(dir, recursive: true);
+        DeleteDir(dir);
     }
 
     [Fact]
-    public void Reattach_Flushes_The_Previous_Sink_And_Routes_New_Lines_To_The_New_Directory()
+    public void Reattach_Flushes_The_Previous_Writer_And_Routes_New_Lines_To_The_New_Store()
     {
-        var dirA = Path.Combine(Path.GetTempPath(), "idnet-sinka-" + Guid.NewGuid().ToString("N"));
-        var dirB = Path.Combine(Path.GetTempPath(), "idnet-sinkb-" + Guid.NewGuid().ToString("N"));
+        var dirA = TmpDir("sinka");
+        var dirB = TmpDir("sinkb");
         var mark = Mark();
 
-        AppLog.AttachFileSink(dirA);
+        var storeA = OpenAttachedStore(dirA);
         AppLog.Info($"ra-{mark}");
         try
         {
-            AppLog.AttachFileSink(dirB); // re-attach flushes and disposes A's sink first; from here writes go to B only.
+            OpenAttachedStore(dirB); // re-attach drains and disposes A's writer first; from here writes go to B only.
 
-            var text = File.ReadAllText(Path.Combine(dirA, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log"));
-            Assert.Contains(EntriesFor($"ra-{mark}").Render(), text); // the A-era line made it through dispose-flush…
+            Assert.Contains(storeA.Query(contains: $"ra-{mark}"), e => e.Message == $"ra-{mark}" && e.Render() == EntriesFor($"ra-{mark}").Render()); // the A-era line made it through the drain…
         }
         finally
         {
             AppLog.Info($"rb-{mark}"); // still attached (to B) until the detach below.
         }
 
-        var pathA = Path.Combine(dirA, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log");
-        AppLog.DetachFileSink();                                       // flush B so its file is complete for both final assertions…
-        Assert.DoesNotContain("rb-" + mark, File.ReadAllText(pathA));  // …and the B-era line never bled back into A.
+        AppLog.DetachStore();                                                                                     // drain B so its rows are complete for both final assertions…
+        Assert.DoesNotContain(storeA.Query(contains: mark), e => e.Message == $"rb-{mark}");                       // …and the B-era line never bled back into A.
+        Assert.Equal([$"ra-{mark}"], storeA.Query(contains: mark).Select(e => e.Message));                        // A holds exactly its one line — replacement routed everything else away.
+        Assert.Contains(AppLog.Entries(), e => e.Message == $"rb-{mark}");                                         // the ring kept the B-era line throughout.
+        var freshB = OpenStore(dirB);                                                                              // a FRESH opener proves B's row is durably committed:
+        Assert.Contains(freshB.Query(contains: $"rb-{mark}"), e => e.Message == $"rb-{mark}" && e.Render() == EntriesFor($"rb-{mark}").Render());
 
-        Assert.Contains(EntriesFor($"rb-{mark}").Render(), File.ReadAllText(Path.Combine(dirB, $"idnet-{DateTime.UtcNow:yyyyMMdd}.log")));
-
-        Directory.Delete(dirA, recursive: true);
-        Directory.Delete(dirB, recursive: true);
+        DeleteDir(dirA);
+        DeleteDir(dirB);
     }
 
     // ---- GET /api/logs --------------------------------------------------------------------------------------
@@ -266,12 +270,12 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Logs_Endpoint_Level_And_Q_Filter_Merge_Buffer_And_Files_Deduping()
+    public async Task Logs_Endpoint_Level_And_Q_Filter_Merge_Buffer_And_Store_Deduping()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-q-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("q");
         var mark = Mark();
 
-        AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
+        OpenAttachedStore(dir); // the endpoint reads exactly this store (AppLog.Store).
         try
         {
             AppLog.Info($"mq-info-{mark}");
@@ -280,11 +284,11 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
             using var doc = JsonDocument.Parse(await BodyAsync("/api/logs?level=warn&q=-" + mark)); // floor: warn matches warn+error.
             var entries = doc.RootElement.GetProperty("entries").EnumerateArray().ToList();
-            Assert.Equal(2, entries.Count);                                    // the two matching levels only — each exactly once despite living in BOTH buffer and file (dedup).
+            Assert.Equal(2, entries.Count);                                    // the two matching levels only — each exactly once despite living in BOTH buffer and store (dedup), whichever side flushed by query time.
             Assert.Equal(new[] { "warn", "error" }, entries.Select(e => e.GetProperty("level").GetString())); // chronological: warn before error.
             Assert.All(entries, e => Assert.Matches(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$", e.GetProperty("tsUtc").GetString()!));
 
-            using var docQ = JsonDocument.Parse(await BodyAsync("/api/logs?q=mq-info-" + mark)); // no level → everything matching q, incl. Info (file copy deduped against the buffer entry).
+            using var docQ = JsonDocument.Parse(await BodyAsync("/api/logs?q=mq-info-" + mark)); // no level → everything matching q, incl. Info (store copy deduped against the buffer entry).
             Assert.Single(docQ.RootElement.GetProperty("entries").EnumerateArray());
 
             using var docE = JsonDocument.Parse(await BodyAsync("/api/logs?level=error&q=-" + mark)); // floor error → only the err line.
@@ -294,10 +298,10 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.DetachFileSink();
+            AppLog.DetachStore();
         }
 
-        Directory.Delete(dir, recursive: true);
+        DeleteDir(dir);
     }
 
     [Fact]
@@ -317,7 +321,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
             Assert.Empty(miss.RootElement.GetProperty("entries").EnumerateArray()); // window in the future: nothing.
         }
 
-        var inverted = await GetAsync($"/api/logs?q=win-{mark}&from={ApiIso(now)}&to={ApiIso(now.AddMinutes(-1))}"); // to < from → 200 with an empty list (the reader's documented behavior).
+        var inverted = await GetAsync($"/api/logs?q=win-{mark}&from={ApiIso(now)}&to={ApiIso(now.AddMinutes(-1))}"); // to < from → 200 with an empty list (the store's documented behavior).
         Assert.Equal(HttpStatusCode.OK, inverted.StatusCode);
     }
 
@@ -350,15 +354,15 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     [Fact]
     public async Task Logs_Endpoint_Levels_Is_A_Set_And_Wins_Over_The_Floor()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-lv-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("lv");
         var mark = Mark();
-        AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
+        var store = OpenAttachedStore(dir); // the endpoint reads exactly this store (AppLog.Store).
         try
         {
-            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
-                RawLine(OnYesterday(10), LogLevel.Info, $"a-{mark}"),
-                RawLine(OnYesterday(11), LogLevel.Warn, $"b-{mark}"),
-                RawLine(OnYesterday(12), LogLevel.Error, $"c-{mark}"));
+            SeedInto(store, // direct writes = the persisted side only (the old hand-written day file), never in the live ring.
+                (OnYesterday(10), LogLevel.Info, $"a-{mark}"),
+                (OnYesterday(11), LogLevel.Warn, $"b-{mark}"),
+                (OnYesterday(12), LogLevel.Error, $"c-{mark}"));
 
             Assert.Equal([$"b-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=warn&q={mark}"))); // SET semantics — unlike the floor, warn excludes error.
             Assert.Equal([$"a-{mark}", $"c-{mark}"], Messages(await GetDocAsync($"/api/logs?levels=info,error&q={mark}"))); // multi-token membership, chronological.
@@ -375,30 +379,30 @@ public class AppLogFileLoggingTests : IAsyncLifetime
             foreach (var bad in new[] { "critical", "warn,,error" })
             {
                 var res = await GetAsync($"/api/logs?levels={bad}");
-                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode); // unknown/empty tokens → 400 before any file IO.
+                Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode); // unknown/empty tokens → 400 before any store IO.
                 using var err = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
                 Assert.Contains("bad 'levels'", err.RootElement.GetProperty("error").GetString());
             }
         }
         finally
         {
-            AppLog.DetachFileSink();
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
     }
 
     [Fact]
     public async Task Logs_Endpoint_Debug_Level_Flows_Through_Floor_Set_And_400_Text()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-dbg-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("dbg");
         var mark = Mark();
-        AppLog.AttachFileSink(dir); // the endpoint reads exactly this directory (AppLog.LogDirectory).
+        var store = OpenAttachedStore(dir); // the endpoint reads exactly this store (AppLog.Store).
         try
         {
-            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
-                RawLine(OnYesterday(9), LogLevel.Debug, $"d-{mark}"),
-                RawLine(OnYesterday(10), LogLevel.Info, $"i-{mark}"),
-                RawLine(OnYesterday(12), LogLevel.Error, $"e-{mark}"));
+            SeedInto(store,
+                (OnYesterday(9), LogLevel.Debug, $"d-{mark}"),
+                (OnYesterday(10), LogLevel.Info, $"i-{mark}"),
+                (OnYesterday(12), LogLevel.Error, $"e-{mark}"));
 
             using var all = await GetDocAsync($"/api/logs?level=debug&q={mark}"); // debug floor = every level.
             Assert.Equal([$"d-{mark}", $"i-{mark}", $"e-{mark}"], Messages(all));
@@ -422,24 +426,24 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            AppLog.DetachFileSink();
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
     }
 
     [Fact]
     public async Task Logs_Endpoint_Qnot_Ci_Re_Filter_Messages_And_Bad_Regex_Is_400()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-tx-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("tx");
         var mark = Mark();
-        AppLog.AttachFileSink(dir);
+        var store = OpenAttachedStore(dir);
         try
         {
-            WriteDayFile(dir, DateTime.UtcNow.Date.AddDays(-1),
-                RawLine(OnYesterday(10), LogLevel.Info, $"Ax-{mark}"),
-                RawLine(OnYesterday(11), LogLevel.Info, $"ax-{mark}"),
-                RawLine(OnYesterday(12), LogLevel.Info, $"skipme-{mark}"),
-                RawLine(OnYesterday(13), LogLevel.Warn, $"keepit-{mark}"));
+            SeedInto(store,
+                (OnYesterday(10), LogLevel.Info, $"Ax-{mark}"),
+                (OnYesterday(11), LogLevel.Info, $"ax-{mark}"),
+                (OnYesterday(12), LogLevel.Info, $"skipme-{mark}"),
+                (OnYesterday(13), LogLevel.Warn, $"keepit-{mark}"));
 
             Assert.Equal([$"Ax-{mark}", $"ax-{mark}", $"skipme-{mark}"], Messages(await GetDocAsync($"/api/logs?q={mark}&qnot=keepit-"))); // exclusion alone alongside q.
             Assert.Equal([$"Ax-{mark}", $"ax-{mark}"], Messages(await GetDocAsync($"/api/logs?ci=1&q=ax-{mark}"))); // ci relaxes the ordinal default…
@@ -448,14 +452,14 @@ public class AppLogFileLoggingTests : IAsyncLifetime
             Assert.Empty(Messages(await GetDocAsync("/api/logs?re=1&q=%5C%5B%5Cd%7B4%7D-"))); // `\\[\\d{4}-` hits EVERY rendered line's `[2026-` timestamp — and must match nothing: the pattern never sees the prefix.
 
             var bad = await GetAsync($"/api/logs?re=1&q={Uri.EscapeDataString("(unclosed")}");
-            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode); // validation runs before any file IO beyond day-file selection.
+            Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode); // validation runs before any store access.
             using var err = JsonDocument.Parse(await bad.Content.ReadAsStringAsync());
             Assert.Contains("invalid regular expression", err.RootElement.GetProperty("error").GetString());
         }
         finally
         {
-            AppLog.DetachFileSink();
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
     }
 
@@ -471,7 +475,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
 
         Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString("not base64!!")}"));
-        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261301:5")))}")); // month 13 — shape-checked like the reader decodes it.
+        Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261301:5")))}")); // month 13 — shape-checked like the store decodes it.
         Assert.Contains("bad 'cursor'", await Assert400Async($"/api/logs?sort=newest&cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-2")))}")); // only -1 is legal-negative.
         Assert.Contains("only valid with sort=newest", await Assert400Async($"/api/logs?cursor={Uri.EscapeDataString(Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("20261019:-1")))}"));
         Assert.Contains("bad 'limit'", await Assert400Async("/api/logs?limit=abc"));
@@ -485,20 +489,17 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     [Fact]
     public async Task Logs_Endpoint_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-pg-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("pg");
         var mark = Mark();
-        PointLogDirectoryAt(dir); // directory only, NO live writer: the raw file below owns today, and the mid-walk append must never race a foreign line's flush for the file handle.
+        var store = OpenAttachedStore(dir); // attached for the endpoint's reads; our own lines never carry this test's -pg marker, and SQLite has no file-handle races to dodge anymore.
         try
         {
             var today = DateTime.UtcNow.Date;
             const int total = 50;
-            var seeded = new string[total];
             for (var i = 0; i < total; i++)
             {
-                seeded[i] = RawLine(today.AddSeconds(i + 1), LogLevel.Info, $"{mark}-pg{i:D2}"); // oldest first on disk, all inside "today".
+                store.Write(new LogEntry(today.AddSeconds(i + 1), LogLevel.Info, $"{mark}-pg{i:D2}")); // oldest first in write order, all inside "today".
             }
-
-            WriteDayFile(dir, today, seeded);
 
             var collected = new List<string>();
             string? cursor = null;
@@ -522,9 +523,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
                 cursor = nc.GetString();
                 if (pages == 1)
                 {
-                    File.AppendAllLines( // an append lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor).
-                        Path.Combine(dir, $"idnet-{today.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)}.log"),
-                        [RawLine(today.AddSeconds(total + 60), LogLevel.Info, $"{mark}-pglate")]); // collection expression → the IEnumerable<string> overload.
+                    store.Write(new LogEntry(today.AddSeconds(total + 60), LogLevel.Info, $"{mark}-pglate")); // an append lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor's row-id cutoff).
                 }
             }
 
@@ -536,42 +535,44 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
     }
 
     [Fact]
     public async Task Logs_Endpoint_Newest_Ring_Entry_Lands_Once_On_First_Page_Now_And_Never_On_Cursor_Pages()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-rm-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("rm");
         var mark = Mark();
         var today = DateTime.UtcNow.Date;
-        WriteDayFile(dir, today, // BEFORE attaching: once the writer holds today's file, this append could hit a sharing violation.
-            RawLine(new DateTime(today.Ticks + TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"diskold-{mark}"),
-            RawLine(new DateTime(today.Ticks + 2 * TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"disknew-{mark}")); // timestamps at the day's start so any real-time ring entry is strictly newer.
-        AppLog.AttachFileSink(dir);
+        var store = OpenStore(dir);
+        SeedInto(store, // BEFORE attaching: the persisted side only — timestamps at the day's start so any real-time ring entry is strictly newer.
+            (new DateTime(today.Ticks + TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"diskold-{mark}"),
+            (new DateTime(today.Ticks + 2 * TimeSpan.TicksPerSecond, DateTimeKind.Utc), LogLevel.Info, $"disknew-{mark}"));
+        AppLog.AttachStore(store);
         try
         {
-            AppLog.Info($"livehead-{mark}"); // in the ring now, in the file once the sink flushes — dedupe must collapse both worlds to ONE occurrence.
+            AppLog.Info($"livehead-{mark}"); // in the ring now, in the store once the writer drains — dedupe must collapse both worlds to ONE occurrence.
 
-            using var first = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=1"); // limit=1 keeps pages small enough that disknew lands on page 1 OR 2 depending purely on when the async flush hits disk — both are legal, the invariants below are what matter.
+            using var first = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=1"); // limit=1 keeps pages small enough that disknew lands on page 1 OR 2 depending purely on when the async drain hits the store — both are legal, the invariants below are what matter.
             var firstMessages = Messages(first);
             Assert.Contains($"livehead-{mark}", firstMessages); // head-side merge puts the live line on the first page whose window reaches now…
-            Assert.Equal(1, firstMessages.Count(m => m == $"livehead-{mark}")); // …exactly once even though it may ALSO already be flushed into the file.
+            Assert.Equal(1, firstMessages.Count(m => m == $"livehead-{mark}")); // …exactly once even though it may ALSO already be drained into the store.
             Assert.True(first.RootElement.TryGetProperty("nextCursor", out var nc)); // older content exists below this window…
             var cursor = nc.GetString()!;
 
             using var second = await GetDocAsync($"/api/logs?q={mark}&sort=newest&limit=5&cursor={Uri.EscapeDataString(cursor)}");
             var secondMessages = Messages(second);
-            Assert.DoesNotContain($"livehead-{mark}", secondMessages); // pure-file page: no ring re-merge even though livehead is still buffered…
+            Assert.DoesNotContain($"livehead-{mark}", secondMessages); // pure-store page: no ring re-merge even though livehead is still buffered…
             Assert.False(second.RootElement.TryGetProperty("nextCursor", out _)); // …and after it the walk is complete (nothing between the two windows).
             var all = firstMessages.Concat(secondMessages);
             Assert.Equal(new[] { $"disknew-{mark}", $"diskold-{mark}", $"livehead-{mark}" }.OrderBy(m => m).ToArray(), all.OrderBy(m => m).ToArray()); // every logical line exactly once across the whole walk — no dupes from the double source, no gaps at the live edge.
         }
         finally
         {
-            AppLog.DetachFileSink();
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
     }
 
@@ -608,22 +609,20 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Logs_Endpoint_Missing_Log_Directory_Answers_Ring_Only()
+    public async Task Logs_Endpoint_No_Store_Attached_Answers_Ring_Only()
     {
-        // Android posture: no sink files ever — point LogDirectory at a directory that does not exist and keep AppLog buffer-only.
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-gone-" + Guid.NewGuid().ToString("N"));
-        AppLog.AttachFileSink(dir);
-        AppLog.DetachFileSink();
-        try { Directory.Delete(dir, recursive: true); } catch (DirectoryNotFoundException) { /* already gone — that is exactly the state we want */ }
-        Assert.False(Directory.Exists(dir));
+        // Android posture / explicit NO-store parity (AC): with AppLog.Store null, both filtered modes answer from the ring alone —
+        // byte-identical shapes to every store-backed answer, just without any persisted part.
+        AppLog.DetachStore(); // idempotent; guarantees the detached state even if an earlier test died mid-swap.
+        Assert.Null(AppLog.Store);
 
         var mark = Mark();
-        AppLog.Info($"ro-{mark}"); // buffered with nowhere to flush.
+        AppLog.Info($"ro-{mark}"); // buffered with nowhere to persist.
 
-        using var oldest = await GetDocAsync($"/api/logs?q=ro-{mark}"); // filtered forward path: empty file part, ring entry served.
+        using var oldest = await GetDocAsync($"/api/logs?q=ro-{mark}"); // filtered forward path: empty persisted part, ring entry served.
         Assert.Equal([$"ro-{mark}"], Messages(oldest));
 
-        using var newest = await GetDocAsync($"/api/logs?q=ro-{mark}&sort=newest"); // paged newest path over the missing dir: ring-only head answer.
+        using var newest = await GetDocAsync($"/api/logs?q=ro-{mark}&sort=newest"); // paged newest path with no store: ring-only head answer.
         Assert.Equal([$"ro-{mark}"], Messages(newest));
         Assert.False(newest.RootElement.GetProperty("truncated").GetBoolean());
         Assert.False(newest.RootElement.TryGetProperty("nextCursor", out _));
@@ -632,18 +631,17 @@ public class AppLogFileLoggingTests : IAsyncLifetime
     [Fact]
     public async Task Logs_Endpoint_Download_Streams_Filtered_Rendered_Lines_And_Requires_Auth()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "idnet-dl-" + Guid.NewGuid().ToString("N"));
+        var dir = TmpDir("dl");
         var mark = Mark();
-        PointLogDirectoryAt(dir); // no live writer: today's hand-written file below must not race a foreign line's flush.
+        var store = OpenAttachedStore(dir); // attached for the endpoint's reads; SQLite readers never race the writer's handle.
         try
         {
-            var yesterday = DateTime.UtcNow.Date.AddDays(-1);
-            WriteDayFile(dir, yesterday,
-                RawLine(OnYesterday(10), LogLevel.Info, $"dl-y-info-{mark}"),
-                RawLine(OnYesterday(11), LogLevel.Warn, $"dl-y-warn-{mark}"));
-            WriteDayFile(dir, DateTime.UtcNow.Date,
-                RawLine(new DateTime(DateTime.UtcNow.Date.Ticks + 8 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Error, $"dl-t-error-{mark}"),
-                RawLine(new DateTime(DateTime.UtcNow.Date.Ticks + 9 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Info, $"dl-t-info-{mark}"));
+            SeedInto(store,
+                (OnYesterday(10), LogLevel.Info, $"dl-y-info-{mark}"),
+                (OnYesterday(11), LogLevel.Warn, $"dl-y-warn-{mark}"));
+            SeedInto(store,
+                (new DateTime(DateTime.UtcNow.Date.Ticks + 8 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Error, $"dl-t-error-{mark}"),
+                (new DateTime(DateTime.UtcNow.Date.Ticks + 9 * TimeSpan.TicksPerHour, DateTimeKind.Utc), LogLevel.Info, $"dl-t-info-{mark}"));
 
             string[] warnLines;
             using (var res = await GetAsync($"/api/logs/download?level=warn&q={mark}"))
@@ -655,7 +653,7 @@ public class AppLogFileLoggingTests : IAsyncLifetime
                 warnLines = (await res.Content.ReadAsStringAsync()).Split('\n', StringSplitOptions.RemoveEmptyEntries); // LF-rendered canonical lines…
             }
 
-            Assert.Equal(2, warnLines.Length); // floor warn over both day files: exactly the warn + error lines…
+            Assert.Equal(2, warnLines.Length); // floor warn over both days: exactly the warn + error lines…
             Assert.StartsWith("[", warnLines[0]); // …in chronological order, each byte-for-byte LogEntry.Render().
             Assert.Contains($"] [warn] dl-y-warn-{mark}", warnLines[0], StringComparison.Ordinal);
             Assert.Contains($"] [error] dl-t-error-{mark}", warnLines[1], StringComparison.Ordinal);
@@ -674,7 +672,8 @@ public class AppLogFileLoggingTests : IAsyncLifetime
         }
         finally
         {
-            Directory.Delete(dir, recursive: true);
+            AppLog.DetachStore();
+            DeleteDir(dir);
         }
 
         using var anon = await GetAsync("/api/logs/download", authed: false);
@@ -718,37 +717,39 @@ public class AppLogFileLoggingTests : IAsyncLifetime
 
     private static string[] SnapshotLines() => AppLog.Snapshot().Split('\n');
 
-    // ---- phase 2 helpers (mirroring LogsWebApiTests' raw-seeding kit against the client's `idnet` prefix) --------------------------
+    // ---- store seeding helpers (mirroring LogsWebApiTests' SQLite kit against the client's AppLog seam) --------------------------
 
-    /// <summary>An exact UTC instant on yesterday's day-file date.</summary>
+    /// <summary>A scratch directory path for one test's idnet.db.</summary>
+    private static string TmpDir(string tag) => Path.Combine(Path.GetTempPath(), $"idnet-{tag}-{Guid.NewGuid():N}");
+
+    /// <summary>The desktop store at `<dir>/idnet.db` — exactly what the host entry points open under ConfigPaths.Directory.</summary>
+    private static SqliteLogStore OpenStore(string dir) => new(Path.Combine(dir, "idnet.db"));
+
+    /// <summary>Opens a temp-dir store and attaches it as the process-wide sink + query seam.</summary>
+    private static SqliteLogStore OpenAttachedStore(string dir)
+    {
+        var store = OpenStore(dir);
+        AppLog.AttachStore(store);
+        return store;
+    }
+
+    /// <summary>An exact UTC instant on yesterday's day boundary hour.</summary>
     private static DateTime OnYesterday(int h, int mi = 0, int s = 0, int ms = 0) =>
         DateTime.UtcNow.Date.AddDays(-1).AddHours(h).AddMinutes(mi).AddSeconds(s).AddMilliseconds(ms); // `.Date` yields Kind=Utc and Add* preserve it.
 
-    private static string RawLine(DateTime utcMs, LogLevel level, string message) =>
-        $"[{ApiIso(utcMs)}] [{LevelToken(level)}] {message}"; // task 01's canonical line format; the reader parses it verbatim.
-
-    private static string LevelToken(LogLevel level) => level switch
+    /// <summary>Writes rows straight into the store (bypassing AppLog): the "already persisted" side of the merge/dedupe tests,
+    /// never present in the live ring — the direct-store counterpart of the old hand-written day file.</summary>
+    private static void SeedInto(ILogStore store, params (DateTime UtcMs, LogLevel Level, string Message)[] rows)
     {
-        LogLevel.Debug => "debug",
-        LogLevel.Info => "info",
-        LogLevel.Warn => "warn",
-        _ => "error",
-    };
-
-    /// <summary>Points AppLog.LogDirectory (what /api/logs reads) at <paramref name="dir"/> WITHOUT leaving a writer attached —
-    /// attach sets the directory seam, the immediate detach closes the writer before any line can open a day file there.</summary>
-    private static void PointLogDirectoryAt(string dir)
-    {
-        AppLog.AttachFileSink(dir);
-        AppLog.DetachFileSink();
+        foreach (var (utcMs, level, message) in rows)
+        {
+            store.Write(new LogEntry(utcMs, level, message));
+        }
     }
 
-    /// <summary>Appends raw canonical lines to `<dir>/idnet-<day>.log` — safe for any day the sink's writer never appends within the test
-    /// beyond foreign parallel-class flushes, which never carry this test's GUID marker and thus never match its queries.</summary>
-    private static void WriteDayFile(string dir, DateTime dayUtc, params string[] lines)
+    private static void DeleteDir(string dir)
     {
-        Directory.CreateDirectory(dir);
-        File.AppendAllLines(Path.Combine(dir, $"idnet-{dayUtc.ToString("yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture)}.log"), lines);
+        try { Directory.Delete(dir, recursive: true); } catch { /* temp cleanup — pooled SQLite handles may outlive the test */ }
     }
 
     private async Task<JsonDocument> GetDocAsync(string path)

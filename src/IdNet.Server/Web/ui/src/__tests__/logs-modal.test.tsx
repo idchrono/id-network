@@ -22,7 +22,10 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const logUrls = (fetchMock: ReturnType<typeof stubServer>): string[] => fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u.startsWith("/api/logs"));
+// Query/default-view calls only — the task-11 management routes (/api/logs/level, /clean) ride the same prefix but are separate mounts'
+// business; attachment routes keep being found explicitly where a test targets them.
+const logUrls = (fetchMock: ReturnType<typeof stubServer>): string[] =>
+    fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u === "/api/logs" || u.startsWith("/api/logs?"));
 const paramsOf = (url: string): URLSearchParams => new URLSearchParams(url.includes("?") ? url.slice(url.indexOf("?") + 1) : "");
 
 // The console's own controls (aria-labels/classes come from LogConsole.tsx; ids stay only for this page's paste box and download button).

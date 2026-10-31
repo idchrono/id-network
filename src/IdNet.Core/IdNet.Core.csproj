@@ -8,9 +8,8 @@
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.4.0" />
-    <!-- Log write engine (plan log-levels-serilog): daily UTC files, async buffer, level switch — see Logging/IdNetLogging.cs. -->
+    <!-- Log write engine (plan log-levels-serilog + sqlite-storage-and-server-dashboard): async buffer + level switch feeding the SQLite store — see Logging/IdNetLogging.cs. -->
     <PackageReference Include="Serilog" Version="4.4.0" />
-    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
     <PackageReference Include="Serilog.Sinks.Async" Version="2.1.0" />
   </ItemGroup>
 

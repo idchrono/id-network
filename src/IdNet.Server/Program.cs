@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using IdNet.Core.Coordination;
 using IdNet.Core.Logging;
 using IdNet.Core.Protocol;
+using IdNet.Core.Settings;
 using IdNet.Server.Backup;
 using IdNet.Server.Logging;
 using IdNet.Server.Net;
@@ -126,10 +127,25 @@ int Serve(string[] a)
     try { Directory.CreateDirectory(dataDir); }
     catch (Exception ex) { Console.Error.WriteLine($"cannot create data directory '{dataDir}': {ex.Message}\n"); return 2; }
 
+    // Persisted settings + startup level precedence (plan sqlite-storage-and-server-dashboard task 06): <data>/settings.json carries the
+    // realtime log level written by PUT /api/logs/level. An explicit --log-level/IDNET_LOG_LEVEL is a HARD override for this process —
+    // settings only seed when neither was given — so a UI change survives restarts without ever clobbering operator intent at the CLI.
+    // Seeded HERE, before ServerLog.Initialize and before anything logs through it.
+    var settings = SettingsStore.Open(Path.Combine(dataDir, "settings.json"));
+    var (seedLevel, seedSource) = StartupLogLevel.Resolve(logLevelFlag, Environment.GetEnvironmentVariable(IdNetLogging.LevelEnvVar),
+        settings.Get<string?>(SettingsStore.LogLevelKey, null));
+    ServerLog.MinimumLevel = seedLevel;
+    ServerLog.LevelSource = seedSource;
+
     // File logging (plan file-logging-incident-analysis task 03): one shared sink under <data>/logs + the live ring every ServerLog
     // call feeds. Initialized HERE, before anything logs through it — the CLI/error paths above stay raw stdout/stderr: they run with
     // no usable data dir and their output IS the product (--help/--version, usage echoes).
     ServerLog.Initialize(dataDir);
+
+    if (settings.RecoveredFromCorruptFile) // surface once what Open did silently: the file was reset, forensics moved aside (plan task 03 contract).
+    {
+        ServerLog.Warn($"settings.json was unreadable — moved aside to settings.json.corrupt, defaults in effect");
+    }
 
     var clientsPath = Path.Combine(dataDir, "clients.json");
 
@@ -251,6 +267,25 @@ int Serve(string[] a)
     IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
     IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the exit node launches; disposed before it
 
+    // Traffic rollup (plan sqlite-storage-and-server-dashboard task 07): a per-node byte ledger tapped from both relay
+    // paths, flushed monthly by TrafficPersister into <data>/idnet.db — the SAME file ServerLog opened (own store
+    // instance; disjoint tables, WAL + busy timeout arbitrate). A store that cannot open must never take coordination
+    // down: warn and run with the tap disabled (traffic: null ⇒ zero added per-frame work).
+    IdNet.Storage.MetricsStore? metrics = null;
+    try { metrics = new IdNet.Storage.MetricsStore(Path.Combine(dataDir, "idnet.db")); }
+    catch (Exception ex) { ServerLog.Warn($"[traffic] monthly traffic store unavailable — per-device accounting disabled this run: {ex.Message}"); }
+    var trafficLedger = metrics is null ? null : new TrafficLedger();
+    IdNet.Server.Metrics.TrafficPersister? trafficPersister = null;
+
+    // Host vitals sampling (plan sqlite-storage-and-server-dashboard task 08): CPU/RAM/disk sampled every 60 s into
+    // <data>/idnet.db (own host_samples table + store instance; coexists with logs and traffic via WAL/busy timeout),
+    // pruned to a rolling 7 days for the Dashboard's history chart. Same degradation posture as above: an unopenable
+    // store warns once and runs without host metrics — coordination never depends on it.
+    IdNet.Storage.HostSampleStore? hostSamples = null;
+    try { hostSamples = new IdNet.Storage.HostSampleStore(Path.Combine(dataDir, "idnet.db")); }
+    catch (Exception ex) { ServerLog.Warn($"[metrics] host sample store unavailable — host vitals disabled this run: {ex.Message}"); }
+    IdNet.Server.Metrics.HostMetricsReporter? hostMetrics = null;
+
     var server = new CoordinationServer(network, tcp, udp,
         diag: ServerLog.Debug, // per-connection + UDP counter diagnostics — always on at the debug level (--verbose no longer gates it); lifecycle/fault lines ride the leveled channel below (incident 2026-10-20)
         clientLookup: clients.FindByNodeId,
@@ -258,6 +293,7 @@ int Serve(string[] a)
         assignedIps: clients.GetAssignedIps(),
         endpointObserved: publicAddress.Observe,
         updateAnnouncement: updateAnnouncement,
+        traffic: trafficLedger, // task 07 additive tap (null-safe in the loops when the store failed to open)
         log: (level, message) => // always-on connection lifecycle + fault lines; ServerLog mirrors to journal AND the daily file like every other line
             {
                 switch (level)
@@ -330,6 +366,25 @@ int Serve(string[] a)
         // settings — the web ui (when up) edits them; the loop re-reads the config every pass.
         _ = Task.Run(() => backups.RunAsync(cts.Token), cts.Token);
         var bcfg = backups.Config;
+
+        // Traffic rollup loop (plan sqlite-storage-and-server-dashboard task 07): same-host cadence as StatsLoopAsync
+        // (60 s). Skipped cleanly when the store failed to open above. The final flush rides both the CTS cancellation
+        // inside RunAsync and the Dispose in this file's finally-block.
+        if (trafficLedger is not null && metrics is not null)
+        {
+            trafficPersister = new IdNet.Server.Metrics.TrafficPersister(trafficLedger, metrics, warn: ServerLog.Warn);
+            trafficPersister.Start(cts.Token);
+        }
+
+        // Host vitals loop (task 08): same 60 s cadence, own small loop class (see its summary for why not folded into
+        // TrafficPersister). Skipped cleanly when the store failed to open above; stops with the lifetime token — point
+        // samples need no final flush, so there is nothing to dispose.
+        if (hostSamples is not null)
+        {
+            hostMetrics = new IdNet.Server.Metrics.HostMetricsReporter(dataDir, hostSamples, warn: ServerLog.Warn);
+            hostMetrics.Start(cts.Token);
+        }
+
         ServerLog.Info(bcfg.Enabled
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
@@ -427,7 +482,10 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust));
+                    Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
+                    // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
+                    // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
+                    Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir)));
                 web.Start();
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -525,6 +583,7 @@ int Serve(string[] a)
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        trafficPersister?.Dispose(); // task 07 final flush: relaying stopped with the server, so this drains every delta taken up to the last frame (also covers a shutdown path where the CTS never fired); before ServerLog.Shutdown so persist warnings still land
         ServerLog.Shutdown(); // best-effort flush LAST: teardown above can still log through the wired callbacks; per-line AutoFlush already put accepted lines on disk — this drains any queue remainder.
     }
     return 0;
@@ -586,6 +645,40 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
     return null;
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
+
+/// <summary>Startup precedence of the effective log level (plan sqlite-storage-and-server-dashboard task 06): an explicit
+/// <c>--log-level</c> beats <c>IDNET_LOG_LEVEL</c>, both beat settings.json, which beats the built-in default — while a present flag/env is
+/// also a HARD override for the whole process: PUT /api/logs/level persists its value but can never undo this boot's choice; it only seeds
+/// the next start without them. A present-but-invalid flag/env value never reaches here (Serve exits 2 on it after ResolveLevel); such a
+/// source falls through like an absent one so resolution can never fail. The source token answers GET /api/logs/level verbatim. Internal
+/// so tests pin the rules directly.</summary>
+internal static class StartupLogLevel
+{
+    internal const string SourceFlag = "flag";
+    internal const string SourceEnv = "env";
+    internal const string SourceSettings = "settings";
+    internal const string SourceDefault = "default";
+
+    internal static (LogLevel Level, string Source) Resolve(string? flagValue, string? envValue, string? settingsValue)
+    {
+        if (flagValue is not null && IdNetLogging.TryParseLevel(flagValue, out var fromFlag))
+        {
+            return (fromFlag, SourceFlag);
+        }
+
+        if (!string.IsNullOrWhiteSpace(envValue) && IdNetLogging.TryParseLevel(envValue, out var fromEnv))
+        {
+            return (fromEnv, SourceEnv);
+        }
+
+        if (IdNetLogging.TryParseLevel(settingsValue, out var fromSettings)) // garbage in settings.json reads as unset — SettingsStore.LogLevel's own stance
+        {
+            return (fromSettings, SourceSettings);
+        }
+
+        return (IdNetLogging.DefaultLevel, SourceDefault);
+    }
+}
 
 /// <summary>Display form for the admin web token in log lines (plan admin-public-exposure-hardening task 01): the full code must never be
 /// written by the server — journald AND <data>/logs/* hold every ServerLog line verbatim, and authed GET /api/logs serves them back — so all

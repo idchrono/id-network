@@ -78,4 +78,6 @@ if (args.Length > 0 && args[0] == "--service")
     return ServiceRuntime.Run(args.Skip(1).ToArray(), Usage);
 }
 
-return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()));
+// plan sqlite-storage-and-server-dashboard task 12: logs persist into `<config dir>/idnet.db`; a store that fails to open
+// downgrades this run to ring-only instead of killing the client (see DesktopLogStorage).
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-win", Usage, new WinPlatform()) { LogStore = DesktopLogStorage.TryOpen() });

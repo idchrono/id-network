@@ -123,11 +123,12 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         int udpPort = 0,
         Action<string>? serverDiag = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
-        bool enableDataLink = true)
+        bool enableDataLink = true,
+        TrafficLedger? traffic = null) // plan sqlite-storage-and-server-dashboard task 07: wire the additive per-node byte tap (null = disabled, every pre-feature caller unchanged)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, enableDataLink);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, enableDataLink, traffic);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -143,9 +144,10 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
-        bool enableDataLink = true)
+        bool enableDataLink = true,
+        TrafficLedger? traffic = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink, traffic: traffic);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

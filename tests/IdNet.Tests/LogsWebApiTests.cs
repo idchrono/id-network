@@ -4,6 +4,7 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Logging;
 using IdNet.Server.Logging;
 using IdNet.Server.Web;
+using IdNet.Storage;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -18,8 +19,8 @@ public sealed class ServerLogCollection;
 /// today's day-file tail — deduped on exact ms timestamp + level + message, proven by logging through ServerLog AND waiting for the sink
 /// flush so that line exists in BOTH sources at query time; inclusive from/to windows spanning two day files; the level floor (warn matches
 /// warn and error); ordinal case-sensitive q; 400s with clear error text for malformed params including traversal-shaped garbage — dates and
-/// enums are never paths and `q` is only ever an in-memory substring, so no param can steer file IO outside ServerLog.LogDirectory (the
-/// reader opens nothing but `<prefix>-YYYYMMDD.log` names inside it); truncated flagging past the newest-500 window; and the ring-only
+/// enums are never paths and `q` is only ever an in-memory substring, so no param can steer storage access anywhere (reads go through
+/// ServerLog.Store with fully typed query values); truncated flagging past the newest-500 window; and the ring-only
 /// answer before Initialize. Shares [Collection("server-log")] with ServerLogTests for the shared static.</summary>
 [Collection("server-log")] // process-wide ServerLog state (ring/sink/dir) — serialized against every other class touching it
 public class LogsWebApiTests : IAsyncLifetime
@@ -66,7 +67,7 @@ public class LogsWebApiTests : IAsyncLifetime
         return System.Text.Json.JsonDocument.Parse(await res.Content.ReadAsStringAsync());
     }
 
-    // ---- raw day-file seeding (task 01's canonical line format; the reader parses it verbatim) ----------
+    // ---- persisted-entry seeding (task 05: canonical lines parsed back and inserted through a SqliteLogStore over <dataDir>/idnet.db) ----------
 
     private static DateTime Ms(DateTime utc) => new(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
 
@@ -83,14 +84,20 @@ public class LogsWebApiTests : IAsyncLifetime
 
     private static string Line(DateTime utcMs, LogLevel level, string message) => $"[{Iso(utcMs)}] [{LevelToken(level)}] {message}";
 
-    /// <summary>Appends raw canonical lines to `<dataDir>/logs/server-<day>.log`. Safe for any day the sink's writer never appends —
-    /// today included as long as no ServerLog call was made in that test (the writer opens its own file lazily on first append).</summary>
+    /// <summary>Seeds entries by parsing each canonical line back and inserting it through an own <see cref="SqliteLogStore"/> opened at
+    /// `<dataDir>/idnet.db` — the SQLite counterpart of appending raw day-file lines (WAL + per-op pooled connections make every insert
+    /// immediately visible to the endpoint's store). Safe for any day regardless of what the live sink writes.</summary>
     private void WriteDayFile(DateTime dayUtc, params string[] lines)
     {
-        var dir = Path.Combine(_dataDir, "logs");
-        Directory.CreateDirectory(dir);
-        File.AppendAllLines(Path.Combine(dir, $"server-{dayUtc.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log"), lines);
+        var seed = _seed ??= new SqliteLogStore(Path.Combine(_dataDir, "idnet.db"));
+        foreach (var line in lines)
+        {
+            Assert.True(LogEntry.TryParse(line, out var entry) && entry is not null, $"seeding helper got a non-canonical line: {line}");
+            seed.Write(entry!);
+        }
     }
+
+    private SqliteLogStore? _seed; // lazily opened on first seeding call so tests that never seed never create the DB file.
 
     private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs = 5_000)
     {
@@ -144,12 +151,11 @@ public class LogsWebApiTests : IAsyncLifetime
         ServerLog.Initialize(_dataDir);
         var mark = Guid.NewGuid().ToString("N")[..8];
 
-        // A line only in the file (raw, written before any sink append so today's handle is still free)...
+        // A line only in the store (seeded before any live logging so nothing else touches today)...
         WriteDayFile(DateTime.UtcNow.Date, Line(Ms(DateTime.UtcNow.AddSeconds(-30)), LogLevel.Info, $"fileonly-{mark}"));
-        // ... and one that lands in BOTH sources: the ring immediately, today's file once the async sink flushes it.
+        // ... and one that lands in BOTH sources: the ring immediately, the store once the async writer flushes it.
         ServerLog.Info($"dup-{mark}");
-        var todayPath = Path.Combine(_dataDir, "logs", $"server-{DateTime.UtcNow.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log");
-        await WaitUntilAsync(() => LogFileReader.Query(Path.GetDirectoryName(todayPath)!, "server").Any(e => e.Message == $"dup-{mark}")); // the live-file reader (FileShare.ReadWrite) — a FileShare.Read poll would lock the writer out of its own open on Windows.
+        await WaitUntilAsync(() => ServerLog.Store!.Query(contains: $"dup-{mark}", maxEntries: 1).Count > 0); // poll through a fresh read until the async sink's insert is committed.
 
         using var doc = await GetAsync("/api/logs");
         Assert.False(doc.RootElement.GetProperty("truncated").GetBoolean()); // far below the newest-window cap.
@@ -166,7 +172,7 @@ public class LogsWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Default_View_Serves_The_Newest_Window_And_Flags_Truncation()
     {
-        ServerLog.Initialize(_dataDir); // sink attached (so LogDirectory is set) but never written — the raw file below owns today.
+        ServerLog.Initialize(_dataDir); // store attached (so Store is set) but never written — the seeded rows below own today.
 
         using (var empty = await GetAsync("/api/logs"))
         {
@@ -198,7 +204,7 @@ public class LogsWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Before_Initialize_Answers_Ring_Only_Without_Touching_A_Directory()
     {
-        // No ServerLog.Initialize in this test: LogDirectory is null — the endpoint must still answer from the (empty) ring, never open a dir.
+        // No ServerLog.Initialize in this test: Store is null — the endpoint must still answer from the (empty) ring, never touch storage.
         using var plain = await GetAsync("/api/logs");
         Assert.Empty(plain.RootElement.GetProperty("entries").EnumerateArray());
         Assert.False(plain.RootElement.GetProperty("truncated").GetBoolean());
@@ -206,6 +212,8 @@ public class LogsWebApiTests : IAsyncLifetime
         ServerLog.Warn("ring-only-warn"); // buffered with nowhere to flush — still served live, and filtered from the ring.
         using var filtered = await GetAsync("/api/logs?level=warn&q=ring-only");
         Assert.Equal(["ring-only-warn"], Messages(filtered));
+
+        Assert.False(File.Exists(Path.Combine(_dataDir, "idnet.db"))); // answering from the ring created no DB file at all.
     }
 
     // ---- filters: window / level floor / substring --------------------------------------------------------
@@ -216,7 +224,7 @@ public class LogsWebApiTests : IAsyncLifetime
     [Fact]
     public async Task From_To_Are_Inclusive_And_Span_Day_Files()
     {
-        ServerLog.Initialize(_dataDir); // dir set; sink never writes (no logging calls) so both day files stay raw-owned.
+        ServerLog.Initialize(_dataDir); // store attached; nothing logged live, so only the seeded rows from both days exist.
         var yesterday = DateTime.UtcNow.Date.AddDays(-1);
         var today = DateTime.UtcNow.Date;
 
@@ -339,8 +347,8 @@ public class LogsWebApiTests : IAsyncLifetime
         Assert.Contains("bad 'to'", await Assert400Async("/api/logs?to=@not-a-time"));
         Assert.Contains("bad 'level'", await Assert400Async("/api/logs?level=critical"));
 
-        // Traversal-shaped garbage: parsed as a DATE/ENUM (never a path) → 400; `q` is only ever an in-memory substring. The logs dir comes
-        // solely from ServerLog.LogDirectory and the reader opens nothing but `<prefix>-YYYYMMDD.log` names inside it — no param can steer IO out.
+        // Traversal-shaped garbage: parsed as a DATE/ENUM (never a path) → 400; `q` is only ever an in-memory substring. Reads come
+        // solely from ServerLog.Store with typed parameters — no request value is ever used as a path or raw statement.
         Assert.Contains("bad 'from'", await Assert400Async($"/api/logs?from={Uri.EscapeDataString("../../etc/passwd")}"));
         Assert.Contains("bad 'level'", await Assert400Async($"/api/logs?level={Uri.EscapeDataString("../warn")}"));
 
@@ -457,7 +465,7 @@ public class LogsWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Sort_Newest_Pages_Backward_Without_Dupes_Gaps_While_Appending_Midwalk()
     {
-        ServerLog.Initialize(_dataDir); // sink attached but never written — the raw file below owns today until the mid-walk append.
+        ServerLog.Initialize(_dataDir); // store attached but never written live — only seeded rows until the mid-walk insert.
         var today = DateTime.UtcNow.Date;
         const int total = 50;
         var seeded = new string[total];
@@ -490,9 +498,7 @@ public class LogsWebApiTests : IAsyncLifetime
             cursor = nc.GetString();
             if (pages == 1)
             {
-                File.AppendAllLines( // an append lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor).
-                    Path.Combine(_dataDir, "logs", $"server-{today.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log"),
-                    [Line(today.AddSeconds(total + 60), LogLevel.Info, "pg-late")]); // collection expression → the IEnumerable<string> overload.
+                WriteDayFile(today, Line(today.AddSeconds(total + 60), LogLevel.Info, "pg-late")); // an insert lands BETWEEN pages and matches q — by design invisible to every older page (it sits above the issued cursor).
             }
         }
 

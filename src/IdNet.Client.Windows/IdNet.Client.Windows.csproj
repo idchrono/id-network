@@ -22,6 +22,8 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Client.Core\IdNet.Client.Core.csproj" />
+    <!-- plan sqlite-storage-and-server-dashboard task 12: the desktop log store (idnet.db) opened at both Windows entry points (DesktopLogStorage). -->
+    <ProjectReference Include="..\IdNet.Storage\IdNet.Storage.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(RuntimeIdentifier)' == 'win-x64' and Exists('$(MSBuildThisFileDirectory)wintun.dll')">
     <!-- win-x64 only + staged file present: an amd64 dll must never leak into a win-arm64 or RID-less publish.
