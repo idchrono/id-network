@@ -4,8 +4,11 @@ title: Security model & limitations
 description: Trust model, what the data plane protects, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-29T22:42:18Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: web-auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
     title: Central session gate + /api/auth/* and /api/security/* routes (plan server-web-2fa-totp)
@@ -24,7 +27,7 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 ## Trust model (as implemented)
 
 - **The network PSK** is the root authorization + stealth secret of the (single) hosted network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them).
-- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). The removed legacy form — a locally generated keypair joining on the shared PSK alone — no longer exists.
+- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join on the shared PSK alone.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Peer-to-peer traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. It can, however, always see *who talks to whom* and control directory/endpoint data (see below).
 
@@ -40,7 +43,7 @@ Between two nodes that completed a handshake:
 
 ### Membership / access control
 - **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and refuses further (re)registration — the leaked/lost config stops working **without** touching any other device or rotating the network PSK. The node key's private half leaves only through the device's one-time join link (the config behind it), and the record stores only the fingerprint.
-- **The network PSK is still the root secret.** Anyone holding a network's PSK can MAC a join for a keypair they know — but with the removed legacy path, that keypair must also have an unrevoked record, and a determined PSK-holder cannot mint one (that needs the web admin token). Impersonating a *recorded* device id is blocked (the pubkey must match the minted key), and a *new* keypair is refused on every network (`default` included). The PSK remains the authorization + stealth root, so its compromise still exposes the network's stealth keys and enables offline analysis — it just no longer admits unrecorded devices. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
+- **The network PSK is still the root secret.** Anyone holding a network's PSK can MAC a join for a keypair they know — but that keypair must also have an unrevoked record, and a determined PSK-holder cannot mint one (that needs the web admin token). Impersonating a *recorded* device id is blocked (the pubkey must match the minted key), and a *new* keypair is refused on every network (`default` included). The PSK remains the authorization + stealth root, so its compromise still exposes the network's stealth keys and enables offline analysis — it just no longer admits unrecorded devices. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
 - **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 
 ### Endpoint discovery can be poisoned
@@ -123,8 +126,7 @@ on every decrypted inbound packet:
 - IPv6 → **Allow** unchanged (the overlay is IPv4-only; nothing inside it can be impersonated over v6).
 
 Pure and allocation-free (`ReadOnlySpan<byte>` + `stackalloc`), called per packet on the data-plane hot path.
-Mixed-version coverage: older nodes without this check still accept spoofed frames; the protection is receiver-side,
-so upgrading the receiver closes the gap regardless of sender version. The gateway promotion race (a node becomes a
+The protection is receiver-side. The gateway promotion race (a node becomes a
 gateway mid-session) is safe: the verdict re-evaluates per packet against the current directory entry.
 
 ### Exit-traffic trust (embedded exit node)
@@ -138,4 +140,4 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 - The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership. Two nodes could still complete a direct handshake if they learned each other's public keys and endpoints out of band. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
-Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and the unrecorded legacy join path is removed — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

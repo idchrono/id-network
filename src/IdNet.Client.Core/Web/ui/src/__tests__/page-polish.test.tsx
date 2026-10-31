@@ -235,7 +235,7 @@ describe("updates card disclosure", () => {
 
 describe("dns card on its own page", () => {
   it("stays visible while Mesh Only with a warn-text note, editable and saveable; cards left #page-connection (plan web-ui-dns-updates-pages)", async () => {
-    stubServer({ "/api/routing": { fullTunnel: false, localSubnets: [], exitNodes: { default: "", rules: [] } } });
+    stubServer({ "/api/routing": { routeMode: "mesh", localSubnets: [], exitNodes: { default: "", rules: [] } } });
     const { view } = await renderAuthed();
     const root = view.container;
 
@@ -256,7 +256,7 @@ describe("dns card on its own page", () => {
   });
 
   it("with full tunnel (the default) no mesh-only warning is rendered", async () => {
-    stubServer(); // /api/routing without a fullTunnel key reads as ON, like routing.json itself
+    stubServer(); // /api/routing without a routeMode key reads as full, like routing.json itself
     const { view } = await renderAuthed();
     expect(view.container.querySelector("#dns-card p.warn-text")).toBeNull();
   });

@@ -37,9 +37,8 @@ public sealed class JoinActivity : Activity
         var url = ConfigUrlFrom(Intent?.Data);
         if (url is null) { FinishWithError("no join link in the incoming intent — open it from the server web ui"); return; }
 
-        // The fetch is network-bound: keep the UI thread free. Import goes through DesktopApp now (task 07): profiles are
-        // the shared JSON store after migration, and Engine resolves a hostname server at connect time — the old import-time
-        // A-record fix exists because the pre-Engine phone dialed IPv4 literals only.
+        // The fetch is network-bound: keep the UI thread free. Import goes through DesktopApp: profiles live in
+        // the shared JSON store, and Engine resolves a hostname server at connect time.
         _ = Task.Run(async () =>
         {
             try

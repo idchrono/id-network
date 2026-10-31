@@ -89,8 +89,7 @@ public class ProtocolVectorsTests
             Network = "default",
             AuthMac = "3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
         };
-        // Register carries no DNS capability bit (plan dns-two-mode-unification removed it): old peers' registers with
-        // a "Dns" field still parse — unknown fields are ignored by the deserializer.
+        // Register carries no DNS capability bit (plan dns-two-mode-unification removed it).
         Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d"}""",
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
 
@@ -116,13 +115,8 @@ public class ProtocolVectorsTests
     }
 
     [Fact]
-    public void Registered_Without_DataToken_Still_Parses()
-    {
-        var old = JsonSerializer.Deserialize<ControlMessage>("""{"t":"registered","AssignedIp":"100.64.0.2","Peers":[]}""", ControlFraming.Json);
-        var reg = Assert.IsType<Registered>(old);
-        Assert.Null(reg.DataToken);
-        Assert.DoesNotContain("DataToken", Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes((ControlMessage)reg, ControlFraming.Json)));
-    }
+    public void Registered_Without_DataToken_Is_Rejected()
+        => Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ControlMessage>("""{"t":"registered","AssignedIp":"100.64.0.2","Peers":[]}""", ControlFraming.Json));
 
     [Fact]
     public async Task ControlFraming_Reads_DataLink_Messages_As_Typed()
@@ -139,33 +133,19 @@ public class ProtocolVectorsTests
     }
 
     [Fact]
-    public async Task Removed_DnsPolicy_Frame_Is_Skipped_As_Unknown_And_The_Link_Continues()
+    public async Task Fresh_Unknown_Control_Type_Is_Skipped_And_The_Link_Continues()
     {
-        // Plan dns-two-mode-unification removed the "dns-policy" type: a mixed mesh (an OLD server still pushing it,
-        // or any newer/older peer sending an unknown discriminator) must not kill the control link — the reader
-        // surfaces the frame as ControlUnknown and keeps reading the NEXT frame fine.
-        var policy = Encoding.UTF8.GetBytes("""{"t":"dns-policy","dns":{"ip":"100.64.0.9","port":53}}""");
+        // Protocol-evolution guarantee (ControlUnknown): a discriminator no build knows must not kill the control link —
+        // the reader surfaces the frame as ControlUnknown and keeps reading the NEXT frame fine.
+        var json = Encoding.UTF8.GetBytes("""{"t":"some-future-message","x":1}""");
         var ping = Encoding.UTF8.GetBytes("""{"t":"ping"}""");
         var ms = new MemoryStream();
-        WriteFrame(ms, policy);
+        WriteFrame(ms, json);
         WriteFrame(ms, ping);
         ms.Position = 0;
-
-        var unknown = Assert.IsType<ControlUnknown>(await ControlFraming.ReadAsync(ms, CancellationToken.None));
-        Assert.Equal("dns-policy", unknown.Type);
+        Assert.Equal("some-future-message", Assert.IsType<ControlUnknown>(await ControlFraming.ReadAsync(ms, CancellationToken.None)).Type);
         Assert.IsType<ControlPing>(await ControlFraming.ReadAsync(ms, CancellationToken.None)); // the link survived the skipped frame
         Assert.Null(await ControlFraming.ReadAsync(ms, CancellationToken.None)); // clean EOF after it
-    }
-
-    [Fact]
-    public async Task Fresh_Unknown_Control_Type_Is_Also_Skipped_Never_Fatal()
-    {
-        // The general protocol-evolution guarantee behind the test above, with a discriminator no build knows.
-        var json = Encoding.UTF8.GetBytes("""{"t":"some-future-message","x":1}""");
-        var ms = new MemoryStream();
-        WriteFrame(ms, json);
-        ms.Position = 0;
-        Assert.Equal("some-future-message", Assert.IsType<ControlUnknown>(await ControlFraming.ReadAsync(ms, CancellationToken.None)).Type);
     }
 
     private static void WriteFrame(MemoryStream ms, byte[] json)

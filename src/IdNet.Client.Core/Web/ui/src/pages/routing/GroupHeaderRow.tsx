@@ -4,7 +4,7 @@
 // click necessarily blurs the input first, the store always holds the committed name at save time. ↑/↓ move the group
 // with its whole member block (first/last: the header's place among the groups — disabled at the edges). The chevron on
 // the left toggles this block's member rows (plan exit-rules-mandatory-groups-collapse): visibility is LOCAL state owned
-// by ExitRulesEditor, default all folded; deleting a group takes its members with it (ungrouped is no longer a valid state).
+// by ExitRulesEditor, default all folded; deleting a group takes its members with it (every rule belongs to a group).
 // Plan traffic-rules-switches: a checkbox before the name ("enable group <name>", id minted on the uid) is the group's own switch — a
 // draft like the rename; off dims the row (tr.off) and tags it "off", the group and its rules stay editable. Disabled while inert.
 import { useEffect, useState } from "react";
@@ -43,7 +43,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
   };
 
   const deleteGroup = async () => {
-    // the members go with the group — ungrouped is no longer a valid state (the store deletes them too), so say exactly that;
+    // the members go with the group — every rule belongs to a group (the store deletes them too), so say exactly that;
     // an empty group needs no confirm, as before
     const memberCount = getState().exitRules.filter((r) => r.group === g.name).length;
     if (memberCount && !(await ask({ title: "Delete group", message: `delete group “${g.name}”? its ${memberCount} rule(s) will be deleted with it`, confirmLabel: "delete group", danger: true }))) return;

@@ -28,7 +28,7 @@ No device yet? Emulator / real-phone setup, camera-less join and on-device diagn
 
 ## Using it
 
-The app window is the **shared seven-page SPA** — Connection, DNS, Routing, Firewall, Statistics, Updates, Logs — identical to the desktop web UI (dark mode follows the system). Profiles, settings, rules, stats all persist as JSON in the app-private files dir; an old install's SharedPreferences migrate once on first launch.
+The app window is the **shared seven-page SPA** — Connection, DNS, Routing, Firewall, Statistics, Updates, Logs — identical to the desktop web UI (dark mode follows the system). Profiles, settings, rules, stats all persist as JSON in the app-private files dir.
 
 Primary flow — join a mesh whose server you manage (its web UI mints your device):
 

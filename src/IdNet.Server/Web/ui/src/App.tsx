@@ -30,7 +30,7 @@ export default function App() {
     }, [store.authed]);
 
     // Plan server-web-2fa-totp: while the gate is showing, ask the server whether a second factor is required. Any
-    // failure (old server without the route, network blip) leaves this false → today's token-probe flow unchanged.
+    // failure (e.g. a network blip) leaves this false → today's token-probe flow unchanged.
     const codeInputRef = useRef<HTMLInputElement>(null);
     const [totpRequired, setTotpRequired] = useState(false);
     useEffect(() => {

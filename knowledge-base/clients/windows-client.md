@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-23T01:17:27Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: install-service-windows
     resource: scripts/install-service-windows.ps1
     title: LocalSystem service installer (install/update/remove path, service-args.json + web-token.txt ACL, binPath "<exe>" --service, SCM recovery)
@@ -135,7 +138,7 @@ listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` livenes
 ## Service mode (LocalSystem)
 
 ```
-idnet-client-win --config C:\idnet\office.json [--web off]     # --stealth accepted as a deprecated no-op
+idnet-client-win --config C:\idnet\office.json [--web off]
 idnet-client-win --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 
@@ -147,10 +150,8 @@ itself is the service process: binPath is just `"<exe>" --service`, and `--servi
 (`ServiceRuntime` — `StartServiceCtrlDispatcher`, an own-process service), which reports START_PENDING → RUNNING and runs
 the shared client host as the payload. SCM STOP/PRESHUTDOWN/SHUTDOWN cancel the host's stop token, so a service stop runs
 the exact existing graceful teardown (engine shutdown, stats flush, routes). `Start-Service` therefore genuinely works and
-auto-start survives the boot. (The old scheme pointed binPath at `powershell.exe -File run.ps1` — a powershell wrapper can
-never call the SCM status API, so the service sat in START_PENDING until SCM error **1053** (the wrapper never reported
-RUNNING; Windows Server 2003+ also kills it at the 30 s timeout / 7009) at every start; the wrapper is gone and the
-installer deletes an orphaned `run.ps1` during reinstall.)
+auto-start survives the boot. (A powershell wrapper as binPath would never call the SCM status API, so the service would
+sit in START_PENDING until SCM error **1053** / the 30 s timeout (7009) — which is why the exe itself is the service.)
 
 The client's own arguments never travel in binPath: the installer writes them (the same values the CLI consumes —
 `--config`, `--web`, `--web-host`, …) into a generated **`service-args.json`** beside the exe — a JSON **array of

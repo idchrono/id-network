@@ -102,7 +102,7 @@ function TrafficRulesHint() {
       Traffic rules apply in Full tunnel (the Routing mode on the Connection page; not in Mesh only) and decide in a fixed order. App
       rules come first: every app in a group sends ALL its traffic the group's way — through its exit node (an offline node falls back
       to the domain rules, then the picked target) or straight out this device's own internet — even to a domain whose rule says
-      otherwise. A group still marked “follow the Connection page target” (moved over from the old app list) uses the tunnel without a
+      otherwise. A group still marked “follow the Connection page target” uses the tunnel without a
       node of its own. Then the domain rules: regex rules on this machine's DNS answers (the client observes its own resolver while at
       least one rule exists), tried in table order — the first match sends the traffic through its group's exit-node or, with “this
       device”, out your own internet; a gateway that is offline simply never matches. Rules are collected into named groups (one name +

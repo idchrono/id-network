@@ -264,7 +264,7 @@ describe("accessibility sweep", () => {
     stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true, appPaths: true } }, // apps: true → the app groups editor and its modals join the sweep; appPaths (plan macos-app-groups) → the add-app modal's "add by path" input too
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }, { label: "VLC", package: "vlc.desktop" }] },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw1" }], appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }] } },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }], appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }] } },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });
@@ -277,7 +277,7 @@ describe("accessibility sweep", () => {
     act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
     await settle();
     // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G and the app
-    // group first (the legacy ungrouped row never renders at all)
+    // group first
     act(() => (root.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
     act(() => (root.querySelector('#app-groups tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);

@@ -170,16 +170,6 @@ public class TcpTransportTests
     }
 
     [Fact]
-    public async Task Disabled_Server_Sends_No_Token_And_Refuses_Hellos()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(enableDataLink: false);
-        using var a = await RegisterAsync(fx, cts.Token);
-        Assert.Null(a.Reg.DataToken);
-        Assert.Null(await OpenLinkAsync(fx.Server, a.Id, new string('0', 64), cts.Token));
-    }
-
-    [Fact]
     public async Task Hello_After_Register_On_The_Same_Connection_Closes_It()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));

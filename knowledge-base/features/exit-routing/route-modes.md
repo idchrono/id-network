@@ -4,8 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: plan-macos
     resource: https://github.com/idchrono/id-network/issues/1
     title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
@@ -32,10 +35,10 @@ sources:
     title: HasAppDirectBlock / AppDirectVerdict — the doctor's reading of the app-direct block
   - id: type
     resource: src/IdNet.Client.Core/Storage/RouteMode.cs
-    title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire / IsRemoved
+    title: RouteMode { Full, Mesh } + RouteModes wire names / Parse / TryParse / ToWire
   - id: store
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RouteMode key, keyless inference, unknown → mesh + warning, RouteModeStored, SetRouteMode + error texts, FullTunnel mirror + SetFullTunnel shim, AppGroups / TunnelApps / LocalApps
+    title: RouteMode key (absent = full, unknown → mesh + warning), SetRouteMode + UnknownRouteModeError, MeshOnly, AppGroups / TunnelApps / LocalApps
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
     title: ConnectRouteMode (Android this device + no tunnel app → mesh), ConnectAppsOnlyVpn / AppsOnlyVpn, ConnectAppMode, SessionAppRoutes, /api/state routeMode + platform.appsReason / appExitNodes / appExitNodesReason / appLocal / appLocalReason / appPaths
@@ -80,7 +83,7 @@ sources:
     title: InstallAppTunnelDefault = LAN bypass 96 + masked app rule 97; InstallAppLocalRule / AddAppLocalSubnet / RemoveAppLocalSubnet
   - id: probe
     resource: src/IdNet.Core/Net/LinuxProbe.cs
-    title: Doctor rule parsing — the "this device" rules at 98 / 97 are current, the old prio-101 app rule is debris
+    title: Doctor rule parsing — tunnel-app rule at 97, the "this device" rules at 98 / 97, advertised-LAN rules at 101
   - id: host
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: route-mode CLI dispatch, Linux AppRoutesProvider = SessionAppRoutes, the "app groups:" connect note, AppsUnsupported
@@ -92,13 +95,13 @@ sources:
     title: Establish bakes Allowed (AddAllowedApplication) or Disallowed (AddDisallowedApplication) packages; IAppFlowGateways on API 29+ (GetConnectionOwnerUid); AppExitNodesUnsupported below Android 10
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: GET/PUT /api/routing routeMode slot (400 for removed and unknown names), fullTunnel alias, exitNodes.appGroups (+ HostAppGroups — local / path 400s, normalized ids), allowedApps → 400
+    title: GET/PUT /api/routing routeMode slot (400 for unknown names), exitNodes.appGroups (+ HostAppGroups — local / path 400s, normalized ids)
   - id: api-tunnel
     resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
     title: POST /api/gateway/select answers AppliesAtNextConnect as 200 { appliesAtNextConnect, message }
   - id: cli
     resource: src/IdNet.Client.Core/Cli/RouteModeCommand.cs
-    title: route-mode [full|mesh]; removed names exit 2 with the "was removed" message
+    title: route-mode [full|mesh]; an unknown name exits 2
   - id: cli-exit-rules
     resource: src/IdNet.Client.Core/Cli/ExitRulesCommand.cs
     title: exit-rules on|off (aliases enable|disable) set the Domain rules switch; list shows it and the (off) groups; list banner only in mesh
@@ -146,7 +149,7 @@ the `route-mode` CLI). Every client (Linux, macOS, Windows, Android) gets the sa
 
 History: plan route-mode-selector (archived) introduced the key with four mutually exclusive modes. Plan
 full-tunnel-app-domain-rules removed the two middle ones, the former "apps" and "domains" modes; their app list and domain
-rules now apply inside Full tunnel. A stored `apps` / `domains` value now reads as Mesh only (see [Storage](#storage)). Plan
+rules now apply inside Full tunnel. Plan
 traffic-rules-app-groups turned the flat app list into **app groups** — a name plus ONE gateway, like the domain groups — so
 an app can leave through its own exit node, and merged the Routing page's Rules and Apps sub-tabs into one **Traffic rules**
 sub-tab with one Save. Plan traffic-rules-switches renamed its "App groups" section **App rules** (code identifiers and JSON
@@ -168,8 +171,8 @@ For internet-bound traffic of a Full-tunnel session, the first match wins:
    - **an exit node** → through that node. While it is offline (not advertised) the app's flows fall through to step 2,
      then the picked node, then auto;
    - **this device** (`local`) → direct, outside the tunnel;
-   - **not chosen** (`""` — a group migrated from the old flat app list, or one saved on a host that cannot pick a node per
-     app) → the tunnel, through a matching node rule › the picked node › auto (the old "selected app" behaviour).
+   - **not chosen** (`""` — saved on a host that cannot pick a node per app, or a hand edit) → the tunnel, through a
+     matching node rule › the picked node › auto.
 2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md); only while the Domain rules section
    is on AND the rule's group is on) → a node rule sends it through the
    tunnel via that node; a `local` rule sends it direct ([local exit node](local-exit-node.md)).
@@ -221,7 +224,7 @@ A platform that can do only part of the order applies that part:
 | Mesh only | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 - **Linux (cgroup v2)**: `IClientPlatform.AppExitNodesUnsupported` = `AppSplitUnsupported` (null). Saving the app groups
-  requires a gateway on every group (a node or this device); a migrated not-chosen group keeps working until its app part
+  requires a gateway on every group (a node or this device); a stored not-chosen group keeps working until its app part
   is saved again.
 - **Linux (cgroup v1), Windows**: no app list, so the App rules section is inactive (`appsReason` on cgroup v1, else
   "app selection is not available on this device") and Full tunnel = domain rules + target. On Windows Full tunnel
@@ -252,52 +255,24 @@ route mode; Mesh only still forces zone-only DNS.
 # Storage
 
 - **Key and wire names.** `RouteMode` holds `full | mesh` (`RouteModes` in `Storage/RouteMode.cs`, `Names = "full or mesh"`).
-  Parsing is trimmed and case-insensitive. `RouteModes.IsRemoved` recognises the removed names `apps` / `domains` only so
-  the CLI and the API can say "was removed" instead of "unknown".
+  Parsing is trimmed and case-insensitive.
 - **Reading the key** (`TryLoadAll` → `ReadRouteMode`, the same path for the watcher hot reload):
-  - absent → inference: `FullTunnel: false` → `mesh`, otherwise `full`. The app groups, the rules and the default are no
-    inference inputs any more.
+  - absent → `full`.
   - a known name → that mode.
-  - present but unknown, including the removed `apps` / `domains` and garbage → **`mesh`**, with one warning per distinct
-    value: `routing.json: route mode '<x>' is no longer supported — reading it as mesh only; pick Full tunnel to route internet traffic`.
+  - present but unknown → **`mesh`**, with one warning per distinct value:
+    `routing.json: unknown route mode '<x>' — reading it as mesh only; pick Full tunnel to route internet traffic`.
     The next save of any slot rewrites it canonically.
-- **Writing.** `full` is written as NO key (the pre-feature shape; a keyless file without `FullTunnel:false` infers it
-  again). `mesh` is written as `"RouteMode": "mesh"` plus the `FullTunnel: false` mirror, so an older build that reads the
-  file keeps mesh-only working. Downgrade compatibility beyond that is not a goal.
-- **`RouteModeStored`** is false only while the mode is a not-yet-frozen inference: a keyless file that infers `mesh`.
-- **`SetRouteMode(string)`** rejects the removed names with `route mode '<x>' was removed — use full or mesh`
-  (`RemovedRouteModeError`) and every other unknown name with `unknown route mode '<x>' — use full or mesh`
+- **Writing.** `full` is written as NO key; `mesh` is written as `"RouteMode": "mesh"`.
+- **`SetRouteMode(string)`** rejects every unknown name with `unknown route mode '<x>' — use full or mesh`
   (`UnknownRouteModeError`), writing nothing.
-- **Derived getters.** `RoutingSettings.FullTunnel` is `RouteMode != Mesh`; `MeshOnly => !FullTunnel`.
-- **`SetFullTunnel` shim.** Unchanged signature and contract, so the Android legacy migration and the web API's
-  `fullTunnel` alias still call it: `false` selects `mesh`; `true` selects `full` only from `mesh`, a no-op otherwise.
-- **`ExitRulesEnabled`** is round-tripped verbatim and read by nothing. The exit-routing policy is always compiled
-  (`ApplyPolicyLocked`); the engine decides per session. It does not drive the Domain rules switch below (a stale `false`
-  from an old file never switches domain rules off).
+- **Derived getter.** `RoutingSettings.MeshOnly => RouteMode == Mesh`.
+- The exit-routing policy is always compiled (`ApplyPolicyLocked`); the engine decides per session.
 - **`AppRulesEnabled` / `DomainRulesEnabled`** and the per-group `Enabled` — the switches of
   [Section and group switches](#section-and-group-switches); missing = on, only `false` is written.
 - **`ExitNodes.Default`** is the Full-tunnel target: missing = auto, `"local"` = this device, a node id = that node.
-- **`ExitNodes.AppGroups`** holds the app groups (`[{ "Name", "Gateway", "Apps" }]`), with the top-level `AllowedApps`
-  written as a mirror of the tunnel apps; a pre-app-groups `AllowedApps` list loads as one group "Apps" — file shape,
-  migration and the save-time limits (unique names, one group per app, at most 8 distinct nodes) are in
-  [routing settings](routing-settings.md).
-
-Upgrade consequences, by design (plan Risks):
-
-- former `apps` / `domains` files come up in Mesh only; the user picks Full tunnel again;
-- a former domain-mode user without a stored default gets target `auto` and must pick "this device" to keep
-  direct-by-default;
-- former `full` users: their stored rules and app list start applying, and DNS observation runs in every Full session
-  that wishes it;
-- a keyless file no longer turns app split on from a non-empty `AllowedApps` (an Android legacy allowlist keeps every app
-  in the VPN until "this device" is picked);
-- a flat `AllowedApps` list (plan full-tunnel-app-domain-rules) becomes ONE app group "Apps" whose gateway is
-  `ExitNodes.Default` when that is a node id, else not chosen — its apps keep using the tunnel exactly as before; on hosts
-  that pick a node per app the next save of the app groups asks for a gateway. An older build rewriting the file drops
-  `ExitNodes.AppGroups`, but the `AllowedApps` mirror keeps the tunnel apps, so the next upgrade migrates them back;
-- downgrading from plan traffic-rules-switches: an older build ignores `AppRulesEnabled` / `DomainRulesEnabled` and the
-  group `Enabled` field and drops them on its next write, so every switched-off section and group comes back on. Because
-  `AllowedApps` mirrors only the ACTIVE tunnel apps, the apps of off groups are not routed by the older build.
+- **`ExitNodes.AppGroups`** holds the app groups (`[{ "Name", "Gateway", "Apps" }]`) — file shape and the save-time limits
+  (unique names, one group per app, at most 8 distinct nodes) are in [routing settings](routing-settings.md).
+- Unknown keys are ignored on load and dropped by the next write.
 
 ## Section and group switches
 
@@ -409,8 +384,7 @@ of `PumpAsync` is not touched.
 
 ## App routes, VPN membership and the flow hook
 
-Both hosts read the app groups through `DesktopApp.SessionAppRoutes()` (the successor of the flat-list
-`SessionAllowedApps`): `AppRoutes.From(Routing.ActiveAppGroups)` (only the groups that apply — App rules on AND the group
+Both hosts read the app groups through `DesktopApp.SessionAppRoutes()`: `AppRoutes.From(Routing.ActiveAppGroups)` (only the groups that apply — App rules on AND the group
 on) — `TunnelApps` (app → its group's node id, or `""` when not
 chosen, in group order) and `LocalApps` (the "this device" apps), an app in at most one of them (the first group wins) —
 while the **live session's** effective mode is `Full` (the stored mode answers only while idle), `AppRoutes.Empty` for
@@ -631,33 +605,28 @@ toggle only the prio-100 catch-all and never touch them.
   1024–8191 (7 168 concurrent connections per destination address / port / protocol; mesh traffic keeps its ports). Open
   connections keep their connmark — their old slot, their old node — across a group gateway change; a slot reused after
   more than 8 nodes in ONE session re-points that slot's surviving connections to the new node.
-- **Crash recovery.** Teardown deletes the masked tunnel-app rule AND the previous build's exact `fwmark 0x4945` rule at 97
-  (`AppTunnelDefaultDeleteCommands`), drains every `fwmark 0x4946/0xffff` rule at 98 and 97 (`AppLocalDrainCommands`, delete
-  until absent — no CIDR needs to be known) and the old slots of earlier builds (LAN bypass at 98 = `Rt.LegacyPrioLanBypass`,
-  the app rule at 101 = `Rt.LegacyPrioAppTunnel`, always with the fwmark selector). `cleanup-routing` runs the same app-mode
-  teardown first, then drains every rule at 96 and 98 with selector-less deletes (`NetCommand.UntilFails`).
+- **Crash recovery.** Teardown deletes the masked tunnel-app rule at 97 (`AppTunnelDefaultDeleteCommands`) and drains
+  every `fwmark 0x4946/0xffff` rule at 98 and 97 (`AppLocalDrainCommands`, delete until absent — no CIDR needs to be
+  known). `cleanup-routing` runs the same app-mode teardown first, then drains every rule at 96 and 98 with selector-less
+  deletes (`NetCommand.UntilFails`).
 - The doctor's routing probe (`LinuxProbe.Assess`) judges the two-mode shapes: mesh = nothing of ours (a "this device" rule
-  counts as a leftover); full = the fwmark escape is mandatory, the app rules — tunnel apps at 97 (masked, or the previous
-  exact form), "this device" at 98 and their LAN rules at 97 — are reported in the healthy detail, and an app rule at 101
-  is debris ([diagnostics doctor](../observability/diagnostics-doctor.md)).
+  counts as a leftover); full = the fwmark escape is mandatory, and the app rules — tunnel apps at 97, "this device" at 98 and
+  their LAN rules at 97 — are reported in the healthy detail ([diagnostics doctor](../observability/diagnostics-doctor.md)).
 
 More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
 
 # Interface
 
-- **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`), a derived `fullTunnel` (`mode != mesh`),
+- **Web API.** `GET /api/routing` returns `routeMode` (`full` | `mesh`),
   `exitNodes.appGroups` (`[{ name, gateway, apps, enabled }]`, `[]` when none; gateway `""` = not chosen; the STORED
-  groups, off ones included), `appRulesEnabled` / `domainRulesEnabled` (always booleans) and `allowedApps`, a read-only
-  mirror of the stored tunnel apps (omitted while empty). `PUT` accepts:
+  groups, off ones included) and `appRulesEnabled` / `domainRulesEnabled` (always booleans). `PUT` accepts:
   - `appRulesEnabled` / `domainRulesEnabled` and every group's `enabled`: present boolean sets, absent / null keeps (a
     group without `enabled` is on); any other type is a 400 (`<key> must be true or false`,
     `exitNodes.groups[i].enabled must be true or false`) before anything is written. They land in the same
     `MergeExitBlock` write as the exit block; a switches-only body goes through the section setters;
-  - `routeMode`: a non-string is a 400 (`routeMode must be a string — use full or mesh`); `apps` / `domains` are a 400
-    (`route mode '<x>' was removed — use full or mesh`); any other unknown name is a 400
+  - `routeMode`: a non-string is a 400 (`routeMode must be a string — use full or mesh`); an unknown name is a 400
     (`unknown route mode '<x>' — use full or mesh`);
   - it is validated with the other 400-capable slots before anything is written; JSON null means absent;
-  - `fullTunnel` is still accepted as an alias through the shim, and ignored when `routeMode` is present;
   - `exitNodes.default`: null = auto, `"local"` = this device, a node id = that node;
   - `exitNodes.appGroups`: a present array replaces (`[]` clears), absent or null keeps. It is validated inside the same
     `MergeExitBlock` as `groups` / `rules` (with `requireAppGateway` = the platform's `AppExitNodesUnsupported is null`), so
@@ -665,8 +634,6 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `an app group named “X” already exists` (case-insensitive), `app “firefox” is in two groups: “A” and “B”`,
     `app group “X” needs an exit node or this device` (only where a node per app can be picked),
     `app groups can use at most 8 different exit nodes (found N)` (`local` and `""` do not count);
-  - any `allowedApps` key is a 400 `allowedApps was replaced by exitNodes.appGroups`, checked with the other pre-write
-    validations;
   - host capabilities (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1), `RoutingApi.HostAppGroups`, run before the first slot is written, so these
     400s also write nothing): a group whose gateway is `local` on a host with `AppLocalUnsupported` →
     `app group “X”: this device is not available on <platform> — <reason>` (macOS today); an app id starting with `/` on a
@@ -683,10 +650,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   macOS) — see
   [desktop-client](../../clients/desktop-client.md#the-local-web-api-token-gated).
 - **CLI**, shared in Client.Core, so it works in every desktop binary:
-  - `<binary> route-mode` prints `route mode: full|mesh`, with ` (inferred — not stored yet)` when applicable;
+  - `<binary> route-mode` prints `route mode: full|mesh`;
   - `<binary> route-mode full|mesh` sets it: `route mode set to <mode> — applies at the next connect`;
-  - `route-mode apps|domains` exits 2 with `error: route mode '<x>' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'`;
-    another unknown name exits 2 with the error plus usage; extra arguments exit 2 with usage. Validation runs before the
+  - an unknown name exits 2 with `error: unknown route mode '<x>' — use full or mesh` plus usage; extra arguments exit 2 with usage. Validation runs before the
     store is opened, so nothing is written;
   - `exit-rules on|off` (aliases `enable|disable`, plan traffic-rules-switches; before it they exited 2 with "replaced by
     route modes") set the Domain rules switch — applied live by a running Full-tunnel client — and add a
@@ -793,7 +759,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `MESH_ONLY_HINT` in mesh, and with "domain rules are not available on <platform> — <reason>; rules are kept, not
     applied" on a host with `platform.localExit === false` (Android). The read-only mirror reads "unmatched traffic →
     auto | <node> | this device (direct)" (`unmatchedTargetLabel`), picked on the Connection page.
-  - The DNS card still keys off the derived `fullTunnel`.
+  - The DNS card's mesh-only warning keys off `routeMode === "mesh"`.
 
 # Verification
 
@@ -806,19 +772,20 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   offline id leaves them in charge, a LAN-bound app flow goes to the subnet's advertiser, the same packets without a hook
   follow the old order, DNS and ICMP never reach the hook; fragments follow their first fragment, nothing is remembered
   without a hook, the table stays bounded. `IpPacketTests`: `TryFlow`.
-- `RoutingSettingsTests`: absent key (FullTunnel false/true/absent), `apps` / `domains` / garbage → mesh + warning +
-  canonical rewrite, hot reload of a garbled key, full = no key, the mirror, the shim, switching never clears state, app
-  groups (round-trip, `AllowedApps` mirror, migration, lenient load, every merge error).
+- `RoutingSettingsTests`: absent key → full, unknown values → mesh + warning + canonical rewrite, hot reload of a
+  garbled key, full = no key, mesh = `"RouteMode": "mesh"` only, switching never clears state, app groups (round-trip,
+  lenient load, every merge error), an old-format file (stale keys, group-less rules) loads and the stale parts are gone
+  after the next save.
 - `LinuxPlatformAppModeTests`, `LinuxLocalExitCommandTests`, `LinuxAppSplitCommandTests`, `AppGatewaySlotsTests`,
   `LinuxAppScopeWatcherTests`, `DiagChecksTunRoutingTests`: app mode in both bases (also with only "this device" apps),
   exact command lists (per-value restores, per-slot SNAT, catch-all, MASQUERADE, rules 96/97/98), base flips leave the app
-  rules alone, the advertised-LAN rules follow the directory, cleanup removes new and old forms, slot assignment /
+  rules alone, the advertised-LAN rules follow the directory, cleanup removes every current rule, slot assignment /
   stickiness / reuse / overflow, remarking on a gateway change, the probe's verdicts.
 - `AppVpnMembershipTests`, `AppFlowGatewayResolverTests`, `AppRoutesTests`: the Android membership split, the owner lookup
   (node, no opinion, shared uid, cache hits, UDP / TCP expiry, 8 192 cap, rate-limited warning, routes change → new flows
   only), the routes split and the connect-note text.
-- `RouteModeCliTests`, `DesktopWebApiTests`: removed names rejected with the exact messages, nothing written; app groups
-  replace / keep / clear, each 400, a bad rule leaves the app groups unwritten, `allowedApps` → 400, the platform flags
+- `RouteModeCliTests`, `DesktopWebApiTests`: unknown names rejected with the exact message, nothing written; app groups
+  replace / keep / clear, each 400, a bad rule leaves the app groups unwritten, the platform flags
   (`appLocal` / `appLocalReason` / `appPaths`), `local` and path ids refused, normalized ids stored.
 - macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over layout-derived blobs — to be
   replaced by recorded macOS 26 dumps —, `so_e_pid` ≠ `so_last_pid`, 50 ms reuse, `AppIdForExecutable`),
@@ -831,9 +798,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   `MeshNodeLocalEgressTests` (local app beats node rule, node app beats local rule, defaults, fragments, destinations never
   handed to the sink, live wiring), `RouteModeEngineTests` (app mode with a `ReflectingPlatform`: TUN base, no carve-outs,
   install / rollback / teardown, `ConnectAppMode` gating), `AppFlowGatewayResolverTests` (owner TTL, `ReportLocal`).
-- Switches (plan traffic-rules-switches): `RoutingSettingsTests` (section and group round-trip, keys omitted when on, a
-  legacy `ExitRulesEnabled:false` keeps Domain rules on, `AppliedRules` / Domain off / observe-only, `ActiveAppGroups`
-  under every combination, the active `AllowedApps` mirror, hot reload), `RouteModeEngineTests` (switched-off app groups
+- Switches (plan traffic-rules-switches): `RoutingSettingsTests` (section and group round-trip, keys omitted when on,
+  `AppliedRules` / Domain off / observe-only, `ActiveAppGroups` under every combination, hot reload), `RouteModeEngineTests` (switched-off app groups
   count as absent for `ConnectRouteMode` / `ConnectAppsOnlyVpn` / `SessionAppRoutes` / `ConnectAppMode`),
   `DesktopWebApiTests` + goldens (`routing-switches`, `routing-bad-switch`, `routing-check-rules-off`), `RouteModeCliTests`
   (`on|off`, aliases, list markers, add into an off group), Vitest `traffic-switches.test.tsx`.
@@ -844,7 +810,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   gateway change, large UDP datagrams of a pinned app arrive, `ip rule` / iptables / ip6tables are clean after disconnect
   and after `kill -9` + `cleanup-routing`; on Android 10+ per-group nodes and "this device" apps (and the owner lookup's
   first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
-  by a tunnel app, live target flip, upgrades from files with `apps`, `domains`, garbage and no key); on macOS 26 the
+  by a tunnel app, live target flip, files with an unknown mode and no key); on macOS 26 the
   relay spike (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1) step 9 — until it passes "this device" stays disabled; the earlier reflection
   spike failed), per-group exit IPs
   (helper processes included), a CLI tool by path, and a clean `/etc/pf.conf` after disconnect / `kill -9` +
@@ -854,9 +820,9 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 
 - Out of scope (plans): domain rules on Android (VpnService bakes routes at `Establish()`); app groups on Windows (no app
   inventory) and on Linux cgroup v1; on macOS NetworkExtension / signed `.app` attribution, process-tree tracking and
-  IPv6 per-app routing; a per-app "auto" gateway (groups take "this device", a node or — when
-  migrated — not chosen); CLI editing of app groups; per-app statistics, per-app DNS and IPv6 inside the tunnel;
-  `RouteMode` in the stats session record (`SessionInfo.MeshOnly` stays); removing the `ExitRulesEnabled` key.
+  IPv6 per-app routing; a per-app "auto" gateway (groups take "this device", a node or — where a node per app cannot
+  be picked — not chosen); CLI editing of app groups; per-app statistics, per-app DNS and IPv6 inside the tunnel;
+  `RouteMode` in the stats session record (`SessionInfo.MeshOnly` stays).
 - Builds on [exit-node domain routing](exit-node-domain-routing.md), [local exit node](local-exit-node.md),
   [domain capture mode](domain-capture-mode.md), [mesh-only mode](mesh-only-mode.md),
   [LAN access through an exit node](lan-subnet-access.md) and the

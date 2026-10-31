@@ -13,7 +13,6 @@ param(
     [int]$WebPort = 0,         # embedded web UI port; 0 = default 8788; -1 = disabled
     [string]$WebHost = "127.0.0.1",   # web UI bind address
     [string]$WebToken,          # UI token; empty = generated + persisted to web-token.txt beside the exe (service mode)
-    [switch]$Stealth,           # force anti-DPI obfuscation on
     [switch]$DryRun,            # print what would happen; make no changes and need no admin
     [switch]$Remove,            # stop/disable/remove the service
     [switch]$PurgeData          # with --remove: delete LocalSystem's client state too
@@ -33,7 +32,6 @@ Options:
   -WebPort PORT      embedded web UI port (default 8788); pass -1 to disable it
   -WebHost HOST      web UI bind address (default 127.0.0.1)
   -WebToken CODE     UI token (default: generated and persisted to web-token.txt in service mode)
-  -Stealth           force anti-DPI obfuscation on
 
 Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
   -DryRun            print what would happen; make no changes and need no admin
@@ -107,7 +105,6 @@ else {
 
 # ---- program arguments (raw values — they go into service-args.json, not the service definition) -----
 $clientArgs = @("--config", $Config)
-if ($Stealth) { $clientArgs += "--stealth" }
 if ($WebPort -ne -1) {
     if ($WebPort -gt 0) { $clientArgs += @("--web", "$WebPort") } else { $clientArgs += "--web" }
     if ($WebHost)       { $clientArgs += @("--web-host", $WebHost) }
@@ -119,18 +116,15 @@ $installedBin = Join-Path $installDir "idnet-client-win.exe"
 Write-Host "== installing ${serviceName} (LocalSystem, auto-start) =="
 
 # Re-running updates in place: stop + delete the old service FIRST — a running service holds the exe image locked and
-# Copy-Item -Force would abort. A fresh machine has no service yet — both calls are then harmless no-ops. A machine
-# updated from the old powershell-stage scheme also loses its orphaned run.ps1 here.
+# Copy-Item -Force would abort. A fresh machine has no service yet — both calls are then harmless no-ops.
 if ($DryRun) {
     Write-Host "+ Stop-Service $serviceName ; sc.exe delete $serviceName"
-    Write-Host "+ remove '$(Join-Path $installDir 'run.ps1')' if present (orphaned entrypoint of the old powershell-stage scheme)"
 }
 else {
     Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue | Out-Null
     sc.exe delete $serviceName 2>$null | Out-Null
     # poll until the SCM drops the deleted name (~10 s max), then proceed — New-Service below fails loudly if it lingers
     for ($i = 0; $i -lt 40 -and (Get-Service -Name $serviceName -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
-    Remove-Item (Join-Path $installDir "run.ps1") -ErrorAction SilentlyContinue
 }
 
 if ($DryRun) { Write-Host "+ mkdir '$installDir' ; copy '$Bin' -> '$installedBin'" }

@@ -61,7 +61,7 @@ const count = (id: string) => renders[id] || 0;
 beforeEach(() => {
   stubServer({
     // a non-empty editor and capture list, so "not re-rendered" is not vacuous
-    "/api/routing": { localSubnets: [], exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b.com", gateway: "gw2" }] } },
+    "/api/routing": { localSubnets: [], exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }] } },
     "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
   });
 });
@@ -91,7 +91,7 @@ describe("render isolation", () => {
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
     await settle();
     act(() => (view.container.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // unfold G — member rows are hidden by default now…
-    expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content (the legacy ungrouped row never renders at all)
+    expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content
     expect(view.container.querySelectorAll("#capture-table .cap-member")).toHaveLength(1);
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
@@ -161,7 +161,7 @@ describe("render isolation", () => {
   it("a state frame re-renders the exit-node picker, not the Connection card or the profile table", async () => {
     const { view, es } = await renderAuthed();
     reset();
-    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
+    act(() => es.emit("state", { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
     await settle(); // the frame's /api/stats re-baseline lands too
     expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
     expect(count("exitNode")).toBeGreaterThan(0);

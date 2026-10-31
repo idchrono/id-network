@@ -51,26 +51,26 @@ describe("exit-rules editor", () => {
   it("add-rule-in-group appends into the target block with inherited gateway and a fresh uid", () => {
     const base = store({
       exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "", "A"), rule("b1.com", "", "B"), rule("u1.com", "gwU")], // u1 = the ungrouped tail the new row must land before
+      exitRules: [rule("a1.com", "", "A"), rule("b1.com", "", "B")],
     });
     const s = reducer(base, { type: "add-rule-in-group", groupUid: "g2", pattern: "  n.example " });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com", "n.example", "u1.com"]); // end of B's block, before the tail — table order stays == match priority
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com", "n.example"]); // end of B's block — table order stays == match priority
     const row = s.exitRules[2];
     expect(row).toMatchObject({ id: "", pattern: "n.example", gateway: "gwB", group: "B" }); // inherits the group's pick; no server id until save
     expect(row.uid).toBeTruthy();
-    expect(base.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com", "u1.com"]); // input untouched — a new array was dispatched
+    expect(base.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com"]); // input untouched — a new array was dispatched
   });
 
-  it("add-rule-in-group into an empty group lands before later groups and the ungrouped tail", () => {
+  it("add-rule-in-group into an empty group lands before later groups", () => {
     const base = store({
       exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "", "A"), rule("u1.com", "gwU")], // B has no members yet — its block is empty between A and the tail
+      exitRules: [rule("b1.com", "", "B")], // A has no members yet — its block is empty before B's
     });
-    const s = reducer(base, { type: "add-rule-in-group", groupUid: "g2", pattern: "n.example" });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "n.example", "u1.com"]); // appendRulesToGroups keeps the canonical layout without a re-sort
+    const s = reducer(base, { type: "add-rule-in-group", groupUid: "g1", pattern: "n.example" });
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["n.example", "b1.com"]); // appendRulesToGroups keeps the canonical layout without a re-sort
   });
 
-  it("add-rule-in-group for an unknown group uid is a no-op — never mints an ungrouped row", () => {
+  it("add-rule-in-group for an unknown group uid is a no-op — every rule belongs to a group", () => {
     const base = store({ exitGroups: [grp("g1", "A", "gwA")], exitRules: [rule("a1.com", "", "A")] });
     expect(reducer(base, { type: "add-rule-in-group", groupUid: "nope", pattern: "x.example" })).toBe(base); // state reference unchanged — no listeners fire either
   });
@@ -132,16 +132,16 @@ describe("exit-rules editor", () => {
     expect(s.exitGroups).toEqual([grp("g1", "A", "gw1"), grp("g2", "B", "gw9")]);
   });
 
-  it("delete-group removes the group AND all of its member rows — no demotion to an ungrouped tail (matched case-insensitively)", () => {
+  it("delete-group removes the group AND all of its member rows — nothing is demoted (matched case-insensitively)", () => {
     const base = store({
       exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "", "A"), rule("a2.com", "", "a"), rule("b1.com", "", "B"), rule("u1.com", "gwU")], // a2 refs the group lowercase — still its member
+      exitRules: [rule("a1.com", "", "A"), rule("a2.com", "", "a"), rule("b1.com", "", "B"), rule("b2.com", "", "B")], // a2 refs the group lowercase — still its member
     });
     const s = reducer(base, { type: "delete-group", uid: "g1" });
     expect(s.exitGroups).toEqual([grp("g2", "B", "gwB")]);
-    // B's block and any pre-existing ungrouped rows stay put — only the deleted group's members are gone; rule() derives the
+    // B's block stays put — only the deleted group's members are gone; rule() derives the
     // uid from the pattern, so toEqual also proves every survivor kept its row identity (no re-canonicalization rebuild)
-    expect(s.exitRules).toEqual([rule("b1.com", "", "B"), rule("u1.com", "gwU")]);
+    expect(s.exitRules).toEqual([rule("b1.com", "", "B"), rule("b2.com", "", "B")]);
   });
 
   it("delete-group of an unknown uid is a no-op", () => {
@@ -152,38 +152,36 @@ describe("exit-rules editor", () => {
   it("add-rules inserts each rule at the end of its group's block", () => {
     const base = store({
       exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "gwA", "A"), rule("b1.com", "gwB", "B"), rule("u1.com", "gwU")],
+      exitRules: [rule("a1.com", "gwA", "A"), rule("b1.com", "gwB", "B")],
     });
-    const s = reducer(base, { type: "add-rules", rules: [rule("a2.com", "gwA", "a"), rule("u2.com", "gwU")] });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "a2.com", "b1.com", "u1.com", "u2.com"]);
+    const s = reducer(base, { type: "add-rules", rules: [rule("a2.com", "gwA", "a"), rule("u2.com", "gwU")] }); // u2 names no group — not added
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "a2.com", "b1.com"]);
   });
 });
 
 describe("exit-rules reorder", () => {
   const groups = [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")];
-  const rules = [rule("a1", "", "A"), rule("a2", "", "A"), rule("b1", "", "B"), rule("u1", "gwU"), rule("u2", "gwU")];
+  const rules = [rule("a1", "", "A"), rule("a2", "", "A"), rule("b1", "", "B"), rule("b2", "", "B")];
   const base = () => store({ exitGroups: groups, exitRules: rules, exitSaved: { groups, rules, appGroups: [] } });
   const order = (s: Store) => s.exitRules.map((r) => r.pattern);
 
   it("move-exit-rule swaps with its neighbour inside a group block", () => {
     const s = reducer(base(), { type: "move-exit-rule", uid: "u-a2", dir: -1 });
-    expect(order(s)).toEqual(["a2", "a1", "b1", "u1", "u2"]);
+    expect(order(s)).toEqual(["a2", "a1", "b1", "b2"]);
     expect(s.exitRules[0]).toBe(rules[1]); // rows move, they are not rebuilt — uid and every field travel along
     expect(isTrafficDirty(s)).toBe(true); // a move is an unsaved edit
   });
 
-  it("move-exit-rule swaps inside the ungrouped tail", () => {
-    expect(order(reducer(base(), { type: "move-exit-rule", uid: "u-u1", dir: 1 }))).toEqual(["a1", "a2", "b1", "u2", "u1"]);
+  it("move-exit-rule swaps inside the last block", () => {
+    expect(order(reducer(base(), { type: "move-exit-rule", uid: "u-b1", dir: 1 }))).toEqual(["a1", "a2", "b2", "b1"]);
   });
 
   it("move-exit-rule is a no-op at a block edge and at the ends of the list", () => {
     const b = base();
     expect(reducer(b, { type: "move-exit-rule", uid: "u-a2", dir: 1 })).toBe(b); // last of A — B's block is not its neighbour
     expect(reducer(b, { type: "move-exit-rule", uid: "u-b1", dir: -1 })).toBe(b); // first of B
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-b1", dir: 1 })).toBe(b); // last of B — never into the ungrouped tail
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-u1", dir: -1 })).toBe(b); // first ungrouped
     expect(reducer(b, { type: "move-exit-rule", uid: "u-a1", dir: -1 })).toBe(b); // the very top
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-u2", dir: 1 })).toBe(b); // the very bottom
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-b2", dir: 1 })).toBe(b); // the very bottom
     expect(reducer(b, { type: "move-exit-rule", uid: "nope", dir: 1 })).toBe(b);
   });
 
@@ -191,9 +189,9 @@ describe("exit-rules reorder", () => {
     const s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
     expect(s.exitGroups.map((g) => g.name)).toEqual(["B", "A"]);
     expect(s.exitGroups.map((g) => g.uid)).toEqual(["g2", "g1"]);
-    expect(order(s)).toEqual(["b1", "a1", "a2", "u1", "u2"]); // members contiguous after their header, ungrouped last
+    expect(order(s)).toEqual(["b1", "b2", "a1", "a2"]); // members contiguous after their header
     expect(canonicalizeExitRules(s.exitRules, s.exitGroups).rules.map((r) => r.pattern)).toEqual(order(s)); // already canonical
-    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-b1", "u-a1", "u-a2", "u-u1", "u-u2"]);
+    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-b1", "u-b2", "u-a1", "u-a2"]);
     expect(isTrafficDirty(s)).toBe(true);
     // …and back again restores the saved order (not dirty)
     expect(isTrafficDirty(reducer(s, { type: "move-group", uid: "g2", dir: 1 }))).toBe(false);
@@ -209,15 +207,16 @@ describe("exit-rules reorder", () => {
   it("saving after moves sends the rules in displayed order", () => {
     let s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
     s = reducer(s, { type: "move-exit-rule", uid: "u-a2", dir: -1 });
-    s = reducer(s, { type: "move-exit-rule", uid: "u-u2", dir: -1 });
-    // the save PUT body is built by wireExitNodes over the store order — the same order the table renders top to bottom; legacy ungrouped rows (u2, u1) no longer leave the browser at all
+    s = reducer(s, { type: "move-exit-rule", uid: "u-b2", dir: -1 });
+    // the save PUT body is built by wireExitNodes over the store order — the same order the table renders top to bottom
     const wire = wireExitNodes(s.exitRules, s.exitGroups);
     expect(wire.groups).toEqual([{ name: "B", gateway: "gwB" }, { name: "A", gateway: "gwA" }]);
     expect(wire.rules.map((r) => [r.pattern, r.gateway, r.group])).toEqual([
+      ["b2", "gwB", "B"],
       ["b1", "gwB", "B"],
       ["a2", "gwA", "A"],
       ["a1", "gwA", "A"],
-    ]); // grouped members only — the ungrouped tail is dropped from every save/check body now that membership is mandatory
+    ]);
   });
 });
 
@@ -395,18 +394,13 @@ describe("state-frame staleness guard", () => {
     expect(reducer(s2, { type: "state-frame", st: frame("connecting", 8) })).toBe(s2);
   });
 
-  it("frames without seq stay always-fresh in both directions (old server / old frames)", () => {
-    const withSeq = reducer(store(), { type: "state-frame", st: frame("connected", 5) });
-    expect(reducer(withSeq, { type: "state-frame", st: frame("idle") }).st.state).toBe("idle"); // no incoming seq → accepted
-    const plain = reducer(store(), { type: "state-frame", st: frame("connecting") });
-    expect(reducer(plain, { type: "state-frame", st: frame("connected", 3) }).st.state).toBe("connected"); // no applied seq → accepted
+  it("the first stamped frame is always accepted — the initial store carries no seq", () => {
+    expect(reducer(store(), { type: "state-frame", st: frame("connected", 3) }).st.state).toBe("connected"); // no applied seq → accepted
   });
 
-  it("equal seq is last-write-wins as before; a legacy frame clears the stamp and everything becomes comparable-fresh again", () => {
+  it("equal seq is last-write-wins", () => {
     const s1 = reducer(store(), { type: "state-frame", st: frame("connecting", 6) });
     expect(reducer(s1, { type: "state-frame", st: frame("connected", 6) }).st.state).toBe("connected"); // same capture — not stale
-    const legacy = reducer(s1, { type: "state-frame", st: frame("idle") }); // an old-server frame lands (accepted) — no stamp on st now
-    expect(reducer(legacy, { type: "state-frame", st: frame("connecting", 2) }).st.state).toBe("connecting"); // no applied seq → accepted
   });
 
   it("the peers merge preserves stateSeq so the guard stays armed across presence pushes", () => {

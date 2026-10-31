@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using IdNet.Client.Cli;
 using IdNet.Core.Logging;
@@ -7,8 +6,8 @@ namespace IdNet.Tests;
 
 /// <summary>Level configuration (plan log-levels-serilog task 03): the desktop client's `--log-level` / IDNET_LOG_LEVEL parsing (valid,
 /// invalid, missing value, flag-beats-env precedence, default debug) through <see cref="CliOptions"/>, and the real server + client
-/// binaries: `--help` documents the flag and env (server marks `--verbose` deprecated/ignored), a bad level exits 2 with usage, and the
-/// server still starts with the deprecated `--verbose`.</summary>
+/// binaries: `--help` documents the flag and env (the server's has no `--verbose`), a bad level exits 2 with usage, and the server rejects
+/// the removed `--verbose` flag and `serve` alias.</summary>
 public class LogLevelConfigTests
 {
     private const string Usage = "usage: test-binary [options]";
@@ -92,15 +91,15 @@ public class LogLevelConfigTests
     }
 
     [Fact]
-    public async Task Server_Help_Documents_The_Log_Level_And_Marks_Verbose_Deprecated()
+    public async Task Server_Help_Documents_The_Log_Level_And_No_Verbose_Flag()
     {
         var (exit, stdout, _) = await RunToExit("idnet-server.dll", ["--help"]);
 
         Assert.Equal(0, exit);
         Assert.Contains("--log-level LEVEL", stdout);
         Assert.Contains("IDNET_LOG_LEVEL", stdout);
-        Assert.Contains("--verbose              DEPRECATED and ignored", stdout);
-        Assert.Contains("IDNET_VERBOSE (deprecated, ignored)", stdout);
+        Assert.DoesNotContain("--verbose", stdout);
+        Assert.DoesNotContain("IDNET_VERBOSE", stdout);
     }
 
     [Fact]
@@ -121,33 +120,16 @@ public class LogLevelConfigTests
         Assert.False(Directory.Exists(Path.Combine(data, "logs")), "a rejected level must fail before the file log is created");
     }
 
-    [Fact]
-    public async Task Server_Still_Starts_With_The_Deprecated_Verbose_Flag_And_A_Log_Level()
+    [Theory]
+    [InlineData("--verbose", "unknown option '--verbose'")]
+    [InlineData("serve", "unknown command 'serve'")]
+    public async Task Server_Rejects_The_Removed_Verbose_Flag_And_Serve_Alias_With_Exit_2_And_Usage(string arg, string error)
     {
-        var dll = Path.Combine(AppContext.BaseDirectory, "idnet-server.dll");
-        var psi = StartInfo(dll, ["--verbose", "--log-level", "info", "--data", TempDir(), "--psk-hex", "0123456789abcdef",
-            "--tcp", "0", "--udp", "0"]); // ephemeral binds: a probed-then-released port (TCP-probed for UDP, at that) races the parallel socket tests
-        using var proc = Process.Start(psi)!;
-        var lines = new ConcurrentQueue<string>();
-        proc.OutputDataReceived += (_, e) => { if (e.Data is not null) { lines.Enqueue(e.Data); } };
-        proc.ErrorDataReceived += (_, e) => { if (e.Data is not null) { lines.Enqueue(e.Data); } };
-        proc.BeginOutputReadLine();
-        proc.BeginErrorReadLine();
-        try
-        {
-            var deadline = Stopwatch.StartNew();
-            while (deadline.ElapsedMilliseconds < 60_000 && !lines.Any(l => l.Contains("Ctrl+C to stop.")) && !proc.HasExited)
-            {
-                await Task.Delay(50);
-            }
+        var (exit, _, stderr) = await RunToExit("idnet-server.dll", [arg, "--data", TempDir()]);
 
-            Assert.True(lines.Any(l => l.Contains("Ctrl+C to stop.")), "server did not start with --verbose:\n" + string.Join("\n", lines));
-        }
-        finally
-        {
-            try { if (!proc.HasExited) { proc.Kill(entireProcessTree: true); } } catch { /* already gone */ }
-            try { await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); } catch { /* killed anyway */ }
-        }
+        Assert.Equal(2, exit);
+        Assert.Contains(error, stderr);
+        Assert.Contains("lightweight self-hosted mesh VPN, server side", stderr);
     }
 
     private static async Task<(int Exit, string Stdout, string Stderr)> RunToExit(string dll, string[] args, (string Name, string Value)? env = null)

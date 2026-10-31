@@ -60,7 +60,7 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
                                  MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # app groups: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" local relay
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
-src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, legacy migration, APK update flow) — see its README.md
+src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, APK update flow) — see its README.md
 src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only
 src/IdNet.WebShared/responsive/        # responsive.css (compact/medium zones, coarse-pointer sizing, sheets, card tables) + PageMenu.tsx (compact ☰ menu) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)

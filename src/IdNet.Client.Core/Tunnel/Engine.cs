@@ -167,13 +167,7 @@ public sealed class Engine
     /// <summary>A tunnel session's identity + start time — for the stats session record. <see cref="FullTunnel"/> keeps
     /// its historical meaning "not an exit node" (plan mesh-only-mode risk #2): a mesh-only session records
     /// FullTunnel=true AND <see cref="MeshOnly"/>=true, so stats semantics never shift under existing rows.</summary>
-    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool MeshOnly = false)
-    {
-        /// <summary>Deprecated compat field of the stats/session wire shape (plan control-channel-stealth-always-on):
-        /// current builds seal every session unconditionally, so this reports the constant TRUE — kept one release for
-        /// the shared SPA, then removed together with the other stealth status fields.</summary>
-        public bool Stealth => true;
-    }
+    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool MeshOnly = false);
 
     /// <summary>The session ended: the final status text IS the end reason
     /// ("disconnected" / "stopped" / "error: …"), plus the node's FINAL traffic counters (read while the node is
@@ -330,10 +324,6 @@ public sealed class Engine
         get { lock (_gate) { return _reconCts is not null; } }
     }
     public string? ProfileLabel => _session?.Params.ProfileLabel;
-    /// <summary>Deprecated compat for /api/state (plan control-channel-stealth-always-on): every current-build session seals
-    /// its control channel and UDP plane unconditionally — this reports the constant TRUE so the shared SPA keeps showing a
-    /// sealed connection; removed one release later together with the field itself.</summary>
-    public bool Stealth => true;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
     /// <summary>The LIVE session's effective mode (plan mesh-only-mode) — a settings flip applies at the next connect.</summary>
     public bool MeshOnly => _session?.Params.MeshOnly ?? false;
@@ -706,7 +696,7 @@ public sealed class Engine
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
-            // Plan route-mode-selector: only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — mesh-only / exit-node keep the legacy pick order.
+            // Plan route-mode-selector: only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — mesh-only / exit-node keep the plain selection pick order.
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
             Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
@@ -726,7 +716,7 @@ public sealed class Engine
                 Access: Access, // per-peer access rules (plan mesh-inter-device-access); null = allow all
                 ProtectSocket: _platform.SocketProtector, // Android: VpnService.protect keeps idnet's own sockets out of its VPN route; null everywhere else (identical to the pre-platform-hook behavior)
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
-                RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = legacy pick order
+                RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = plain selection pick order
                 Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
                 FlowGatewayFor: flowGatewayFor)); // the flow's app gateway beats the rules; null = no app identity on this host / not a rule-applying session
             // One handler instance, kept on the session: events must be unsubscribed with the
@@ -774,7 +764,7 @@ public sealed class Engine
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
-            // Plan mesh-only-mode: FullTunnel keeps its historical "not an exit node" meaning (stats rows unchanged); MeshOnly rides along as its own slot. SessionInfo.Stealth reports the compat constant TRUE (sealed unconditionally).
+            // Plan mesh-only-mode: FullTunnel keeps its historical "not an exit node" meaning (stats rows unchanged); MeshOnly rides along as its own slot.
             SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode, p.MeshOnly));
             _ = Task.Run(() => PumpAsync(session));
             return null;

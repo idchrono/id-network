@@ -40,8 +40,8 @@ export default function ExitNodeSetting() {
   // auto: what the live session actually picked (shared with the status hero's exit line); an explicit target: that target
   const live = target === AUTO_TARGET ? gatewayStatusLine(st) : "";
   const gatewayStatus = live || `unmatched traffic → ${unmatchedTargetLabel(target, gateways)}`;
-  // a live session that applies the pick right away: Full tunnel (an old backend without st.routeMode: not mesh only), not an exit node
-  const liveFull = up && !st.exitNode && (st.routeMode ? st.routeMode === "full" : !st.meshOnly);
+  // a live session that applies the pick right away: Full tunnel, not an exit node
+  const liveFull = up && !st.exitNode && st.routeMode === "full";
 
   const pickTarget = async (id: string) => {
     const def = id === AUTO_TARGET ? null : id;

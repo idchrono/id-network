@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the idnet desktop CLIENT to a remote host over SSH as a full-tunnel mesh member.
-# No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
+# Builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
 # installs a systemd unit there via scripts/install-service-linux.sh desktop (every connection is full tunnel) — no .NET needed
 # on the target.
 #
@@ -35,7 +35,7 @@ Deploy the idnet desktop client to a remote host over SSH as a full-tunnel mesh 
 
 Usage: scripts/deploy-client-node.sh [options] <user@host>
 
-No container involved: the standalone binary is built here, rsynced to the target and installed as
+The standalone binary is built here, rsynced to the target and installed as
 a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 The client joins the mesh in full-tunnel mode — all internet traffic routes through the mesh's
 exit-node. Exit-node selection is available at runtime via the web UI (GET /api/gateways,

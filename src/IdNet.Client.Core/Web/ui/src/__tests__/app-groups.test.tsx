@@ -6,11 +6,11 @@
 // - drafts: nothing is sent until the ONE bar's save (nav dot + beforeunload meanwhile); the save is ONE PUT carrying exitNodes.groups /
 //   rules and — only when the app part is dirty — appGroups; discard restores app groups, domain groups and rules together; a server 400
 //   keeps every draft; a "not chosen" ("") gateway blocks the save on a host that picks a node per app (message, no request);
-// - capability gating: no platform.apps (Windows-like, Linux cgroup v1, an old backend) → inactive with the reason and /api/apps never
+// - capability gating: no platform.apps (Windows-like, Linux cgroup v1, no platform info) → inactive with the reason and /api/apps never
 //   fetched; Android 8–9-like (apps, no appExitNodes) → app groups work, node options disabled with the reason; Mesh only → inert;
 //   /api/apps is fetched once, when the Traffic rules sub-tab is first shown on a capable host;
-// - macOS (plan macos-app-groups): appLocal false → "this device" disabled with appLocalReason (a new group never starts on it), appLocal
-//   absent (older backend) → as before; appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
+// - macOS (plan macos-app-groups): appLocal false → "this device" disabled with appLocalReason (a new group never starts on it);
+//   appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
@@ -102,7 +102,7 @@ describe("Traffic rules → app groups: capability gating", () => {
   it.each([
     ["windows-like (no app flag)", { name: "Windows", localExit: true }, "app selection is not available on this device"],
     ["linux on cgroup v1 (apps: false, its own reason)", { name: "Linux", apps: false, appsReason: "cgroup v2 is not mounted", localExit: true }, "cgroup v2 is not mounted"],
-    ["an old backend without any platform info", null, "app selection is not available on this device"],
+    ["no platform info at all", null, "app selection is not available on this device"],
   ])("%s: the section is inactive with the reason, no table or buttons, and /api/apps is never fetched", async (_label, platform, reason) => {
     const { c, fetchMock } = await openTraffic(platform);
     expect(c.querySelector("#app-groups-editor h3")!.textContent).toBe("App rules"); // plan traffic-rules-switches: the section is "App rules"
@@ -414,7 +414,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
   });
 
   it("a domain-only save omits appGroups — the stored app groups are kept as they are", async () => {
-    const { c, fetchMock } = await openTraffic(LINUX, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]), { persist: true }); // a migrated "not chosen" group…
+    const { c, fetchMock } = await openTraffic(LINUX, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]), { persist: true }); // a "not chosen" group…
     act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
     fireEvent.change(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "b\\.com" } });
     await save(c);
@@ -564,16 +564,6 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
       ["", "follow the Connection page target", true],
       ["local", "this device (own internet) — not available here", true],
     ]);
-  });
-
-  it("appLocal absent (an older backend): 'this device' behaves as before — enabled, plain label, no reason line", async () => {
-    const older = { name: "macOS", apps: true, localExit: true, appExitNodes: true };
-    const { c } = await openTraffic(older, routing(MAC_GROUPS));
-    expect(options(gwSelect(c, "Browsers"))[0]).toEqual(["local", "this device (own internet)", false]);
-    expect(gwSelect(c, "Browsers").querySelector<HTMLOptionElement>('option[value="local"]')!.title).toBe("this device's own internet — direct, outside the tunnel");
-    expect(c.querySelector("#app-groups-local-unavailable")).toBeNull();
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    expect(options(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!)[0]).toEqual(["local", "this device (own internet)", false]);
   });
 
   it("appPaths: 'add by path' (labelled, absolute paths only) adds to the chosen group's draft like a pick; the member row shows the path", async () => {

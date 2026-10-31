@@ -139,9 +139,7 @@ public sealed class DesktopApp
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
-        var routingFile = routingPath ?? RoutingSettings.DefaultPath;
-        RoutingSettings.SeedFromLegacyProfiles(_profilesPath, routingFile); // one-time: rescue the per-profile LocalSubnets / DnsMode+DohProvider a pre-move profiles.json still carries
-        Routing = new RoutingSettings(routingFile);
+        Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
         AccessRules = new AccessRuleStore(accessRulesPath);
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
@@ -239,7 +237,6 @@ public sealed class DesktopApp
             state = e.State.ToString().ToLowerInvariant(),
             status = e.Status,
             profile = e.ProfileLabel,
-            stealth = e.Stealth,
             exitNode = e.ExitNode,
             meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
             routeMode = e.RouteMode?.ToWire(), // plan route-mode-selector: the LIVE session's EFFECTIVE mode, full | mesh (after the Android direct-target + empty-app-list mesh fallback; null while idle) — the stored one is GET /api/routing's

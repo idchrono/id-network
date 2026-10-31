@@ -52,7 +52,7 @@ public sealed record DeviceStatus(
     DateTime LastSeenUtc,       // last control frame received; basis for both Online and a "last seen" column
     string? PublicEndpoint,     // observed public UDP endpoint "ip:port"; null until learned via whoami/relay
     bool Gateway = false,       // advertises internet exit (full-tunnel) service
-    string ClientVersion = "",  // build stamp reported at registration; "" when an old client omitted it
+    string ClientVersion = "",  // build stamp reported at registration
     string Transport = "udp")   // data-plane path the server delivers this member's frames over: "tcp" while a data-link is bound, else "udp" (plan tcp-data-transport)
 { }
 

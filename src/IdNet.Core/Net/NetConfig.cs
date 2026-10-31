@@ -43,13 +43,6 @@ public static class Rt
     /// own sockets keep their loop-avoidance escape, and it must NOT share priority 100 — <see cref="NetConfig.InstallGlobalTunnelDefault"/>/<see cref="NetConfig.RemoveGlobalTunnelDefault"/> delete "the first" rule at that priority without a selector, which would eat a subnet rule (or leave the catch-all behind) on a live mode switch.</summary>
     public const int PrioTunnelSubnet = 101;
 
-    /// <summary>Where older builds put the LAN bypass (shared with the direct carve-outs) — deleted for crash recovery only.</summary>
-    public const int LegacyPrioLanBypass = 98;
-
-    /// <summary>Where older builds put the app rule (shared with the advertised-subnet rules) — deleted, always with the fwmark
-    /// selector, for crash recovery only.</summary>
-    public const int LegacyPrioAppTunnel = 101;
-
     /// <summary>Packet/connection mark of the tunnel apps' traffic (plan linux-per-app-split-tunnel) — "IE", next to
     /// idnet's own socket mark <see cref="MeshNode.SocketMark"/> (0x4944, "ID"), which it must never overwrite. Plan
     /// traffic-rules-app-groups: the low half of every tunnel slot's mark (<see cref="AppTunnelMark"/>) and slot 0's mark itself.</summary>
@@ -118,7 +111,7 @@ public sealed record NetCommand(string Tool, string Arguments, bool Quiet = fals
 public static class NetConfig
 {
     /// <summary>Address the TUN and route the joined network's overlay subnet through it. The subnet comes from
-    /// the server's Registered reply (per-network CIDR); the legacy default is 100.64.0.0/16. TUN is layer-3, so one
+    /// the server's Registered reply (per-network CIDR); the parameter default is 100.64.0.0/16. TUN is layer-3, so one
     /// route for the whole subnet — no ARP. Dispatches to <see cref="MacNetConfig"/> on macOS (ifconfig/route).
     /// <paramref name="mtu"/> defaults to 1400.</summary>
     public static void ConfigureInterface(string iface, IPAddress ip, string subnet = "100.64.0.0/16", int mtu = 1400)
@@ -129,7 +122,7 @@ public static class NetConfig
         RunIpc($"route replace {subnet} dev {iface}");
     }
 
-    /// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the legacy mesh).</summary>
+    /// <summary>Prefix length of a CIDR ("100.64.0.0/16" → 16); tolerant of a bare address (defaults to 16, the default network's prefix).</summary>
     public static int Prefix(string subnetCidr)
     {
         var slash = subnetCidr.IndexOf('/');
@@ -177,7 +170,7 @@ public static class NetConfig
         if (OperatingSystem.IsMacOS()) { MacNetConfig.TeardownFullTunnel(serverIp, localSubnets); return; }
         RunIpcQuiet($"rule del priority {Rt.PrioMarked}");
         RunIpcQuiet($"rule del priority {Rt.PrioTunnel}");
-        RunAll(LanBypassTeardownCommands(localSubnets)); // the current slot AND an older build's (crash recovery) — all best effort
+        RunAll(LanBypassRemoveCommands(localSubnets)); // all best effort
         RunIpcQuiet($"route flush table {Rt.Table}");
     }
 
@@ -231,16 +224,6 @@ public static class NetConfig
     internal static IReadOnlyList<NetCommand> LanBypassRemoveCommands(IReadOnlyList<string>? localSubnets) =>
         [.. Cidrs(localSubnets).Select(c => new NetCommand("ip", LanBypassDeleteCommand(c), Quiet: true))];
 
-    /// <summary>The session-end form (exposed for tests; no execution): the current slot plus an older build's LAN bypass at
-    /// <see cref="Rt.LegacyPrioLanBypass"/> (crash recovery). Only at session end, never on a live flip — that slot now holds the
-    /// session's direct carve-outs.</summary>
-    internal static IReadOnlyList<NetCommand> LanBypassTeardownCommands(IReadOnlyList<string>? localSubnets) =>
-        [.. Cidrs(localSubnets).SelectMany(c => new NetCommand[]
-        {
-            new("ip", LanBypassDeleteCommand(c), Quiet: true),
-            new("ip", $"rule del to {c} priority {Rt.LegacyPrioLanBypass} lookup main", Quiet: true),
-        })];
-
     /// <summary>Install the LAN bypass; a failing CIDR is logged and skipped — one bad entry must not block the session.</summary>
     public static void InstallLanBypass(IReadOnlyList<string>? localSubnets)
     {
@@ -262,8 +245,7 @@ public static class NetConfig
 
     public static void AddDirectRoute(IPAddress ip) { RunIpcQuiet(DirectRouteDeleteCommand(ip)); RunIpc(DirectRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveDirectRoute(IPAddress ip) => RunIpcQuiet(DirectRouteDeleteCommand(ip));
-    /// <summary>Its delete — deliberately WITHOUT a fwmark selector: the kernel compares only the selectors a delete names, so it
-    /// also removes the fwmark-scoped app-mode form older builds installed (crash recovery, plan route-mode-selector).</summary>
+    /// <summary>Its delete.</summary>
     internal static string TunnelRouteDeleteCommand(IPAddress ip) => $"rule del to {ip}/32 priority {Rt.PrioTunnel} lookup {Rt.Table}";
 
     public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet(TunnelRouteDeleteCommand(ip)); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
@@ -365,13 +347,9 @@ public static class NetConfig
     /// <summary>The ordered app-mode teardown (exposed for tests; no execution) — all best effort, so it is idempotent and
     /// tolerant of "doesn't exist" (never installed, already removed). The per-scope chains are flushed FIRST: under
     /// iptables-legacy a stale cgroup rule makes every other edit of its table fail, unhooking included (spike finding 2b).
-    /// The app rule goes from its slot in both forms (the masked one and the previous build's exact one, <see cref="AppTunnelDefaultDeleteCommands"/>)
-    /// AND from an older build's slot (<see cref="Rt.LegacyPrioAppTunnel"/>, fwmark selector — the advertised-subnet rules there
-    /// survive). Plan traffic-rules-app-groups: every "this device" rule — the local rule at 98 and its advertised-LAN rules at 97 —
-    /// is drained by its fwmark selector until none is left (no CIDR needs to be known, so crash recovery removes them too).
-    /// Fwmark-scoped into-tunnel /32 rules (only older builds installed them — app mode no longer meets local exit, plan
-    /// route-mode-selector) are not listed: <see cref="RemoveTunnelRoute"/> (and the local-exit leftover cleanup built on it)
-    /// still deletes them, its delete names no fwmark.</summary>
+    /// The app rule goes from its slot (<see cref="AppTunnelDefaultDeleteCommands"/>). Plan traffic-rules-app-groups: every "this
+    /// device" rule — the local rule at 98 and its advertised-LAN rules at 97 — is drained by its fwmark selector until none is left
+    /// (no CIDR needs to be known, so crash recovery removes them too).</summary>
     public static IReadOnlyList<NetCommand> AppModeTeardownCommands() =>
     [
         new("iptables", $"-t mangle -F {AppScopeChain}", Quiet: true),
@@ -387,12 +365,11 @@ public static class NetConfig
         new("ip6tables", $"-X {AppV6Chain}", Quiet: true),
         .. AppTunnelDefaultDeleteCommands(),
         .. AppLocalDrainCommands(),
-        new("ip", $"rule del fwmark {Hex(Rt.AppMark)} priority {Rt.LegacyPrioAppTunnel} lookup {Rt.Table}", Quiet: true),
     ];
 
     /// <summary>What <see cref="CleanupRouting"/> runs on Linux before the full-tunnel teardown (exposed for tests; no execution):
-    /// the app-mode teardown (app rule at 97 in both forms and at the old 101, every "this device" rule at 97 / 98), then drain the
-    /// LAN bypass slot (96) and the direct slot (98 — also an older build's LAN bypass). After a crash no CIDR or IP is known, so
+    /// the app-mode teardown (app rule at 97, every "this device" rule at 97 / 98), then drain the
+    /// LAN bypass slot (96) and the direct slot (98). After a crash no CIDR or IP is known, so
     /// these deletes are selector-less and repeat until the slot is empty; both slots are idnet's own, like 99/100 which
     /// <see cref="TeardownFullTunnel"/> deletes that way.</summary>
     internal static IReadOnlyList<NetCommand> CleanupRoutingCommands() =>
@@ -454,13 +431,11 @@ public static class NetConfig
     /// plan full-tunnel-app-domain-rules).</summary>
     public static string AppTunnelDefaultCommand() => $"rule add fwmark {AppTunnelSelector} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
 
-    /// <summary>Its delete (exposed for tests; no execution): the masked rule AND the exact <c>fwmark 0x4945</c> form the previous
-    /// build installed in the same slot — a delete compares the mask it names, so neither form removes the other. Always with the
-    /// fwmark selector, so nothing else in the slot is ever touched; both best effort.</summary>
+    /// <summary>Its delete (exposed for tests; no execution) — always with the fwmark selector, so nothing else in the slot is ever
+    /// touched; best effort.</summary>
     public static IReadOnlyList<NetCommand> AppTunnelDefaultDeleteCommands() =>
     [
         new("ip", $"rule del fwmark {AppTunnelSelector} priority {Rt.PrioAppTunnel} lookup {Rt.Table}", Quiet: true),
-        new("ip", $"rule del fwmark {Hex(Rt.AppMark)} priority {Rt.PrioAppTunnel} lookup {Rt.Table}", Quiet: true),
     ];
 
     /// <summary>The <c>ip</c> arguments of the "this device" apps' rule (plan traffic-rules-app-groups): their marked traffic →
@@ -520,7 +495,7 @@ public static class NetConfig
         }
     }
 
-    /// <summary>Add the app rule (<see cref="Rt.PrioAppTunnel"/>); delete-then-add (both forms) converges over stale state.</summary>
+    /// <summary>Add the app rule (<see cref="Rt.PrioAppTunnel"/>); delete-then-add converges over stale state.</summary>
     public static void InstallAppTunnelDefault() { RunAll(AppTunnelDefaultDeleteCommands()); RunIpc(AppTunnelDefaultCommand()); }
 
     /// <summary>Remove the app rule (best effort, never throws).</summary>
@@ -543,15 +518,11 @@ public static class NetConfig
     {
         if (OperatingSystem.IsLinux())
         {
-            RunAll(CleanupRoutingCommands()); // app-mode chains, app rule (97 in both forms, old 101), "this device" rules (97 / 98), LAN bypass (96) and direct (98) slots a killed run left behind; all best effort
+            RunAll(CleanupRoutingCommands()); // app-mode chains, app rule (97), "this device" rules (97 / 98), LAN bypass (96) and direct (98) slots a killed run left behind; all best effort
         }
 
         TeardownFullTunnel();
         DnsRedirect.Remove(); // Linux-only, best effort (no-op elsewhere)
-        if (OperatingSystem.IsMacOS())
-        {
-            MacNetConfig.RemoveResolver(); // the mesh zone goes back to the system resolver
-        }
     }
 
     /// <summary>Wait for an overlay IP to appear — the server hands one out at registration (success), so this polls

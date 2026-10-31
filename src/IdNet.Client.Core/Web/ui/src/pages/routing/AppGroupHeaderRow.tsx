@@ -4,7 +4,7 @@
 // the input first, so the store holds the committed name at save time. The chevron toggles this group's member rows (visibility is
 // LOCAL state owned by AppGroupsEditor, name-keyed, default all folded); a rename tells the editor so an open group stays open. No ↑/↓:
 // the order of app groups means nothing to the user. Deleting a group takes its apps with it (they leave every group); a non-empty
-// group asks first. The gateway select is AppGatewayOptions: a "not chosen" group (migrated from the old flat app list) on a host that
+// group asks first. The gateway select is AppGatewayOptions: a "not chosen" group (follows the Connection page target) on a host that
 // picks a node per app is highlighted with "pick an exit node" — the save refuses it until one is picked; on a per-app VPN (Android) a
 // "this device" group says that its apps stay outside the VPN, without mesh access. Everything is disabled in Mesh only (inert).
 // Plan traffic-rules-switches: a checkbox before the name ("enable group <name>", id minted on the uid) is the group's own switch — a
@@ -67,7 +67,7 @@ export default function AppGroupHeaderRow({
     d({ type: "delete-app-group", uid: g.uid });
   };
 
-  const needsPick = g.gateway === "" && platform?.appExitNodes === true; // a migrated "not chosen" group where a node can be picked
+  const needsPick = g.gateway === "" && platform?.appExitNodes === true; // a "not chosen" group where a node can be picked
   const outsideVpn = g.gateway === LOCAL_EXIT && platform?.localExit !== true; // a per-app VPN: "this device" apps are outside it
 
   return (

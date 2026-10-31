@@ -229,7 +229,7 @@ public sealed class RouteModeEngineTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
-        Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
+        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
         Assert.Null(app.App.Routing.SetExitNodes(Gateway.Local, []));
 
         Assert.Equal((RouteMode.Full, false), app.App.ConnectRouteMode());
@@ -292,11 +292,11 @@ public sealed class RouteModeEngineTests
     {
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
         Assert.Null(android.App.Routing.SetExitNodes(Gateway.Local, []));
-        Assert.Null(android.App.Routing.SetAllowedApps(["org.example.browser"]));
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
         android.App.ExitNode = true; // an exit node ignores apps/domains exactly as before
         Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
         Assert.False(android.App.ConnectAppsOnlyVpn());
-        Assert.Null(android.App.Routing.SetAllowedApps([]));
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, []));
         Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode()); // an empty list must not turn it into a refused mesh-only connect
 
         using var desktop = new AppFixture(new RecordingPlatform()); // per-destination routing: "this device" is the LOCAL base, whatever the list
@@ -375,7 +375,7 @@ public sealed class RouteModeEngineTests
         await using var fx = MeshServerFixture.Create();
         using var app = new AppFixture(new RecordingPlatform());
         app.App.Apps = new FakeInventory();
-        Assert.Null(app.App.Routing.SetAllowedApps(["org.example.browser"]));
+        Assert.Null(app.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["org.example.browser"])]));
         Assert.Equal(["org.example.browser"], app.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored mode answers (the pre-session connect note)
         var profile = app.AddProfile(fx);
 

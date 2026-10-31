@@ -44,15 +44,15 @@ public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string>
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
 /// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.
-/// <see cref="Group"/> (plan exit-node-rule-groups) is an optional membership label resolved against the store's group list;
-/// null/absent = ungrouped. The engine never reads it — only pattern + gateway compile into the policy.</summary>
+/// <see cref="Group"/> (plan exit-node-rule-groups) is the membership label resolved against the store's group list —
+/// required by the store (a rule without it is rejected on write and not read on load). The engine never reads it — only pattern + gateway compile into the policy.</summary>
 public sealed record ExitNodeRule(string Id, string Pattern, string Gateway, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
 
 /// <summary>The compiled exit-node routing policy shared with every live session (plan exit-node-domain-rules):
 /// precompiled regexes in file order plus the persisted default gateway. Hosts swap in a new snapshot when the
 /// settings change — hot reload from the web UI or CLI; readers on the TUN path always see one consistent immutable
 /// snapshot, exactly like <see cref="IdNet.Core.Mesh.PeerAccessPolicy"/>. An empty policy (no rules and no default)
-/// expresses NO opinion: candidates come back empty and routing falls through to the legacy anchor/auto-pick.</summary>
+/// expresses NO opinion: candidates come back empty and routing falls through to the selection anchor/auto-pick.</summary>
 public sealed class ExitRoutingPolicy
 {
     /// <summary>A rule in its compiled form: pattern + target gateway.</summary>

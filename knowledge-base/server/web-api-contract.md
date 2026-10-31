@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: mesh-status-endpoint
     resource: src/IdNet.Server/Web/MeshStatusEndpoint.cs
     title: GET /api/server/mesh (merged single-node shape)
@@ -148,17 +151,16 @@ registration naming any other network is refused with `single-network server —
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
-Request `{ "name": "office-phone" }` — the legacy `stealth` body field is still accepted but IGNORED (deprecated;
-plan control-channel-stealth-always-on): sealing is unconditional in current builds, so nothing here can turn it off.
+Request `{ "name": "office-phone" }` — the only field. Sealing is unconditional (plan control-channel-stealth-always-on),
+so there is no stealth switch; a stray `stealth` key is ignored like any unknown property.
 `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
 device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`. A missing or malformed
 JSON body (absent/uninferable Content-Type included) reads as an empty name → that same `400`, never a raw 500
 (plan admin-public-exposure-hardening task 03).
 There is **no `serverHost` field** (plan auto-server-address): the address the device dials is the server's own
-auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort —
-old clients/UIs sending the field are ignored. (Plan server-controlled-dns: the old `dns` body field is gone — clients
-no longer carry resolver settings; a stray `dns` key in the request is ignored like any unknown property. There is no
-network field either — every client belongs to the single `default` network.)
+auto-detected WAN address (`GET /api/server/address` below), with the request's `Host` header only as a last resort; a
+stray `serverHost` key is ignored. (Clients carry no resolver settings either (plan server-controlled-dns) — a stray
+`dns` key is ignored like any unknown property. There is no network field — every client belongs to the single `default` network.)
 
 Response `201 application/json` — a **one-time join link**, not the config (the private key never reaches the admin
 UI or the clipboard anymore):
@@ -176,7 +178,7 @@ as the config — the auto-detected WAN address, request `Host` as last resort �
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
-`pskHex`, `clientId`, `network`, `name`, `server`/ports, `stealth` — always `true`, minted only as wire compat read by OLD clients; current builds ignore it) now leaves the server only through
+`pskHex`, `clientId`, `network`, `name`, `server`/ports — no `stealth` field) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
 registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a leaked config
@@ -244,8 +246,7 @@ on either `/join/…` route, and the token is never logged.
 
 Clients import via `ClientConfig.FetchAsync(url)` (Core): it normalizes a bare page link (`/join/<token>` →
 `/join/<token>/config`) and maps `404` to "join link is expired, already used, or unknown — generate a new one in
-the server web ui". A new client pointed at an old server gets the same `404` — the error reads as a hint to update
-the server or import a config file.
+the server web ui".
 
 ### GET /api/clients — configured clients (IClientAdmin.GetClients + live presence)
 

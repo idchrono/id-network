@@ -1,8 +1,8 @@
 // The "App rules" section of the Routing page's Traffic rules sub-tab (plan traffic-rules-switches renamed it from "App groups" — the
 // section and its texts only: texts about ONE group keep "app group", code and JSON keep appGroups) — the app groups (plan
 // traffic-rules-app-groups; the successor of the retired Apps sub-tab's flat app list — plan full-tunnel-app-domain-rules, android-web-ui-parity task 09, linux-per-app-split-tunnel): apps collected into named
-// groups, each with ONE gateway like a domain group — an exit node, "this device" (direct, outside the tunnel) or, for a group migrated
-// from the old flat app list, "follow the Connection page target" (""). An app group outranks every domain rule: its apps send ALL their
+// groups, each with ONE gateway like a domain group — an exit node, "this device" (direct, outside the tunnel) or, for a group that never
+// chose, "follow the Connection page target" (""). An app group outranks every domain rule: its apps send ALL their
 // internet traffic its way (an offline node falls back to rules › picked target › auto). A table like the domain groups: header rows
 // (AppGroupHeaderRow: fold chevron, name, gateway, app count, delete) with their member apps (label + id + remove) — FOLDED by default,
 // name-keyed local state (uids are re-minted on every refetch/discard, so a save or a discard must not silently fold the table); no ↑/↓.
@@ -41,7 +41,7 @@ export default function AppGroupsEditor() {
   const { d, api, getState } = useClient();
   const s = useStore(
     (x) => ({
-      // THE gate — the capability flag, not the OS name (no flag: false, absent, old backend)
+      // THE gate — the capability flag, not the OS name (no flag: false or absent)
       enabled: x.st.platform?.apps === true,
       reason: x.st.platform?.appsReason?.trim() || NO_APPS_REASON,
       platform: x.st.platform,
@@ -126,7 +126,7 @@ export default function AppGroupsEditor() {
   const inert = s.mesh;
   const labels = new Map((inventory ?? []).map((a) => [a.package, a.label]));
   const nodesWhy = s.platform?.appExitNodes === true ? null : s.platform?.appExitNodesReason?.trim() || NO_APP_NODES_REASON;
-  const localWhy = s.platform?.appLocal === false ? appLocalWhy(s.platform) : null; // absent (older backend) = "this device" as before
+  const localWhy = s.platform?.appLocal === false ? appLocalWhy(s.platform) : null;
   const defaultGroup = s.appGroups.find((g) => g.name === lastGroup) ?? s.appGroups[0];
 
   const memberRow = (g: AppGroupDraft, id: string): ReactNode => {

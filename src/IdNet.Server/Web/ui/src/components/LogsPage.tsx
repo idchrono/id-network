@@ -88,7 +88,7 @@ export default function LogsPage() {
                 if (typeof res?.level === "string") setLevelInfo({ level: res.level, source: String(res.source ?? "") });
             })
             .catch(() => {
-                /* no route (old server) or a failed read → the selector stays hidden rather than lying about state */
+                /* a failed read → the selector stays hidden rather than lying about state */
             });
     }, [api]);
 

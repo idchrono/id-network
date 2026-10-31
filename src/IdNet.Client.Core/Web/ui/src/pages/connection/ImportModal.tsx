@@ -49,7 +49,7 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
       <details>
         <summary className="dim">or paste a config JSON (fallback)</summary>
         <p className="dim">
-          For old servers, offline hand-off or headless channels: the raw config JSON — the "Download .json" of the join
+          For offline hand-off or headless channels: the raw config JSON — the "Download .json" of the join
           page, or a saved file.
         </p>
         <textarea

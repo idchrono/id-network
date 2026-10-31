@@ -34,9 +34,9 @@ internal static class ExitRulesCommand
 
                     var rules = store.ExitRules;
                     if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
-                    // Legacy ungrouped rows are listed but marked: they stay in the file, yet never apply. A rule of a switched-off group carries the group's "(off)".
+                    // A rule of a switched-off group carries the group's "(off)". Every stored rule has a group (the store drops group-less rows at load).
                     CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY", "GROUP" },
-                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway, string.IsNullOrWhiteSpace(r.Group) ? "(ungrouped — not applied)" : RuleGroupLabel(groups, r.Group) }).ToArray());
+                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway, RuleGroupLabel(groups, r.Group ?? "") }).ToArray());
                     return 0;
                 }
 
@@ -109,7 +109,7 @@ internal static class ExitRulesCommand
             case "enable":
             case "disable":
                 {
-                    // Plan traffic-rules-switches: the Domain rules section switch (its own key — the retired ExitRulesEnabled stays untouched);
+                    // Plan traffic-rules-switches: the Domain rules section switch (key DomainRulesEnabled);
                     // enable|disable are aliases. Off keeps every group and rule; a running instance re-applies its policy on the hot reload.
                     if (args.Length != 2) { Console.Error.WriteLine($"usage: {binary} exit-rules on|off (alias enable|disable)"); return 2; }
                     var on = args[1] is "on" or "enable";

@@ -34,18 +34,9 @@ public class StatsTests : IDisposable
         new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked, spoofed);
 
     private static Engine.SessionInfo Session(DateTime at = default, bool meshOnly = false) =>
-        // No Stealth argument since plan control-channel-stealth-always-on: SessionInfo.Stealth reports the compat constant TRUE.
         new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, MeshOnly: meshOnly);
 
     // ---- speed window ----------------------------------------------------------------------
-
-    [Fact]
-    public void Session_Info_Keeps_The_Stealth_Compat_Field_True()
-    {
-        // Plan control-channel-stealth-always-on: the positional Stealth is gone from SessionInfo — every session seals,
-        // so the wire-compat property reports the constant TRUE and the live stats frame carries stealth:true for one release.
-        Assert.True(new Engine.SessionInfo(DateTime.UtcNow, "office", "192.0.2.10", null, FullTunnel: true).Stealth);
-    }
 
     [Fact]
     public void Speed_Is_Average_Over_Six_Seconds()

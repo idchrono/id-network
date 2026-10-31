@@ -16,13 +16,10 @@ public sealed record Profile
     public int UdpPort { get; init; } = 7443;
     public string PskHex { get; init; } = "";
 
-    // No Stealth field: control-channel sealing is unconditional since plan control-channel-stealth-always-on — a
-    // profile cannot opt out of it. Old profiles.json files that still carry a "stealth" key are ignored by the
-    // deserializer and dropped on the next save (like "Mode", DnsMode/DohProvider and LocalSubnets before it).
+    // No Stealth field: control-channel sealing is unconditional — a profile cannot opt out of it.
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
     // The imported node key IS the device's identity and the PSK is its own.
-    // Empty = a pre-per-client profile on disk — it can no longer connect; re-import a fresh config.
 
     /// <summary>The client's private X25519 key (hex) from the imported config.</summary>
     public string NodeKeyHex { get; init; } = "";
@@ -37,15 +34,10 @@ public sealed record Profile
     public string DeviceName { get; init; } = "";
 
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
-    // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile. Old profiles.json files that still
-    // carry a per-profile LocalSubnets are ignored by the deserializer and dropped on the next save; DesktopApp seeds
-    // routing.json from them once so an upgrade does not lose the machine's LAN bypass.
+    // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.
 
     // No DNS fields: where foreign-name lookups go (plan client-dns-modes) is machine-local routing state too — one
-    // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider). The brief per-profile
-    // shape (24f9267) moved there 2026-10-08; old profiles.json files that still carry DnsMode/DohProvider keys are
-    // ignored by the deserializer and dropped on the next save, and RoutingSettings.SeedFromLegacyProfiles carries the
-    // active profile's choice into routing.json once so an upgrade does not lose it.
+    // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider).
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
@@ -54,8 +46,6 @@ public sealed record Profile
 /// — the store file is created 0600 for the same reason.</summary>
 public static class ProfileStore
 {
-    // Old files may still carry a "Mode" field ("split"/"full"/"extended") from when the mode was selectable —
-    // it no longer exists (every connection is full tunnel), so the deserializer ignores it and the next save drops it.
     private sealed record FileShape(List<Profile> Profiles, string? Active);
 
     public static string DefaultPath => ConfigPaths.File("profiles.json");

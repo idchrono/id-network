@@ -223,7 +223,7 @@ public class DiagChecksTunRoutingTests
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":["8.8.8.8"]}],"MarkerIp":null}""", true)] // plain loopback resolver bind
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":null},{"InterfaceIndex":6,"PreviousStaticServers":["9.9.9.9"]}],"MarkerIp":"127.0.0.54"}""", true)] // bind-fallback alias (plan windows-exit-rules-dns-observation)
     [InlineData("""{"Adapters":[],"MarkerIp":"127.0.0.58"}""", true)] // last alias of the chain still recognized
-    [InlineData("""{"InterfaceIndex":6,"PreviousServers":["1.1.1.1"]}""", true)] // v1 flat record migrates cleanly
+    [InlineData("""{"InterfaceIndex":6,"PreviousServers":["1.1.1.1"]}""", false)] // no adapter list — not the state shape
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":null}],"MarkerIp":"10.0.0.9"}""", false)] // override pointing somewhere foreign — half-state
     [InlineData("""{"Adapters":[{"InterfaceIndex":18,"PreviousStaticServers":null}],"MarkerIp":"127.0.0.53"}""", false)] // Win11's dnscache stub is never ours
     [InlineData("not json {{{", false)]
@@ -261,7 +261,6 @@ public class DiagChecksTunRoutingTests
             32767:	from all lookup default
             """);
         Assert.True(rules.AppRuleAtPrio97);
-        Assert.False(rules.LegacyAppRuleAtPrio101);
 
         var (ok, detail) = LinuxProbe.Assess(rules, "full");
 
@@ -280,31 +279,12 @@ public class DiagChecksTunRoutingTests
             101:	from all to 10.20.0.0/16 lookup 200
             32766:	from all lookup main
             """);
-        Assert.True(rules.TunnelSubnetAtPrio101); // an advertised LAN subnet, not the old app rule
-        Assert.False(rules.LegacyAppRuleAtPrio101);
+        Assert.True(rules.TunnelSubnetAtPrio101); // an advertised LAN subnet
 
         var (ok, detail) = LinuxProbe.Assess(rules, "full");
 
         Assert.True(ok);
         Assert.Contains("no rule at prio 100 yet", detail);
-    }
-
-    [Fact]
-    public void LinuxRules_FullMode_OlderBuildsAppRuleAt101_IsDebris()
-    {
-        var rules = LinuxProbe.ParseRules("""
-            99:	from all fwmark 0x4944/0xffffffff lookup main
-            100:	from all lookup 200
-            101:	from all fwmark 0x4945 lookup 200
-            """);
-        Assert.True(rules.LegacyAppRuleAtPrio101);
-        Assert.False(rules.TunnelSubnetAtPrio101);
-
-        var (ok, detail) = LinuxProbe.Assess(rules, "full");
-
-        Assert.False(ok);
-        Assert.Contains("stale app rule from an older build at prio 101", detail);
-        Assert.Contains("cleanup-routing", detail);
     }
 
     // ---- app groups (plan traffic-rules-app-groups): the masked tunnel-app rule, the "this device" rules ---------------
@@ -329,7 +309,6 @@ public class DiagChecksTunRoutingTests
         Assert.True(rules.AppRuleAtPrio97);         // the masked rule routes every tunnel slot
         Assert.True(rules.LocalAppSubnetAtPrio97);  // a "this device" app's advertised LAN — not mistaken for the tunnel-app rule…
         Assert.True(rules.LocalAppRuleAtPrio98);    // …and their rule next to the direct carve-outs (which carry no fwmark)
-        Assert.False(rules.LegacyAppRuleAtPrio101);
         Assert.False(rules.TunnelSubnetAtPrio101);
 
         var (ok, detail) = LinuxProbe.Assess(rules, "full");
@@ -354,19 +333,6 @@ public class DiagChecksTunRoutingTests
 
         var carveOutsOnly = LinuxProbe.ParseRules("98:\tfrom all to 203.0.113.9 lookup main\n99:\tfrom all fwmark 0x4944/0xffffffff lookup main\n");
         Assert.False(carveOutsOnly.LocalAppRuleAtPrio98);
-    }
-
-    [Fact]
-    public void LinuxRules_FullMode_TheLegacySlotIsStillFlaggedNextToTheNewRules()
-    {
-        var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups + "\n101:\tfrom all fwmark 0x4945 lookup 200\n");
-        Assert.True(rules.LegacyAppRuleAtPrio101);
-
-        var (ok, detail) = LinuxProbe.Assess(rules, "full");
-
-        Assert.False(ok);
-        Assert.Contains("stale app rule from an older build at prio 101", detail);
-        Assert.Contains("cleanup-routing", detail);
     }
 
     [Fact]

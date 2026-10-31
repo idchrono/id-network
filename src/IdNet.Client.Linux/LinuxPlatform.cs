@@ -100,7 +100,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
     public void AddTunnelSubnet(string cidr) => NetConfig.AddTunnelSubnet(cidr); // plan exit-node-lan-access: own priority slot, see Rt.PrioTunnelSubnet
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
-    public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip); // selector-less delete: also removes an older build's fwmark-scoped app-mode /32 (crash recovery)
+    public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
     public void RemoveTunnelSubnet(string cidr) => NetConfig.RemoveTunnelSubnet(cidr); // best effort by contract — destination-matched delete needs no stored state
 
     // ---- per-app tunnel selection (plan linux-per-app-split-tunnel) ----------------------------------------------

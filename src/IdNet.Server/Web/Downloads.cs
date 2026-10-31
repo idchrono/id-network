@@ -10,9 +10,9 @@ namespace IdNet.Server.Web;
 
 /// <summary>Options for the public download endpoint (plan client-auto-update): a minimal second WebApplication serving ONLY /downloads/*, bound to AnyIP:<port>. It is deliberately separate from <see cref="WebServer"/> — which must never bind a
 /// public or mesh interface — so no admin route can leak onto this port. Port 0 = an ephemeral one (tests). The index page is a static shell that fetches manifest.json client-side; the bytes themselves are served straight from disk.
-/// <see cref="State"/> (plan release-upload-web-ui task 03) is the mutable holder shared with the admin card and the announcement — when set, a publish is public without a
-/// restart (the page's live manifest fetch sees it); when null, <see cref="Catalog"/> is the fixed view (the pre-holder shape, still used by tests).</summary>
-public sealed record DownloadsOptions(int Port, string Dir, DownloadsCatalog Catalog, DownloadsState? State = null);
+/// <see cref="State"/> (plan release-upload-web-ui task 03) is the mutable holder shared with the admin card and the announcement; manifest.json and the artifacts are read
+/// from disk per request, so a publish is public without a restart (the page's live manifest fetch sees it).</summary>
+public sealed record DownloadsOptions(int Port, string Dir, DownloadsState? State = null);
 
 /// <summary>The server's ONE public HTTP surface (plan client-auto-update): a browsable index at /downloads/, manifest.json and versioned artifacts under /downloads/{version}/{file}, all served with path-traversal guards. No auth — the
 /// artifacts are public by design; integrity comes from the hashes on the authenticated control channel, not TLS. Nothing else may exist on this app.</summary>

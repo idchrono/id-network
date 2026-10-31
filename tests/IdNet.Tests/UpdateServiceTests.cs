@@ -124,7 +124,7 @@ public class UpdateServiceTests
 
         svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // a live session offers again…
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-        svc.OnAnnouncement(null); // …then the server stops publishing (downloads switched off / old server) — same as reset
+        svc.OnAnnouncement(null); // …then the server stops publishing (downloads switched off) — same as reset
         Assert.Equal(UpdateService.Status.UpToDate, svc.State);
         Assert.Null(svc.Update);
     }

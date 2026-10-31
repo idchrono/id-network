@@ -114,28 +114,27 @@ export default function App() {
   const refreshRoutingSettings = useCallback(async () => {
     try {
       const data = await api<RoutingResponse>("/api/routing");
-      // [] on pre-groups files — the store omits an empty key; plan traffic-rules-switches: a group's switch, absent (older backend) = on
+      // plan traffic-rules-switches: each group carries its own switch (GET always sends a boolean)
       const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway, enabled: g.enabled !== false }));
       const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
-      const canon = canonicalizeExitRules(rules, groups); // display order == match priority; dangling refs from a hand edit become ungrouped rows
-      // plan traffic-rules-app-groups: the app groups are the app part's truth (the old flat list's GET mirror is ignored); [] when none,
-      // a missing key (an older backend) reads as none; gateway "" = not chosen (a migrated group follows the Connection page target)
+      const canon = canonicalizeExitRules(rules, groups); // display order == match priority; a rule naming no group (a hand edit) is dropped
+      // plan traffic-rules-app-groups: the app groups are the app part's truth; [] when none; gateway "" = not chosen (the group follows the Connection page target)
       const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])], enabled: g.enabled !== false }));
       d({
         type: "routing-settings",
         settings: {
           localSubnets: data.localSubnets || [],
-          advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access; [] on pre-feature files
-          observeDns: data.observeDns === true, // missing key (pre-feature file) reads as off
-          dnsMode: data.dnsMode || "system", // missing key (pre-move file) reads as the default
+          advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
+          observeDns: data.observeDns === true,
+          dnsMode: data.dnsMode || "system",
           dohProvider: data.dohProvider || "cloudflare",
-          routeMode: parseRouteMode(data), // plan route-mode-selector: the stored/inferred mode; a backend without it falls back to fullTunnel (false = mesh)
-          transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: missing key / unknown value reads as udp, like routing.json itself
+          routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
+          transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
           exitDefault: (data.exitNodes && data.exitNodes.default) || "",
           exitGroups: canon.groups,
           exitRules: canon.rules,
           appGroups,
-          appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches — a missing key (older backend) reads as on
+          appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
           domainRulesEnabled: data.domainRulesEnabled !== false,
         },
       });
@@ -264,10 +263,10 @@ export default function App() {
 
   const addSelectedToRules = useCallback(
     async (target: { groupName: string }) => {
-      // Group membership is mandatory now — the capture picker offers existing groups only, so a name that resolves to no group means there are none yet.
+      // Group membership is mandatory — the capture picker offers existing groups only, so a name that resolves to no group means there are none yet.
       const st0 = getState();
       if (!st0.exitGroups.some((g) => g.name === target.groupName)) { toast("create a group first", true); return; }
-      // the picked group implies its own gateway — the separate picker for ungrouped targets is gone with that path
+      // the picked group implies its own gateway
       const gateway = st0.exitGroups.find((g) => g.name === target.groupName)!.gateway;
       if (!gateway) { toast("the group has no exit-node yet — pick one in its row first", true); return; }
       const families = capturedFamilies(st0.capturedDomains).filter((fam) => st0.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
@@ -288,7 +287,7 @@ export default function App() {
           skipped++; // already ruled: re-clicking is idempotent, like add-from-capture on the CLI
           return;
         }
-        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: target.groupName }); // end of its block — table order stays == match priority; rows are always grouped now (the empty-name branch went with ungrouped rules)
+        toAdd.push({ uid: nextUid(), id: "", pattern, gateway, group: target.groupName }); // end of its block — table order stays == match priority
         existing.add(pattern);
         added++;
       };

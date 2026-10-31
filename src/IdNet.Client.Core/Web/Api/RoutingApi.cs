@@ -31,8 +31,8 @@ internal static class RoutingApi
     private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain, List<ExitGroupDto?>? Groups = null, bool? DomainRulesEnabled = null);
 
     /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
-    /// <c>default</c>/rules/<c>groups</c>/<c>appGroups</c> keys each keep their stored value when absent (a client that predates rule-groups must not wipe
-    /// groups on a plain rules save), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
+    /// <c>default</c>/rules/<c>groups</c>/<c>appGroups</c> keys each keep their stored value when absent (the UI's traffic-rules save
+    /// sends <c>appGroups</c> only when the app groups changed, and never <c>default</c>), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
     /// collapses an absent key and an explicit null alike — so the body is parsed as one here rather than into a DTO.</summary>
 
     /// <summary>This area's routes in their original registration order.</summary>
@@ -42,14 +42,11 @@ internal static class RoutingApi
         {
             localSubnets = app.Routing.LocalSubnets,
             advertisedSubnets = app.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
-            exitRulesEnabled = app.Routing.ExitRoutingEnabled, // retired master switch (plan route-mode-selector) — read and written verbatim, nothing reads it
             appRulesEnabled = app.Routing.AppRulesEnabled,       // plan traffic-rules-switches: the App rules section switch — a keyless file reads as true
             domainRulesEnabled = app.Routing.DomainRulesEnabled, // plan traffic-rules-switches: the Domain rules section switch — a keyless file reads as true
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
-            fullTunnel = app.Routing.FullTunnel, // plan mesh-only-mode: since plan route-mode-selector DERIVED (routeMode != mesh) — kept for clients that predate routeMode
-            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | mesh (plan full-tunnel-app-domain-rules) for the next connect — stored, or inferred from FullTunnel for a keyless file
+            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | mesh for the next connect — a keyless file reads as full
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
-            allowedApps = app.Routing.AllowedApps.Count > 0 ? app.Routing.AllowedApps : null, // plan android-web-ui-parity task 09: per-app VPN allowlist — OMITTED (null) when empty; since plan traffic-rules-app-groups a READ-ONLY mirror of the tunnel apps of exitNodes.appGroups (PUT refuses it)
             dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system) — a pre-move file reads as system (default)
             dohProvider = app.Routing.DohProvider,  // preset name or https URL — a pre-move file reads as cloudflare
             exitNodes = new
@@ -81,7 +78,7 @@ internal static class RoutingApi
                 }
 
                 // Route mode (plan route-mode-selector): validated with transport, before ANY slot is written — a non-string or an
-                // unknown name is a 400 that saves nothing. When present it wins over the legacy fullTunnel alias below.
+                // unknown name is a 400 that saves nothing.
                 RouteMode? routeMode = null;
                 if (body.TryGetPropertyValue("routeMode", out var rm) && rm is not null)
                 {
@@ -94,16 +91,8 @@ internal static class RoutingApi
                     routeMode = RouteModes.Parse(raw);
                     if (routeMode is null)
                     {
-                        // Plan full-tunnel-app-domain-rules: the removed apps/domains get their own "was removed" text.
-                        return ApiResponse.Err(RouteModes.IsRemoved(raw) ? RoutingSettings.RemovedRouteModeError(raw) : RoutingSettings.UnknownRouteModeError(raw), ApiStatus.BadRequest);
+                        return ApiResponse.Err(RoutingSettings.UnknownRouteModeError(raw), ApiStatus.BadRequest);
                     }
-                }
-
-                // Plan traffic-rules-app-groups: the flat app list became exitNodes.appGroups — ANY allowedApps key (a stale client's save)
-                // is a 400 checked with transport/routeMode, before any slot is written, instead of landing nowhere.
-                if (body.ContainsKey("allowedApps"))
-                {
-                    return ApiResponse.Err("allowedApps was replaced by exitNodes.appGroups", ApiStatus.BadRequest);
                 }
 
                 // Section switches (plan traffic-rules-switches): present boolean sets, absent/null keeps; any other type is a 400 here,
@@ -119,18 +108,18 @@ internal static class RoutingApi
                 }
 
                 // The exit block: per-key tri-state. `default` present-string sets it, present-null/"" clears it, ABSENT keeps the stored pick;
-                // `rules`/`groups`/`appGroups` a present array replaces ([] = clear), absent/null keeps — so a pre-groups client's plain rules save cannot wipe groups,
-                // and a domain-rules save without the app part keeps the app groups (plan traffic-rules-app-groups).
+                // `rules`/`groups`/`appGroups` a present array replaces ([] = clear), absent/null keeps — so a domain-rules save
+                // without the app part keeps the app groups (plan traffic-rules-app-groups).
                 var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<ExitGroupDto>? groupDtos = null; List<AppGroupDto?>? appGroupDtos = null;
                 if (body.TryGetPropertyValue("exitNodes", out var en) && en is JsonObject eno) // absent or explicit-null → no change to the block at all
                 {
                     if (eno.TryGetPropertyValue("default", out var dn)) { defPresent = true; defValue = dn?.GetValueKind() == JsonValueKind.String ? dn.GetValue<string>() : null; }
-                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key stays ungrouped, like a file rule without the key
+                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key is rejected by the store's validation (every rule needs a group)
                     {
                         rules = rn.Deserialize<List<ExitRuleDto>>(ApiJson.Options)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "", r.Group)).ToList();
                     }
 
-                    if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored — the pre-groups client's save path
+                    if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored
                     {
                         if (GroupFlagsError(gn, "exitNodes.groups") is { } gfErr) // plan traffic-rules-switches: a non-boolean `enabled` is a 400 before any write
                         {
@@ -227,18 +216,9 @@ internal static class RoutingApi
                     app.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
                 }
 
-                if (body.TryGetPropertyValue("exitRulesEnabled", out var ee) && ee is not null)
-                {
-                    app.Routing.SetExitRoutingEnabled(ee.GetValue<bool>()); // master switch — independent of the block above
-                }
-
                 if (routeMode is { } mode)
                 {
                     app.Routing.SetRouteMode(mode); // plan route-mode-selector: validated above; no policy re-apply — the NEXT connect only (a live session keeps its mode)
-                }
-                else if (body.TryGetPropertyValue("fullTunnel", out var ft) && ft is not null)
-                {
-                    app.Routing.SetFullTunnel(ft.GetValue<bool>()); // plan mesh-only-mode alias, via the route-mode shim (false → mesh, true leaves mesh for full); ignored when routeMode is present
                 }
 
                 if (transport is not null)

@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types, fields and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: wire
     resource: src/IdNet.Core/Protocol/Wire.cs
     title: UDP envelope
@@ -21,11 +24,10 @@ sources:
 
 Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
 
-> **The server/client split (plan SPLIT) changed NO wire format** — every frame, field and type below is exactly as it
-> was. What changed is *server-side policy* only: a node's identity is now frequently a server-minted node key (web-UI
-> "Add device"), and registration additionally checks the `clients.json` record (revoked / pubkey match) before the MAC
-> is verified against the **network's** PSK (still the shared network secret — see [security-and-limitations.md](security-and-limitations.md)).
-> Old clients and new servers interoperate on the `default` network unchanged.
+> **Identity vs. authorization:** a node's identity is a server-minted node key (web-UI "Add device"); registration
+> checks the `clients.json` record (revoked / pubkey match) and then verifies the MAC against the **network's** PSK (the
+> shared network secret — see [security-and-limitations.md](security-and-limitations.md)). Peers always run the same
+> build: required fields (`Register.Network`, `Registered.DataToken`) have no fallback.
 
 ---
 
@@ -71,11 +73,11 @@ The server treats *any* peer-directed type (everything except `WhoAmI`) uniforml
 
 With the machine-wide **tcp** transport (plan tcp-data-transport) a node sends the very same datagrams — byte for byte, stealth-sealed or plain — over a second TCP connection to the server's **control port** instead of UDP. Sequence:
 
-1. `registered.DataToken` present (the server supports links) → the node dials the control host:port again and sends `data-link {NodeIdHex, Token}` as the connection's first frame (control framing, sealed when stealth is on).
+1. With `registered.DataToken` (sent on every registration) the node dials the control host:port again and sends `data-link {NodeIdHex, Token}` as the connection's first frame (control framing, sealed when stealth is on).
 2. The server checks the node is registered and the token matches the current registration (constant time) → `data-link-ok`; otherwise it just closes the connection.
 3. From then on both directions are binary frames on the raw stream: `[len : u16 BE][datagram]`, `1 ≤ len ≤ 65535` (`DataLinkFraming`; len 0 or a truncated frame = protocol error, close).
 
-Server side, a link speaks only for its bound node (a frame with another `srcId` is dropped), `WhoAmI` is ignored, cross-network frames are dropped as on UDP, and the per-link send queue is bounded (1024, drop-oldest). A tcp node is relay-only — it sends no UDP at all. No `DataToken` → the node stays on UDP. Normative details and golden vectors: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport); behaviour: [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link) and [server.md](../server/server.md#tcp-data-links).
+Server side, a link speaks only for its bound node (a frame with another `srcId` is dropped), `WhoAmI` is ignored, cross-network frames are dropped as on UDP, and the per-link send queue is bounded (1024, drop-oldest). A tcp node is relay-only — it sends no UDP at all. Normative details and golden vectors: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport); behaviour: [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link) and [server.md](../server/server.md#tcp-data-links).
 
 ### Endpoint encoding
 Used in `WhoAmIResp` bodies and control-plane punch hints:
@@ -96,8 +98,8 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none, old clients omit it; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics; old clients omit it), `Network` (network id — REQUIRED; a register without it is the removed legacy form and is refused), `AuthMac` (hex HMAC — see below). The removed `Dns` capability bit (plan dns-two-mode-unification) parses harmlessly from old peers — unknown fields are ignored |
-| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet?` (the joined network's overlay CIDR; absent = `100.64.0.0/16`), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off, old clients ignore it; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken?` (lowercase hex of 32 random bytes, fresh per registration) — present only when the server accepts [TCP data-links](#tcp-data-link-optional-data-plane-carrier); its absence is the "no support" signal (old servers), old clients ignore it. The removed `Dns` endpoint field (plan dns-two-mode-unification) parses harmlessly from old servers — unknown fields are ignored |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused), `AuthMac` (hex HMAC — see below). Unknown fields are ignored |
+| `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier). Unknown fields are ignored |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -106,7 +108,7 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member; no reply is sent and no DNS follows the selection (each client's DNS mode is its own choice) |
 | `data-link` | `DataLinkHello` | node → server | `NodeIdHex`, `Token` (the current `Registered.DataToken`) — valid ONLY as the first frame of a separate TCP connection to the control port; turns that connection into the node's data-link. Any other position → the server closes the connection |
 | `data-link-ok` | `DataLinkAccepted` | server → node | no fields — hello accepted; the next bytes in both directions are binary `[u16 len][datagram]` frames (a refusal is a plain close, no message) |
-| `update-notify` | `UpdateNotify` | server → nodes | `Announcement?` (`UpdateAnnouncement`, same shape as `Registered.Update`; omitted on the wire when null so an old reader never sees the property) — broadcast to every live member whenever the self-update announcement changes at runtime: catalog publish / delete-latest fallback / downloads switched off, or a public-address change re-stamping `BaseUrl` (plan update-push-on-publish). Clients apply it through the same value-deduped path as the registration seed (`MeshNode.SetUpdate`); null = clear any standing offer. Old clients skip it via the unknown-type rule |
+| `update-notify` | `UpdateNotify` | server → nodes | `Announcement?` (`UpdateAnnouncement`, same shape as `Registered.Update`; omitted on the wire when null) — broadcast to every live member whenever the self-update announcement changes at runtime: catalog publish / delete-latest fallback / downloads switched off, or a public-address change re-stamping `BaseUrl` (plan update-push-on-publish). Clients apply it through the same value-deduped path as the registration seed (`MeshNode.SetUpdate`); null = clear any standing offer. |
 
 ### Unknown discriminators (protocol evolution)
 
@@ -124,8 +126,7 @@ serialized (it has no wire discriminator).
   "clientVersion": "2026.09.18.120000" }
 ```
 
-The removed `dns` capability field (plan dns-two-mode-unification) parses harmlessly from old peers — unknown
-fields are ignored.
+Unknown fields (e.g. a `dns` key) are ignored by the reader.
 
 ### Membership authentication (`Membership`)
 Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing
@@ -137,11 +138,9 @@ AuthMac = HMAC-SHA256( psk , "{networkId}|{nodeIdHex}|{pubKeyHex}" )
 (hex-encoded on the wire.) `psk` is always the **network's** PSK — the same value every client of that network carries
 in its config. The network id is mixed into the MAC input, so a PSK reused/stolen for one network cannot forge a join
 into another. This binds each join to a specific keypair in a specific network (you can't register someone else's id
-without the network PSK) and keeps the MAC check stateless. The unbound legacy form
-(`HMAC(psk, "{nodeIdHex}|{pubKeyHex}")` for the `default` network) is **removed**.
+without the network PSK) and keeps the MAC check stateless.
 
 On top of the MAC, the server applies the **per-client record** check: the record looked up by `(network, nodeIdHex)`
 must exist, be not revoked, and have its stored `pubKeyHex` match — that is what gives per-device revocation. The record
-is required on **every** network, the `default` network included (an unrecorded keypair is refused everywhere — the
-removed legacy path). See [server.md](../server/server.md) and [security-and-limitations.md](security-and-limitations.md).
+is required on **every** network, the `default` network included (an unrecorded keypair is refused). See [server.md](../server/server.md) and [security-and-limitations.md](security-and-limitations.md).
 The MAC itself remains PSK-based, not per-device-certificate based.

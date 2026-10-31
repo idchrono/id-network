@@ -18,8 +18,8 @@ const customOf = (provider: string) => (presetOf(provider) === "custom" ? String
 export default function DnsCard() {
   const { d } = useClient();
   const putRouting = useRoutingPut();
-  const s = useStore((x) => ({ dnsMode: x.dnsMode, dohProvider: x.dohProvider, routingRev: x.routingRev, fullTunnel: x.fullTunnel }), shallowEqual);
-  const meshOnly = !s.fullTunnel;
+  const s = useStore((x) => ({ dnsMode: x.dnsMode, dohProvider: x.dohProvider, routingRev: x.routingRev, routeMode: x.routeMode }), shallowEqual);
+  const meshOnly = s.routeMode === "mesh";
 
   const [mode, setMode] = useState(s.dnsMode);
   const [preset, setPreset] = useState(() => presetOf(s.dohProvider || "cloudflare"));

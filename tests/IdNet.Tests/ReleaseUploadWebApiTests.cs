@@ -413,10 +413,10 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
 
     /// <summary>A web server wired for the downloads trio: with the mutable holder (plan task 03) a wired server's GET
     /// reads the CURRENT catalog, so publishing through the wired publisher hot-swaps the card without a re-Load.
-    /// Tests that pass no state keep the pre-holder static-catalog shape; the publisher may be null for the 503 case.</summary>
+    /// Tests that pass no state never read the card; the publisher may be null for the 503 case.</summary>
     private WebServer Wire(string dir, ReleasePublisher? publisher, DownloadsState? state = null) =>
         new(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: dir,
-            Downloads: state?.Current ?? DownloadsCatalog.Load(dir), DownloadsPublisher: publisher, DownloadsState: state));
+            DownloadsPublisher: publisher, DownloadsState: state));
 
     private static HttpClient Client(WebServer web) =>
         new() { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) };

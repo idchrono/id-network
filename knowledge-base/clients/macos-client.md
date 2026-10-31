@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: platform
     resource: src/IdNet.Client.Mac/MacPlatform.cs
     title: MacPlatform — IClientPlatform + IAppSplitTunnel + IAppFlowGateways + IAppLocalEgress + IClientDiagnostics
@@ -54,7 +57,7 @@ but the operating system.
 | concern | lives in | notes |
 |---|---|---|
 | protocol, crypto, `MeshNode`, `DnsServer`, `ClientConfig` | `IdNet.Core` | identical on every client |
-| utun device, ifconfig/route commands, `/etc/resolver` file | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
+| utun device, ifconfig/route commands, pf marker blocks | `IdNet.Core` (`MacTun`, `MacNetConfig`) | pure Darwin glue, unit-tested off-macOS through its command/content builders |
 | profiles, `Engine` state machine, stats, access rules, CLI, web UI + SPA | `IdNet.Client.Core` | shared byte-for-byte with `idnet-client-linux` |
 | the OS seam (`IClientPlatform`) | `IdNet.Client.Core/Platform` | what `Engine` calls instead of the kernel |
 | `MacPlatform` + `Program.cs` (usage text, binary name) | `src/IdNet.Client.Mac` | the entire macOS-specific surface |
@@ -80,7 +83,7 @@ shared host.
 | `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
 | `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — `MacLocalRelay` + the `PfAppDirect` block (implemented; not reached while `AppLocalUnsupported` is set) |
-| `CleanupRouting()` | flushes the `/1` defaults, strips all three pf marker blocks (DNS redirect, exit NAT, app direct), the per-destination host routes and DoH provider routes a killed run left, and removes any legacy resolver file |
+| `CleanupRouting()` | flushes the `/1` defaults, strips all three pf marker blocks (DNS redirect, exit NAT, app direct), the per-destination host routes and DoH provider routes a killed run left |
 | `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; the app-direct block must be present exactly while it is installed (`MacProbe.AppDirectVerdict`) |
 
 Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
@@ -165,12 +168,9 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
   mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
   regenerates that file on network churn; a pf rule survives it). Loop avoidance needs no clause at all now: the
   resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
-  back — the old `from not 127.0.0.2` sender exclusion died with the forwarding resolver, and with it the old
-  stub-resolver-host restriction (the rule now works on any host). Every direct-doh failure degrades the session to
-  `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`.
-
-Legacy: pre-pf versions wrote `/etc/resolver/idnet` (the only macOS form naming a non-53 port); nothing writes it
-anymore, but `MacNetConfig.RemoveResolver()` still deletes any leftover file during teardown and crash recovery.
+  back, so the rule needs no sender exclusion and works on any host. Every direct-doh failure degrades the session to
+  `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`. The client writes no
+  `/etc/resolver` file; the pf block is the only DNS redirection.
 
 ## The three pf blocks
 
@@ -232,7 +232,7 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   rules and the target. The resolver reads the routes per new flow, so after Save a switch reaches new flows live; open
   connections keep their node. The Domain rules section switch and the domain group switches apply live too (policy hot
   swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and a group `"Enabled": false` in routing.json (missing = on;
-  an older build ignores them, so a downgrade turns every switch back on — [routing settings](../features/exit-routing/routing-settings.md)).
+  [routing settings](../features/exit-routing/routing-settings.md)).
   The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
   rules ([route modes](../features/exit-routing/route-modes.md#section-and-group-switches)).
 - **Limits.** IPv4 only; Safari / WebKit and background downloads (`nsurlsessiond`) may not be attributed to their app; a
@@ -263,7 +263,7 @@ differences are in the payloads, not the shape:
 ## Service mode (launchd)
 
 ```
-idnet-client-mac --config /etc/idnet/office.json [--web off]   # --stealth accepted as a deprecated no-op
+idnet-client-mac --config /etc/idnet/office.json [--web off]
 idnet-client-mac --config 'http://vps.example.com:8787/join/AbC…'       # one-time join link, burned on fetch
 ```
 

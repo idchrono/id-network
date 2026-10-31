@@ -167,8 +167,7 @@ public class MeshAccessControlTests
     [Fact]
     public void All_Nodes_Sentinel_Can_Never_Equal_A_Real_Node_Id()
     {
-        // Old builds compared NodeIds literally, so a stored "*" was inert there — never crash (AC8). Public-key hex
-        // ids are [0-9a-f], and '*' is not one of those characters.
+        // Public-key hex ids are [0-9a-f], and '*' is not one of those characters, so the sentinel never matches a real node.
         Assert.DoesNotMatch("^[0-9a-f]+$", PeerAccessRule.AllNodes);
     }
 

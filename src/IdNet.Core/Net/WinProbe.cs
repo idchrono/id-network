@@ -46,10 +46,9 @@ public static class WinProbe
     /// IS the half-state the doctor exists to catch (an override pointing adapters somewhere unknown while no live session owns it).</summary>
     public sealed record DnsOverrideVerdict(bool Installed, bool Healthy, string Detail);
 
-    /// <summary>Evaluates the text of <c>dns-override.json</c> (null = file absent). Recognizes both state shapes the loader in
-    /// <see cref="WinDnsOverride.LoadState"/> accepts (the multi-adapter record with optional MarkerIp, and the v1 flat record),
-    /// reading them leniently case-insensitively: the probe must answer about files written by any build, present or past.
-    /// Absent → healthy ("nothing installed"); present but unparseable → unhealthy; present with a resolver target outside
+    /// <summary>Evaluates the text of <c>dns-override.json</c> (null = file absent). Recognizes the state shape the loader in
+    /// <see cref="WinDnsOverride.LoadState"/> accepts (the multi-adapter record with optional MarkerIp), reading it leniently
+    /// case-insensitively. Absent → healthy ("nothing installed"); present but unparseable → unhealthy; present with a resolver target outside
     /// plain loopback / the 54–58 alias block → unhealthy.</summary>
     public static DnsOverrideVerdict ParseDnsOverrideState(string? jsonText)
     {
@@ -71,14 +70,14 @@ public static class WinProbe
         using (doc)
         {
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !HasProperty(root, "Adapters", out _) && !HasProperty(root, "InterfaceIndex", out _)) // neither the current nor the v1 shape — not our file
+            if (root.ValueKind != JsonValueKind.Object || !HasProperty(root, "Adapters", out _)) // not the state shape — not our file
             {
                 return new(true, false, "DNS override state has an unrecognized shape — written by another build?");
             }
 
             var adapterCount = CountAdapters(root);
             var markerRaw = GetString(root, "MarkerIp");
-            var target = markerRaw ?? "127.0.0.1"; // no MarkerIp = the plain loopback bind (or a v1 file), per WinResolverBind's chain step 1
+            var target = markerRaw ?? "127.0.0.1"; // no MarkerIp = the plain loopback bind, per WinResolverBind's chain step 1
             if (!IPAddress.TryParse(target, out var ip) || !IsKnownResolverTarget(ip))
             {
                 return new(true, false, $"DNS override names resolver '{target}' — expected 127.0.0.1 or a bind-fallback alias 127.0.0.54-58");
@@ -122,5 +121,5 @@ public static class WinProbe
         => HasProperty(obj, name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     private static int CountAdapters(JsonElement root)
-        => HasProperty(root, "Adapters", out var adapters) && adapters.ValueKind == JsonValueKind.Array ? adapters.GetArrayLength() : 1; // the v1 flat record describes exactly one adapter
+        => HasProperty(root, "Adapters", out var adapters) && adapters.ValueKind == JsonValueKind.Array ? adapters.GetArrayLength() : 0;
 }

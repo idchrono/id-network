@@ -26,9 +26,7 @@ public sealed class ControlCryptoStream : Stream
     }
 
     /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
-    /// and replies follow whatever mode the client chose. Old plain clients keep working untouched.</summary>
-    /// <summary>Server side: plaintext JSON starts with '{', a stealth frame cannot — the first received frame decides,
-    /// and replies follow whatever mode the client chose. Old plain clients keep working untouched. Multi-network form:
+    /// and replies follow whatever mode the client chose (plain mode = the embedded exit node over loopback). Multi-network form:
     /// a stealth first frame carries no network id (that would be its own fingerprint), so the sniffer tries every hosted
     /// network's key until one opens it — ChaCha20-Poly1305 tags make false hits cryptographically negligible; the stream
     /// then pins to whichever candidate authenticated.</summary>

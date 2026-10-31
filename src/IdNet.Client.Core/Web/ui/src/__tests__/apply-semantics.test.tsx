@@ -53,7 +53,6 @@ describe("pendingReconnect", () => {
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: savedTunnel })).toEqual(["subnets", "mode"]); // …until a tunnel app is SAVED
     // plan traffic-rules-app-groups: only the saved app groups count — a "this device" group carries nothing into the VPN
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...none, appGroups: [appGrp("a2", "Local", "local", ["com.a"])] } })).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true }, routeMode: "mesh" })).toEqual(["subnets"]); // a backend without st.routeMode: the meshOnly fallback
     expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
   });
@@ -227,7 +226,7 @@ describe("in the app", () => {
     act(() => (c.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
     expect(c.querySelector("#reconnect-banner")).not.toBeNull(); // shell-level, not per page
     act(() => es.emit("state", { state: "connecting", status: "connecting", peers: [] }));
-    act(() => es.emit("state", { state: "connected", status: "connected", peers: [] }));
+    act(() => es.emit("state", { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [] }));
     await settle();
     expect(c.querySelector("#reconnect-banner")).toBeNull();
   });

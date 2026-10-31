@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 
 /// <summary>Per-client registration (plan SPLIT T2, revised): a node is admitted only when it holds a web-UI record —
 /// not revoked, pubkey matches, MAC verifies against the shared NETWORK PSK (the record's config carries exactly that
-/// PSK). A node without a record is refused (the removed legacy path). Raw control clients (no MeshNode) so the
+/// PSK). A node without a record is refused. Raw control clients (no MeshNode) so the
 /// assertions are about the protocol. The server is wired to a real (in-memory) ClientStore via clientLookup.</summary>
 public class PerClientKeyTests
 {
@@ -143,11 +143,11 @@ public class PerClientKeyTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = Fixture.Create();
 
-        // The removed legacy form: local keypair + the shared default PSK, no clients.json record. Refused even on the
+        // A node without a record: local keypair + the shared default PSK, no clients.json record. Refused even on the
         // default network — every network is per-client now.
         var kp = KeyPair.Generate();
         var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
-            ControlClient.PskDefault, "default", "legacy-laptop", cts.Token);
+            ControlClient.PskDefault, "default", "unregistered-laptop", cts.Token);
         using (conn)
         {
             Assert.Null(reg);

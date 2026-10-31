@@ -3,7 +3,7 @@ using IdNet.Client.Storage;
 namespace IdNet.Client.Cli;
 
 /// <summary>The one-shot <c>route-mode</c> command (plan route-mode-selector): prints or sets how this machine routes its traffic
-/// while connected — <c>full | mesh</c> (plan full-tunnel-app-domain-rules: app and domain rules apply inside full), stored in the
+/// while connected — <c>full | mesh</c> (app and domain rules apply inside full), stored in the
 /// shared routing file. The mode is read at CONNECT time only, so a running instance keeps its live session's mode until the
 /// next connect.</summary>
 internal static class RouteModeCommand
@@ -18,13 +18,6 @@ internal static class RouteModeCommand
         RouteMode? mode = null;
         if (args.Length == 2)
         {
-            if (RouteModes.IsRemoved(args[1]))
-            {
-                // Plan full-tunnel-app-domain-rules: the former App split / Domain routing — say where they went rather than "unknown".
-                Console.Error.WriteLine($"error: route mode '{args[1].Trim()}' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'");
-                return 2;
-            }
-
             mode = RouteModes.Parse(args[1]);
             if (mode is null)
             {
@@ -37,7 +30,7 @@ internal static class RouteModeCommand
         using var store = new RoutingSettings(routingPath);
         if (mode is not { } chosen)
         {
-            Console.WriteLine($"route mode: {store.RouteMode.ToWire()}{(store.RouteModeStored ? "" : " (inferred — not stored yet)")}");
+            Console.WriteLine($"route mode: {store.RouteMode.ToWire()}");
             return 0;
         }
 

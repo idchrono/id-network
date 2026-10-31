@@ -17,8 +17,7 @@ public sealed record PeerAccessRule(
     IReadOnlyList<PortRange>? Ports = null)
 {
     /// <summary>Sentinel <see cref="NodeId"/> meaning "every mesh peer" (plan access-rules-all-nodes). Public-key hex
-    /// ids are [0-9a-f] only, so "*" can never equal a real id — old builds that compared node ids literally ignored
-    /// such rules silently.</summary>
+    /// ids are [0-9a-f] only, so "*" can never equal a real id.</summary>
     public const string AllNodes = "*";
 }
 

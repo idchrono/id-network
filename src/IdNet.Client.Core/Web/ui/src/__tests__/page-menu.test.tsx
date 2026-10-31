@@ -218,7 +218,6 @@ describe("PageMenu in the client App", () => {
     stubServer({
       "/api/routing": {
         localSubnets: [],
-        exitRulesEnabled: true,
         exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
       },
     });

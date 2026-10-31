@@ -13,13 +13,11 @@ public sealed record ClientConfig
     [JsonPropertyName("tcpPort")] public int TcpPort { get; init; } = 7443;
     [JsonPropertyName("udpPort")] public int UdpPort { get; init; } = 7443;
     [JsonPropertyName("pskHex")] public required string PskHex { get; init; }          // the NETWORK's shared PSK, lowercase hex (authorization MAC + stealth key; same for every client of the network)
-    [Obsolete("ignored by current builds — stealth is always on")][JsonPropertyName("stealth")] public bool Stealth { get; init; } // kept ONLY for wire compat: old clients read it and seal; server mints it as `true`; nobody gates behavior on it anymore (MeshNode keeps its own Options escape hatch)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
-    [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it (legacy configs without a network are rejected by Parse)
+    [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it
     [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —
-    /// the server's per-client record matches it (node id = fingerprint of the public half). Configs without it are
-    /// the removed legacy form (local keypair + shared PSK only) and are rejected by <see cref="Parse"/>.</summary>
+    /// the server's per-client record matches it (node id = fingerprint of the public half).</summary>
     [JsonPropertyName("nodeKeyHex")] public required string NodeKeyHex { get; init; }
 
     private static readonly JsonSerializerOptions Pretty = new() { WriteIndented = true };
@@ -28,14 +26,12 @@ public sealed record ClientConfig
     public string ToJson(bool pretty = false) => JsonSerializer.Serialize(this, pretty ? Pretty : (JsonSerializerOptions?)null);
 
     /// <summary>Parses config text; throws ArgumentException/JsonException with a human-readable reason on bad input.
-    /// The per-client fields (nodeKeyHex, clientId, network) are REQUIRED — a config without them is the removed
-    /// legacy form (local keypair + shared PSK) and is refused here with a pointer at the web ui. Unknown fields are
-    /// ignored so newer servers stay readable by older clients.</summary>
+    /// The per-client fields (nodeKeyHex, clientId, network) are REQUIRED. Unknown fields are ignored.</summary>
     public static ClientConfig Parse(string json)
     {
         ClientConfig? cfg;
         try { cfg = JsonSerializer.Deserialize<ClientConfig>(json); }
-        catch (JsonException ex) { throw new ArgumentException($"client config is invalid: {ex.Message.Trim()} — configs without nodeKeyHex/clientId/network are the removed legacy form; re-generate the config in the server's web ui", ex); }
+        catch (JsonException ex) { throw new ArgumentException($"client config is invalid: {ex.Message.Trim()} — re-generate the config in the server's web ui", ex); }
         if (cfg is null)
         {
             throw new ArgumentException("client config is empty");

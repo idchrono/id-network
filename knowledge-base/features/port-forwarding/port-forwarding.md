@@ -4,8 +4,11 @@ title: Port forwards (Firewall page — mesh → LAN relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: rules
     resource: src/IdNet.Core/Net/PortForward.cs
     title: PortForwardRule record + the shared validation truth (IsPortValid, ValidatePort, ValidateTargetIp, TryCanonicalTargetIp)
@@ -32,7 +35,7 @@ sources:
     title: port-forwards list|add|update|remove — edits the shared file, a running instance hot-reloads it
   - id: android
     resource: src/IdNet.Client.Droid/AppHost.cs
-    title: Android hosts the shared DesktopApp (files-dir port-forwards.json + SPA Firewall card); legacy prefs migrate once — no Droid-side relay code anymore
+    title: Android hosts the shared DesktopApp (files-dir port-forwards.json + SPA Firewall card) — no Droid-side relay code
 ---
 
 # Purpose
@@ -184,7 +187,7 @@ without a reconnect.
   `listen → target ip:port` with delete, and a `PortForwardModal` mirroring the access-rule modal (three inputs,
   client-side validation mirroring the API's 400 messages exactly).
 - **Android**: no dedicated code since plan android-web-ui-parity — the app hosts the shared `DesktopApp`, so rules
-  persist in `port-forwards.json` under the app-private files dir (legacy SharedPreferences migrate once), the SPA's
+  persist in `port-forwards.json` under the app-private files dir, the SPA's
   Firewall-page card manages them identically to desktops, and the Engine attaches/tears down the relay with the
   session. The old `PortForwardRules` prefs store is deleted. Device verification remains deployment-time like the
   rest of the platform features.

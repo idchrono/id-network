@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: platform-seam-app-groups
     resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
     title: AppExitNodesUnsupported, AppLocalUnsupported, AppPaths, NormalizeAppId — the app-group capability defaults mirrored to /api/state.platform
@@ -23,10 +26,10 @@ sources:
     title: ConnectRouteMode (Android this device + no tunnel app → mesh), AppsOnlyVpn, ConnectAppMode, SessionAppRoutes, /api/state routeMode + platform.appsReason / appExitNodes / appExitNodesReason / appLocal / appLocalReason / appPaths
   - id: linux-routing-ops
     resource: src/IdNet.Client.Linux/LinuxRoutingOps.cs
-    title: ILinuxRoutingOps seam (NetConfigRoutingOps) — InstallAppTunnelDefault (LAN bypass 96 + masked app rule 97) / RemoveAppTunnelDefault (both app-rule forms), InstallAppLocalRule / AddAppLocalSubnet / RemoveAppLocalSubnet
+    title: ILinuxRoutingOps seam (NetConfigRoutingOps) — InstallAppTunnelDefault (LAN bypass 96 + masked app rule 97) / RemoveAppTunnelDefault (the masked app rule), InstallAppLocalRule / AddAppLocalSubnet / RemoveAppLocalSubnet
   - id: rt-slots
     resource: src/IdNet.Core/Net/NetConfig.cs
-    title: Rt.PrioLanBypass 96 / PrioAppTunnel 97 / PrioDirect 98 + legacy slots, app marks (AppTunnelMark, AppLocalMark, AppMarkMask) and SNAT port ranges (AppPortRange), cleanup-routing drains
+    title: Rt.PrioLanBypass 96 / PrioAppTunnel 97 / PrioDirect 98, app marks (AppTunnelMark, AppLocalMark, AppMarkMask) and SNAT port ranges (AppPortRange), cleanup-routing drains
   - id: app-log
     resource: src/IdNet.Client.Core/AppLog.cs
     title: AppLog — leveled ring buffer (Debug/Info/Warn/Error, MinimumLevel shared LoggingLevelSwitch, legacy `HH:mm:ss.fff` render kept, stderr mirror info+) + desktop-only SQLite store attach (`AttachStore(ILogStore)` → `<config dir>/idnet.db`, detached on shutdown); Android has its own buffer-only class and never attaches a store
@@ -187,67 +190,55 @@ is supported.
 Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
 (`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
 private key + network PSK). Missing or corrupt file → reseeded with one empty profile, so the UI always has
-something to select. Old files may still carry a `"mode"` field (`split`/`full`/`extended`) —
-the selectable per-profile mode no longer exists (the connect mode is the machine-wide
-[route mode](../features/exit-routing/route-modes.md) in `routing.json`), so it is ignored on load and dropped on
-the next save.
+something to select. Unknown keys are ignored on load and dropped on the next save; there is no per-profile connect
+mode (the connect mode is the machine-wide [route mode](../features/exit-routing/route-modes.md) in `routing.json`).
 
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
 profile on load. The selected exit-node gateway is **not** a profile field: the Full-tunnel target lives in `routing.json`'s `ExitNodes.Default` (missing = auto-pick on every start)
-(Android behaves identically since plan android-web-ui-parity; only a migrated legacy preference landed once in
-`routing.json`'s default-exit-node slot).
+(Android behaves identically since plan android-web-ui-parity).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
  0600) — owned by `RoutingSettings`, not the profile store. The LAN-bypass subnets (CIDRs that stay on the physical
- interface even though a full-tunnel connection routes everything else through the mesh: LAN, printer, NAS…) used to be a per-profile field; they have no
- server-side meaning and are configured only locally now, so they moved out of `profiles.json` into this file and
+ interface even though a full-tunnel connection routes everything else through the mesh: LAN, printer, NAS…) have no
+ server-side meaning and are configured only locally, so they live in this file and
  apply to **every** profile — as does the machine-wide DNS egress choice (`DnsMode`/`DohProvider`, plan
- client-dns-modes, moved out of the brief per-profile shape 2026-10-08; see
+ client-dns-modes; see
  [client DNS modes](../features/system-dns/client-dns-modes.md)) and the route mode
  (`RouteMode` full | mesh, plan full-tunnel-app-domain-rules — the Connection page's "Routing mode" select,
- applied at the next connect; `mesh` also writes the old `FullTunnel:false` key as a downgrade mirror, and an unknown
- stored value such as the removed `apps`/`domains` reads as mesh; see
+ applied at the next connect; a missing key reads as full, an unknown stored value reads as mesh with one warning; see
  [route modes](../features/exit-routing/route-modes.md)) and the data-plane transport (`Transport`, plan
  tcp-data-transport — `udp` default or `tcp`, the Connection page's transport selector, applied at the next connect; see
  [Data-plane transport](#data-plane-transport-udp--tcp)). Missing/corrupt file → the default `192.168.1.0/24`;
-an explicit list — even empty ("route everything through the mesh") — is respected as-is. On first start after
-upgrading, a pre-move `profiles.json` that still carries per-profile `LocalSubnets` seeds this file once
-(order-preserving deduped union across all profiles), and a 24f9267-era one's per-profile `DnsMode`/`DohProvider`
-seeds the DNS keys once (the ACTIVE profile's choice wins) — an upgrade never silently drops either, and configured
-values are never overwritten. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at
+an explicit list — even empty ("route everything through the mesh") — is respected as-is. `profiles.json` never
+feeds this file: per-profile `LocalSubnets` / `DnsMode` / `DohProvider` keys are not read. The web UI edits them on its Routing page (`GET/PUT /api/routing`); they are read at
 connect time, so a change applies to the next connection.
 
 A `Profile` is one shared type for every platform plus a stable `Id` the API addresses it by (the per-app choice never
-lived in it — it is `routing.json`'s app groups, `ExitNodes.AppGroups` with the `AllowedApps` mirror, shared by Android
+lived in it — it is `routing.json`'s app groups, `ExitNodes.AppGroups`, shared by Android
 and the Linux [per-app tunnel](#per-app-tunnel-linux) and edited in the capability-gated App rules section of
 Routing → Traffic rules):
 
 - **Connection**: `Name`, `Host`, `TcpPort`/`UdpPort` (default 7443), `PskHex`. **No Stealth field** — control-channel
-  + UDP sealing is unconditional in current builds (plan control-channel-stealth-always-on): a profile cannot opt out,
-  and an old file carrying a per-profile `stealth` key loads fine (ignored). **No mode field** — the
-  connect mode is machine-wide, not per-profile: the [route mode](../features/exit-routing/route-modes.md), full tunnel
-  by default (the exit-node role excepted); old files with a per-profile `FullTunnel` key load fine (ignored) and
-  the key is dropped on the next save.
+  + UDP sealing is unconditional (plan control-channel-stealth-always-on): a profile cannot opt out. **No mode
+  field** — the connect mode is machine-wide, not per-profile: the [route mode](../features/exit-routing/route-modes.md),
+  full tunnel by default (the exit-node role excepted).
   No DNS fields: the mesh zone is answered from the live peer list by the client's own resolver and foreign-name
-  egress is a machine-wide routing setting (plan client-dns-modes, `routing.json` — above), so old profiles with
-  `dns`/`doh*` keys — or the brief per-profile `DnsMode`/`DohProvider` of 24f9267 — are ignored on load and dropped on
-  the next save (see [the DNS section](#dns-two-client-modes) and
-  [client DNS modes](../features/system-dns/client-dns-modes.md)).
-  And no local-subnet field: LAN bypass moved to machine-local routing settings (`routing.json`, above) — a body or
-  file `localSubnets` key is likewise ignored on load and dropped on the next save.
+  egress is a machine-wide routing setting (plan client-dns-modes, `routing.json` — above; see
+  [the DNS section](#dns-two-client-modes) and [client DNS modes](../features/system-dns/client-dns-modes.md)).
+  And no local-subnet field: LAN bypass is a machine-local routing setting (`routing.json`, above). Like any unknown
+  key, such fields in a body or file are ignored on load and dropped on the next save.
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
   server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A hand edit — profile `PUT`
   or the web form — **cannot change these**: `UpsertProfile` overwrites them with the stored values, so editing a
-  profile can never change *who* the device is. A profile missing a node key or network (a pre-per-client profile
-  left on disk) can no longer connect — Connect refuses it with a hint to re-import a fresh config (the local
-  keypair at `~/.config/idnet/key.json` is gone with the legacy flow).
+  profile can never change *who* the device is. A profile missing a node key or network cannot connect — Connect
+  refuses it with a hint to re-import a fresh config.
 
 **Import** comes in two shapes and both end in the same path: `POST /api/import` (raw body = a config JSON
 verbatim) or `POST /api/import-link { "url": "http://…/join/…" }` (the one-time link — the server's web UI is the
 primary path; the link is fetched via Core's `ClientConfig.FetchAsync`, which burns it on the server). The config is
-parsed via `ClientConfig.Parse` (same validation as the CLI — it must carry `nodeKeyHex` + `clientId` + `network`,
-the removed legacy form fails), copied, and the imported profile is made the active one. Re-importing the same
+parsed via `ClientConfig.Parse` (same validation as the CLI — it must carry `server`, a 32-byte
+`nodeKeyHex` and a valid `network` id), copied, and the imported profile is made the active one. Re-importing the same
 device — matched by `ClientId`, else by `NodeKeyHex` — **updates the existing profile in place** (same `Id`), so a
 re-issued config for a device never accumulates duplicates. New names get `-2`, `-3`… suffixes on collision.
 Deleting a profile that the live tunnel is using is refused (disconnect first). A 404 link fetch maps to
@@ -266,14 +257,14 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `stealth` (deprecated compat constant `true` — current builds always seal; kept for old SPAs), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
- | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` keeps its historical "not an exit node" meaning),`stealth` (deprecated compat constant `true`),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` means "not an exit node", so a mesh-only session reports both true),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, as resolved by `DesktopApp.ConnectRouteMode`); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
  | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above) |
- | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. A legacy `mode` field in the body is ignored |
-| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode — a body `fullTunnel` is ignored |
+ | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. Other body fields are ignored |
+| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode; unknown body fields are ignored |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list, or `local` (this device) in a Full-tunnel session (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)). On a platform without per-destination routing (Android) a pick that crosses the connect-time local/non-local target answers 200 `{ok, appliesAtNextConnect: true, message}` and switches nothing |
 | `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md) |
@@ -286,7 +277,7 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 | `GET /api/logs/level` · `PUT /api/logs/level` | `{level, source}` — effective token + deciding source (`flag` > `env` > `settings` > `default`); PUT `{"level":"debug\|info\|warn\|error"}` applies through the shared level switch immediately (ring + store), persists to `<config dir>/settings.json` when one is wired (not on Android — switch moves for the run only), answers the GET shape with `source:"settings"`; bad/malformed body → 400 `bad 'level' — expected debug\|info\|warn\|error`. A startup flag/env stays the hard override for this boot — the UI warns about it |
 | `POST /api/logs/clean` | deletes stored rows strictly older than **7 days** (no body) → `{olderThanDays:7, deleted[, oldestUtc, newestUtc]}` (bounds of what was removed, null-omitted when nothing matched); no store attached (Android posture) → zero answer, never an error. The Logs page previews first (bounded query + confirm dialog) before POSTing |
 | `GET/POST /api/port-forwards`, `PUT/DELETE /api/port-forwards/{id}` | the [port forwards](../features/port-forwarding/port-forwarding.md) rules: `GET` → `{forwards}`; `POST` `{listenPort,targetIp,targetPort}` (all three required) → 201 `{rule}`, **409** duplicate listen port, **400** shared validation messages; `PUT` tri-state `{listenPort?,targetIp?,targetPort?}` (absent keeps, empty body 400) → 200 `{rule}` / 404 unknown id / 409 collision; `DELETE` → 204 / 404. Persisted to `port-forwards.json`; the `Changed` event reconciles a live relay without reconnect |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `exitRulesEnabled` — the retired master switch, stored verbatim with no effect (it does not drive the new Domain rules switch), `appRulesEnabled` / `domainRulesEnabled` — the Traffic rules section switches, always booleans (a keyless file reads `true`), `observeDns`, `routeMode` — the stored or inferred [route mode](../features/exit-routing/route-modes.md), `fullTunnel` — derived `routeMode != "mesh"`, `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block — `default`, `groups` (`[{name, gateway, enabled}]`), `rules` and `appGroups` (`[{name, gateway, apps, enabled}]`, `[]` when none; gateway a node id, `local` or `""` = not chosen; `enabled` always a boolean, off groups included) — and `allowedApps`, a read-only mirror of the stored tunnel apps, omitted while empty); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `routeMode`, `fullTunnel` and `transport` shape the NEXT connect only; `appRulesEnabled` / `domainRulesEnabled` and each group's `enabled` (plan traffic-rules-switches): a present boolean sets, absent / null keeps (a group without `enabled` is on), any other type is a 400 (`<key> must be true or false`, `exitNodes.groups[i].enabled must be true or false`) with nothing written — they land in the same merge as the exit block, a switches-only body goes through the section setters; Domain rules off empties the applied rule set live (the target stays), App rules off makes every app count as in no group; a `routeMode` that is not one of the strings `full`/`mesh` (the removed `apps`/`domains` get `route mode '<x>' was removed — use full or mesh`) and a `transport` other than the string `udp`/`tcp` are a 400; `fullTunnel` is an alias through the `SetFullTunnel` shim and is ignored when `routeMode` is present; `exitNodes.appGroups` — present array replaces, `[]` clears, absent keeps — is validated in ONE merge with the domain groups and rules (a duplicate name, an app in two groups, a missing gateway where a node per app can be picked, more than 8 distinct nodes → 400, nothing written; before that the host check refuses a `local` group where `AppLocalUnsupported` is set — `app group “X”: this device is not available on <platform> — <reason>` — and a `/…` id where `AppPaths` is false — `app “/x”: paths are not supported on this platform` —, and stores every id in the platform's canonical form, `IClientPlatform.NormalizeAppId`: macOS resolves a path to its real path and refuses a missing one) and follows the [per-app tunnel](#per-app-tunnel-linux) apply rules; any `allowedApps` key is a 400 `allowedApps was replaced by exitNodes.appGroups`). Persisted to `routing.json` |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `appRulesEnabled` / `domainRulesEnabled` — the Traffic rules section switches, always booleans (a keyless file reads `true`), `observeDns`, `routeMode` — the stored [route mode](../features/exit-routing/route-modes.md) (`full` when the key is absent), `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block — `default`, `groups` (`[{name, gateway, enabled}]`), `rules` and `appGroups` (`[{name, gateway, apps, enabled}]`, `[]` when none; gateway a node id, `local` or `""` = not chosen; `enabled` always a boolean, off groups included)); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `routeMode` and `transport` shape the NEXT connect only; `appRulesEnabled` / `domainRulesEnabled` and each group's `enabled` (plan traffic-rules-switches): a present boolean sets, absent / null keeps (a group without `enabled` is on), any other type is a 400 (`<key> must be true or false`, `exitNodes.groups[i].enabled must be true or false`) with nothing written — they land in the same merge as the exit block, a switches-only body goes through the section setters; Domain rules off empties the applied rule set live (the target stays), App rules off makes every app count as in no group; a `routeMode` that is not one of the strings `full`/`mesh` (`unknown route mode '<x>' — use full or mesh`) and a `transport` other than the string `udp`/`tcp` are a 400; unknown keys are ignored; `exitNodes.appGroups` — present array replaces, `[]` clears, absent keeps — is validated in ONE merge with the domain groups and rules (a duplicate name, an app in two groups, a missing gateway where a node per app can be picked, more than 8 distinct nodes → 400, nothing written; before that the host check refuses a `local` group where `AppLocalUnsupported` is set — `app group “X”: this device is not available on <platform> — <reason>` — and a `/…` id where `AppPaths` is false — `app “/x”: paths are not supported on this platform` —, and stores every id in the platform's canonical form, `IClientPlatform.NormalizeAppId`: macOS resolves a path to its real path and refuses a missing one) and follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
 | `GET /api/apps` | `{apps:[{label,package}]}` — the per-app picker's candidates, answered only while the host registered an app inventory (`platform.apps` true): Linux lists the visible `.desktop` applications (`package` = the desktop-id), Android its launchable packages, macOS the `.app` bundles of the Applications folders (`package` = `CFBundleIdentifier`, [macOS client](macos-client.md#app-groups-app-identity-and-the-local-relay)); everywhere else (Windows, a cgroup v1 Linux host) a **404** `this platform has no app inventory`. Enumerates only — the selection lives in `/api/routing` `exitNodes.appGroups` |
 | `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,group?,…}], default?, domain?, groups?, domainRulesEnabled?}` (the unsaved working set; `groups:[{name, enabled:false}]` lists the draft's switched-off groups, whose rules are validated but never match) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches); with `domainRulesEnabled: false` the answer adds `rulesOff: true` (the match is still computed — the UI marks it " (domain rules are off — not applied)"). 400 on bad JSON or a non-boolean switch |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line (frame is now `{line, level?, tsUtc?}` — the legacy rendering plus the entry's severity token and canonical UTC stamp; an empty buffer still sends just `{ "line": "" }`, plan file-logging-incident-analysis), `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
@@ -442,7 +433,7 @@ fixtures carry one switched-off group of each kind — the "paused" app group an
 with a node per group (linux, android), without node choice (android9), with bundle ids, CLI tools by path and "this
 device" disabled with its reason (macos: `appLocal: false`, `appPaths: true`), inactive (linux-v1, windows); the demo serves
 `GET /api/apps`, three app groups (one not chosen; on macos a "cli-tools" group with path ids instead of the "this device"
-one) and the server's `exitNodes.appGroups` / `allowedApps` 400s, plus the host checks (`local` refused where
+one) and the server's `exitNodes.appGroups` 400s, plus the host checks (`local` refused where
 `appLocal === false`, path ids refused without `appPaths`).
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the VPN itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
@@ -511,15 +502,14 @@ first step of the **Full tunnel** [route mode](../features/exit-routing/route-mo
 (there is no separate app mode any more); plan traffic-rules-app-groups turned the flat app list into **app groups** — a
 name plus ONE gateway, like the domain groups. The user builds them in the **App rules** section of the Routing page's
 **Traffic rules** sub-tab (`#/routing`: "+ new group", "+ add app" opens a searchable picker over `/api/apps` with a
-group select; one Save together with the domain rules). They are stored in `routing.json` `ExitNodes.AppGroups`, with the
-top-level `AllowedApps` as their tunnel-app mirror ([routing settings](../features/exit-routing/routing-settings.md)). In
+group select; one Save together with the domain rules). They are stored in `routing.json` `ExitNodes.AppGroups`
+([routing settings](../features/exit-routing/routing-settings.md)). In
 a Full-tunnel session the **new connections** of a group's apps take the group's way — even to a domain whose rule says
 otherwise, and whatever the unmatched-traffic target:
 - a group with an **exit node** → through the tunnel to that node (the SNAT port-range slot below tells the engine which);
   while the node is offline the domain rules › the picked target › auto decide;
 - a **"this device"** group → straight out of the physical interface, while the mesh and the advertised LANs stay reachable;
-- a **not-chosen** group (`""`, migrated from the old flat list) → through the tunnel, via the domain rules › the picked
-  target › auto — the old "selected app" behaviour.
+- a **not-chosen** group (`""`) → through the tunnel, via the domain rules › the picked target › auto.
 
 Every other app follows the domain rules and then the target.
 - With no app in any group no app rule is installed; routing is exactly the domain rules + target.
@@ -666,9 +656,8 @@ routes, each with its group's mark".
 **Teardown & crash recovery.**
 - `TeardownFullTunnel` first stops the flow hook and the watcher, which flushes its per-scope rules. It then runs
   `NetConfig.TeardownAppMode` (flush `IDNETAPPS` and `IDNETAPP6` **first** — legacy iptables again — then unhook, flush and
-  delete every chain, delete the tunnel-app rule at 97 in both forms — masked and the previous build's exact
-  `fwmark 0x4945` — and an older build's at 101, and drain every `fwmark 0x4946/0xffff` rule at 98 and 97 until none is
-  left), then today's teardown (LAN bypass at 96 and at the old 98).
+  delete every chain, delete the tunnel-app rule at 97 by its masked `fwmark 0x4945/0xffff` selector, and drain every
+  `fwmark 0x4946/0xffff` rule at 98 and 97 until none is left), then the full-tunnel teardown (LAN bypass at 96).
 - `cleanup-routing` (systemd `ExecStopPost`, after `kill -9`) runs the same app-mode teardown first on Linux, then drains
   every rule at 96 and 98 with selector-less deletes (no CIDR or IP is known after a crash). It is all best effort and
   idempotent.
@@ -802,14 +791,14 @@ reconnect) — and on a
 failed initial connect **stays up**: the web UI can fix the profile (bad PSK/host) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules, including the
-[per-app tunnel](#per-app-tunnel-linux) chains and rules (97 in both forms, the "this device" rules at 98 / 97, an older build's 101; also wired as the systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
+[per-app tunnel](#per-app-tunnel-linux) chains and rules (the tunnel-app rule at 97, the "this device" rules at 98 / 97; also wired as the systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent, then `<config dir>/settings.json`, then the default `debug`
 during trial operation; invalid value = usage error, exit 2); the stderr mirror — the journal for a service — always
 starts at info, so debug lines are read from the Logs page / `idnet.db`. The same level can be changed live from the
 Logs page, which persists to that settings file without a restart ([logging](../features/observability/file-logging.md#levels),
 [deploy-run](../guides/deploy-run.md#log-level)).
-Diagnostics are plain `AppLog.Debug` lines (no `[diag]` prefix). `--stealth` is a deprecated no-op — still accepted so existing units/scripts start, it logs
-one warning line per run (`--stealth is deprecated — stealth is always on`) and is otherwise ignored.
+Diagnostics are plain `AppLog.Debug` lines (no `[diag]` prefix). The control channel is always sealed, so there is no
+stealth option; an unknown option is a usage error.
 
 ## Deep link (`idnet://`) + single instance
 

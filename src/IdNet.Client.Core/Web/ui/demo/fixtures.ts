@@ -1,6 +1,6 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), 3 exit-rule groups with 13 rules, 3 app groups (one migrated "not chosen"),
+// names, 28 peers (online/offline/blocked), 3 exit-rule groups with 13 rules, 3 app groups (one "not chosen"),
 // captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 import type {
@@ -137,7 +137,7 @@ const PEER_NAMES = [
   "mac-mini-studio-recording-booth-left-rack",
   "sensor-hub",
   "vpn-tester",
-  "old-desktop-to-decommission-after-migration-2026",
+  "old-desktop-to-decommission-after-the-move-2026",
   "camera-front",
   "camera-back",
   "router-parents",
@@ -226,7 +226,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
   const macos = platform.name === "macOS";
   const inventory = android ? ANDROID_APPS : macos ? MAC_APPS : LINUX_APPS;
   const app = (i: number) => inventory[i].package;
-  // plan traffic-rules-app-groups: a node group, a "this device" group and a group migrated from the old flat app list ("" = not
+  // plan traffic-rules-app-groups: a node group, a "this device" group and a group that never chose ("" = not
   // chosen — on a host that picks a node per app its row asks to "pick an exit node", and a save of the app part waits for one)
   const appGroups: WireAppGroup[] = [
     { name: "browsers-and-everything-that-should-look-like-the-frankfurt-office", gateway: id(0), apps: [app(0), app(1)] },
@@ -273,13 +273,11 @@ export function createDemoState(platformKey = "linux"): DemoState {
     routing: {
       localSubnets: ["192.168.1.0/24", "10.20.0.0/16"],
       advertisedSubnets: [],
-      exitRulesEnabled: true,
       appRulesEnabled: true, // plan traffic-rules-switches: both sections on (the groups above carry one switched-off group of each kind)
       domainRulesEnabled: true,
       observeDns: true,
       dnsMode: "direct-doh",
       dohProvider: "cloudflare",
-      fullTunnel: true, // derived: routeMode !== "mesh"
       routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
       exitNodes: { default: id(0), groups, rules, appGroups },

@@ -29,7 +29,6 @@ public class LinuxAppSplitCommandTests
         Assert.True(Rt.PrioAppTunnel > Rt.PrioLanBypass); // the LAN stays physical for app-group apps too
         Assert.True(Rt.PrioAppTunnel < Rt.PrioDirect);    // a tunnel app beats a domain rule that says "this device"
         Assert.True(Rt.PrioAppTunnel < Rt.PrioTunnel);    // …and is independent of the prio-100 catch-all
-        Assert.Equal(101, Rt.LegacyPrioAppTunnel);       // where older builds put it — deleted for crash recovery only
     }
 
     [Fact]
@@ -215,13 +214,12 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void App_Rule_At_97_Routes_Every_Tunnel_Slot_And_Its_Delete_Removes_The_Masked_And_The_Previous_Exact_Form()
+    public void App_Rule_At_97_Routes_Every_Tunnel_Slot_And_Its_Delete_Removes_The_Masked_Form()
     {
         Assert.Equal("rule add fwmark 0x4945/0xffff priority 97 lookup 200", NetConfig.AppTunnelDefaultCommand());
         Assert.Equal(
         [
             new NetCommand("ip", "rule del fwmark 0x4945/0xffff priority 97 lookup 200", Quiet: true),
-            new NetCommand("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true), // the previous build's exact-mark rule: a delete compares the mask it names
         ], NetConfig.AppTunnelDefaultDeleteCommands());
         Assert.All(NetConfig.AppTunnelDefaultDeleteCommands(), c => Assert.Contains("fwmark", c.Arguments)); // never selector-less
     }
@@ -241,15 +239,9 @@ public class LinuxAppSplitCommandTests
     }
 
     [Fact]
-    public void Tunnel_Route_Delete_Still_Removes_An_Older_Builds_Fwmark_Scoped_Form()
+    public void Tunnel_Route_Delete_Matches_Its_Add()
     {
-        // Plan route-mode-selector: app mode never meets local exit any more, so no current build installs the fwmark-scoped /32 —
-        // but a crash-recovered older build's one must still go. The delete names only to/priority/lookup (the kernel ignores
-        // selectors a delete omits), so it matches both the plain form and the old fwmark form in the same slot.
-        const string olderAppModeForm = "rule add to 198.51.100.7/32 fwmark 0x4945 priority 100 lookup 200";
         Assert.Equal("rule del to 198.51.100.7/32 priority 100 lookup 200", NetConfig.TunnelRouteDeleteCommand(Dest));
-        Assert.DoesNotContain("fwmark", NetConfig.TunnelRouteDeleteCommand(Dest));
-        Assert.Equal(NetConfig.TunnelRouteDeleteCommand(Dest).Replace("rule del ", ""), olderAppModeForm.Replace("rule add ", "").Replace("fwmark 0x4945 ", ""));
         Assert.Equal(NetConfig.TunnelRouteDeleteCommand(Dest).Replace("rule del ", ""), NetConfig.TunnelRouteCommand(Dest).Replace("rule add ", ""));
     }
 
@@ -270,27 +262,23 @@ public class LinuxAppSplitCommandTests
             new("ip6tables", "-D OUTPUT -j IDNETAPP6", Quiet: true),
             new("ip6tables", "-X IDNETAPP6", Quiet: true),
             new("ip", "rule del fwmark 0x4945/0xffff priority 97 lookup 200", Quiet: true),                     // the masked app rule
-            new("ip", "rule del fwmark 0x4945 priority 97 lookup 200", Quiet: true),                            // the previous build's exact-mark app rule
             new("ip", "rule del fwmark 0x4946/0xffff priority 98 lookup main", Quiet: true, UntilFails: true),  // the local rule, every copy
             new("ip", "rule del fwmark 0x4946/0xffff priority 97 lookup 200", Quiet: true, UntilFails: true),   // every local advertised-LAN rule
-            new("ip", "rule del fwmark 0x4945 priority 101 lookup 200", Quiet: true), // an older build's slot; the fwmark selector spares the advertised-subnet rules there
         };
         Assert.Equal(expected, NetConfig.AppModeTeardownCommands());
     }
 
     [Fact]
-    public void Cleanup_Routing_Removes_The_New_And_The_Old_Slots() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no "this device" rule, no LAN bypass, no direct carve-out
+    public void Cleanup_Routing_Removes_Every_Idnet_Slot() // crash recovery (`cleanup-routing` after kill -9) leaves no IDNETAPP* chain, no app rule, no "this device" rule, no LAN bypass, no direct carve-out
     {
         var cleanup = NetConfig.CleanupRoutingCommands();
         Assert.Equal(
         [
-            .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97 (both forms) and at the old 101, "this device" rules at 97 / 98
+            .. NetConfig.AppModeTeardownCommands(),                                           // app rule at 97, "this device" rules at 97 / 98
             new NetCommand("ip", "rule del priority 96", Quiet: true, UntilFails: true),     // LAN bypass — no CIDR is known after a crash
-            new NetCommand("ip", "rule del priority 98", Quiet: true, UntilFails: true),     // direct /32s AND an older build's LAN bypass
+            new NetCommand("ip", "rule del priority 98", Quiet: true, UntilFails: true),     // direct /32s
         ], cleanup);
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945/0xffff priority 97 lookup 200");
-        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 97 lookup 200");
-        Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4945 priority 101 lookup 200");
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4946/0xffff priority 98 lookup main" && c.UntilFails);
         Assert.Contains(cleanup, c => c.Arguments == "rule del fwmark 0x4946/0xffff priority 97 lookup 200" && c.UntilFails);
         Assert.All(cleanup, c => Assert.True(c.Quiet)); // cleanup never throws on a host that never ran app mode

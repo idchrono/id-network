@@ -13,8 +13,7 @@ namespace IdNet.Core.Coordination;
 
 /// <summary>The coordination server (runs on the VPS). Responsibilities: the member registry, directory
 /// broadcasts, whoami/relay on the shared UDP port, and presence reaping — for the ONE hosted network
-/// (<see cref="NetworkInfo.DefaultNetworkId"/>). A register naming any other network is refused: old
-/// created-network clients must re-import a config from the server web ui.</summary>
+/// (<see cref="NetworkInfo.DefaultNetworkId"/>). A register naming any other network is refused.</summary>
 public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry
 {
     // The one hosted network: PSK + members + allocator + leases.
@@ -33,8 +32,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
     private readonly Action<string>? _diag; // optional VERBOSE sink (sniff decisions, UDP/data-link counters) — connection lifecycle lines moved to the always-on _log channel below; null in most tests
-    private readonly Action<LogLevel, string>? _log; // ALWAYS-ON leveled channel for per-connection lifecycle + handler faults: visible WITHOUT IDNET_VERBOSE. The 2026-10-20 incident (register accepted but never answered) left zero forensic trail because every line was verbose-gated — null in tests that don't inject one
-    private readonly TimeSpan _firstFrameTimeout; // bound on ONLY the first control-frame read of a connection: a client that accepts TCP and then sends nothing must not hold an open socket forever (same incident). Later reads stay unbounded, non-positive = legacy no-bound behaviour for opt-out
+    private readonly Action<LogLevel, string>? _log; // ALWAYS-ON leveled channel for per-connection lifecycle + handler faults: visible even when debug lines are filtered out. The 2026-10-20 incident (register accepted but never answered) left zero forensic trail because every line was verbose-gated — null in tests that don't inject one
+    private readonly TimeSpan _firstFrameTimeout; // bound on ONLY the first control-frame read of a connection: a client that accepts TCP and then sends nothing must not hold an open socket forever (same incident). Later reads stay unbounded, non-positive = no bound (opt-out)
     // Per-client registration (plan SPLIT T2, revised): nodeIdHex -> the web-UI-minted record, or null
     // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key; the shared
     // network PSK proves authorization and drives stealth — so no per-client stealth boxes.
@@ -44,7 +43,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly Action<IPEndPoint>? _endpointObserved; // every received datagram's source (plan auto-server-address)
     private long _udpRx, _udpDropped, _udpRelayed; // data-plane visibility: is the forwarded port actually delivering?
     private long _linkRx, _linkDropped, _linkRelayed; // the same for TCP data-links (plan tcp-data-transport); _linkDropped also counts send-queue overflow (drop-oldest)
-    private readonly bool _enableDataLink; // false = behave like a pre-data-link server: no Registered.DataToken, every DataLinkHello refused
     private readonly TrafficLedger? _traffic; // plan sqlite-storage-and-server-dashboard task 07: additive per-node byte tap over ALL relayed frames (null = disabled — zero added work). Never replaces _exitTraffic below.
     private readonly ConcurrentDictionary<string, ExitTrafficCounters> _exitTraffic = new();
     private CancellationTokenSource _cts = new();
@@ -129,13 +127,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// <c><name>.<networkId>.idnet</c> resolves.</summary>
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
-        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways and old clients
+        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
         public string? PreferredGatewayNodeId; // per-client preferred exit-node (set via SelectGateway message)
-        public byte[]? DataToken;           // plan tcp-data-transport: fresh per registration, proves a DataLinkHello belongs to this registration; null when data-links are disabled
+        public byte[]? DataToken;           // plan tcp-data-transport: fresh per registration, proves a DataLinkHello belongs to this registration
         public volatile DataLink? DataLink; // the bound TCP data-link (plan tcp-data-transport); non-null = deliver this member's frames over it instead of UDP
 
         /// <summary>Refreshed on every control frame received (incl. pings). The presence reaper evicts members
@@ -201,7 +199,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="network">The hosted network (from the NetworkStore snapshot): its PSK and overlay subnet.</param>
     /// <param name="clientLookup">Per-client records (web-UI "Add device"): nodeIdHex -> record or null.
     /// Every registering node must have a record (not revoked, pubkey matches, MAC verifies against the network
-    /// PSK) — shared-PSK-only joins without a record are the removed legacy path and are refused.</param>
+    /// PSK) — a join without a record is refused.</param>
     /// <param name="persistAssignedIp">Writes back a persisted IP assignment: (nodeIdHex, ip). Called after
     /// allocating an IP at registration so it survives restarts. null = no persistence (tests).</param>
     /// <param name="assignedIps">Persisted IP assignments at startup, used to initialize the sequential
@@ -216,13 +214,10 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// startup) and allowed to return null: a host that only learns its public address later starts announcing on the
     /// next join instead of emitting an unresolvable URL now. null = this server publishes no artifacts — the field is
     /// omitted and every client behaves exactly as before.</param>
-    /// <param name="enableDataLink">(plan tcp-data-transport) Accept TCP data-links: hand out a fresh
-    /// <see cref="Registered.DataToken"/> per registration and honour <see cref="DataLinkHello"/>. false reproduces a
-    /// server predating the feature (no token, hellos refused) — clients then stay on UDP.</param>
-    /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible WITHOUT IDNET_VERBOSE, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
-    /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound (legacy behaviour). Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
+    /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible even when debug lines are filtered out, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
+    /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
-    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, bool enableDataLink = true, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
+    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -231,12 +226,11 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         _diag = diag; // verbose per-connection / UDP diagnostics for the serve console
         _log = log;   // always-on lifecycle/fault channel — see param docs for why it exists separately from _diag
-        _firstFrameTimeout = firstFrameTimeout ?? TimeSpan.FromSeconds(30); // null (default) = the 30 s bound; an explicit non-positive value opts out to legacy unbounded behaviour
+        _firstFrameTimeout = firstFrameTimeout ?? TimeSpan.FromSeconds(30); // null (default) = the 30 s bound; an explicit non-positive value opts out to an unbounded read
         _clientLookup = clientLookup;
         _persistAssignedIp = persistAssignedIp;
         _endpointObserved = endpointObserved;
         _updateAnnouncement = updateAnnouncement;
-        _enableDataLink = enableDataLink;
         _traffic = traffic; // null = per-node byte tap disabled (see ctor param doc)
         _presenceTimeout = presenceTimeout ?? TimeSpan.FromSeconds(45);
         _net = new Net(network);
@@ -308,7 +302,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         bool firstFrame = true;      // a DataLinkHello is honoured only as the very first frame of a connection
         string? dataLinkNode = null; // set once this connection became a data-link (for the close diag)
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
-        Log(LogLevel.Info, $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive without IDNET_VERBOSE (incident 2026-10-20 left no forensic trail)
+        Log(LogLevel.Info, $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive with debug lines filtered out (incident 2026-10-20 left no forensic trail)
         try
         {
             // Sniffs the first frame: plain JSON or the stealth box (stealth is per-network — the shared PSK — not
@@ -317,7 +311,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             while (!ct.IsCancellationRequested)
             {
                 ControlMessage? msg;
-                if (firstFrame && _firstFrameTimeout > TimeSpan.Zero) // bound ONLY the first read — a silent client must not hold an open socket forever (incident 2026-10-20); later reads stay unbounded, non-positive = legacy opt-out. DataLinkHello connections are covered too: they also start with a frame
+                if (firstFrame && _firstFrameTimeout > TimeSpan.Zero) // bound ONLY the first read — a silent client must not hold an open socket forever (incident 2026-10-20); later reads stay unbounded, non-positive = no-bound opt-out. DataLinkHello connections are covered too: they also start with a frame
                 {
                     using var frameCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     frameCts.CancelAfter(_firstFrameTimeout);
@@ -415,22 +409,14 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <summary>Always-on leveled channel for per-connection lifecycle + faults: unlike _diag it is NOT gated on IDNET_VERBOSE — an incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink. No-op when no host wired one (most tests).</summary>
+    /// <summary>Always-on leveled channel for per-connection lifecycle + faults: unlike _diag it is NOT a debug-level diag line — an incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink. No-op when no host wired one (most tests).</summary>
     private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 
     private async Task<Member?> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
     {
-        // Per-client only: the target network is REQUIRED (a register without it is a legacy client — refused, with
-        // an explicit reason so the operator sees WHY instead of a silent hang), it must name the one hosted network,
-        // and the node must hold a web-UI record: identity is its node key (nodeId = fingerprint of its public half),
-        // the record is not revoked, the pubkey matches, and the MAC verifies against the network PSK.
-        // Shared-PSK-only joins without a record are the removed legacy path — refused.
-        if (string.IsNullOrEmpty(reg.Network))
-        {
-            await RejectAsync(stream, client, reg, "registration without a network is not supported (legacy client) — import a fresh config from the server web ui", NetworkInfo.DefaultNetworkId);
-            return null;
-        }
-
+        // Per-client only: the target network must name the one hosted network, and the node must hold a web-UI record:
+        // identity is its node key (nodeId = fingerprint of its public half), the record is not revoked, the pubkey
+        // matches, and the MAC verifies against the network PSK. A node without a record is refused.
         if (reg.Network != NetworkInfo.DefaultNetworkId)
         {
             // A created network's client (or any mistyped id): the server hosts only 'default' now, so the PSK these
@@ -468,7 +454,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         List<PeerEntry> snapshot;
-        string assignedIp, displayName; string? dataToken; bool isNewMember, wasGateway; Member member;
+        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway; Member member;
         lock (_gate)
         {
             isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
@@ -488,17 +474,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.IsGateway = reg.Gateway;
             _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
             member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
-            if (!string.IsNullOrEmpty(reg.ClientVersion))
-            {
-                member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
-            }
-
-            member.DataToken = _enableDataLink ? RandomNumberGenerator.GetBytes(32) : null; // plan tcp-data-transport: fresh per registration — an older registration's token no longer opens links
+            member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
+            member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             member.ControlConn = client;   // (re)bind the live control connection
             member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
-            dataToken = member.DataToken is null ? null : Convert.ToHexString(member.DataToken).ToLowerInvariant();
+            dataToken = Convert.ToHexString(member.DataToken).ToLowerInvariant();
 
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
@@ -523,7 +505,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     /// <summary>Network-bound membership proof: the MAC mixes the target network id into the input, so a correctly-
     /// configured node (the record's config carries this network's PSK) always verifies, and a PSK from elsewhere —
-    /// or a legacy unbound MAC — never does. Returns null when verified, else the refusal reason.</summary>
+    /// or a MAC not bound to this network — never does. Returns null when verified, else the refusal reason.</summary>
     private static string? VerifyNetworkMac(Net net, Register reg)
     {
         try
@@ -727,12 +709,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         var who = hello.NodeIdHex ?? "";
         var shortId = who[..Math.Min(8, who.Length)];
-        if (!_enableDataLink)
-        {
-            _diag?.Invoke($"data-link: {remote} node={shortId} refused — data-links disabled on this server");
-            return null;
-        }
-
         Member? member; byte[]? expected;
         lock (_gate)
         {
@@ -924,8 +900,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         OverlayIp = m.OverlayIp,
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
-        LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty so old peers keep their exact wire shape
-        ClientVersion = string.IsNullOrEmpty(m.ClientVersion) ? null : m.ClientVersion, // omitted on the wire when unknown (old client)
+        LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty
+        ClientVersion = m.ClientVersion,
         Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
 

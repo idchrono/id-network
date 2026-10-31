@@ -56,12 +56,10 @@ const FULL_WORDS = "full tunnel — selected apps and domain rules first, the re
 const MESH_WORDS = "mesh only — peers reachable by overlay IP, nothing else on this machine is touched";
 
 describe("route-mode helpers", () => {
-  it("parses routeMode (full | mesh), falling back to the legacy fullTunnel flag — a removed or unknown name never survives", () => {
+  it("parses routeMode (full | mesh, any case); an unknown or missing name reads as full", () => {
     expect(parseRouteMode({ routeMode: "full" })).toBe("full");
     expect(parseRouteMode({ routeMode: " MESH " })).toBe("mesh");
-    expect(parseRouteMode({ routeMode: " DOMAINS " })).toBe("full"); // a removed name from an old backend (any case): the fullTunnel fallback decides
-    expect(parseRouteMode({ routeMode: "apps", fullTunnel: false })).toBe("mesh");
-    expect(parseRouteMode({ fullTunnel: false })).toBe("mesh");
+    expect(parseRouteMode({ routeMode: " DOMAINS " })).toBe("full");
     expect(parseRouteMode({})).toBe("full");
   });
 
@@ -374,12 +372,6 @@ describe("Routing page gating", () => {
   const appControls = ["#new-app-group", "#add-app"];
   const appDisabled = (c: HTMLElement) => appControls.map((id) => [id, c.querySelector<HTMLButtonElement>(id)!.disabled]);
   const withApps = (extra: Record<string, unknown> = {}) => routing({ routeMode: "full", ...extra }, "", [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }]);
-
-  it("the master switch is gone in every mode", async () => {
-    const { c } = await openRouting(routing({ routeMode: "full", exitRulesEnabled: false }));
-    expect(c.querySelector("#exit-enabled")).toBeNull();
-    expect(c.querySelector("#page-routing")!.textContent).not.toContain("per-domain exit routing (off");
-  });
 
   it("full: rule, group, app-group, observation and capture-add controls are enabled, no hint; the mirror reads auto while the default is unset", async () => {
     const { c } = await openRouting(withApps());

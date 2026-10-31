@@ -27,7 +27,7 @@ public class DiagChecksDataPlaneTests
     /// <summary>A live-session stats frame carrying only the drops under observation (counters otherwise flat).</summary>
     private static StatsSnapshot SnapWithDrops(StatsDrops drops)
         => new(0, 0,
-            new StatsSessionLive("p", "h", "net", true, false, BaseStart, 120, 0, 0, 0, 0, 0, 0, drops),
+            new StatsSessionLive("p", "h", "net", true, BaseStart, 120, 0, 0, 0, 0, 0, 0, drops),
             new StatsCumulative(0, 0, 0, 0, 0, 0, 0, 0, drops), [], []);
 
     /// <summary>Context serving the queued snapshots in order (last one repeats) with a zero-cost sample delay.</summary>

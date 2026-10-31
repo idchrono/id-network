@@ -169,7 +169,7 @@ public class DiagChecksStateTests
     /// <summary>A live-session stats frame with fixed start time (so two samples compare as one session) and scripted counters.</summary>
     private static StatsSnapshot Snap(double uptimeSec, long txBytes, long rxBytes, DateTime? startedUtc = null)
         => new(0, 0,
-            new StatsSessionLive("p", "h", "net", true, false, startedUtc ?? BaseStart, uptimeSec, txBytes, rxBytes, 0, 0, 0, 0, NoDrops),
+            new StatsSessionLive("p", "h", "net", true, startedUtc ?? BaseStart, uptimeSec, txBytes, rxBytes, 0, 0, 0, 0, NoDrops),
             ZeroCum, [], []);
 
     /// <summary>Context serving the queued snapshots in order (last one repeats) with a zero-cost sample delay — no test sleeps.</summary>

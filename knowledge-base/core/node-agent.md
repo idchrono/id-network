@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding, path selection with relay fallback and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: meshnode
     resource: src/IdNet.Core/Mesh/MeshNode.cs
     title: MeshNode engine (incl. the TCP data-link lifecycle; Options.FlowGatewayFor and the per-flow first step of PickExitPeer)
@@ -37,9 +40,9 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
     - `ControlReadLoopAsync` — apply `PeerJoined` / `PunchHint`,
     - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s (no probe while the tcp transport is active — the loop then only carries the stats heartbeat),
     - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, plaintext Pings around in-flight handshakes, stale-session teardown.
-4. With `Options.Transport = Tcp` and a `Registered.DataToken`, open the [TCP data-link](#data-plane-transport-udp--tcp-data-link) before returning (waits ≤ 12 s for the first attempt; a slow link keeps retrying in the background).
+4. With `Options.Transport = Tcp`, open the [TCP data-link](#data-plane-transport-udp--tcp-data-link) before returning (waits ≤ 12 s for the first attempt; a slow link keeps retrying in the background).
 
-The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address); it stays bound in tcp mode too (unused, so a fallback-to-UDP session behaves exactly as before).
+The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address); it stays bound in tcp mode too (unused).
 
 ## TUN device (`Tun.cs`)
 
@@ -85,7 +88,7 @@ For each outbound frame, in priority order:
 
 `Options.Transport` (`DataTransport { Udp, Tcp }`, default `Udp`; plan tcp-data-transport) is a manual "UDP is bad here" switch. With `Tcp`, every data-plane frame — handshakes, `Data`, keepalives, `Ping`/`Pong` — rides ONE TCP connection to the coordination server (the **data-link**, on the control port), and the server relays it exactly as it relays UDP. Wire details: [wire-protocol.md](wire-protocol.md#tcp-data-link-optional-data-plane-carrier), normative: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport).
 
-- **Effective transport.** `ActiveTransport` is `Tcp` only while `Options.Transport == Tcp` AND the last registration carried `Registered.DataToken`; otherwise `Udp` (also before the first registration). It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value. A server without data-links → `Udp` plus one diag line `transport: server has no tcp data-link — using udp` (once per node).
+- **Effective transport.** `ActiveTransport` follows `Options.Transport` once registered (every `Registered` carries the required `DataToken` that opens the link); before the first registration it reads `Udp`. It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value.
 - **Relay-only.** `DirectSendsAllowed => _directSendsBypassTunnel && !ForceRelay && ActiveTransport == Udp` gates `SendFrameAsync`, `RawSendTarget` and therefore the dual-copy HsInit fallback — a tcp node sends one copy, via the link, and **zero UDP datagrams** (no `WhoAmI`, no direct/candidate sends; pinned by tests). Peer-to-peer TCP does not exist; a tcp node's exit traffic always transits the server.
 - **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` through a `ControlCryptoStream` (sealed when stealth is on), await `DataLinkAccepted` (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
 - **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… up|down` and `transport=tcp|udp`, and its `drops … data-link=N` counter carries the link drops; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
@@ -104,9 +107,9 @@ idnet-client-linux cleanup-routing                          # remove full-tunnel
 ```
 
 With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the PSK from `pskHex` (the
-network's) — nothing else to distribute; the network is the config's. There is no other form: a config without
-`nodeKeyHex`/`clientId`/`network` (the removed legacy form) fails `ClientConfig.Parse`, and a profile lacking a node
-key or network is refused at connect with a hint to re-import a fresh config.
+network's) — nothing else to distribute; the network is the config's. `ClientConfig.Parse` requires `server`, a 32-byte
+`nodeKeyHex` and a valid `network`, and a profile lacking a node key or network is refused at connect with a hint to
+re-import a fresh config.
 
 The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally into a SQLite store at `<config dir>/idnet.db`, see [logging](../features/observability/file-logging.md)): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and debug-level event diagnostics (the

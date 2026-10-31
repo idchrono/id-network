@@ -253,10 +253,10 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
         var registry = new InMemoryNetworkRegistry();
         var web = new WebServer(new WebOptions(0, "hot-reload-token", registry, new StubClientAdmin(),
-            DownloadsEnabled: true, DownloadsDir: DlDir, Downloads: state.Current, DownloadsPublisher: publisher, DownloadsState: state));
+            DownloadsEnabled: true, DownloadsDir: DlDir, DownloadsPublisher: publisher, DownloadsState: state));
         web.Start();
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
-        var dl = new DownloadsServer(new DownloadsOptions(0, DlDir, state.Current, State: state));
+        var dl = new DownloadsServer(new DownloadsOptions(0, DlDir, State: state));
         dl.Start();
         var dlPort = new Uri(dl.BaseUrl).Port; // AnyIP bind — dial it on loopback
         using var dlHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{dlPort}/"), Timeout = TimeSpan.FromSeconds(5) };

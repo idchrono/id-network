@@ -1,5 +1,4 @@
 using System.Text.Json;
-using IdNet.Core.Logging;
 
 namespace IdNet.Core.Coordination;
 
@@ -65,8 +64,7 @@ public readonly record struct OverlaySubnet(uint Base, int Prefix, string Cidr)
 }
 
 /// <summary>Persisted configuration of the one hosted network (the networks.json file): the <see cref="NetworkInfo.DefaultNetworkId"/>
-/// row's PSK and the fixed overlay subnet. Networks are no longer created/renamed/deleted at runtime — but an old file (or a restored
-/// old backup) carrying created-network rows still loads: those rows are IGNORED with a logged count, never a crash. Thread-safe (one
+/// row's PSK and the fixed overlay subnet. Only the default row's PSK is read back; name and subnet are fixed. Thread-safe (one
 /// lock); the row is persisted atomically when a path was given (null path = in-memory only, for tests).</summary>
 public sealed class NetworkStore
 {
@@ -90,37 +88,27 @@ public sealed class NetworkStore
     /// <param name="path">Where to persist (networks.json); null keeps everything in memory (tests).</param>
     /// <param name="defaultPsk">PSK of the implicit default network (its authorization + stealth key). An existing
     /// file's default row wins over this argument for that network only.</param>
-    /// <param name="log">Leveled startup sink — the config-drift notice (created-network rows being dropped) is Warn; null = silent (tests).</param>
-    public NetworkStore(string? path, byte[] defaultPsk, Action<LogLevel, string>? log = null)
+    public NetworkStore(string? path, byte[] defaultPsk)
     {
         _path = path;
         lock (_gate)
         {
-            var row = new Row { Id = NetworkInfo.DefaultNetworkId, Name = "Default", PskHex = Convert.ToHexString(defaultPsk).ToLowerInvariant(), Subnet = DefaultSubnet };
-            bool minted = true, dropped = false;
+            var psk = defaultPsk;
+            var minted = true;
             if (path is not null && File.Exists(path))
             {
                 var file = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(path), Json) ?? throw new InvalidDataException("networks file is empty");
                 var stored = file.Networks.FirstOrDefault(r => r.Id == NetworkInfo.DefaultNetworkId);
                 if (stored is not null)
                 {
-                    Convert.FromHexString(stored.PskHex); // throws on garbage — a corrupt default PSK must fail loud, not silently regenerate
-                    row = stored;
+                    psk = Convert.FromHexString(stored.PskHex); // throws on garbage — a corrupt default PSK must fail loud, not silently regenerate
                     minted = false;
                 }
-
-                dropped = file.Networks.Any(r => r.Id != NetworkInfo.DefaultNetworkId); // created networks are gone as a concept: their rows (and the configs that point at them) are dead weight — dropped, warned about, never fatal
-                if (dropped)
-                {
-                    log?.Invoke(LogLevel.Warn, $"networks file: ignored {file.Networks.Count(r => r.Id != NetworkInfo.DefaultNetworkId)} created network row(s) — this server hosts only '{NetworkInfo.DefaultNetworkId}'; affected clients need a config re-imported from the server web ui");
-                }
             }
-            row.Subnet = DefaultSubnet; // the overlay range is fixed now, whatever an old file claimed
-            row.Name = "Default";
-            _network = new HostedNetwork(row.Id, row.Name, Convert.FromHexString(row.PskHex), row.Subnet);
-            if (minted || dropped)
+            _network = new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", psk, DefaultSubnet);
+            if (minted)
             {
-                PersistLocked(); // the minted default PSK must reach disk at first boot (plan container-deploy, backups); a cleaned file must not warn again on the next boot
+                PersistLocked(); // the minted default PSK must reach disk at first boot (plan container-deploy, backups)
             }
         }
     }

@@ -63,7 +63,7 @@ public class DownloadEndpointTests : IAsyncLifetime
         // The traversal target: a sibling of the downloads dir that no request may ever reach.
         File.WriteAllText(Path.Combine(_root, "sibling-secret.txt"), SiblingMarker);
 
-        _server = new DownloadsServer(new DownloadsOptions(0, _dlDir, DownloadsCatalog.Load(_dlDir)));
+        _server = new DownloadsServer(new DownloadsOptions(0, _dlDir));
         _server.Start();
         _port = new Uri(_server.BaseUrl).Port; // BaseUrl is http://[::]:<port> for an AnyIP bind — resolve the ephemeral port from it
         _http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{_port}/"), Timeout = TimeSpan.FromSeconds(5) };
@@ -106,7 +106,7 @@ public class DownloadEndpointTests : IAsyncLifetime
 
         var emptyDir = Path.Combine(_root, "empty-dl"); // under _root — DisposeAsync removes it with everything else
         Directory.CreateDirectory(emptyDir);
-        await using var emptyServer = new DownloadsServer(new DownloadsOptions(0, emptyDir, DownloadsCatalog.Load(emptyDir)));
+        await using var emptyServer = new DownloadsServer(new DownloadsOptions(0, emptyDir));
         emptyServer.Start();
         int emptyPort = new Uri(emptyServer.BaseUrl).Port; // AnyIP bind — dial loopback like InitializeAsync does
         using var emptyHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{emptyPort}/"), Timeout = TimeSpan.FromSeconds(5) };

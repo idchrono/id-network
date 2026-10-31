@@ -22,7 +22,6 @@ export default function ProfileModal({ existing, onClose }: { existing?: Profile
       tcpPort: parseInt(tcp, 10),
       udpPort: parseInt(udp, 10),
       pskHex: existing && existing.nodeKeyHex ? existing.pskHex : psk.trim(),
-      stealth: true,
     };
     try {
       const saved = (

@@ -4,8 +4,11 @@ title: Client self-update & auto update
 description: How desktop and Android clients check, verify against the authenticated announcement hash and atomically install new builds; manual Update vs opt-in auto update; desired-state reconnect across restarts.
 tags: [client, updates, security]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-21T14:35:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: service
     resource: src/IdNet.Client.Core/Updates/UpdateService.cs
     title: State machine + verified download pipeline (desktop) + StateChanged event feeding the SSE "update" frame
@@ -59,7 +62,7 @@ Let a client replace its own binary with a newer build published on the server (
 
 # Trust model (why no TLS on downloads)
 
-The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled, nothing is published, or the public address has not resolved yet; old peers ignore unknown fields both directions. The announcement is always computed **from the CURRENT catalog** (the shared `DownloadsState` holder) — seeded into every registration AND pushed live to connected members (**Live push (`update-notify`)** below), so a release published through the admin UI switches what clients are offered without a server restart, and deleting the latest release falls back to the next-newest surviving version (the catalog's disk cross-check + newest-stamp fallback, [downloads endpoint](downloads-endpoint.md)).
+The **hashes travel ONLY over the authenticated control channel**: `registered.Update` (`{Version, BaseUrl, Artifacts:{platform→sha256}}`, wire names PascalCase as declared — normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) arrives under PSK/node-key authentication. Files themselves come from the unauthenticated public `/downloads` endpoint over plain HTTP. A MITM can swap files on that endpoint but cannot forge the authenticated answer, so any tamper is caught by the hash check and aborts: **integrity is hash-anchored to the announcement — never read `manifest.json` for verification** (the client doesn't fetch it at all). The server omits the field when downloads are disabled, nothing is published, or the public address has not resolved yet; unknown fields are ignored in both directions. The announcement is always computed **from the CURRENT catalog** (the shared `DownloadsState` holder) — seeded into every registration AND pushed live to connected members (**Live push (`update-notify`)** below), so a release published through the admin UI switches what clients are offered without a server restart, and deleting the latest release falls back to the next-newest surviving version (the catalog's disk cross-check + newest-stamp fallback, [downloads endpoint](downloads-endpoint.md)).
 
 # Live push (`update-notify`)
 
@@ -68,7 +71,7 @@ Plan update-push-on-publish: registration is only the **seed** — an already-co
 - **publish / delete-latest fallback / downloads switched off** — the `DownloadsState.Changed` event (raised AFTER the catalog snapshot swaps, so the provider re-read sees fresh state);
 - **public address learned late or moved** — `PublicAddress.Changed`, which null→announces or re-stamps every live offer's `BaseUrl`.
 
-With downloads disabled there is no announcement provider and `PushUpdate` returns early on every event (startup behavior unchanged). On the client, `MeshNode` routes the frame through **the same `SetUpdate` as the registration seed** — deduped (`UpdateChanged`, hence a fresh offer pipeline, fires only when the value actually changed) with identical semantics; an omitted/null `Announcement` clears the offer (downloads switched off mid-session). Old clients skip the unknown discriminator untouched.
+With downloads disabled there is no announcement provider and `PushUpdate` returns early on every event (startup behavior unchanged). On the client, `MeshNode` routes the frame through **the same `SetUpdate` as the registration seed** — deduped (`UpdateChanged`, hence a fresh offer pipeline, fires only when the value actually changed) with identical semantics; an omitted/null `Announcement` clears the offer (downloads switched off mid-session).
 
 The desktop web UI rides this too: every observable move of `UpdateService` state (offer landed / error set-cleared / reset — its `StateChanged` event, silent on content-equal announcements) pushes a named SSE **`update`** frame carrying the current `GET /api/update` snapshot over `/api/events`; the Updates page's card bumps its store counter (`updateRev`) and refetches immediately instead of waiting for its 10 s poll — which stays as fallback while SSE is down.
 
@@ -95,7 +98,7 @@ The connection is no longer tied to the update path at all — it is **desired s
 
 **Within-lifetime self-heal.** The desired state now heals itself while THIS process is alive too — transient failures no longer wait for the next restart. `DesktopApp` runs one long-lived, event-driven supervisor task (no busy polling) that keeps retrying as long as the persisted desire stands and failures are transient: it acts ONLY when the engine sits Idle AND not owned by an in-session auto-reconnect loop — so it never fights mid-budget re-establishment, taking over exactly where Engine's bounded loop gives up on budget exhaustion (`MeshNode.MaxReconnectAttempts` = 10 attempts) or was never armed at all (a first connect that failed). Retries pace with the same curve as in-session deaths (`2^(n−1)` s, cap 30 s — one policy paces every death), and each pending retry is stamped with a desire generation: any successful Connect request, explicit disconnect or deletion of the desired profile bumps it synchronously, so no backoff wait can outlive what the user last asked for. Only an explicit server-side rejection ("registration rejected by server:" — unknown/revoked client, key/MAC mismatch) classifies as fatal; that stops after one attempt per generation with its reason logged once (`desired connect will not retry (fatal): …`), while everything else — register silence past timeout, socket/DNS errors around dial/write/read, any other fault — retries until the desire stands no more. Each supervisor attempt logs `desired connect retry N after backoff — attempting`. The typed outcome rides Engine's new `ConnectFailed` event with a `(Reason, Fatal)` record; status-line wording stays byte-identical.
 
-**One-time transition** from the previous one-shot reconnect marker: a client deployed from an older build has no `connection-state.json` — after deploying the desired-state build the first restart (including the update that ships it) does not restore; the user reconnects once via the web UI and from then on every restart restores. A stale marker key left over in an old `update-settings.json` is ignored on load and dropped on the next save.
+Without a `connection-state.json` there is no desire to restore: the first restart stays idle until the user connects once via the web UI. Unknown keys in `update-settings.json` are ignored on load and dropped on the next save.
 
 # Android
 

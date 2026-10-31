@@ -382,9 +382,9 @@ public class ProxyServiceTests
     }
 
     [Fact]
-    public async Task Legacy_Proxy_Json_Loads_Http_Defaults()
+    public async Task Old_Format_Proxy_Json_Loads_Http_Defaults()
     {
-        await using var f = new Fixture(); // a proxy.json written by an old build: no httpEnabled / httpPort keys at all
+        await using var f = new Fixture(); // a proxy.json with no httpEnabled / httpPort keys at all
         File.WriteAllText(Path.Combine(f.Dir.Path, "proxy.json"),
             "{\"enabled\":false,\"port\":2080,\"username\":\"old\",\"password\":{\"saltB64\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"hashB64\":\"AQEBAQEBAQEBAQEBAQEBAQ==\",\"iterations\":1000},\"allowMode\":\"all\",\"allowedDevices\":[]}");
         await using var s = f.Create();

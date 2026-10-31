@@ -11,8 +11,7 @@ namespace IdNet.Server.Web;
 internal static class ClientsEndpoints
 {
     // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.
-    // Stealth is DEPRECATED and IGNORED (plan control-channel-stealth-always-on): accepted so old UIs don't 400, never read.
-    private sealed record ClientBody(string? Name, bool? Stealth);
+    private sealed record ClientBody(string? Name);
 
     public static void Map(WebApplication app, WebOptions o, EmbeddedUi ui)
     {
@@ -45,7 +44,7 @@ internal static class ClientsEndpoints
             // UI shows that case as a warning, and the body field is gone from the API.
             var serverHost = o.ServerAddress?.Current ?? ctx.Request.Host.Host;
             ClientConfig cfg;
-            try { cfg = o.Clients.CreateClient(name, serverHost); } // body.Stealth ignored — stealth is always on (deprecated field)
+            try { cfg = o.Clients.CreateClient(name, serverHost); }
             catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
             (string Token, DateTime ExpiresAtUtc) link;
             try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }

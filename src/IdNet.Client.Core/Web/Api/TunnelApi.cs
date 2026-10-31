@@ -8,7 +8,6 @@ namespace IdNet.Client.Web.Api;
 /// selection pair (/api/gateways, /api/gateway/select), hand-mapped in TunnelEndpoints until now.</summary>
 internal static class TunnelApi
 {
-    // Old UIs may still send a "fullTunnel" field — it no longer exists (every connection is full tunnel), so it is ignored.
     private sealed record ConnectBody(string? ProfileId);
 
     private sealed record SelectGatewayBody(string? NodeIdHex);

@@ -1,4 +1,4 @@
-// The "+ add rule" modal (plan exit-rules-mandatory-groups-collapse — the successor of the old ungrouped row prefill): a
+// The "+ add rule" modal (plan exit-rules-mandatory-groups-collapse): a
 // rule can only be born inside an EXISTING group, so pick one + type its pattern. On submit it dispatches
 // add-rule-in-group (gateway inherited from the picked group) and hands the uid back to ExitRulesEditor via onAdded, which
 // expands that block — the new row is visible immediately instead of hiding in a folded header. Nothing persists until save.
@@ -10,7 +10,7 @@ import { shallowEqual, useStore } from "../../store";
 export default function AddRuleModal({ onClose, onAdded }: { onClose: () => void; onAdded: (groupUid: string) => void }) {
   const { d } = useClient();
   const s = useStore((x) => ({ exitGroups: x.exitGroups }), shallowEqual);
-  // "" until the user picks — submitting without a pick is an error, rules can no longer be ungrouped (the editor's button
+  // "" until the user picks — submitting without a pick is an error, every rule belongs to a group (the editor's button
   // stays disabled while there are zero groups at all)
   const [groupUid, setGroupUid] = useState("");
   const [pattern, setPattern] = useState("");

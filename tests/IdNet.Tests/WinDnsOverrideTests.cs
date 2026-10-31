@@ -5,8 +5,8 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The pure data + seam-driven flows of the Windows adapter-DNS override (state file round-trip + legacy
-/// migration, server-list parsing, stale-marker detection, the upstream union ordering, the external-tool command lines,
+/// <summary>The pure data + seam-driven flows of the Windows adapter-DNS override (state file round-trip + validation,
+/// server-list parsing, stale-marker detection, the upstream union ordering, the external-tool command lines,
 /// the ifindex→registry-key resolution composition, the adapter-enumeration filter, the marshalled GetAdaptersAddresses
 /// mirrors, and the multi-adapter install/restore/failure sequencing) — asserted like WinNetConfigTests asserts its rows.
 /// The live registry walk + iphlpapi calls need a real machine and are not exercised here; the seams (GuidResolverOverride,
@@ -78,26 +78,6 @@ public class WinDnsOverrideTests : IDisposable
     }
 
     [Fact]
-    public void Legacy_Flat_State_Migrates_To_A_One_Adapter_List()
-    {
-        Directory.CreateDirectory(_dir);
-        var path = Path.Combine(_dir, "legacy.json");
-        File.WriteAllText(path, """{"InterfaceIndex":12,"PreviousServers":["8.8.8.8","9.9.9.9"]}"""); // the v1 record a running older build would have written
-
-        var loaded = WinDnsOverride.LoadState(path);
-        Assert.NotNull(loaded);
-        var adapter = Assert.Single(loaded!.Adapters);
-        Assert.Equal(12u, adapter.InterfaceIndex);
-        Assert.Equal(["8.8.8.8", "9.9.9.9"], adapter.PreviousStaticServers);
-        Assert.Null(loaded.MarkerIp); // the old shape had no marker — migration never invents one
-
-        File.WriteAllText(path, """{"InterfaceIndex":7,"PreviousServers":null}"""); // legacy DHCP-assigned record
-        var dhcp = WinDnsOverride.LoadState(path);
-        Assert.NotNull(dhcp);
-        Assert.Null(Assert.Single(dhcp!.Adapters).PreviousStaticServers);
-    }
-
-    [Fact]
     public void LoadState_Returns_Null_When_Missing_Corrupt_Or_Zero_Indexed()
     {
         Directory.CreateDirectory(_dir);
@@ -107,13 +87,13 @@ public class WinDnsOverrideTests : IDisposable
         File.WriteAllText(corrupt, "{ not json ");
         Assert.Null(WinDnsOverride.LoadState(corrupt)); // a torn write must read as "no record", never throw into the teardown path
 
-        var legacyZeroed = Path.Combine(_dir, "legacy-zeroed.json");
-        File.WriteAllText(legacyZeroed, """{"InterfaceIndex":0,"PreviousServers":["8.8.8.8"]}""");
-        Assert.Null(WinDnsOverride.LoadState(legacyZeroed)); // interface 0 is not a real adapter — restoring into it would be worse than DHCP fallback
+        var noAdapters = Path.Combine(_dir, "no-adapters.json");
+        File.WriteAllText(noAdapters, """{"InterfaceIndex":12,"PreviousServers":["8.8.8.8"]}""");
+        Assert.Null(WinDnsOverride.LoadState(noAdapters)); // a record without an adapter list names nothing to restore
 
         var zeroed = Path.Combine(_dir, "zeroed.json");
         File.WriteAllText(zeroed, WinDnsOverride.SerializeState(new WinDnsOverride.State([new WinDnsOverride.AdapterSnapshot(0, ["8.8.8.8"])], MarkerIp: null)));
-        Assert.Null(WinDnsOverride.LoadState(zeroed)); // same contract in the new shape: a zero-indexed list entry invalidates the whole record
+        Assert.Null(WinDnsOverride.LoadState(zeroed)); // interface 0 is not a real adapter: a zero-indexed list entry invalidates the whole record
     }
 
     [Fact]
@@ -528,7 +508,7 @@ public class WinDnsOverrideTests : IDisposable
         Directory.CreateDirectory(_dir);
         var statePath = Path.Combine(_dir, "dns-override.json");
         File.WriteAllText(statePath, WinDnsOverride.SerializeState(new WinDnsOverride.State(
-            [new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"])], MarkerIp: null))); // plain 127.0.0.1 bind, or a v1 state file
+            [new WinDnsOverride.AdapterSnapshot(6, ["8.8.8.8"])], MarkerIp: null))); // plain 127.0.0.1 bind
 
         var calls = new List<(string Exe, string Args)>();
         WinDnsOverride.ExecOverride = (exe, args) => { calls.Add((exe, args)); return new WinDnsOverride.ExecResult(0, ""); };

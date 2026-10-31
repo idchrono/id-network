@@ -10,7 +10,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan startup-connect-self-heal, task 03: per-connection lifecycle lines (accept/close) and handler faults must be visible WITHOUT IDNET_VERBOSE — through the always-on leveled channel injected at construction — a silent client may not hold an open socket forever, and no connection-task exception may escape into unobserved-task noise.
+/// <summary>Plan startup-connect-self-heal, task 03: per-connection lifecycle lines (accept/close) and handler faults must be visible even when debug lines are filtered out — through the always-on leveled channel injected at construction — a silent client may not hold an open socket forever, and no connection-task exception may escape into unobserved-task noise.
 /// Raw TcpClients against a real CoordinationServer with a shrunk firstFrameTimeout (the 30 s production default would make a silent-client test take half a minute), so assertions pin the EXACT line shapes Program.cs maps onto ServerLog.Info/Warn/Error — without launching the server process, whose top-level statements are unreachable from unit tests.</summary>
 public sealed class ServerConnTraceabilityTests
 {
@@ -157,7 +157,7 @@ public sealed class ServerConnTraceabilityTests
             int acceptIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == $"tcp: connection from {remote}");
             Assert.True(acceptIdx >= 0, "missing the always-on accept line; captured:\n" + Dump(lines));
 
-            // The full Warn shape pinned — remote endpoint AND exception type+message are what make this forensically useful without IDNET_VERBOSE (em dash included)
+            // The full Warn shape pinned — remote endpoint AND exception type+message are what make this forensically useful with debug lines filtered out (em dash included)
             string expectedWarn = $"tcp: {remote} handler faulted (InvalidDataException: stealth control frame failed authentication) — closing";
             int warnIdx = IndexOf(lines, l => l.Level == LogLevel.Warn && l.Message == expectedWarn);
             Assert.True(warnIdx >= 0, "missing the generic-catch Warn line; captured:\n" + Dump(lines));

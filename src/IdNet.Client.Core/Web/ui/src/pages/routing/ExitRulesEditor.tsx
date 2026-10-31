@@ -2,9 +2,8 @@
 // group header rows. Plan traffic-rules-switches: the readonly unmatched-traffic mirror (#exit-default) moved out of this section to the
 // top of the sub-tab (TrafficRulesPanel's UnmatchedTargetLine) — it is the fallback of App rules too; the target still feeds the test
 // field's dry-run check here. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
-// page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing); the old master
-// switch (ExitRulesEnabled) stays retired — the mode replaced it. Plan traffic-rules-switches brought an on/off back under a NEW key, as a
-// DRAFT like everything else here: the head's #domain-rules-enabled ("on", applies live once saved; disabled while inert) switches the
+// page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing). Plan
+// traffic-rules-switches: the on/off is a DRAFT like everything else here: the head's #domain-rules-enabled ("on", applies live once saved; disabled while inert) switches the
 // whole section, and every group header row has its own switch (GroupHeaderRow). Off keeps the groups and rules stored, visible and
 // editable — #domain-rules-off says so, an off group's member rows are dimmed (tr.off) — but none of them matches once saved (the
 // dry-run check skips off groups and, with the section off, the test result says "domain rules are off — not applied").
@@ -14,9 +13,8 @@
 // are other sub-tabs (RoutingPage), so a 1 Hz stats frame or a capture poll never re-renders this table.
 // Group blocks are FOLDED by default: member rows appear only while their header's chevron says open, and that state is
 // local React (nothing persisted) keyed on group NAME because uids are re-minted on every refetch/discard — a save or a
-// discard must not silently fold the table. Rules can no longer be ungrouped: "+ add rule" opens AddRuleModal (existing
-// group + pattern), and legacy file-borne rows without a resolvable group simply don't render here — they leave on every
-// save via wireExitNodes' drop too, so what you see IS the match priority. ↑/↓ reorder within a block (rules) or by whole
+// discard must not silently fold the table. Every rule belongs to a group: "+ add rule" opens AddRuleModal (existing
+// group + pattern), so what you see IS the match priority. ↑/↓ reorder within a block (rules) or by whole
 // blocks (groups); a debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field.
 import { useMemo, useState, type ReactNode } from "react";
@@ -28,7 +26,7 @@ import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
-import { SECTION_OFF_NOTE, checkResultLine, gatewayLabel, groupRefResolves, unmatchedTarget } from "../../utils";
+import { SECTION_OFF_NOTE, checkResultLine, gatewayLabel, unmatchedTarget } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 import AddRuleModal from "./AddRuleModal";
 import GroupHeaderRow from "./GroupHeaderRow";
@@ -134,7 +132,6 @@ export default function ExitRulesEditor() {
       if (!expanded.has(g.name)) return; // folded: the block is its header alone — members stay in order for when it unfolds
       for (let k = start; k < i; k++) rows.push(ruleRow(k, g, k === start, k === i - 1)); // this block's members, contiguous by construction
     });
-    // no ungrouped tail any more: rules whose group ref doesn't resolve to a header are legacy file lines — hidden here and dropped from every save/check body (wireExitNodes)
     return rows;
   }, [d, errors, exitRules, exitGroups, expanded, gateways, gwOpts, inert]);
 
@@ -193,8 +190,7 @@ export default function ExitRulesEditor() {
           <tbody role="rowgroup">{ruleRows}</tbody>
         </table>
       </TableWrap>
-      {/* "zero VISIBLE rules": legacy ungrouped rows don't render at all, so they can't count as content either — a file of only those lines shows the hint under an otherwise empty table */}
-      {!exitRules.some((r) => groupRefResolves(r.group, exitGroups)) && (
+      {exitRules.length === 0 && (
         <p id="exit-rules-empty" className="dim">
           no rules — all traffic goes to the unmatched-traffic target.
         </p>

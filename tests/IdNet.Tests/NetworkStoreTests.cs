@@ -1,12 +1,10 @@
 using IdNet.Core.Coordination;
-using IdNet.Core.Logging;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>NetworkStore (single-network): the networks.json persistence need that remains — the default row's PSK
-/// plus the fixed subnet — and the tolerance for old files carrying created-network rows. File-backed cases use a
-/// temp file; the store is the single writer of it.</summary>
+/// <summary>NetworkStore (single-network): the networks.json persistence — the default row's PSK plus the fixed
+/// subnet. File-backed cases use a temp file; the store is the single writer of it.</summary>
 public class NetworkStoreTests
 {
     private static readonly byte[] DefaultPsk = Convert.FromHexString("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
@@ -83,32 +81,17 @@ public class NetworkStoreTests
     }
 
     [Fact]
-    public void Old_File_With_Created_Networks_Loads_Dropping_Them_With_A_Warning()
+    public void Extra_Content_In_File_Does_Not_Crash_Load()
     {
-        // An old networks.json (or a restored old backup) carries created-network rows: they are IGNORED — the
-        // default row's PSK is used, nothing crashes, and the warning says how many were dropped.
+        // Rows other than "default" and unknown keys are simply not used: the default row's PSK wins, the subnet is fixed.
         var path = TempPath();
-        var warnings = new List<(LogLevel Level, string Message)>();
         try
         {
             File.WriteAllText(path,
-                """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"},{"id":"office","name":"Office","pskHex":"aa22","subnet":"100.65.1.0/24"},{"id":"lab","name":"Lab","pskHex":"bb33","subnet":"100.65.2.0/24"}]}""");
-            var store = new NetworkStore(path, DefaultPsk, log: (l, m) => warnings.Add((l, m)));
-
-            var def = Assert.Single(new[] { store.Snapshot() });
-            Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the default row's PSK is what the server uses
-            Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet); // the subnet is fixed now
-
-            var (level, warning) = Assert.Single(warnings);
-            Assert.Equal(LogLevel.Warn, level); // config drift: a degradation the server works around, not a failure
-            Assert.Contains("2", warning); // how many created rows were dropped
-            Assert.Contains("ignored", warning);
-
-            // The cleaned file persisted: a restart does not warn again and the created rows are really gone.
-            var reloaded = new NetworkStore(path, new byte[32], log: (l, m) => warnings.Add((l, m)));
-            Assert.Empty(warnings.Skip(1));
-            Assert.Equal(Convert.FromHexString("ff11"), reloaded.Snapshot().Psk);
-            Assert.DoesNotContain("\"office\"", File.ReadAllText(path));
+                """{"version":2,"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.65.0.0/24","extra":1},{"id":"office","name":"Office","pskHex":"aa22","subnet":"100.65.1.0/24"}]}""");
+            var def = new NetworkStore(path, DefaultPsk).Snapshot();
+            Assert.Equal(Convert.FromHexString("ff11"), def.Psk);
+            Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
         }
         finally { File.Delete(path); }
     }

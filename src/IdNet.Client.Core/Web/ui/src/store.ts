@@ -28,7 +28,7 @@ export type Transport = "udp" | "tcp";
 
 export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
 
-export const TOKEN_KEY = "idnet.client.token"; // localStorage key — unchanged from app.js, a token saved by the old UI still works
+export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
 export interface Store {
   token: string | null;
@@ -54,11 +54,10 @@ export interface Store {
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dohProvider: string; // preset name or custom https URL
   routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
-  fullTunnel: boolean; // DERIVED by the reducer (= routeMode !== "mesh", plan mesh-only-mode's old checkbox) — kept for its readers (DnsCard); never patched directly
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
-  exitRules: ExitRule[]; // {uid,id,pattern,gateway,group?} — canonical layout: each group's block then ungrouped last
+  exitRules: ExitRule[]; // {uid,id,pattern,gateway,group} — canonical layout: each group's block in group order
   appGroups: AppGroupDraft[]; // plan traffic-rules-app-groups: {uid,name,gateway,apps} in file order — the Traffic rules sub-tab's app part (a draft until save, like the rules)
   // Plan traffic-rules-switches: the two section switches of the Traffic rules sub-tab — drafts like the groups (and like each group's own
   // `enabled`): off keeps every group / app / rule stored and editable, but none of them applies once saved. Default on.
@@ -185,7 +184,6 @@ export function initStore(): Store {
     dnsMode: "system",
     dohProvider: "cloudflare",
     routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
-    fullTunnel: true, // derived from routeMode
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
     exitGroups: [],
@@ -238,7 +236,7 @@ export type Action =
   | { type: "add-group"; uid: string; name: string; gateway: string }
   | { type: "rename-group"; uid: string; to: string } // members follow the rename (refs are names, matched case-insensitively)
   | { type: "set-group-gateway"; uid: string; gateway: string }
-  | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — ungrouped is no longer a valid state, so there is nothing left to demote into
+  | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — every rule belongs to a group
   | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
   | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
   | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
@@ -305,8 +303,8 @@ export function reducer(s: Store, a: Action): Store {
     case "state-frame": {
       // Staleness guard (plan android-notification-tap-shows-disconnected task 03): both sides carry the producer's capture-time
       // seq → drop an older capture. This is what stops a slow /api/state GET (snapshotted before a transition, resolved after)
-      // from clobbering the fresher live SSE/bridge frame it raced with at page boot. A frame without seq (old server) stays
-      // always-fresh; equal seq is the same capture — last-write-wins as before.
+      // from clobbering the fresher live SSE/bridge frame it raced with at page boot. Equal seq is the same capture —
+      // last-write-wins.
       const cur = s.st.stateSeq;
       const next = a.st.stateSeq;
       if (cur != null && next != null && next < cur) return s;
@@ -340,19 +338,16 @@ export function reducer(s: Store, a: Action): Store {
       return {
         ...s,
         ...a.settings,
-        fullTunnel: a.settings.routeMode !== "mesh",
         // working set + snapshot share the arrays until the first edit replaces one; the section switches are copied by value
         exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules, appGroups: a.settings.appGroups, appRulesEnabled: a.settings.appRulesEnabled, domainRulesEnabled: a.settings.domainRulesEnabled },
         routingRev: s.routingRev + 1,
       };
-    case "routing-patch": {
-      const routeMode = a.patch.routeMode ?? s.routeMode; // fullTunnel follows the mode — one source of truth (plan route-mode-selector)
-      return { ...s, ...a.patch, routeMode, fullTunnel: routeMode !== "mesh" };
-    }
+    case "routing-patch":
+      return { ...s, ...a.patch };
 
     case "add-rule-in-group": {
-      // The group-mandatory successor of the old ungrouped "+ add rule" (the editor's modal dispatches this): the row inherits its
-      // group's gateway and lands at the end of that block. An unknown/absent uid is a no-op — never mint an ungrouped row here.
+      // "+ add rule" (the editor's modal dispatches this): the row inherits its group's gateway and lands at the end of that
+      // block. An unknown/absent uid is a no-op — every rule belongs to a group.
       const g = s.exitGroups.find((x) => x.uid === a.groupUid);
       if (!g) return s;
       return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: a.pattern.trim(), gateway: g.gateway, group: g.name }]) };
@@ -385,10 +380,10 @@ export function reducer(s: Store, a: Action): Store {
     case "delete-group": {
       const g = s.exitGroups.find((x) => x.uid === a.uid);
       if (!g) return s;
-      // The members go with the group — ungrouped is no longer a valid state, so there is nothing to demote them into. No
+      // The members go with the group — every rule belongs to a group, so there is nothing to demote them into. No
       // re-canonicalization: dropping one contiguous block from an already-canonical layout leaves the rest in order (refs are matched case-insensitively, like rename-group).
       const name = g.name.toLowerCase();
-      return { ...s, exitGroups: s.exitGroups.filter((x) => x.uid !== a.uid), exitRules: s.exitRules.filter((r) => !r.group || r.group.toLowerCase() !== name) };
+      return { ...s, exitGroups: s.exitGroups.filter((x) => x.uid !== a.uid), exitRules: s.exitRules.filter((r) => String(r.group || "").toLowerCase() !== name) };
     }
     case "add-rules":
       return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, a.rules) };
@@ -398,7 +393,7 @@ export function reducer(s: Store, a: Action): Store {
       const j = i + a.dir;
       if (i < 0 || j < 0 || j >= s.exitRules.length) return s;
       const block = (r: ExitRule) => String(r.group || "").toLowerCase();
-      if (block(s.exitRules[i]) !== block(s.exitRules[j])) return s; // the block edge: never hop into another group or the ungrouped tail
+      if (block(s.exitRules[i]) !== block(s.exitRules[j])) return s; // the block edge: never hop into another group
       const exitRules = [...s.exitRules];
       [exitRules[i], exitRules[j]] = [exitRules[j], exitRules[i]];
       return { ...s, exitRules };

@@ -26,15 +26,13 @@ namespace IdNet.Server.Web;
 /// service (plan container-deploy) — the <c>/api/backups*</c> endpoints manage it and its <c>Completed</c> event
 /// feeds the SSE <c>backup</c> event (null only in tests that don't wire it). The download trio (plan client-auto-update):
 /// <see cref="DownloadsEnabled"/> says whether the public /downloads endpoint is on, <see cref="DownloadsDir"/> where its
-/// artifacts live, <see cref="Downloads"/> the catalog instance Program.cs loads ONCE — shared with the public
-/// endpoint so this card can never disagree about enabled/dir/versions, and <see cref="DownloadsPublisher"/> the
+/// artifacts live, and <see cref="DownloadsPublisher"/> the
 /// release-publishing kernel behind the write routes (PUT artifact / POST publish / DELETE version, plan
 /// release-upload-web-ui) — null until Program.cs wires it, which answers those routes 503 (all null/false in tests
 /// that don't wire it). <see cref="DownloadsState"/> (plan release-upload-web-ui task 03) is the mutable catalog
-/// holder the trio shares once hot-reload is wired — when set the GET card reads its <c>Current</c> per request (a
-/// publish appears without a restart) and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event;
-/// <see cref="Downloads"/> then only serves as the initial snapshot / pre-holder fallback (all null/false in tests
-/// that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
+/// holder Program.cs resolves ONCE and shares with the public endpoint and the announcement, so this card can never
+/// disagree about versions — the GET card reads its <c>Current</c> per request (a publish appears without a restart)
+/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
 /// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
 /// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
@@ -47,7 +45,7 @@ namespace IdNet.Server.Web;
 /// null in tests that don't wire it, where the level still applies live but nothing is persisted. <see cref="Dashboard"/> is the ONE
 /// combined handle for GET /api/dashboard (plan sqlite-storage-and-server-dashboard task 09) — monthly traffic + host-sample stores plus the
 /// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, DownloadsCatalog? Downloads = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null);
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null);
 
 /// <summary>Minimal ASP.NET Core control plane embedded in the server binary (plan T3/T4, clients per plan SPLIT
 /// T6): static UI + REST + SSE. The endpoint areas are mapped by dedicated mappers (<c>*Endpoints</c>, one file

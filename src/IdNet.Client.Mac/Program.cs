@@ -7,8 +7,8 @@ using IdNet.Storage;
 
 // idnet-client-mac — the idnet mesh client for macOS (the idnet-client-linux / IdNet.Client.Droid analogue): profiles, one-time
 // join-link/config import, connect/disconnect and a local web UI (same pattern as the server's admin UI). The TUN
-// is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and the mesh DNS zone is claimed through
-// /etc/resolver/idnet. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
+// is a utun unit (com.apple.net.utun_control), routing is ifconfig/route, and DNS redirection is a marker block
+// in /etc/pf.conf. The same binary doubles as a headless launchd service: `idnet-client-mac --config FILE|URL` joins
 // straight from a web-UI join link — nothing else to set up (scripts/install-service-macos.sh installs it).
 //
 // Everything above the operating system lives in IdNet.Client.Core (ClientHost + DesktopApp + Engine + web UI),
@@ -24,7 +24,7 @@ const string Usage = """
       idnet-client-mac                            start: profiles + web UI; connect from the browser
       idnet-client-mac --config FILE|URL          import the web-UI one-time join link (URL) or config (FILE) and
                                            connect immediately — service mode (nothing else to configure)
-      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the mesh DNS zone, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
+      idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
     [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
       idnet-client-mac doctor [--json]        run the layered connectivity checklist on the running instance's
@@ -55,7 +55,6 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent
                           (default: generated and printed on start)
-       --stealth          deprecated no-op — stealth is always on; accepted so old units/scripts still start
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the
@@ -67,7 +66,7 @@ const string Usage = """
 
     All roles are supported on macOS: every connection is full tunnel — macOS has no fwmark, so it is the 0.0.0.0/1 + 128.0.0.0/1 split plus a host route that keeps the client's own traffic to the server on the physical interface; --exit-node NATs the overlay space out the WAN via pf (needs an active uplink); per-domain exit rules work too — while they are active, apps' loopback-bound DNS is redirected through this machine's local resolver by a marker block in /etc/pf.conf.
 
-    Needs root (creates a utun, edits routes, writes /etc/resolver): run with sudo, or install it as a launchd
+    Needs root (creates a utun, edits routes, writes /etc/pf.conf): run with sudo, or install it as a launchd
     LaunchDaemon (scripts/install-service-macos.sh).
     """;
 

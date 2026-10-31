@@ -181,31 +181,6 @@ public class TcpTransportNodeTests
     }
 
     [Fact]
-    public async Task Server_Without_Data_Links_Falls_Back_To_Udp_With_One_Diag_Line()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk, enableDataLink: false);
-        var diags = new List<string>();
-
-        await RunPairAsync(fx,
-            o => o with { Transport = DataTransport.Tcp, Diag = m => { lock (diags) { diags.Add(m); } } },
-            Tcp, bInitiates: false, cts.Token, verify: (a, b) =>
-            {
-                Assert.Equal(DataTransport.Udp, a.ActiveTransport);
-                Assert.Equal(DataTransport.Udp, b.ActiveTransport);
-                Assert.False(a.DataLinkUp);
-                Assert.True(a.UdpFramesSent > 0); // plain UDP data plane, as before the feature
-                Assert.Equal("udp", TransportOf(fx, a));
-            });
-
-        lock (diags)
-        {
-            Assert.Single(diags, m => m.Contains("server has no tcp data-link — using udp"));
-            Assert.DoesNotContain(diags, m => m.Contains("data-link up"));
-        }
-    }
-
-    [Fact]
     public async Task Data_Link_Is_Reestablished_After_A_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));

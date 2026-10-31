@@ -50,10 +50,6 @@ public static class WinDnsOverride
     /// <summary>One adapter's entry in the state file: interface index + previous static server list (null = DHCP-assigned).</summary>
     internal sealed record AdapterSnapshot(uint InterfaceIndex, IReadOnlyList<string>? PreviousStaticServers);
 
-    /// <summary>The v1 flat record ({InterfaceIndex, PreviousServers}, one adapter, no marker) — kept only so <see cref="LoadState"/>
-    /// can read a state file written by an older build and migrate it to a one-adapter list.</summary>
-    private sealed record LegacyState(uint InterfaceIndex, IReadOnlyList<string>? PreviousServers);
-
     /// <summary>One adapter's live DNS shape as the enumeration seam hands it over: ifindex + server strings in list order.</summary>
     internal readonly record struct AdapterDns(uint IfIndex, IReadOnlyList<string> DnsServers);
 
@@ -107,8 +103,8 @@ public static class WinDnsOverride
     internal static string SerializeState(State s) => JsonSerializer.Serialize(s);
 
     /// <summary>Load + validate the state file; null when absent or corrupt (a corrupt file means "nothing to restore" —
-    /// it is deleted by the caller either way, like LocalExitRouter's cleanup). A v1 flat record is migrated to a
-    /// one-adapter list; a zeroed interface index — old or new shape — invalidates the whole record.</summary>
+    /// it is deleted by the caller either way, like LocalExitRouter's cleanup). A record without an adapter list, or
+    /// with a zeroed interface index, is unusable too.</summary>
     internal static State? LoadState(string path)
     {
         try
@@ -120,14 +116,9 @@ public static class WinDnsOverride
 
             var json = File.ReadAllText(path);
             var s = JsonSerializer.Deserialize<State>(json);
-            if (s?.Adapters is { } adapters)
-            {
-                // A zeroed interface index is not a real adapter — treat the record as unusable rather than restore into "interface 0".
-                return adapters.All(a => a is { InterfaceIndex: > 0 }) ? s : null;
-            }
 
-            var legacy = JsonSerializer.Deserialize<LegacyState>(json); // no "Adapters" property = the old flat shape
-            return legacy is { InterfaceIndex: > 0 } ? new State([new AdapterSnapshot(legacy.InterfaceIndex, legacy.PreviousServers)], null) : null;
+            // A zeroed interface index is not a real adapter — treat the record as unusable rather than restore into "interface 0".
+            return s?.Adapters is { } adapters && adapters.All(a => a is { InterfaceIndex: > 0 }) ? s : null;
         }
         catch { return null; }
     }
@@ -553,7 +544,7 @@ public static class WinDnsOverride
             // A recorded MarkerIp names the loopback alias the resolver held (WinResolverBind's chain step 3): delete it
             // best-effort AFTER the adapter restore, so nothing points at it while it goes. A killed process may leave
             // the alias assigned (the active store survives until reboot); the next run's add is idempotent — it reuses
-            // the leftover and records it again. Without a MarkerIp (plain 127.0.0.1 bind, or a v1 state file) netsh is
+            // the leftover and records it again. Without a MarkerIp (plain 127.0.0.1 bind) netsh is
             // never touched.
             if (state.MarkerIp is { } marker && IPAddress.TryParse(marker, out var markerIp))
             {

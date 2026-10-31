@@ -34,7 +34,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), "idnet-appmode-test-" + Guid.NewGuid().ToString("N"));
     private readonly List<string> _steps = [];
-    private readonly List<string> _allowed = [];                                       // tunnel apps of a group without a node (a migrated allowlist)
+    private readonly List<string> _allowed = [];                                       // tunnel apps of a group without a node (a "not chosen" group)
     private readonly Dictionary<string, string> _viaNode = new(StringComparer.Ordinal); // tunnel apps pinned to a node: app → node
     private readonly List<string> _local = [];                                         // "this device" apps
     private readonly List<string> _advertised = [];                                    // the directory's advertised LANs

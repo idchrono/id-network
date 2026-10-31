@@ -58,7 +58,7 @@ public static class MacProbe
         return entries;
     }
 
-    /// <summary>Whether an address sits in the mesh overlay space: CGNAT 100.64.0.0/10, which contains the legacy default
+    /// <summary>Whether an address sits in the mesh overlay space: CGNAT 100.64.0.0/10, which contains the default network
     /// 100.64.0.0/16 and every per-network CIDR issued today. Distinguishes OUR utun from a WireGuard or Tailscale one.</summary>
     public static bool IsOverlayAddress(IPAddress ip)
     {

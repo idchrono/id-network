@@ -136,7 +136,7 @@ public sealed class UpdateService
             var before = SnapshotLocked();
             if (announcement is null)
             {
-                ResetLocked(); // downloads switched off mid-session, or an old server — no offer stands
+                ResetLocked(); // downloads switched off mid-session — no offer stands
                 changed = !before.Equals(SnapshotLocked()); // repeated nulls over an already-idle service are silent
             }
             else

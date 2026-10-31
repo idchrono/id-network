@@ -51,7 +51,6 @@ const string Usage = """
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent
                           (default: generated and printed on start)
-       --stealth          deprecated no-op — stealth is always on; accepted so old units/scripts still start
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides %LOCALAPPDATA%\idnet\update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the

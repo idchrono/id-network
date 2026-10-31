@@ -46,12 +46,13 @@ const cd = (domain: string, domainGroup: string): CapturedDomain => ({
 });
 
 describe("canonicalizeExitRules", () => {
-  it("orders group blocks by group order, ungrouped last, and nulls dangling refs", () => {
+  it("orders group blocks by group order and drops rows naming no group (null, absent or dangling refs)", () => {
     const groups = [grp("A"), grp("B")];
     const rules = [rule("b1", "B"), rule("a1", "A"), rule("u1"), rule("a2", "a"), rule("z1", "Z"), { uid: "u-u2", id: "", pattern: "u2", gateway: "gw" }];
     const out = canonicalizeExitRules(rules, groups);
-    expect(out.rules.map((r) => r.pattern)).toEqual(["a1", "a2", "b1", "u1", "z1", "u2"]);
-    expect(out.rules.map((r) => r.group)).toEqual(["A", "a", "B", null, null, null]);
+    expect(out.rules.map((r) => r.pattern)).toEqual(["a1", "a2", "b1"]);
+    expect(out.rules.map((r) => r.group)).toEqual(["A", "a", "B"]);
+    expect(out.rules[0]).not.toBe(rules[1]); // copies
     expect(out.groups).toEqual(groups);
     expect(out.groups[0]).not.toBe(groups[0]); // copies
     expect(rules[4].group).toBe("Z"); // input untouched
@@ -62,20 +63,20 @@ describe("appendRulesToGroups", () => {
   const groups = [grp("A"), grp("B")];
 
   it("inserts at the end of the target group's block (case-insensitive)", () => {
-    const out = appendRulesToGroups([rule("a1", "A"), rule("b1", "B"), rule("u1")], groups, [rule("a2", "a")]);
-    expect(out.map((r) => r.pattern)).toEqual(["a1", "a2", "b1", "u1"]);
+    const out = appendRulesToGroups([rule("a1", "A"), rule("b1", "B")], groups, [rule("a2", "a")]);
+    expect(out.map((r) => r.pattern)).toEqual(["a1", "a2", "b1"]);
   });
 
-  it("inserts into a memberless group before the ungrouped section", () => {
-    const out = appendRulesToGroups([rule("a1", "A"), rule("u1")], groups, [rule("b1", "B")]);
-    expect(out.map((r) => r.pattern)).toEqual(["a1", "b1", "u1"]);
+  it("inserts into a memberless group before any later group's block", () => {
+    const out = appendRulesToGroups([rule("b1", "B")], groups, [rule("a1", "A")]);
+    expect(out.map((r) => r.pattern)).toEqual(["a1", "b1"]);
   });
 
-  it("appends ungrouped and unknown-group rules at the very end", () => {
-    const existing = [rule("a1", "A"), rule("u1")];
+  it("never adds a rule naming no group (null or unknown ref)", () => {
+    const existing = [rule("a1", "A")];
     const out = appendRulesToGroups(existing, groups, [rule("u2"), rule("x1", "X")]);
-    expect(out.map((r) => r.pattern)).toEqual(["a1", "u1", "u2", "x1"]);
-    expect(existing).toHaveLength(2); // returns a new array
+    expect(out.map((r) => r.pattern)).toEqual(["a1"]);
+    expect(out).not.toBe(existing); // returns a new array
   });
 });
 
@@ -202,7 +203,7 @@ describe("groupRefResolves", () => {
 
   it("resolves case-insensitively and trims the group side only — null, empty and dangling refs do not resolve", () => {
     expect(groupRefResolves("a", groups)).toBe(true); // ref is matched as-is (lowercased)…
-    expect(groupRefResolves("B ", groups)).toBe(false); // …but NOT trimmed: a hand-edited " B" stays ungrouped, exactly like the wire map's lookup key
+    expect(groupRefResolves("B ", groups)).toBe(false); // …but NOT trimmed: a hand-edited " B" doesn't resolve, exactly like the wire map's lookup key
     expect(groupRefResolves(null, groups)).toBe(false);
     expect(groupRefResolves("", groups)).toBe(false);
     expect(groupRefResolves("Gone", groups)).toBe(false); // dangling ref from a hand edit
@@ -218,8 +219,8 @@ describe("routing check (POST /api/routing/check)", () => {
   const groups: ExitGroup[] = [{ uid: "g1", name: " Video ", gateway: "gwV" }];
   const rules: ExitRule[] = [
     { uid: "r1", id: "x1", pattern: " yt\\.com ", gateway: "stale", group: "video" }, // grouped: the group's gateway wins, the ref is case-insensitive
-    { uid: "r2", id: "", pattern: "a\\.com", gateway: "gwA", group: null },          // legacy ungrouped row — stays in the file but never leaves the browser
-    { uid: "r3", id: "", pattern: "b", gateway: "gwB", group: "Gone" },              // dangling ref from a hand edit — dropped like an ungrouped one
+    { uid: "r2", id: "", pattern: "a\\.com", gateway: "gwA", group: null },          // no group ref — never leaves the browser
+    { uid: "r3", id: "", pattern: "b", gateway: "gwB", group: "Gone" },              // dangling ref from a hand edit — dropped too
   ];
 
   it("wireExitNodes is the save mapping: trimmed, group gateway for members, no uid, and drops every row without a resolvable group", () => {
@@ -231,7 +232,7 @@ describe("routing check (POST /api/routing/check)", () => {
     ]);
   });
 
-  it("routingCheckBody inherits the drop — legacy ungrouped rows never reach /api/routing/check either, while default and domain still ride along", () => {
+  it("routingCheckBody inherits the drop — rows without a resolvable group never reach /api/routing/check either, while default and domain still ride along", () => {
     expect(routingCheckBody({ exitRules: rules, exitGroups: groups, exitDefault: "gwD", activeGateway: "gwLive" }, " www.yt.com ")).toEqual({
       // exactly the wireExitNodes list (filtered) — no second copy of the rule list feeds the check endpoint
       rules: [{ pattern: "yt\\.com", gateway: "gwV", group: "Video" }], // plan traffic-rules-switches: the group rides along so the server can skip off groups
@@ -455,7 +456,7 @@ describe("traffic rules switches: dirty tracking, wire shapes, the effective vie
       { uid: "1", id: "", pattern: "a", gateway: "", group: "on" },
       { uid: "2", id: "", pattern: "b", gateway: "", group: "On" },
       { uid: "3", id: "", pattern: "c", gateway: "", group: "Off" },
-      { uid: "4", id: "", pattern: "d", gateway: "", group: null }, // legacy ungrouped — never compiled
+      { uid: "4", id: "", pattern: "d", gateway: "", group: null }, // no group — never compiled
     ];
     expect(appliedRuleCount({ groups, rules })).toBe(2);
     expect(appliedRuleCount({ groups, rules, domainRulesEnabled: true })).toBe(2);

@@ -4,14 +4,17 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-30T19:26:18Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
     title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening)
   - id: deploy-script
     resource: scripts/deploy-server.sh
-    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env (plan deploy-scripts-token-and-trust-proxy)
+    title: --trust-proxy forwarded verbatim to the installer; --web-token stored in /etc/idnet/web.env on the target, kept when the flag is omitted (plan deploy-scripts-token-and-trust-proxy)
   - id: installer-script
     resource: scripts/install-service-linux.sh
     title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
@@ -295,11 +298,11 @@ location /downloads/ {               # optional: client downloads over HTTPS
 
 1. **Pin a strong token first**: `--web-token` / `IDNET_WEB_TOKEN`, ≥32 random characters (below 16 the
    server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
-   script-installed hosts that file is `/etc/idnet/web.env`. A re-run of `scripts/deploy-server.sh` migrates an
-   already-pinned token into it automatically (precedence explicit `--web-token` > legacy container `/etc/idnet/container.env`
-   > current unit/drop-in `ExecStart`), so upgrades never rotate or lose your code.
+   script-installed hosts that file is `/etc/idnet/web.env`. A re-run of `scripts/deploy-server.sh` without
+   `--web-token` keeps the token already stored there (`--web-token` replaces it), so upgrades never rotate or lose
+   your code.
 2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and
-   journald written by older builds still contain the full old code, and `GET /api/logs` serves those lines
+   journald written before the masking fix still contain the full old code, and `GET /api/logs` serves those lines
    back verbatim to anyone authenticated. If such a host was reachable beyond loopback, treat the code as
    burned: restart with a new one and prune/archive the old log files.
 3. **Enroll TOTP BEFORE creating the public proxy host** — Security tab → setup → confirm

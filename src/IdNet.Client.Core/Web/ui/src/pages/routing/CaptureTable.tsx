@@ -197,7 +197,7 @@ export default function CaptureTable() {
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
         </select>
-        {/* existing groups only — a rule can no longer be ungrouped, and the picked group's gateway applies to every new row */}
+        {/* existing groups only — every rule belongs to a group, and the picked group's gateway applies to every new row */}
         <select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
           {s.exitGroups.map((g) => (
             <option key={g.uid} value={g.name}>

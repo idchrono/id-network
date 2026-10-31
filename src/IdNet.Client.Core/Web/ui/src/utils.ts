@@ -52,7 +52,7 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   const gateways = st.gateways || [];
   const active = st.activeGateway || null;
   if (active === LOCAL_EXIT) {
-    // A stale pick from another OS / an older build cannot take effect here, so say so instead of pretending.
+    // A pick the host cannot honour (e.g. a settings file carried over from another OS) cannot take effect here, so say so instead of pretending.
     return localExitSupported(st.platform)
       ? "routing via this device's own internet — only selected apps and domains sent to a mesh node enter the tunnel"
       : `“this device” exit is not available on ${st.platform?.name || "this OS"} (${(st.platform?.localExitReason || "").trim()}) — traffic follows the mesh default`;
@@ -73,11 +73,10 @@ export const ROUTE_MODES: readonly { mode: RouteMode; label: string }[] = [
 
 export const routeModeLabel = (mode: RouteMode): string => ROUTE_MODES.find((m) => m.mode === mode)?.label ?? mode;
 
-// GET /api/routing's routeMode, else (a backend that predates it) the old fullTunnel flag: false = mesh, anything else = full.
-export function parseRouteMode(data: { routeMode?: string | null; fullTunnel?: boolean | null }): RouteMode {
+// GET /api/routing's routeMode; anything that isn't a known mode reads as the default, full.
+export function parseRouteMode(data: { routeMode?: string | null }): RouteMode {
   const m = String(data.routeMode ?? "").trim().toLowerCase();
-  if (ROUTE_MODES.some((x) => x.mode === m)) return m as RouteMode;
-  return data.fullTunnel === false ? "mesh" : "full";
+  return ROUTE_MODES.some((x) => x.mode === m) ? (m as RouteMode) : "full";
 }
 
 // The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
@@ -94,12 +93,10 @@ export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "exitSa
 }
 
 // Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
-// so the Android empty-list fallback (live: mesh) never reads as "pending". A backend without st.routeMode falls back to the
-// mesh-only comparison (plan mesh-only-mode). Idle: never pending.
+// so the Android empty-list fallback (live: mesh) never reads as "pending". Idle: never pending.
 export function routeModePending(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): boolean {
   if (s.st.state !== "connected") return false;
-  const next = nextConnectRouteMode(s);
-  return s.st.routeMode ? s.st.routeMode !== next : !!s.st.meshOnly !== (next === "mesh");
+  return s.st.routeMode !== nextConnectRouteMode(s);
 }
 
 // Full tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
@@ -161,8 +158,8 @@ export function gatewayOptionIds(
 
 // ---- app groups (plan traffic-rules-app-groups) ----------------------------------------------------
 // An app group sends EVERY member app's internet traffic one way, ahead of the domain rules: a node id (through that exit node — an
-// offline node falls back to rules › picked target › auto), "local" (this device: direct, outside the tunnel) or "" (not chosen — a
-// group migrated from the old flat app list: through the tunnel, rules › picked target › auto). An app lives in at most one group.
+// offline node falls back to rules › picked target › auto), "local" (this device: direct, outside the tunnel) or "" (not chosen — the
+// group follows the Connection page target: through the tunnel, rules › picked target › auto). An app lives in at most one group.
 
 // The node options of an app group's gateway picker: the exit-rule picker's set (gatewayOptionIds — live gateways, saved rule
 // gateways, the default) plus every node an app group already names, so a configured pick stays renderable while its node is
@@ -215,36 +212,28 @@ export function defaultAppGateway(platform: PlatformInfo | null | undefined, nod
   return nodeIds[0] ?? (platform.appLocal === false ? "" : LOCAL_EXIT);
 }
 
-// Canonical layout: each group's members form ONE contiguous block (groups in file order), ungrouped rules last — so the
-// table top-to-bottom IS the match priority (first matching rule wins). A hand-edited file may interleave blocks; normalize
-// in memory on load and after membership changes, and a save writes back exactly this order. Dangling refs from a hand edit
-// are ungrouped rather than misplaced (the store rejects them at save time anyway). Returns the sorted rules + groups with dangling refs nulled.
+// Canonical layout: each group's members form ONE contiguous block (groups in file order) — so the table top-to-bottom IS the
+// match priority (first matching rule wins). A hand-edited file may interleave blocks; normalize in memory on load and after
+// membership changes, and a save writes back exactly this order. Every rule belongs to a group: a row whose ref names no group
+// (a hand edit) is dropped here, so it never reaches the editor and the next save leaves it out. Returns the sorted rules + groups.
 export function canonicalizeExitRules(rules: ExitRule[], groups: ExitGroup[]): { rules: ExitRule[]; groups: ExitGroup[] } {
-  const out = rules.map((r) => ({ ...r, group: r.group ?? null })); // work on copies — the store keeps its own arrays untouched until dispatch
   const gIndex = new Map(groups.map((g, i) => [String(g.name || "").toLowerCase(), i]));
-  for (const r of out) if (!r.group || !gIndex.has(String(r.group).toLowerCase())) r.group = null;
-  const rank = (r: ExitRule): number => { const i = gIndex.get(String(r.group || "").toLowerCase()); return i == null ? Infinity : i; };
+  const rank = (r: ExitRule): number => (r.group ? gIndex.get(String(r.group).toLowerCase()) ?? -1 : -1);
+  const out = rules.filter((r) => rank(r) >= 0).map((r) => ({ ...r })); // work on copies — the store keeps its own arrays untouched until dispatch
   out.sort((a, b) => rank(a) - rank(b)); // stable — file order is kept within each block
   return { rules: out, groups: groups.map((g) => ({ ...g })) };
 }
 
-// A new member lands at the END of its group's block: before any later group's first rule AND before the ungrouped section, so
-// table order stays == match priority even when this group has no members yet. Returns a NEW array (the store dispatches it).
+// A new member lands at the END of its group's block: before any later group's first rule, so table order stays == match
+// priority even when this group has no members yet. A rule naming no group is not added. Returns a NEW array (the store dispatches it).
 export function appendRulesToGroups(existing: ExitRule[], groups: ExitGroup[], toAdd: ExitRule[]): ExitRule[] {
   const out = existing.map((r) => ({ ...r }));
+  const groupIndex = (r: ExitRule): number => groups.findIndex((g) => String(g.name || "").toLowerCase() === String(r.group || "").toLowerCase());
   for (const rule of toAdd) {
-    const gIdx = groups.findIndex((g) => String(g.name || "").toLowerCase() === String(rule.group || "").toLowerCase());
-    if (gIdx < 0) { out.push({ ...rule }); continue; } // ungrouped: the end of everything, as before
-    let posLaterGroup = -1, posUngrouped = -1;
-    for (let i = 0; i < out.length; i++) {
-      const gi = groups.findIndex((g) => String(g.name || "").toLowerCase() === String(out[i].group || "").toLowerCase());
-      if (gi > gIdx && posLaterGroup < 0) posLaterGroup = i; // first rule of a LATER group — insert before it…
-      else if ((out[i].group ?? null) == null && posUngrouped < 0) posUngrouped = i; // …or the ungrouped section, whichever comes first
-    }
-    let pos = out.length;
-    if (posLaterGroup >= 0) pos = Math.min(pos, posLaterGroup);
-    if (posUngrouped >= 0) pos = Math.min(pos, posUngrouped);
-    out.splice(pos, 0, { ...rule });
+    const gIdx = groupIndex(rule);
+    if (gIdx < 0) continue;
+    const posLaterGroup = out.findIndex((r) => groupIndex(r) > gIdx); // first rule of a LATER group — insert before it
+    out.splice(posLaterGroup < 0 ? out.length : posLaterGroup, 0, { ...rule });
   }
   return out;
 }
@@ -258,8 +247,8 @@ export function groupRefResolves(ref: string | null | undefined, groups: ExitGro
 
 // The rules as the server sees them, in table order (== match priority, see canonicalizeExitRules): patterns trimmed,
 // grouped members carrying their group's gateway (first header wins for a duplicate name — the store rejects those with
-// a message anyway), the client uid never sent. Ungrouped and dangling-ref rows are DROPPED outright: they would be rejected by
-// server validation now that membership is mandatory, so keeping them out of every save/check body also keeps legacy file lines inert.
+// a message anyway), the client uid never sent. A row whose ref doesn't resolve to a group is DROPPED: membership is mandatory,
+// so the server would reject it.
 // The ONE mapping behind both the save PUT and the dry-run check (which inherits this drop). Plan traffic-rules-switches: a switched-off
 // group carries `enabled: false` (an on group keeps the old {name, gateway} shape); its members are written like any other — kept, not applied.
 export type WireExitGroup = { name: string; gateway: string; enabled?: false };
@@ -270,7 +259,7 @@ export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups:
   const wireRules: WireExitRule[] = [];
   for (const r of rules) {
     const ref = nameToGw.get(String(r.group || "").toLowerCase());
-    if (!ref) continue; // ungrouped / dangling-ref rows never leave the browser — see groupRefResolves
+    if (!ref) continue; // a row naming no group never leaves the browser — see groupRefResolves
     wireRules.push({
       id: r.id || "", // new rows carry no id — the store mints one on save
       pattern: r.pattern.trim(),
@@ -378,7 +367,7 @@ export function isTrafficDirty(s: TrafficDirtyInput): boolean {
 
 // The app part alone (the groups OR the App rules switch — plan traffic-rules-switches): decides whether the save's toast speaks of app
 // rules. Its groups half (appGroupsEdited) decides whether exitNodes.appGroups rides along — a domain-rules save, or a save that only
-// flips the App rules switch, never re-validates (or rewrites) app groups the user did not touch (e.g. a migrated "not chosen" group on a
+// flips the App rules switch, never re-validates (or rewrites) app groups the user did not touch (e.g. a "not chosen" group on a
 // host that would now refuse it).
 export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved" | "appRulesEnabled">): boolean {
   return appGroupsEdited(s) || s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false);

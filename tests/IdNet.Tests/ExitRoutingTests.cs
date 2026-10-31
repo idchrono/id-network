@@ -17,7 +17,7 @@ public class ExitRoutingPolicyTests
     public void Empty_Policy_Expresses_No_Opinion()
     {
         var p = new ExitRoutingPolicy();
-        Assert.Empty(p.Candidates(["example.ru"])); // no rules, no default — the legacy pick path is untouched
+        Assert.Empty(p.Candidates(["example.ru"])); // no rules, no default — the selection pick path decides
         Assert.Equal(0, p.RuleCount);
         Assert.Null(p.Default);
     }

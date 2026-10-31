@@ -16,7 +16,7 @@ import App from "../App";
 import { TOKEN_KEY } from "../store";
 
 export const RESPONSES: Record<string, unknown> = {
-  "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2" }], appVersion: "1.0" },
+  "/api/state": { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2" }], appVersion: "1.0" },
   "/api/profiles": { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }], activeId: "p1" },
   "/api/logs": { lines: "first\nsecond" },
   "/api/stats": { rxBps: 0, txBps: 0, ping: null }, // the control-link RTT (plan client-web-ui-server-ping) — null while idle / before the first pong

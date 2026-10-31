@@ -67,7 +67,7 @@ public sealed class EngineConnectFailureTests
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
 
             Assert.False(info!.Fatal);
-            Assert.Equal("coordination server accepted the TCP connection but never answered our register (old server version?)", info.Reason!); // MeshNode's TimeoutException text, preserved through classification into the event
+            Assert.Equal("coordination server accepted the TCP connection but never answered our register", info.Reason!); // MeshNode's TimeoutException text, preserved through classification into the event
             Assert.Equal($"error: {info.Reason}", engine.Status);
             Assert.Equal(1, fired);
         }

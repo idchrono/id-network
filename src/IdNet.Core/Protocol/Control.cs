@@ -68,10 +68,9 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; old clients omit → null. NOT part of the membership MAC: an unverified claim at the same trust level as the Gateway flag
-    public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics; old clients omit it
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Network { get; init; }                // target network id — REQUIRED: a register without it is a legacy client and is refused
+    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; omitted (null) otherwise. NOT part of the membership MAC: an unverified claim at the same trust level as the Gateway flag
+    public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics
+    public required string Network { get; init; }        // target network id — must name the server's hosted network
     public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
@@ -79,7 +78,7 @@ public sealed record Register : ControlMessage
 /// (plan client-auto-update). The per-platform SHA-256 map travels over this authenticated channel while the files
 /// themselves are fetched unauthenticated from BaseUrl — a MITM can swap files but cannot forge the hashes, so any
 /// tamper is caught by the client's hash check. All platforms are included (a few hundred bytes) so no Register change
-/// is needed; old clients ignore unknown fields.</summary>
+/// is needed.</summary>
 public sealed record UpdateAnnouncement
 {
     public required string Version { get; init; }                    // release stamp of the published artifacts (YYYY.MM.DD.HHMMSS, lexicographically sortable)
@@ -94,11 +93,10 @@ public sealed record Registered : ControlMessage
     public required List<PeerEntry> Peers { get; init; }
     public string? ServerVersion { get; init; }          // server build stamp so clients can log/report it
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); old clients ignore it and assume 100.64.0.0/16
+    public string? Subnet { get; init; }                 // overlay subnet CIDR of the joined network (e.g. "100.65.2.0/24"); always sent by the server
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled — old clients ignore unknown fields. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? DataToken { get; init; }              // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; presence = the server accepts TCP data-links (DataLinkHello). Old servers omit it (→ client stays on UDP); old clients ignore it
+    public UpdateAnnouncement? Update { get; init; }     // published client artifacts for self-update (plan client-auto-update): omitted when the server has no published artifacts or downloads are disabled. Integrity: hashes travel over this authenticated channel, files come from the unauthenticated BaseUrl
+    public required string DataToken { get; init; }      // plan tcp-data-transport: hex of 32 random bytes, fresh per registration; opens the node's TCP data-link (DataLinkHello)
 }
 
 /// <summary>Server -> node: the client-artifact announcement changed while the session was live (plan update-push-on-publish) —
@@ -107,7 +105,7 @@ public sealed record Registered : ControlMessage
 public sealed record UpdateNotify : ControlMessage
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public UpdateAnnouncement? Announcement { get; init; }     // omitted on the wire when null, so an old reader never even sees the property — same convention as Registered.Update
+    public UpdateAnnouncement? Announcement { get; init; }     // omitted on the wire when null — same convention as Registered.Update
 }
 
 /// <summary>Client -> server: the client selected a preferred exit-node gateway. Null nodeIdHex clears the preference.</summary>
@@ -126,7 +124,7 @@ public sealed record PeerEntry
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent so old peers keep their exact wire shape
+    public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
     public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }

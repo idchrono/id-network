@@ -118,7 +118,7 @@ public class WebApiTests : IAsyncLifetime
         // The body still carries a `dns` field on purpose: old UIs keep sending it and the server must ignore it
         // (plan server-controlled-dns — the config no longer carries resolvers).
         using var res = await AuthAsync(HttpMethod.Post, "/api/clients",
-            new { name = "phone", stealth = true, dns = new[] { "100.64.0.1" } });
+            new { name = "phone", dns = new[] { "100.64.0.1" } });
         Assert.Equal(HttpStatusCode.Created, res.StatusCode);
         var body = await res.Content.ReadAsStringAsync();
         using var doc = JsonDocument.Parse(body);
@@ -136,39 +136,6 @@ public class WebApiTests : IAsyncLifetime
         // the private key and PSK no longer reach the admin UI / clipboard (hardening vs the old response)
         Assert.DoesNotContain("nodeKeyHex", body);
         Assert.DoesNotContain("pskHex", body);
-    }
-
-    [Fact]
-    public async Task CreateClient_Ignores_The_Deprecated_Stealth_Body_Field_And_Mints_Identical_Sealed_Configs()
-    {
-        // Plan control-channel-stealth-always-on: POST add-device still ACCEPTS a "stealth" value (old UIs must not
-        // get a 400) but ignores it — `"stealth": false` and omitting the field mint the same sealed config, with
-        // "stealth": true on the wire so old client builds seal too.
-        using var withFalse = await AuthAsync(HttpMethod.Post, "/api/clients", new { name = "sf-off", stealth = false });
-        Assert.Equal(HttpStatusCode.Created, withFalse.StatusCode);
-        using var withoutField = await AuthAsync(HttpMethod.Post, "/api/clients", new { name = "sf-none" });
-        Assert.Equal(HttpStatusCode.Created, withoutField.StatusCode);
-
-        async Task<(string Raw, ClientConfig Cfg)> RedeemAsync(string createdBody)
-        {
-            using var doc = JsonDocument.Parse(createdBody);
-            var link = doc.RootElement.GetProperty("joinLink").GetString()!;
-            var token = link[(link.Length - 22)..]; // 128-bit base64url token, same extraction as above
-            using var res = await _http.GetAsync($"/join/{token}/config");
-            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-            var raw = await res.Content.ReadAsStringAsync();
-            return (raw, ClientConfig.Parse(raw));
-        }
-
-        var a = await RedeemAsync(await withFalse.Content.ReadAsStringAsync());
-        var b = await RedeemAsync(await withoutField.Content.ReadAsStringAsync());
-        Assert.Contains("\"stealth\":true", a.Raw); // minted configs keep the field true for old clients…
-        Assert.Contains("\"stealth\":true", b.Raw); // …and never honor a false from the body
-        // identical relevant output: everything but the per-device credential fields (nodeKeyHex/clientId differ by design)
-        Assert.Equal((b.Cfg.Server, b.Cfg.TcpPort, b.Cfg.UdpPort, b.Cfg.PskHex, b.Cfg.Network),
-                     (a.Cfg.Server, a.Cfg.TcpPort, a.Cfg.UdpPort, a.Cfg.PskHex, a.Cfg.Network));
-        Assert.Equal("sf-off", a.Cfg.Name);
-        Assert.Equal("sf-none", b.Cfg.Name);
     }
 
     [Fact]
@@ -669,9 +636,6 @@ public class WebApiTests : IAsyncLifetime
                     TcpPort = 7443,
                     UdpPort = 7443,
                     PskHex = "ab",
-#pragma warning disable CS0618 // mirrors ClientStore: minted configs keep writing "stealth": true for old clients (plan control-channel-stealth-always-on)
-                    Stealth = true,
-#pragma warning restore CS0618
                     Name = name,
                     Network = NetworkInfo.DefaultNetworkId,
                     ClientId = id,

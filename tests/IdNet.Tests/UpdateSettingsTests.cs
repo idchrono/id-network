@@ -70,10 +70,10 @@ public class UpdateSettingsTests
         Assert.False(new UpdateSettings(path).AutoUpdate);
     }
 
-    // ---- legacy file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
+    // ---- old-format file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
 
     [Fact]
-    public void Legacy_File_With_A_Stale_Reconnect_Flag_Key_Loads_And_The_Key_Is_Dropped_On_The_Next_Save()
+    public void Old_Format_File_With_A_Stale_Reconnect_Flag_Key_Loads_And_The_Key_Is_Dropped_On_The_Next_Save()
     {
         var staleKey = "autoConnect" + "Once"; // assembled at runtime: the removal-proof grep (this plan's AC) must find no marker identifier in the repo
         var path = TempPath();

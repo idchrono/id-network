@@ -18,7 +18,6 @@ CONFIG=""                                 # REQUIRED: web-UI-generated client co
 WEB_PORT=""                               # web UI port; empty = default 8788; "off" = disabled
 WEB_HOST=""                               # web UI bind address (default 127.0.0.1)
 WEB_TOKEN=""                              # UI token; empty = generated + printed to the console log on start
-STEALTH=false
 EXIT_NODE=false                     # desktop role: run this device as the advertised internet exit gateway for the mesh (pf NAT)
 DRY_RUN=false
 REMOVE=false
@@ -33,7 +32,6 @@ Options:
   --web [PORT]      embedded web UI (default on, 127.0.0.1:8788); --web off disables it
   --web-host HOST   web UI bind address (default 127.0.0.1)
    --web-token CODE  UI token (default: generated and printed to the console log on start)
-   --stealth         force anti-DPI obfuscation on
     --exit-node       run this device as an advertised internet exit gateway for the mesh (NATs the overlay space out via pf; persists IP forwarding)
 
 Every connection routes ALL of this host's traffic through the mesh's advertised exit node (full tunnel).
@@ -59,7 +57,6 @@ while [[ $# -gt 0 ]]; do
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
-    --stealth)    STEALTH=true; shift ;;
     --exit-node)  EXIT_NODE=true; shift ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
@@ -117,7 +114,6 @@ INSTALLED_BIN="$PREFIX/idnet-client-mac"
 
 # ---- program arguments -----------------------------------------------------------------
 ARGS=("$INSTALLED_BIN" "--config" "$CONFIG")
-$STEALTH && ARGS+=("--stealth")
 $EXIT_NODE && ARGS+=("--exit-node")
 if [[ "$WEB_PORT" != off ]]; then
   [[ -n "$WEB_PORT" ]] && ARGS+=("--web" "$WEB_PORT") || ARGS+=("--web")

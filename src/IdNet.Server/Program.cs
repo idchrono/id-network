@@ -51,13 +51,10 @@ const string Usage = """
                                regardless, but a pin always wins — the escape hatch for VPN / CGNAT / multiple egress.
         --log-level LEVEL      minimum level kept in <data>/logs + the web ui log: debug|info|warn|error (env IDNET_LOG_LEVEL;
                                the flag wins; default debug). stdout (journald) always gets info and above only.
-        --verbose              DEPRECATED and ignored — accepted so old units/scripts still start; diagnostics are debug lines
-                               (see --log-level)
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL,
-         IDNET_VERBOSE (deprecated, ignored).
+         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL.
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
        with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
@@ -66,17 +63,14 @@ const string Usage = """
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
-// form below is the normal invocation; "serve" stays as an alias. -h/--help and -v/--version are the other entries.
+// form below is the only invocation. -h/--help and -v/--version are the other entries.
 if (args.Length == 0)
 {
     return Serve(args);
 }
 
-var serveArgs = args[0] == "serve" ? args[1..] : args;
-
 switch (args[0])
 {
-    case "serve":
     case "--tcp":
     case "--udp":
     case "--psk-hex":
@@ -89,8 +83,7 @@ switch (args[0])
     case "--dl":
     case "--dl-dir":
     case "--public-ip":
-    case "--log-level":
-    case "--verbose": return Serve(serveArgs);
+    case "--log-level": return Serve(args);
     case "-h":
     case "--help": Console.WriteLine(Usage); return 0;
     case "-v":
@@ -171,13 +164,13 @@ int Serve(string[] a)
 
     // Hosted network: the store is always present; without an existing file the PSK IS the default network and the
     // file appears at first boot. --networks keeps an explicit path; the file's "default" row (if present) wins over
-    // --psk. Created networks from an old file are ignored with a warning — the server hosts exactly one network.
+    // --psk. The server hosts exactly one network.
     NetworkStore store;
     HostedNetwork network;
     try
     {
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
-        store = new NetworkStore(networksPath, psk, log: ServerLog.Log); // leveled: config drift ("ignored created network row(s)") arrives as Warn — journald merged output keeps the same text/order.
+        store = new NetworkStore(networksPath, psk);
         network = store.Snapshot();
     }
     catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; } // flush whatever warned before the fatal config error, then keep the raw usage echo on stderr.
@@ -199,8 +192,8 @@ int Serve(string[] a)
     IdNet.Server.Web.WebServer? web = null;
     IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
 
-    // --verbose / IDNET_VERBOSE are still accepted (old units/scripts keep starting) but ignored: every diag channel below is
-    // wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether those lines are kept.
+    // Every diag channel below is wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether
+    // those lines are kept.
     // The server's own WAN address (plan auto-server-address): pin (--public-ip / IDNET_PUBLIC_IP) > http echo >
     // observed client UDP source; null = the request's Host header (the pre-feature fallback, warned about in the ui).
     var pinnedIp = GetVal(a, "--public-ip") ?? Environment.GetEnvironmentVariable("IDNET_PUBLIC_IP");
@@ -287,7 +280,7 @@ int Serve(string[] a)
     IdNet.Server.Metrics.HostMetricsReporter? hostMetrics = null;
 
     var server = new CoordinationServer(network, tcp, udp,
-        diag: ServerLog.Debug, // per-connection + UDP counter diagnostics — always on at the debug level (--verbose no longer gates it); lifecycle/fault lines ride the leveled channel below (incident 2026-10-20)
+        diag: ServerLog.Debug, // per-connection + UDP counter diagnostics — always on at the debug level (--log-level decides whether it is kept); lifecycle/fault lines ride the leveled channel below (incident 2026-10-20)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
         assignedIps: clients.GetAssignedIps(),
@@ -351,7 +344,7 @@ int Serve(string[] a)
         ServerLog.Info($"psk in use : {server.PskHex}   (network 'default')");
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
         ServerLog.Info("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
-        ServerLog.Info($"stealth    : minted configs are stealth-by-default — clients ≥ v{AppVersion.Current} seal control + UDP unconditionally (the config's \"stealth\" field is ignored; older builds still connect plain)");
+        ServerLog.Info("stealth    : clients seal control + UDP unconditionally; plain (unsealed) mode is the embedded exit node's loopback link");
 
         // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
@@ -477,9 +470,9 @@ int Serve(string[] a)
                 // all three surfaces (endpoint, card, announcements). The publisher reloads that holder after every
                 // successful publish/delete (plan release-upload-web-ui task 03), which is what makes an upload hot-swap
                 // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
-                // write routes answer 503 and the card reads its static fallback.
+                // write routes answer 503 and the card lists nothing.
                 var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload) : null;
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, Downloads: dlState?.Current, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
                     Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
@@ -546,7 +539,7 @@ int Serve(string[] a)
         {
             try
             {
-                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, dlState!.Current, State: dlState));
+                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, State: dlState));
                 downloads.Start();
                 ServerLog.Info($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
             }

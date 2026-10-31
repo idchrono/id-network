@@ -45,12 +45,11 @@ public class ClientStoreTests
     }
 
     [Fact]
-    public void Minted_Config_Always_Emits_Stealth_True()
+    public void Minted_Config_Carries_No_Stealth_Field()
     {
-        // Plan control-channel-stealth-always-on: CreateClient has no stealth parameter anymore, yet every minted
-        // config still writes "stealth": true so OLD client builds seal too (decision recorded in the plan task).
+        // Sealing is unconditional on every client, so the config has no stealth switch to mint.
         var cfg = CreateIn(NewStore(null));
-        Assert.Contains("\"stealth\":true", cfg.ToJson());
+        Assert.DoesNotContain("stealth", cfg.ToJson());
     }
 
     [Fact]
@@ -216,7 +215,7 @@ public class ClientStoreTests
 
             var reloaded = NewStore(path);
             Assert.Equal(2, reloaded.GetClients().Count);
-            Assert.DoesNotContain("\"network\"", File.ReadAllText(path)); // the next rewrite dropped the legacy field
+            Assert.DoesNotContain("\"network\"", File.ReadAllText(path)); // the next rewrite dropped the old field
         }
         finally { File.Delete(path); }
     }
@@ -307,7 +306,7 @@ public class ClientStoreTests
     }
 
     [Fact]
-    public void Backward_Compat_File_Without_AssignedIp_Loads()
+    public void Old_Format_File_Without_AssignedIp_Loads()
     {
         var path = TempPath();
         try

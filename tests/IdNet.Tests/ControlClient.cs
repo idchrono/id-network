@@ -18,17 +18,16 @@ internal static class ControlClient
     /// <summary>Dials the control port and sends a Register with an EXPLICIT identity (no record minting) — for tests
     /// that need a keypair the server has NOT been told about (unknown client, key mismatch, foreign network). The MAC
     /// defaults to the network-bound form for (psk, network); pass <paramref name="authMac"/> to forge a specific one
-    /// (a legacy unbound MAC, the wrong PSK, ...). When <paramref name="network"/> is null the frame is a legacy
-    /// register and the server refuses it before the MAC is ever checked, so any MAC value is fine there.</summary>
+    /// (an unbound MAC, the wrong PSK, ...).</summary>
     public static async Task<(TcpClient Conn, Registered? Reg, RegisterRejected? Rej)> RawRegisterAsync(
-        CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string? network, string hostname, CancellationToken ct,
+        CoordinationServer server, string nodeIdHex, string pubKeyHex, byte[] psk, string network, string hostname, CancellationToken ct,
         string? clientVersion = null, string? authMac = null, bool gateway = false, List<string>? lanSubnets = null) // plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
     {
         var conn = new TcpClient();
         await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, server.TcpPort), ct);
         var stream = conn.GetStream();
 
-        var mac = authMac ?? Membership.ComputeMacForNetwork(psk, network ?? NetworkInfo.DefaultNetworkId, nodeIdHex, pubKeyHex).ToHex();
+        var mac = authMac ?? Membership.ComputeMacForNetwork(psk, network, nodeIdHex, pubKeyHex).ToHex();
         await ControlFraming.WriteAsync(stream, new Register
         {
             NodeIdHex = nodeIdHex,
@@ -92,7 +91,7 @@ internal static class ControlClient
 /// <summary>A full server stack for integration tests: a NetworkStore (the one default network) + a ClientStore wired
 /// to its PSK + a started CoordinationServer, exactly as production (clientLookup + evict-on-revoke). Every
 /// registration is per-client — the Node()/RegisterAsync()/Mint() helpers create the record first, so no
-/// shared-PSK-only (legacy) joins exist. Ephemeral ports (0) keep parallel runs from colliding. Dispose the fixture
+/// shared-PSK-only joins exist. Ephemeral ports (0) keep parallel runs from colliding. Dispose the fixture
 /// to stop the server.</summary>
 internal sealed class MeshServerFixture : IAsyncDisposable
 {
@@ -123,12 +122,11 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         int udpPort = 0,
         Action<string>? serverDiag = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
-        bool enableDataLink = true,
         TrafficLedger? traffic = null) // plan sqlite-storage-and-server-dashboard task 07: wire the additive per-node byte tap (null = disabled, every pre-feature caller unchanged)
     {
         var networks = new NetworkStore(null, defaultPsk ?? ControlClient.PskDefault);
         var clients = new ClientStore(null, networks.Snapshot().Psk);
-        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, enableDataLink, traffic);
+        return Build(networks, clients, tcpPort, udpPort, presenceTimeout, serverDiag, updateAnnouncement, traffic);
     }
 
     /// <summary>Build a server around EXISTING stores — e.g. the same ClientStore across a restart, so minted records
@@ -144,10 +142,9 @@ internal sealed class MeshServerFixture : IAsyncDisposable
         NetworkStore networks, ClientStore clients, int tcpPort, int udpPort, TimeSpan? presenceTimeout,
         Action<string>? serverDiag = null,
         Func<UpdateAnnouncement?>? updateAnnouncement = null,
-        bool enableDataLink = true,
         TrafficLedger? traffic = null)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, enableDataLink: enableDataLink, traffic: traffic);
+        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clients.FindByNodeId, persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps(), presenceTimeout: presenceTimeout, diag: serverDiag, updateAnnouncement: updateAnnouncement, traffic: traffic);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // production wiring: drop the live session
         return new MeshServerFixture(networks, clients, server);

@@ -189,7 +189,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
         Assert.True(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: cgroup v2 can pick a node per app group…
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …so no reason
         Assert.True(platform.CurrentAppRoutes().IsEmpty);
-        Assert.Null(app.Routing.SetAllowedApps(["firefox", "org.telegram.desktop"]));
+        Assert.Null(app.Routing.MergeExitBlock(false, null, null, null, [new IdNet.Client.Tunnel.AppGroup("Apps", "", ["firefox", "org.telegram.desktop"])]));
         Assert.Equal(["firefox", "org.telegram.desktop"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 

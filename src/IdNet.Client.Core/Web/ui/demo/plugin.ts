@@ -9,7 +9,7 @@
 // /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz and a `log` line every 5 s.
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. The app groups (plan traffic-rules-app-groups) follow RoutingApi: GET /api/apps answers only on a
-// platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation, any allowedApps key is a 400;
+// platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation;
 // plan macos-app-groups: a "local" group where platform.appLocal is false and a path id without platform.appPaths are 400s too.
 // Plan traffic-rules-switches: GET always answers appRulesEnabled / domainRulesEnabled and every group's `enabled` as booleans (missing =
 // on); PUT takes the section switches as optional booleans (absent / null keeps, another type is a 400 that writes nothing) and a
@@ -199,8 +199,6 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "GET /api/routing":
       return [200, routingView(s.routing)];
     case "PUT /api/routing": {
-      // plan traffic-rules-app-groups: the flat app list is gone — a stale client's allowedApps key is refused before anything is written
-      if ("allowedApps" in b) return [400, { error: "allowedApps was replaced by exitNodes.appGroups" }];
       const appGroups = (b.exitNodes as { appGroups?: WireAppGroup[] | null } | undefined)?.appGroups;
       const appErr = appGroups ? appGroupsError(appGroups, s.st.platform) : null;
       if (appErr) return [400, { error: appErr }];
@@ -209,10 +207,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
         if (b[key] === null) delete b[key];
         else if (key in b && typeof b[key] !== "boolean") return [400, { error: `${key} must be true or false` }];
       }
-      // per-key like RoutingApi: the exit block merges (an absent default/groups/rules/appGroups keeps the stored one), fullTunnel follows routeMode
+      // per-key like RoutingApi: the exit block merges (an absent default/groups/rules/appGroups keeps the stored one)
       const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };
-      if (typeof b.routeMode === "string") next.fullTunnel = b.routeMode !== "mesh";
-      else if (typeof b.fullTunnel === "boolean") next.routeMode = b.fullTunnel ? (s.routing.routeMode === "mesh" ? "full" : s.routing.routeMode) : "mesh";
       const rules = (next.exitNodes?.rules ?? []) as WireExitRule[];
       if (next.exitNodes) next.exitNodes = { ...next.exitNodes, rules: rules.map((r) => ({ ...r, id: r.id || mint("r") })) }; // new rows get ids, like the store
       s.routing = next;

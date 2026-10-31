@@ -46,7 +46,7 @@ export interface AuthStatusResponse {
     totpRequired: boolean; // true once TOTP is enabled: the raw admin token alone no longer opens any other endpoint
 }
 
-// GET /api/auth/status — public, secret-free. Callers treat any failure (e.g. an old server without the route) as false.
+// GET /api/auth/status — public, secret-free. Callers treat any failure as false.
 export async function authStatus(): Promise<AuthStatusResponse> {
     const res = await fetch("/api/auth/status");
     if (!res.ok) throw new Error("HTTP " + res.status);

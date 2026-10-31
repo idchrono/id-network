@@ -4,7 +4,7 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app groups and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
@@ -14,10 +14,10 @@ sources:
     title: ConnectParams.MeshOnly, the connect refusal, routing/DNS skip branches, SessionInfo.MeshOnly
   - id: settings
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RouteMode mesh + the FullTunnel:false mirror, derived FullTunnel/MeshOnly, the SetFullTunnel shim
+    title: RouteMode mesh (stored as the RouteMode key), MeshOnly => RouteMode == Mesh, unknown value → mesh + warning
   - id: endpoints
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: fullTunnel slot on GET/PUT /api/routing
+    title: routeMode slot on GET/PUT /api/routing
   - id: app
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
     title: RequestConnect wiring (the choice is read at connect), /api/state meshOnly
@@ -39,6 +39,9 @@ sources:
   - id: tests
     resource: tests/IdNet.Tests/MeshOnlyModeTests.cs
     title: Engine matrix (zero platform calls, zone-only forcing, refusal order); settings/API/stats slots in RoutingSettingsTests + DesktopWebApiTests + StatsTests
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
 ---
 
 # Purpose
@@ -55,8 +58,8 @@ system-DNS redirection.
 
 Two other ways into a mesh-only session:
 
-- **An unknown stored value.** A `RouteMode` this build does not know — including the removed `apps` / `domains` modes —
-  reads as mesh with a warning (`routing.json: route mode '<x>' is no longer supported — reading it as mesh only; …`)
+- **An unknown stored value.** A `RouteMode` this build does not know
+  reads as mesh with a warning (`routing.json: unknown route mode '<x>' — reading it as mesh only; …`)
   until the user picks Full tunnel ([route modes](route-modes.md#storage)).
 - **Android, target "this device", no tunnel app.** With Full tunnel stored on a host without per-destination routing,
   a `local` target and no app group that uses the tunnel (`RoutingSettings.TunnelApps` empty — "this device" groups do not
@@ -93,19 +96,14 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 # Settings, API & lifetime
 
-- **Storage** — `"RouteMode": "mesh"` in `~/.config/idnet/routing.json` ([store](routing-settings.md)). Every save also
-  writes the old `"FullTunnel": false` key as a downgrade mirror, so an older build still reads the file as mesh-only. A
-  file without the key infers `mesh` from `FullTunnel: false` (and `full` otherwise); a present but unknown value reads as
-  `mesh`. `RoutingSettings.FullTunnel` is derived
-  (`RouteMode != Mesh`), and `MeshOnly => !FullTunnel` stays the consumer-facing name. `SetFullTunnel(false)` is a shim
-  that selects mesh, and `SetFullTunnel(true)` leaves mesh for full. The one-time migrations (static `Save`,
-  `SeedFromLegacyProfiles`) never flip a stored mesh-only choice back.
+- **Storage** — `"RouteMode": "mesh"` in `~/.config/idnet/routing.json` ([store](routing-settings.md)). A file
+  without the key reads as `full`; a present but unknown value reads as `mesh`. `RoutingSettings.MeshOnly`
+  (`RouteMode == Mesh`) is the consumer-facing getter.
 - **Applied at CONNECT time only** — the same rule as `DnsMode`: the watcher hot-reloads memory after a hand edit, but
   a live session keeps the mode it connected with; a mid-session flip applies at the next connect (Android parity — no
   auto-reconnect).
-- **API** — `GET /api/routing` carries `routeMode` (`"mesh"`) and the derived `fullTunnel` (`false`). The PUT takes
-  `routeMode: "mesh"`. The legacy `fullTunnel` slot is still accepted as an alias through the shim: present sets, absent
-  keeps, a non-bool value is a 400, and it is ignored when `routeMode` is present.
+- **API** — `GET /api/routing` carries `routeMode` (`"mesh"`). The PUT takes `routeMode: "mesh"`: present sets,
+  absent keeps, a non-string or unknown name is a 400.
 - **Live reporting** — `DesktopApp.RequestConnect` takes `MeshOnly` from `ConnectRouteMode()` (mesh, or the Android
   empty-list fallback). `/api/state.meshOnly` carries the LIVE session's mode (false while idle), and `/api/state.routeMode`
   reads `mesh` for such a session; the connect log prints `· mesh only · dns zone-only` (the EFFECTIVE resolver
@@ -131,8 +129,8 @@ ZERO platform routing/DNS calls beyond create-tun/configure-interface and report
 SessionInfo, connect log); zone-only is forced even with `direct-doh` stored (the provider is never contacted, no pin
 exists, foreign names REFUSED, `*.idnet` answers from the directory); exit rules present → no carve-ins, no
 observation, no redirection; the refusal precedes every platform call (exact message, zero calls, state Idle); the
-default connect still installs full tunnel. Settings surface in `RoutingSettingsTests` (default, only-false file shape,
-legacy-file byte-identity, hot reload, migration preservation), the API slot in `DesktopWebApiTests` (present-sets /
+default connect still installs full tunnel. Settings surface in `RoutingSettingsTests` (default, file shape, unknown value →
+mesh + warning, hot reload), the API slot in `DesktopWebApiTests` (present-sets /
 absent-keeps / wrong-typed-400, idle `meshOnly=false`), the stats slot in `StatsTests`. Still manual per platform
 (plan): routing-table + DNS-config before/after diffs, peer ping by overlay IP, WAN capture showing no client :53/DoH.
 

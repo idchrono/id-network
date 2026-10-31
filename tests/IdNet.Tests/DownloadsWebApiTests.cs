@@ -24,6 +24,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
     private readonly StubClientAdmin _clients = new();
     private string _dlDir = null!;
     private readonly DownloadsManifest _manifest = new() { Latest = NewVersion }; // written to disk at the end of InitializeAsync
+    private DownloadsState _state = null!;
     private WebServer _web = null!;
     private HttpClient _http = null!;
 
@@ -38,7 +39,8 @@ public class DownloadsWebApiTests : IAsyncLifetime
         newest.Artifacts.Add(new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = new string('0', 64), Size = 1 });
         File.WriteAllText(Path.Combine(_dlDir, "manifest.json"), _manifest.ToJson());
 
-        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: _dlDir, Downloads: DownloadsCatalog.Load(_dlDir)));
+        _state = new DownloadsState(_dlDir);
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: _dlDir, DownloadsState: _state));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
         return Task.CompletedTask;
@@ -48,6 +50,7 @@ public class DownloadsWebApiTests : IAsyncLifetime
     {
         _http.Dispose();
         await _web.DisposeAsync();
+        _state.Dispose();
         try { Directory.Delete(_dlDir, recursive: true); } catch { }
     }
 
@@ -151,7 +154,8 @@ public class DownloadsWebApiTests : IAsyncLifetime
         Directory.CreateDirectory(emptyDir); // no manifest, no version dirs — nothing published yet
         try
         {
-            var web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: emptyDir, Downloads: DownloadsCatalog.Load(emptyDir)));
+            using var state = new DownloadsState(emptyDir);
+            var web = new WebServer(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: emptyDir, DownloadsState: state));
             web.Start();
             using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
             try

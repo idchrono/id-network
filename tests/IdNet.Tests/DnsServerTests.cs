@@ -15,7 +15,7 @@ public class DnsServerTests
     {
         var reg = new InMemoryNetworkRegistry();
         reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow, null));
-        reg.UpsertDevice(new DeviceStatus("bb22", "legacy", "100.64.0.5", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("bb22", "other", "100.64.0.5", true, DateTime.UtcNow, null));
         var dns = new DnsServer(reg, 0);
         dns.Start();
         return (reg, dns);

@@ -59,15 +59,4 @@ public class LinuxLocalExitCommandTests
             [new NetCommand("ip", "rule del to 192.168.1.0/24 priority 96 lookup main", Quiet: true)],
             NetConfig.LanBypassRemoveCommands(["192.168.1.0/24"])); // never 98: a live flip must keep the session's direct carve-outs
     }
-
-    [Fact]
-    public void Lan_Bypass_Session_Teardown_Also_Removes_An_Older_Builds_Slot_98_Form()
-    {
-        Assert.Equal(
-        [
-            new NetCommand("ip", "rule del to 192.168.1.0/24 priority 96 lookup main", Quiet: true),
-            new NetCommand("ip", "rule del to 192.168.1.0/24 priority 98 lookup main", Quiet: true), // crash recovery: older builds shared the direct slot
-        ], NetConfig.LanBypassTeardownCommands(["192.168.1.0/24"]));
-        Assert.Equal(98, Rt.LegacyPrioLanBypass);
-    }
 }

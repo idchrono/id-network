@@ -4,8 +4,11 @@ title: Client DNS modes (direct-doh / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `direct-doh` (DoH out the machine''s own connection, provider pinned, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Connect-time pinning, EnsureLocalDns mode matrix, DegradeToSystem, re-pin loop, DnsStatus
@@ -29,7 +32,7 @@ sources:
     title: DoH provider preset table (cloudflare / google / adguard / https URL)
   - id: routing
     resource: src/IdNet.Client.Core/Storage/RoutingSettings.cs
-    title: RoutingSettings.DnsMode / DohProvider, SetDns, SeedFromLegacyProfiles migration
+    title: RoutingSettings.DnsMode / DohProvider, SetDns (unknown stored values read as system)
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
     title: dnsMode / dohProvider slots on GET/PUT /api/routing (strict PUT, removed names 400)
@@ -45,9 +48,6 @@ sources:
   - id: droid
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
     title: Android DNS baking at Establish — loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices
-  - id: migration
-    resource: src/IdNet.Client.Droid/LegacySettingsMigration.cs
-    title: Legacy ConnectionSettings.DnsMode / DohProvider migrate into routing.json once (unknown modes read as system)
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix, degrade-to-system (settings store covered by RoutingSettingsTests)
@@ -73,7 +73,7 @@ itself: zone-only resolver, no redirection — the stored mode is ignored. A **m
 exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
 provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
 changes — the choice is purely client-side machine state. Android carries the same two modes in its `routing.json`
-settings ([Android client](../../clients/android-client.md#dns-two-modes-direct-doh-system)), answered by
+settings ([Android client](../../clients/android-client.md#dns-two-modes-direct-doh--system)), answered by
 the in-tunnel [TunDnsResponder](#android-the-same-two-modes-through-tundnsresponder) in `direct-doh` mode.
 
 **Removed modes.** The former `tunnel-doh` (DoH through the tunnel) and `gateway` (system DNS steered to a
@@ -91,10 +91,8 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
   `DnsMode`/`DohProvider` keys of `~/.config/idnet/routing.json`
   ([store](../exit-routing/routing-settings.md)). DNS egress shapes every connection this device makes and has no
   server-side meaning, so it lives with the LAN-bypass subnets, not in a saved *server* configuration. Never-set keys
-  are omitted from the file (pre-move shape kept). The brief per-profile shape this feature first landed in (`24f9267`)
-  moved here 2026-10-08: `SeedFromLegacyProfiles` migrates the ACTIVE profile's choice (else the first profile carrying
-  the keys) into routing.json once and never overwrites a configured value; a per-profile value that is a removed name
-  migrates as `system`; profiles.json `DnsMode`/`DohProvider` keys are ignored on load and dropped on the next save.
+  are omitted from the file. `profiles.json` carries no DNS keys: any `DnsMode`/`DohProvider` key found there is ignored
+  on load and dropped on the next save.
 - **Provider table** — `DohProviders.Resolve(urlOrPreset)` (AdGuard = the *unfiltered* endpoint); the Android
   provider picker and the desktop DNS page's card share it, so both accept the same values.
 - **Wire names** — `ClientDnsModes.DirectDoh` / `System` (`"system"`); `TryParse` (strict, the API validation —
@@ -165,7 +163,7 @@ Android has no desktop-style redirect — its `direct-doh` is answered inside th
 
 - The per-device choice lives in `routing.json` (`dnsMode` = `"direct-doh"` | `"system"`, default `system`; a stored
   `"gateway"` or anything else reads as `system`), with a DoH provider slot (`dohProvider`, the same preset table) —
-  edited on the SPA DNS page like desktops; the legacy Android connection-settings keys migrate into these once.
+  edited on the SPA DNS page like desktops.
 - `direct-doh`: the provider host is **pre-resolved over the ordinary network before `Establish()`** (the VPN is not up
   yet), the phone's resolver is pointed INTO the tunnel and a `TunDnsResponder`
   (`src/IdNet.Core/Dns/TunDnsResponder.cs`, with the `TunIp` IPv4/UDP codec) consumes the device's DNS packets off the
@@ -218,23 +216,14 @@ exclusion, and the engine matrix (direct-doh with host routes, Linux direct with
 pre-resolution, degrade to system on pre-resolution and on redirect failure, observation fed by DoH answers, re-pin over
 DoH moving routes, and `system`: no pin/routes/redirect + zone-only, the dedicated inert reason with rules, never
 degrades). The settings surface lives in `RoutingSettingsTests` (defaults, `SetDns` validation/merge incl. removed-name
-rejection, file shape, garbage tolerance, the legacy-profiles migration) plus the `/api/routing` slot roundtrip and the
-removed-name 400 in `DesktopWebApiTests`; the protocol side (a current reader skipping a legacy `DnsPolicy` frame) in
-`ProtocolVectorsTests`; Android's responder in `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
+rejection, file shape, garbage tolerance) plus the `/api/routing` slot roundtrip and the removed-name 400 in
+`DesktopWebApiTests`; Android's responder in `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
 pinned-host recursion guard). Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-routing`
 after a killed client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked
 probes/exec in `WinDnsOverrideTests`), on-device Android VPN+DoH.
 
 # Caveats
 
-- **Upgrade behavior change**: the default flips from direct-doh to system — fresh installs and unparseable stored
-  values stop redirecting system DNS, so `*.idnet` no longer resolves system-wide and per-domain exit rules stay inert
-  until the user picks direct-doh. Existing explicit `direct-doh` choices survive; a stored `tunnel-doh`/`gateway` reads
-  as `system` and is rewritten on the next save.
-- **Old builds in a mixed mesh**: an old desktop/Android gateway client loses steering against a new server (the
-  steering gate checks a directory Dns capability that no longer exists, the gate fails) — its :53 rides the tunnel as
-  ordinary NATed traffic and names keep resolving; only the DoH-at-exit is lost. Old tunnel-doh clients are unaffected
-  (their DoH rides their own tunnel). A new client against an old server skips the legacy `DnsPolicy` frames.
 - **Provider outage** = SERVFAIL for foreign names until it recovers (zone answers unaffected) — no plain-UDP fallback.
 - **Bootstrap**: system DNS broken at connect → the session degrades to `system`, whose lookups are the OS resolvers'
   own (ordinary tunnel traffic) — never a dead end.

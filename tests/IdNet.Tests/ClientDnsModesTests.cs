@@ -23,7 +23,7 @@ public sealed class ClientDnsModesTests
     // ---- settings -------------------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Profiles_Carry_No_Dns_Fields_And_Legacy_Keys_Are_Dropped_On_Save()
+    public void Profiles_Carry_No_Dns_Fields_And_Old_Keys_Are_Dropped_On_Save()
     {
         var path = Path.Combine(Path.GetTempPath(), $"idnet-profiles-{Guid.NewGuid():N}.json");
         try
@@ -34,7 +34,7 @@ public sealed class ClientDnsModesTests
             File.WriteAllText(path, """{"Profiles":[{"Id":"a","Name":"old","Host":"h","Doh":{"Enabled":false,"Url":"https://x/dns-query","Route":"tunnel"},"DohUrl":"https://y","DnsMode":"gateway","DohProvider":"google"}],"Active":"a"}""");
             var (list, _) = ProfileStore.Load(path);
             var p = Assert.Single(list);
-            Assert.Equal("old", p.Name); // the legacy keys never surface on the record
+            Assert.Equal("old", p.Name); // the old keys never surface on the record
 
             ProfileStore.Save([p], "a", path);
             var raw = File.ReadAllText(path);

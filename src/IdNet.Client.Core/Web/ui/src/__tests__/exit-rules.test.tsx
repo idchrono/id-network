@@ -1,6 +1,6 @@
 // The exit-rules editor in jsdom against the real App wiring (plan exit-rules-mandatory-groups-collapse): group blocks are
-// FOLDED by default — member rows appear only while their header's chevron says open, and legacy file-borne ungrouped rows
-// never render at all. Rows are keyed by the client-only uid, so deleting a middle row leaves the remaining rows' DOM (node
+// FOLDED by default — member rows appear only while their header's chevron says open, and a file-borne rule naming no group
+// (a hand edit) never renders at all. Rows are keyed by the client-only uid, so deleting a middle row leaves the remaining rows' DOM (node
 // identity, focus, values) in place; "+ add rule" is now a modal that requires an existing group + pattern; the capture
 // target picker offers groups only and toasts instead of appending when there are none yet. The uid never reaches the server.
 // Plan traffic-rules-app-groups: the editor is the Traffic rules sub-tab's "Domain rules" section — save / discard live on that
@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 // one group with three members (one lowercase ref — matched case-insensitively like everywhere else; the per-row gateway
-// picks are stale ON PURPOSE: a member's effective exit-node is its GROUP's) plus a legacy ungrouped row that must never render.
+// picks are stale ON PURPOSE: a member's effective exit-node is its GROUP's) plus a hand-edited row naming no group that must never render.
 const ROUTING = {
   localSubnets: [],
   routeMode: "full", // plan full-tunnel-app-domain-rules: the editor acts in Full tunnel
@@ -21,7 +21,7 @@ const ROUTING = {
       { id: "r1", pattern: "a\\.com", gateway: "staleA", group: "G" },
       { id: "r2", pattern: "b\\.com", gateway: "gwB", group: "g" }, // lowercase ref, matched case-insensitively like everywhere else
       { id: "r3", pattern: "c\\.com", gateway: "staleC", group: "G" },
-      { id: "u1", pattern: "legacy\\.", gateway: "gwU", group: null }, // legacy ungrouped row — stays in the file, hidden here and dropped from every save body
+      { id: "u1", pattern: "gone\\.", gateway: "gwU", group: "Gone" }, // a dangling ref from a hand edit — dropped on load, so never rendered nor saved
     ],
   },
 };
@@ -102,7 +102,7 @@ describe("exit-rules editor", () => {
   it("member rows are hidden by default; the header chevron unfolds them and folds them again", async () => {
     const { view, patterns, toggles } = await openRouting();
     expect(toggles()).toHaveLength(1); // one group block…
-    expect(patterns()).toHaveLength(0); // …folded: no member rows — the legacy ungrouped row never renders either way
+    expect(patterns()).toHaveLength(0); // …folded: no member rows — the dangling-ref row never renders either way
     expect(view.container.querySelector("#exit-rules-empty")).toBeNull(); // grouped rules DO exist, so the empty hint stays away
 
     const toggle = toggles()[0];
@@ -134,7 +134,7 @@ describe("exit-rules editor", () => {
     expect(document.activeElement).toBe(last); // focus stays on the row the user was in
   });
 
-  it("save sends the wire shape only — no client uid, legacy rows dropped", async () => {
+  it("save sends the wire shape only — no client uid, dangling-ref rows dropped", async () => {
     const { view, deletes, toggles } = await openRouting();
     act(() => toggles()[0].click());
     act(() => deletes()[1].click()); // drop "b" from the middle of G's block…
@@ -147,7 +147,7 @@ describe("exit-rules editor", () => {
     expect(put).toBeDefined();
     const raw = String(put![1]!.body);
     expect(raw).not.toContain("uid"); // the client-only row key never leaves…
-    // …and what does leave is exactly the grouped rows in displayed order: members carry their GROUP's gateway (stale per-row picks gone), and the legacy ungrouped line is dropped — it would be rejected by server validation now that membership is mandatory, so a save keeps it out of every body while leaving routing.json untouched
+    // …and what does leave is exactly the grouped rows in displayed order: members carry their GROUP's gateway (stale per-row picks gone), and the dangling-ref line is gone — membership is mandatory, so the server would reject it
     // plan route-mode-selector: no master switch and no `default` (absent = kept) — the target is the Connection picker's to write
     expect(JSON.parse(raw)).toEqual({
       exitNodes: {
@@ -172,7 +172,7 @@ describe("exit-rules editor: reorder + dry-run check", () => {
 
     const up = [...view.container.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule up"]')];
     const down = [...view.container.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule down"]')];
-    expect(up).toHaveLength(3); // the legacy ungrouped row carries no buttons at all — it isn't rendered
+    expect(up).toHaveLength(3); // the dangling-ref row carries no buttons at all — it isn't rendered
 
     expect(up[0].disabled).toBe(true); // first of G's block…
     expect(down[2].disabled).toBe(true); // …and last: ↑/↓ never cross a block edge (the reducer no-ops there too)
@@ -185,7 +185,7 @@ describe("exit-rules editor: reorder + dry-run check", () => {
     await act(async () => (view.container.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
     await settle();
     const put = fetchMock.mock.calls.find(([path, init]) => path === "/api/routing" && init?.method === "PUT");
-    // …and the save writes exactly that order — grouped members only (the legacy row is dropped), each with G's gateway
+    // …and the save writes exactly that order — grouped members only (the dangling-ref row is gone), each with G's gateway
     expect(JSON.parse(String(put![1]!.body)).exitNodes.rules.map((r: { pattern: string; group: string }) => [r.pattern, r.group])).toEqual([
       ["b\\.com", "G"],
       ["a\\.com", "G"],
@@ -194,7 +194,6 @@ describe("exit-rules editor: reorder + dry-run check", () => {
   });
 
   it("outlines the rows the server rejects ~300 ms after an edit, and save stays enabled", async () => {
-    // a grouped fixture on purpose — only rows with a resolvable group reach /api/routing/check anymore (ungrouped ones are dropped), so there must be one for its error index to map onto a row
     fetchMock = stubServer({
       "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw2" }], rules: [
         { id: "r1", pattern: "a\\.com", gateway: "stale-gw", group: "G" }, // the row's own pick is stale on purpose — G's gateway wins on the wire
@@ -244,18 +243,18 @@ describe("exit-rules editor: reorder + dry-run check", () => {
     });
     await wait(400);
 
-    expect(checkCalls().at(-1)!.domain).toBe("www.b.com"); // the sent rules are G's three members in block order (the legacy row dropped), so index 1 is "b"…
+    expect(checkCalls().at(-1)!.domain).toBe("www.b.com"); // the sent rules are G's three members in block order (the dangling-ref row gone), so index 1 is "b"…
     expect(view.container.querySelector("#exit-test-result")!.textContent).toBe("rule #2 (group G) → gw2…"); // …and its group rides along now that every rendered rule belongs to one
     expect(view.container.querySelector("#exit-test-candidates")!.textContent).toBe("candidates: gw2…, gw1…");
   });
 });
 
 describe("+ add rule modal", () => {
-  it("is disabled with a hint while there are no groups yet (a legacy-only file renders nothing but the empty hint)", async () => {
-    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [{ id: "u1", pattern: "legacy\\.", gateway: "gwU", group: null }] } } }); // no groups key at all — a pre-groups / legacy file
+  it("is disabled with a hint while there are no groups yet (the table renders nothing but the empty hint)", async () => {
+    fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [] } } }); // no groups key at all
     const { view, patterns } = await openRouting();
 
-    expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // the ungrouped row is hidden…
+    expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // no rows…
     expect(patterns()).toHaveLength(0); // …and there are no group headers either — nothing to fold or expand
     expect(view.container.querySelector("#exit-rules-empty")!.textContent).toContain("no rules");
 
@@ -275,7 +274,7 @@ describe("+ add rule modal", () => {
     expect(dlg()).not.toBeNull();
 
     act(() => (dlg().querySelector("#arr-create") as HTMLButtonElement).click()); // nothing picked, nothing typed…
-    expect((dlg().querySelector("#arr-error")!.textContent ?? "")).toContain("pick the group for this rule"); // …and it refuses — a rule can no longer be ungrouped
+    expect((dlg().querySelector("#arr-error")!.textContent ?? "")).toContain("pick the group for this rule"); // …and it refuses — every rule belongs to a group
 
     const hUid = [...dlg().querySelectorAll<HTMLOptionElement>("#arr-group option")].find((o) => o.textContent === "H")!.value;
     fireEvent.change(dlg().querySelector("#arr-group")!, { target: { value: hUid } }); // pick H (by uid — the option's identity, not its label)…
@@ -299,14 +298,14 @@ describe("+ add rule modal", () => {
 
 describe("capture target picker", () => {
   it("offers existing groups only and auto-picks the first one (no '(no group)', no separate gateway)", async () => {
-    const { view } = await openRouting(); // ROUTING: G + a legacy ungrouped row — neither may appear as a pickable target
+    const { view } = await openRouting(); // ROUTING: G + a dangling-ref row — only G may appear as a pickable target
 
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // the picker lives in this sub-tab's panel…
     await settle(); // …and its fallback effect settles with it
 
     const sel = view.container.querySelector<HTMLSelectElement>("#capture-group")!;
     expect([...sel.options].map((o) => o.value)).toEqual(["G"]); // existing groups only — the "(no group)" option is gone…
-    expect(sel.value).toBe("G"); // …and nothing picked reads as the first group, like an old uncontrolled select's default display (the legacy row offers no target at all anymore)
+    expect(sel.value).toBe("G"); // …and nothing picked reads as the first group, like an old uncontrolled select's default display
 
     expect(view.container.querySelector("#capture-gateway")).toBeNull(); // a group implies its own gateway — there is no picker for one any more…
     expect((view.container.querySelector("#capture-target-note") as HTMLElement).textContent).toContain("gw1"); // …the picked group's exit-node shows in the note instead

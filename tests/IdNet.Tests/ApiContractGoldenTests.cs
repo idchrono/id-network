@@ -138,7 +138,7 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden()
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"exitRulesEnabled":false,"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"fullTunnel":true,"transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","groups":[{"name":"g1","gateway":"","enabled":false}],"rules":[{"pattern":"*.ok.example","gateway":""}]}}"""));
+            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","groups":[{"name":"g1","gateway":"","enabled":false}],"rules":[{"pattern":"*.ok.example","gateway":""}]}}"""));
 
     [Fact]
     public async Task Routing_Switches_Golden() // plan traffic-rules-switches: both section booleans + a boolean `enabled` on every group of both kinds
@@ -180,7 +180,7 @@ public sealed class ApiContractGoldenTests
 
     // ---- import ------------------------------------------------------------------------------------------
 
-    private const string ImportCfg = """{"server":"192.0.2.50","tcpPort":7443,"udpPort":7443,"pskHex":"0000000000000000000000000000000000000000000000000000000000000000","stealth":true,"name":"office-pc","dns":["9.9.9.9"],"network":"work","clientId":"c-1","nodeKeyHex":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
+    private const string ImportCfg = """{"server":"192.0.2.50","tcpPort":7443,"udpPort":7443,"pskHex":"0000000000000000000000000000000000000000000000000000000000000000","name":"office-pc","dns":["9.9.9.9"],"network":"work","clientId":"c-1","nodeKeyHex":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
 
     [Fact]
     public async Task Import_Config_Ok_Golden()

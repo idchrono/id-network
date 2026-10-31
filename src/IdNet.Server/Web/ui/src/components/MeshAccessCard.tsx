@@ -62,7 +62,7 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
 
 export default function MeshAccessCard() {
     const { api } = useAdmin();
-    // Last good response + a fetch-failure reason (an old server without the endpoint keeps showing its reason, not "…").
+    // Last good response + a fetch-failure reason (a failed fetch keeps showing its reason, not "…").
     const [status, setStatus] = useState<MeshStatus | null>(null);
     const [reason, setReason] = useState<string | null>(null);
 

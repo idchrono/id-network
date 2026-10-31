@@ -304,10 +304,10 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    // ---- legacy DNS fields (plan server-controlled-dns) -------------------------------------
+    // ---- old DNS fields (plan server-controlled-dns) -------------------------------------
 
     [Fact]
-    public async Task Profile_Legacy_Dns_And_Doh_Fields_Are_Ignored()
+    public async Task Profile_Old_Dns_And_Doh_Fields_Are_Ignored()
     {
         // Old UIs / old profiles.json entries still carry dns + doh.* — the deserializer must ignore them
         // (the server is the DNS authority now) and the saved profile must not echo them back. A pre-move UI of the
@@ -372,7 +372,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
 
-        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" }); // a legacy field — ignored
+        var res = await SendAsync(HttpMethod.Post, "/api/selection", new { mode = "full" }); // an unknown field — ignored
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
@@ -397,10 +397,10 @@ public class DesktopWebApiTests : IAsyncLifetime
         {
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office", p.GetProperty("name").GetString());
-            // The body above carried a legacy "stealth" field: accepted-and-ignored (plan control-channel-stealth-always-on),
+            // The body above carried an unknown "stealth" field: accepted-and-ignored (plan control-channel-stealth-always-on),
             // and the profile shape no longer reports one — sealing is unconditional and not a profile property.
             Assert.False(p.TryGetProperty("stealth", out _));
-            Assert.False(p.TryGetProperty("fullTunnel", out _)); // the connect-mode choice is machine-wide (/api/routing fullTunnel) — never a profile field
+            Assert.False(p.TryGetProperty("fullTunnel", out _)); // the connect-mode choice is machine-wide (/api/routing routeMode) — never a profile field
             id = p.GetProperty("id").GetString()!;
         }
 
@@ -848,7 +848,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("Youtube Video", rules[0].GetProperty("group").GetString()); // …the membership refs survive…
         Assert.Equal("Mail", rules[1].GetProperty("group").GetString());          // …on every rule — ungrouped rows are no longer writable through this path
 
-        // a rule without a group is REJECTED on save (400, nothing persisted) — legacy-only state now:
+        // a rule without a group is REJECTED on save (400, nothing persisted):
         var noGroup = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"news[.]","gateway":"gw-n"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, noGroup.StatusCode);
         Assert.Contains("the group is required", await noGroup.Content.ReadAsStringAsync());
@@ -928,30 +928,28 @@ public class DesktopWebApiTests : IAsyncLifetime
     public async Task Routing_App_Groups_Replace_On_Present_Keep_On_Absent_And_Clear_On_Empty()
     {
         var fresh = await GetJsonAsync("/api/routing");
-        Assert.Equal(0, fresh.GetProperty("exitNodes").GetProperty("appGroups").GetArrayLength()); // [] when none…
-        Assert.False(fresh.TryGetProperty("allowedApps", out _));                                 // …and no mirror
+        Assert.Equal(0, fresh.GetProperty("exitNodes").GetProperty("appGroups").GetArrayLength()); // [] when none
 
         // A present array replaces — stored trimmed, empty ids dropped, a repeat inside one group kept once.
         var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[{"name":" Work ","gateway":"node-a","apps":[" firefox ","firefox",""]},{"name":"Direct","gateway":"local","apps":["steam"]},{"name":"Later","gateway":"","apps":["chromium"]}]}}""");
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
         var routing = await GetJsonAsync("/api/routing");
         Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
-        // allowedApps stays as the read-only mirror: the tunnel apps (node + not chosen groups), never "this device" ones.
-        Assert.Equal(["firefox", "chromium"], routing.GetProperty("allowedApps").EnumerateArray().Select(a => a.GetString()!).ToArray());
+        Assert.False(routing.TryGetProperty("allowedApps", out _)); // the old flat list is gone from the contract: exitNodes.appGroups is the only app slot
 
-        // Absent or null keeps: a domain-rules save, an explicit null and an unrelated slot leave the app groups alone.
+        // Absent or null keeps: a domain-rules save, an explicit null and an unrelated slot leave the app groups alone — and so does
+        // an unknown key such as the old flat list, which is simply not part of the contract any more.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":null}}""")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"allowedApps":["other"]}""")).StatusCode);
         routing = await GetJsonAsync("/api/routing");
         Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
         Assert.Single(routing.GetProperty("exitNodes").GetProperty("rules").EnumerateArray());
 
-        // Another present array replaces the whole list; only "this device" apps left → no mirror.
+        // Another present array replaces the whole list.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
-        routing = await GetJsonAsync("/api/routing");
-        Assert.Equal("Kept@local:com.kept", AppGroupsText(routing));
-        Assert.False(routing.TryGetProperty("allowedApps", out _));
+        Assert.Equal("Kept@local:com.kept", AppGroupsText(await GetJsonAsync("/api/routing")));
 
         // [] clears.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[]}}""")).StatusCode);
@@ -963,11 +961,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [InlineData("""{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":["firefox"]},{"name":"B","gateway":"local","apps":[" firefox "]}]}}""", "app “firefox” is in two groups: “A” and “B”")]
     [InlineData("""{"exitNodes":{"appGroups":[{"name":"G1","gateway":"n1","apps":[]},{"name":"G2","gateway":"n2","apps":[]},{"name":"G3","gateway":"n3","apps":[]},{"name":"G4","gateway":"n4","apps":[]},{"name":"G5","gateway":"n5","apps":[]},{"name":"G6","gateway":"n6","apps":[]},{"name":"G7","gateway":"n7","apps":[]},{"name":"G8","gateway":"n8","apps":[]},{"name":"G9","gateway":"n9","apps":[]}]}}""", "app groups can use at most 8 different exit nodes (found 9)")]
     [InlineData("""{"exitNodes":{"appGroups":[{"gateway":"local","apps":["firefox"]}]}}""", "app group #1: the name must not be empty")]
-    // The old flat list is refused outright — any allowedApps key, even null or [], next to otherwise valid slots.
-    [InlineData("""{"allowedApps":["firefox"]}""", "allowedApps was replaced by exitNodes.appGroups")]
-    [InlineData("""{"transport":"tcp","allowedApps":null}""", "allowedApps was replaced by exitNodes.appGroups")]
-    [InlineData("""{"localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]},"allowedApps":[]}""", "allowedApps was replaced by exitNodes.appGroups")]
-    public async Task Routing_Invalid_App_Groups_And_The_Old_App_List_Are_400_And_Save_Nothing(string body, string message)
+    public async Task Routing_Invalid_App_Groups_Are_400_And_Save_Nothing(string body, string message)
     {
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
         var before = (await GetJsonAsync("/api/routing")).GetRawText();
@@ -1020,7 +1014,6 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.True(routing.GetProperty("appRulesEnabled").GetBoolean());
         Assert.Equal("On=on, Off=off, Yes=on", SwitchesText(routing, "groups"));     // absent enabled = on; false round-trips
         Assert.Equal("Work=off, Play=on", SwitchesText(routing, "appGroups"));
-        Assert.True(routing.GetProperty("exitRulesEnabled").GetBoolean());           // the retired key is independent of the new ones
         using (var stored = new RoutingSettings(_routingPath))                         // and on disk, through the store
         {
             Assert.False(stored.DomainRulesEnabled);
@@ -1114,8 +1107,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"]},{"name":"Direct","gateway":"local","apps":["steam"]}]}}""")).StatusCode);
         Assert.Equal("Work@node-a:firefox | Direct@local:steam", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
 
-        // A stored group without a gateway (migrated from the old list) never blocks a domain-rules save that does not carry app groups.
-        Assert.Null(capable.App.Routing.SetAllowedApps(["firefox"]));
+        // A stored group without a gateway (e.g. a hand edit) never blocks a domain-rules save that does not carry app groups.
+        Assert.Null(capable.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["firefox"])]));
         Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
         Assert.Equal("Apps@:firefox", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
     }
@@ -1524,69 +1517,27 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
     }
 
-    // ---- /api/routing: full-tunnel/mesh-only connect choice (plan mesh-only-mode) ----------------
-
-    [Fact]
-    public async Task Routing_Full_Tunnel_Slot_Sets_On_Present_And_Keeps_On_Absent()
-    {
-        // a fresh store reads the default: full tunnel ON (a pre-feature file has no key at all)
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
-        }
-
-        // present sets — unticking the box persists mesh-only…
-        var off = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false}""");
-        Assert.Equal(HttpStatusCode.OK, off.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.False(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
-        }
-
-        // …absent keeps — a body without the key (another section's save) cannot flip the choice back…
-        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{}""");
-        Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.False(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
-        }
-
-        // …and ticking it back on lands as true
-        var on = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""");
-        Assert.Equal(HttpStatusCode.OK, on.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
-        }
-
-        // a wrong-typed value is a 400 (same contract as every other slot) and leaves the stored choice untouched
-        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":"yes"}""");
-        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
-        {
-            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
-        }
-    }
-
     // ---- /api/routing: route mode (plan route-mode-selector) -------------------------------------
 
-    private async Task<(string RouteMode, bool FullTunnel)> RoutingModeAsync()
+    private async Task<string> RoutingModeAsync()
     {
         using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
-        return (doc.RootElement.GetProperty("routeMode").GetString()!, doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+        return doc.RootElement.GetProperty("routeMode").GetString()!;
     }
 
     [Fact]
-    public async Task Routing_Route_Mode_Reads_Full_By_Default_With_A_Derived_Full_Tunnel()
+    public async Task Routing_Route_Mode_Reads_Full_By_Default_And_Is_The_Only_Mode_Field()
     {
-        Assert.Equal(("full", true), await RoutingModeAsync()); // a fresh (pre-feature) store infers full — exactly today's behaviour
+        Assert.Equal("full", await RoutingModeAsync()); // a fresh store (no key) reads as full
+        using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
+        Assert.False(doc.RootElement.TryGetProperty("fullTunnel", out _)); // routeMode is the only field
     }
 
     [Theory]
-    [InlineData("full", "full", true)]
-    [InlineData("mesh", "mesh", false)] // fullTunnel is derived: everything but mesh
-    [InlineData(" Mesh ", "mesh", false)] // trimmed, case-insensitive — answered canonically
-    public async Task Routing_Route_Mode_Put_Sets_Each_Mode_And_Get_Answers_It(string sent, string expected, bool fullTunnel)
+    [InlineData("full", "full")]
+    [InlineData("mesh", "mesh")]
+    [InlineData(" Mesh ", "mesh")] // trimmed, case-insensitive — answered canonically
+    public async Task Routing_Route_Mode_Put_Sets_Each_Mode_And_Get_Answers_It(string sent, string expected)
     {
         if (expected == "full")
         {
@@ -1595,11 +1546,11 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         var res = await SendAsync(HttpMethod.Put, "/api/routing", new { routeMode = sent });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        Assert.Equal((expected, fullTunnel), await RoutingModeAsync());
+        Assert.Equal(expected, await RoutingModeAsync());
 
         // absent keeps — another section's save cannot flip the mode
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp","routeMode":null}""")).StatusCode);
-        Assert.Equal((expected, fullTunnel), await RoutingModeAsync());
+        Assert.Equal(expected, await RoutingModeAsync());
     }
 
     [Theory]
@@ -1609,10 +1560,9 @@ public class DesktopWebApiTests : IAsyncLifetime
     [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
     [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
     [InlineData("""{"routeMode":"","exitNodes":{"default":"node-a"},"advertisedSubnets":["10.8.0.0/24"]}""", "unknown route mode '' — use full or mesh")]
-    // Plan full-tunnel-app-domain-rules: the removed modes get their own text — and save nothing either.
-    [InlineData("""{"routeMode":"domains","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"default":"local"}}""", "route mode 'domains' was removed — use full or mesh")]
-    [InlineData("""{"routeMode":" Apps ","transport":"tcp","exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "route mode 'Apps' was removed — use full or mesh")]
-    public async Task Routing_Route_Mode_Removed_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
+    [InlineData("""{"routeMode":"domains","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"default":"local"}}""", "unknown route mode 'domains' — use full or mesh")]
+    [InlineData("""{"routeMode":" Apps ","transport":"tcp","exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "unknown route mode 'Apps' — use full or mesh")]
+    public async Task Routing_Route_Mode_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
     {
         string before;
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
@@ -1632,32 +1582,14 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(File.Exists(_routingPath) && File.ReadAllText(_routingPath).Contains("RouteMode", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData("""{"routeMode":"full","fullTunnel":false}""", "full", true)]   // the alias alone would have chosen mesh
-    [InlineData("""{"fullTunnel":false,"routeMode":"full"}""", "full", true)]   // key order is irrelevant
-    [InlineData("""{"routeMode":"mesh","fullTunnel":true}""", "mesh", false)]   // the alias alone would have left mesh
-    [InlineData("""{"routeMode":"mesh","fullTunnel":"yes"}""", "mesh", false)]  // the ignored alias is not even type-checked
-    public async Task Routing_Route_Mode_Wins_Over_The_Full_Tunnel_Alias(string body, string expected, bool fullTunnel)
-    {
-        var res = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: body);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        Assert.Equal((expected, fullTunnel), await RoutingModeAsync());
-    }
-
     [Fact]
-    public async Task Routing_Full_Tunnel_Alias_Drives_The_Route_Mode_Through_The_Shim()
+    public async Task Routing_A_FullTunnel_Key_Is_Not_Part_Of_The_Contract_And_Changes_Nothing()
     {
-        // false → mesh, true → back to full…
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false}""")).StatusCode);
-        Assert.Equal(("mesh", false), await RoutingModeAsync());
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""")).StatusCode);
-        Assert.Equal(("full", true), await RoutingModeAsync());
-
-        // …true in full changes nothing, false from full is mesh again.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""")).StatusCode);
-        Assert.Equal(("full", true), await RoutingModeAsync());
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false}""")).StatusCode);
-        Assert.Equal(("mesh", false), await RoutingModeAsync());
+        Assert.Equal("full", await RoutingModeAsync());
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"routeMode":"mesh","fullTunnel":true}""")).StatusCode);
+        Assert.Equal("mesh", await RoutingModeAsync());
+        Assert.False(File.ReadAllText(_routingPath).Contains("FullTunnel", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -1677,7 +1609,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("node-a", await DefaultAsync());
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":null}}""")).StatusCode);
         Assert.Null(await DefaultAsync()); // null clears back to auto
-        Assert.Equal(("full", true), await RoutingModeAsync()); // the target never touches the mode
+        Assert.Equal("full", await RoutingModeAsync()); // the target never touches the mode
     }
 
     // ---- /api/routing: data-plane transport (plan tcp-data-transport) ---------------------------
@@ -1700,7 +1632,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
 
         // …absent keeps…
-        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":true}""");
+        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"routeMode":"mesh"}""");
         Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
@@ -1708,7 +1640,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
 
         // …an unknown value or a wrong type is a 400 that saves NOTHING — not even the body's other valid slots
-        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"fullTunnel":false,"transport":"quic"}""");
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"routeMode":"full","transport":"quic"}""");
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         Assert.Contains("unknown transport", await bad.Content.ReadAsStringAsync());
         var wrongType = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":1}""");
@@ -1716,7 +1648,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.Equal("tcp", doc.RootElement.GetProperty("transport").GetString());
-            Assert.True(doc.RootElement.GetProperty("fullTunnel").GetBoolean());
+            Assert.Equal("mesh", doc.RootElement.GetProperty("routeMode").GetString());
         }
 
         // …and switching back to udp lands as udp

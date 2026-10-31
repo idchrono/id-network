@@ -9,8 +9,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan exit-node-lan-access: mesh devices reach the physical LAN behind an exit node. Covers the shared CIDR
-/// policy (<see cref="LanCidr"/>), wire compatibility (the field is optional in both directions — old builds keep their exact
-/// shape), the server's authority rules on advertisements, and destination-aware exit selection end to end: a full-tunnel
+/// policy (<see cref="LanCidr"/>), the wire shape (the field is present only when advertised), the server's authority rules on advertisements, and destination-aware exit selection end to end: a full-tunnel
 /// client sends traffic for an advertised subnet and it lands on that gateway's TUN; with two gateways each subnet follows its
 /// advertiser (longest prefix wins) while unmapped traffic keeps today's order.</summary>
 public class LanSubnetAccessTests
@@ -109,23 +108,18 @@ public class LanSubnetAccessTests
         }
     }
 
-    // ---- wire compatibility: the field is optional in both directions ----------------------------------------
+    // ---- wire shape: the field is present only when advertised ----------------------------------------------
 
     [Fact]
-    public void Null_LanSubnets_Serializes_Without_A_Key_And_Old_Shapes_Parse()
+    public void Null_LanSubnets_Serializes_Without_A_Key_And_A_List_Round_Trips()
     {
         var reg = new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default", AuthMac = "cc" };
         var json = System.Text.Json.JsonSerializer.Serialize(reg);
-        Assert.DoesNotContain("LanSubnets", json); // an old-build frame shape: the key is absent, not null
-
-        var entryJson = """{"NodeIdHex":"aa","PubKeyHex":"bb","OverlayIp":"100.64.0.5","Hostname":"gw","Gateway":true,"Endpoints":["127.0.0.1:9"]}""";
-        // ^ exactly what a pre-feature server sends — no lanSubnets key at all
-        var entry = System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(entryJson)!;
-        Assert.Null(entry.LanSubnets);
+        Assert.DoesNotContain("LanSubnets", json); // a non-gateway's register: the key is absent, not null
 
         var withKey = """{"NodeIdHex":"aa","PubKeyHex":"bb","OverlayIp":"100.64.0.5","Hostname":"gw","Gateway":true,"LanSubnets":["192.168.50.0/24"],"Endpoints":[]}""";
         var fresh = System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(withKey)!;
-        Assert.Equal(new[] { "192.168.50.0/24" }, fresh.LanSubnets); // and the new shape round-trips for old clients that DO know it
+        Assert.Equal(new[] { "192.168.50.0/24" }, fresh.LanSubnets); // the directory entry carries the advertised LANs
 
         var regJson = System.Text.Json.JsonSerializer.Serialize(new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default", AuthMac = "cc", LanSubnets = ["10.10.0.0/16"] });
         Assert.Contains("\"LanSubnets\":[\"10.10.0.0/16\"]", regJson); // present when advertised — the server and new peers read it back

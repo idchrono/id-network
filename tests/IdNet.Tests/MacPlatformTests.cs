@@ -13,7 +13,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The macOS client's platform layer (<c>idnet-client-mac</c>), verified off-macOS: everything asserted here is
-/// either pure construction (the resolver file, the routing inputs) or a refusal, so no utun and no
+/// either pure construction (the routing inputs) or a refusal, so no utun and no
 /// ifconfig/route are ever touched. The real Darwin syscalls are covered by <see cref="MacTunFramingTests"/> /
 /// <see cref="MacNetConfigTests"/> on the command-string level.</summary>
 public class MacPlatformTests
@@ -51,23 +51,6 @@ public class MacPlatformTests
         var ex = Assert.Throws<Exception>(() => Platform.SetupFullTunnel(routing));
         Assert.Contains(expected, ex.Message);
     }
-
-    // ---- the mesh DNS zone: /etc/resolver/idnet, the only macOS form that carries a port -------
-
-    [Fact]
-    public void Resolver_File_Points_The_Mesh_Zone_At_The_Local_Resolver()
-    {
-        var content = MacNetConfig.ResolverFile(5353);
-
-        Assert.Equal("/etc/resolver/idnet", MacNetConfig.ResolverPath);
-        Assert.Contains("nameserver 127.0.0.1", content);
-        Assert.Contains("port 5353", content);
-        Assert.DoesNotContain("\r", content); // libresolv reads it line by line — LF on every build host
-    }
-
-    [Fact]
-    public void Remove_Resolver_Is_Safe_When_Nothing_Was_Installed() =>
-        MacNetConfig.RemoveResolver(); // idempotent: teardown and crash recovery both call it unconditionally
 
     // ---- the shared web UI asks the platform what it can do ------------------------------------
 
@@ -258,7 +241,7 @@ public class MacPlatformTests
         Assert.True(state.GetProperty("appPaths").GetBoolean());
         Assert.False(state.GetProperty("appLocal").GetBoolean());
         Assert.Equal(MacPlatform.AppLocalPendingReason, state.GetProperty("appLocalReason").GetString());
-        Assert.Null(app.Routing.SetAllowedApps(["com.google.Chrome"]));
+        Assert.Null(app.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["com.google.Chrome"])]));
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 

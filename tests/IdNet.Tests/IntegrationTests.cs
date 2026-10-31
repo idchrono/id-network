@@ -15,7 +15,7 @@ namespace IdNet.Tests;
 
 /// <summary>End-to-end: two mesh agents + a coordination server, all in-process over real localhost UDP/TCP,
 /// exchanging an encrypted IP packet through loopback TUN devices. Covers both the direct path and forced relay.
-/// Every node is a per-client device (web-UI-minted record + node key) — the removed legacy form is gone.</summary>
+/// Every node is a per-client device (web-UI-minted record + node key).</summary>
 public class IntegrationTests
 {
     private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-psk-0123456789abcdef"); // fixed test secret (any length)
@@ -367,7 +367,7 @@ public class IntegrationTests
                     {
                         var s = c.GetStream();
                         await ControlFraming.ReadAsync(s, cts.Token); // Register — identity is irrelevant to the fake
-                        await ControlFraming.WriteAsync(s, new Registered { AssignedIp = "10.64.9.2", Peers = [], ServerVersion = AppVersion.Current }, cts.Token);
+                        await ControlFraming.WriteAsync(s, new Registered { AssignedIp = "10.64.9.2", Peers = [], ServerVersion = AppVersion.Current, Subnet = "10.64.9.0/24", DataToken = new string('0', 64) }, cts.Token);
                         await Task.Delay(50, cts.Token); // let the client settle its registration before poisoning it
                         await ControlFraming.WriteAsync(s, new PeerJoined { Peer = new PeerEntry { NodeIdHex = "ab" + new string('c', 30), PubKeyHex = "zz-not-hex", OverlayIp = "10.64.9.9" } }, cts.Token);
                         await Task.Delay(Timeout.Infinite, cts.Token); // hold until the node (correctly) drops it or we cancel
@@ -540,7 +540,7 @@ public class IntegrationTests
         using (conn)
         {
             Assert.NotNull(reg);
-            Assert.Equal(AppVersion.Current, reg!.ServerVersion); // client learns the server build (old servers: null)
+            Assert.Equal(AppVersion.Current, reg!.ServerVersion); // client learns the server build
             await WaitUntilAsync(() => joined is not null);
             Assert.Equal("2099.1.2.3", joined!.Version);       // and the operator sees the client build
         }
@@ -808,7 +808,7 @@ public class IntegrationTests
     [Fact]
     public async Task Without_The_Rule_Hook_The_Selected_Gateway_Still_Dominates()
     {
-        // Null RuleGatewaysFor (Android, old hosts) = legacy order: the selection beats even a matching candidate.
+        // Null RuleGatewaysFor (Android) = plain selection order: the selection beats even a matching candidate.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create(Psk);
 
@@ -840,15 +840,15 @@ public class IntegrationTests
         await client.StartAsync(cts.Token);
         await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 2, timeoutMs: 8_000);
 
-        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "legacy-ru", src: client.OverlayIp));
+        obsC.Write(FakeIpv4(IPAddress.Parse("93.184.216.34"), "plain-ru", src: client.OverlayIp));
         var deadline = DateTime.UtcNow.AddSeconds(8);
-        while (DateTime.UtcNow < deadline && !col1.Has("legacy-ru"))
+        while (DateTime.UtcNow < deadline && !col1.Has("plain-ru"))
         {
             await Task.Delay(50);
         }
 
-        Assert.True(col1.Has("legacy-ru"));
-        Assert.False(col2.Has("legacy-ru"));
+        Assert.True(col1.Has("plain-ru"));
+        Assert.False(col2.Has("plain-ru"));
     }
 
     [Fact]

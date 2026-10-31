@@ -34,7 +34,7 @@ export function useRoutingCheck(exitRules: ExitRule[], exitGroups: ExitGroup[], 
     const my = ++seq.current;
     const timer = setTimeout(() => {
       const body = routingCheckBody({ exitRules, exitGroups, exitDefault: def, domainRulesEnabled }, domain);
-      // the index → uid map of exactly what is sent — legacy ungrouped rows are dropped from that list (wireExitNodes), so mapping over ALL working-set uids would shift a message onto its neighbour on mixed files
+      // the index → uid map of exactly what is sent — wireExitNodes drops a row whose ref resolves to no group, so the map skips it too (a message must never shift onto its neighbour)
       const uids = exitRules.filter((r) => groupRefResolves(r.group, exitGroups)).map((r) => r.uid);
       void api<RoutingCheckResponse>("/api/routing/check", { method: "POST", body: JSON.stringify(body) })
         .then((res) => {

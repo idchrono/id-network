@@ -28,7 +28,6 @@ const SEED = {
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
     localSubnets: [],
-    exitRulesEnabled: true,
     exitNodes: {
       default: "",
       groups: [{ name: "G", gateway: "gw1" }],

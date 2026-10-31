@@ -4,8 +4,11 @@ title: Domain capture mode (observe-only DNS + bulk rules)
 description: Turn on DNS observation with zero exit rules, record every resolved domain for the session, and create exit-rules in one shot from what was captured.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
     title: Observation wish + onForwardedAnswer recording gated on ConnectParams.RulesApply (Full tunnel, not exit-node, not mesh-only)
@@ -44,7 +47,7 @@ Capture runs in the **Full tunnel** [route mode](route-modes.md), like the rules
 
 It reuses the existing per-domain exit-routing pipeline and adds a *wish* that decouples "run the DNS plumbing" from "have rules":
 
-1. **The wish.** `ExitRoutingPolicy` gains a `WantsObservation` flag independent of rule count, carried in its fingerprint (so flipping only the flag fires `Changed`). The effective observation state is: a Full-tunnel, non-exit-node session (`ConnectParams.RulesApply`) AND (≥1 APPLIED rule OR observe-flag), where "applied" means the rule's group resolves and is switched on, and the Domain rules section switch is on — legacy ungrouped rows, rules of a switched-off group and every rule while `DomainRulesEnabled` is `false` do not count ([mandatory group membership](exit-node-domain-routing.md), [switches](exit-node-domain-routing.md#switches-section-and-group)); with Domain rules off the wish comes from the observe-flag alone. The DNS observation sub-tab's rule count likewise counts only the effectively applied SAVED rules. The former `ExitRulesEnabled` master switch no longer suppresses anything: it was retired in favour of the route mode (plan traffic-rules-switches brought a section switch back under the new `DomainRulesEnabled` key), and the policy, including the wish, is always compiled.
+1. **The wish.** `ExitRoutingPolicy` gains a `WantsObservation` flag independent of rule count, carried in its fingerprint (so flipping only the flag fires `Changed`). The effective observation state is: a Full-tunnel, non-exit-node session (`ConnectParams.RulesApply`) AND (≥1 APPLIED rule OR observe-flag), where "applied" means the rule's group resolves and is switched on, and the Domain rules section switch is on — rules whose group ref names no stored group, rules of a switched-off group and every rule while `DomainRulesEnabled` is `false` do not count ([mandatory group membership](exit-node-domain-routing.md), [switches](exit-node-domain-routing.md#switches-section-and-group)); with Domain rules off the wish comes from the observe-flag alone. The DNS observation sub-tab's rule count likewise counts only the effectively applied SAVED rules. The policy, including the wish, is always compiled; the route mode decides per session whether it applies.
 2. **Plumbing.** When the wish is true, the observation is whatever the session's DNS mode gives: only a `direct-doh` session has a resolver that observes — its DoH answers feed the map ([client DNS modes](../system-dns/client-dns-modes.md)); a `system` session stays zone-only and reports the inert reason instead; exit-node and mesh-only sessions never wish observation at all, and their resolver's `onForwardedAnswer` hook records nothing. The former gateway-mode forwarding resolver (which observed the host's captured upstreams) is gone — capture is **DoH-fed only**. The log line says "capture for rule creation (no rules active)".
 3. **The registry.** Each resolver answer feeds the existing `IpDomainMap`, which now also keeps a **capped LRU capture registry** (`CapturedDomains()`: domain, count, first/last seen UTC) alongside its TTL-bounded routing entries. The two are independent: TTL expiry and `ClearCapture()` never touch each other — the registry is *history for rule creation*, not a steering input. Cap defaults to 10k unique names; eviction is by oldest last-seen so chatty resolvers can't grow it unbounded.
 4. **The disk mirror.** Each session mirrors its round to `~/.config/idnet/captured-domains.json` (mode 0600, atomic tmp+move) via a debounced writer (≤1 write/s while resolving; immediate on clear/teardown). A fresh connect starts a FRESH round — the previous file is cleared before anything resolves. This exists so one-shot CLI readers (`add-from-capture`) can read the list without a live web session.
@@ -53,7 +56,7 @@ It reuses the existing per-domain exit-routing pipeline and adds a *wish* that d
 
 # Interface
 
-- **Config**: `~/.config/idnet/routing.json` gains top-level `"ObserveDns": bool`. Missing key reads as OFF and is omitted from the file when off (`WhenWritingNull`) — pre-feature files keep their exact old shape.
+- **Config**: `~/.config/idnet/routing.json` gains top-level `"ObserveDns": bool`. Missing key reads as OFF and is omitted from the file when off (`WhenWritingNull`).
 - **CLI** (same store, hot-reloaded):
   - `exit-rules observe on|off` — flip capture mode; enabling prints a privacy note with the mirror path. It takes effect only while the route mode is `full` (`route-mode full`).
   - `exit-rules add-from-capture <nodeId> --group <name> [--all | --domain a,b]` — read the disk mirror and bulk-create rules for `<nodeId>` from every captured domain (`--all`) or a named subset; `--group` is REQUIRED and must name an existing group (missing → usage error, exit 2). Exactly one selector required; an empty capture list is a reported no-op (non-zero exit).

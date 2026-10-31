@@ -50,13 +50,13 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="RuleGatewaysFor">Optional per-destination RULE gateways (plan rules-override-gateway-pick): only the
     /// gateways of rules matching the destination's observed domains, file order, never the default. Consulted FIRST in
     /// the pick — above the runtime preference — so a matched domain follows its rule whatever node is selected; empty
-    /// (unmapped / no match) or a null delegate leaves the legacy order untouched.</param>
+    /// (unmapped / no match) or a null delegate leaves the default order untouched.</param>
     /// <param name="LanSubnets">Optional LAN CIDRs this device can reach on its physical interfaces (plan exit-node-lan-access):
     /// sent in Register — sanitized, and only while <see cref="AdvertiseGateway"/> is active — so peers route per-subnet to us.
     /// Null/empty = advertise nothing; the pick path of OTHER nodes consumes what we send through their directory.</param>
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
-    /// frame over a TCP data-link to the server (relay-only, no UDP datagrams) — when the server offers one
-    /// (<c>Registered.DataToken</c>); otherwise the node silently runs on UDP. See <see cref="ActiveTransport"/>.</param>
+    /// frame over a TCP data-link to the server (relay-only, no UDP datagrams), opened with the registration's
+    /// <c>Registered.DataToken</c>. See <see cref="ActiveTransport"/>.</param>
     /// <param name="PingInterval">Optional shrink of the control-heartbeat cadence (plan client-web-ui-server-ping) for tests
     /// that force heartbeats quickly — the heartbeat-pong RTT snapshot rides those pings. Null = the unchanged 15 s default;
     /// production behaviour stays byte-identical.</param>
@@ -128,17 +128,15 @@ public sealed class MeshNode : IAsyncDisposable
     private bool DirectSendsAllowed => _directSendsBypassTunnel && !_opt.ForceRelay && ActiveTransport == DataTransport.Udp;
 
     // ---- TCP data-link state (plan tcp-data-transport) ----
-    private volatile int _activeTransport;           // (int)DataTransport — Tcp only while the server advertised a DataToken
-    private volatile string? _dataToken;             // the latest registration's Registered.DataToken (null = server offers no data-link)
-    private bool _noDataLinkLogged;                  // the "server has no tcp data-link" fallback line is logged once per node
+    private volatile int _activeTransport;           // (int)DataTransport — Tcp once registered with Options.Transport = Tcp
+    private volatile string? _dataToken;             // the latest registration's Registered.DataToken (null until registered)
     private volatile DataLinkConn? _link;            // the live data-link (null while down)
     private CancellationTokenSource? _linkCts;       // the current link supervisor's lifetime — cancelled on control loss / re-registration / dispose
     private readonly object _linkGate = new();
     private volatile bool _disposed;
 
-    /// <summary>The effective data-plane transport: <see cref="DataTransport.Tcp"/> only while <see cref="Options.Transport"/>
-    /// asks for it AND the server advertised a data-link at the last registration; else <see cref="DataTransport.Udp"/>
-    /// (also before the first registration).</summary>
+    /// <summary>The effective data-plane transport: <see cref="DataTransport.Tcp"/> once registered when <see cref="Options.Transport"/>
+    /// asks for it; else <see cref="DataTransport.Udp"/> (also before the first registration).</summary>
     public DataTransport ActiveTransport => (DataTransport)_activeTransport;
 
     /// <summary>Test hook — whether the TCP data-link is currently connected and accepted.</summary>
@@ -313,7 +311,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>The client-artifact announcement published by the coordination server (plan client-auto-update): seeded from
     /// <c>Registered.Update</c> at every (re)registration. Null = the server publishes no artifacts (downloads disabled or none
-    /// uploaded — old servers omit the field). Read any time; the host app feeds it to its update service.</summary>
+    /// uploaded). Read any time; the host app feeds it to its update service.</summary>
     public UpdateAnnouncement? Update { get; private set; }
 
     /// <summary>Raised from the control thread when the announcement changes (a new version published, or downloads switched off).
@@ -343,7 +341,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     private readonly ConcurrentDictionary<string, Peer> _peers = new();          // nodeIdHex -> peer
     private readonly ConcurrentDictionary<IPAddress, string> _ipToNode = new();  // overlay IP -> nodeIdHex
-    private volatile string? _gatewayNodeId;   // first advertised exit node (legacy default-route anchor)
+    private volatile string? _gatewayNodeId;   // first advertised exit node (default-route anchor)
     private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
     private volatile string? _preferredGatewayNodeId; // user-selected preferred gateway (null = auto-pick)
 
@@ -426,13 +424,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
     {
-        // A node joins a NAMED network with its web-UI-minted identity; the legacy form (no network, local keypair)
-        // is gone, so fail here instead of at the server with an opaque refusal.
-        if (string.IsNullOrEmpty(opt.NetworkId))
-        {
-            throw new ArgumentException("Options.NetworkId is required: import a per-client config from the server's web ui (legacy default-network joins without a record are no longer supported)");
-        }
-
+        ArgumentException.ThrowIfNullOrEmpty(opt.NetworkId); // a node joins a NAMED network with its web-UI-minted identity
         _kp = kp; _psk = psk; _tun = tun; _opt = opt;
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
@@ -591,32 +583,20 @@ public sealed class MeshNode : IAsyncDisposable
         // must already be settled when it appears — the desktop engine logs the effective transport right after.
         ApplyTransport(reg.DataToken);
         OverlayIp = IPAddress.Parse(reg.AssignedIp);
-        if (!string.IsNullOrEmpty(reg.Subnet))
-        {
-            OverlaySubnet = reg.Subnet; // a pre-multi-network server build omits it: stay on the default network's /16
-        }
-
-        ServerVersion = reg.ServerVersion; // may be null when talking to an older server build
-        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (an old / downloads-off server omits it -> null)
+        OverlaySubnet = reg.Subnet ?? throw new InvalidDataException("Registered carries no Subnet");
+        ServerVersion = reg.ServerVersion;
+        SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
             UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
         }
     }
 
-    /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.
-    /// A tcp-configured node against a server without data-links (no token) runs on UDP and says so once.</summary>
-    private void ApplyTransport(string? dataToken)
+    /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.</summary>
+    private void ApplyTransport(string dataToken)
     {
-        _dataToken = string.IsNullOrEmpty(dataToken) ? null : dataToken;
-        var tcp = _opt.Transport == DataTransport.Tcp && _dataToken is not null;
-        if (_opt.Transport == DataTransport.Tcp && !tcp && !_noDataLinkLogged)
-        {
-            _noDataLinkLogged = true;
-            Diag?.Invoke("transport: server has no tcp data-link — using udp");
-        }
-
-        _activeTransport = (int)(tcp ? DataTransport.Tcp : DataTransport.Udp);
+        _dataToken = dataToken;
+        _activeTransport = (int)_opt.Transport;
     }
 
     private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
@@ -653,7 +633,7 @@ public sealed class MeshNode : IAsyncDisposable
             peer.IsGateway = false;
             _gateways.TryRemove(nodeIdHex, out _);
         }
-        peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted or old peer advertises nothing from this moment on
+        peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted peer advertises nothing from this moment on
         if (!string.IsNullOrEmpty(clientVersion))
         {
             peer.ClientVersion = clientVersion;
@@ -1671,10 +1651,10 @@ public sealed class MeshNode : IAsyncDisposable
         var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
         // The network-bound MAC mixes the target network id into the proof — the only form the server accepts. LanSubnets is deliberately NOT in its input: an advertisement is a claim at the same trust level as the Gateway flag, not part of the membership identity (plan exit-node-lan-access).
         var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId, AuthMac = mac }, ct).ConfigureAwait(false);
+        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId!, AuthMac = mac }, ct).ConfigureAwait(false);
         Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
 
-        // A silent server (old build that never answers a rejected register, or a middlebox eating the reply) must not hang us.
+        // A silent server (one that never answers a register, or a middlebox eating the reply) must not hang us.
         using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
         try
@@ -1688,7 +1668,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new TimeoutException("coordination server accepted the TCP connection but never answered our register (old server version?)");
+            throw new TimeoutException("coordination server accepted the TCP connection but never answered our register");
         }
         return (control, stream);
     }

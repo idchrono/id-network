@@ -5,8 +5,6 @@ using IdNet.Core.Crypto;
 using System.Text;
 using Xunit;
 
-#pragma warning disable CS0618 // "stealth" is obsolete-but-on-the-wire: these tests pin exactly that serialization compat for old clients (plan control-channel-stealth-always-on)
-
 namespace IdNet.Tests;
 
 public class ClientConfigTests
@@ -22,7 +20,6 @@ public class ClientConfigTests
             TcpPort = 7443,
             UdpPort = 7444,
             PskHex = "00ff10ab",
-            Stealth = true,
             Name = "home",
             Network = "default",
             ClientId = "c-abc123",
@@ -32,7 +29,6 @@ public class ClientConfigTests
         Assert.Equal("vps.example", back.Server);
         Assert.Equal((7443, 7444), (back.TcpPort, back.UdpPort));
         Assert.Equal("00ff10ab", back.PskHex);
-        Assert.True(back.Stealth);
         Assert.Equal("home", back.Name);
         Assert.Equal("default", back.Network);
         Assert.Equal("c-abc123", back.ClientId);
@@ -49,7 +45,6 @@ public class ClientConfigTests
         {
             Server = "vps.example",
             PskHex = Convert.ToHexString(new byte[] { 1, 2, 3 }).ToLowerInvariant(),
-            Stealth = true,
             Name = "alice-phone",
             Network = "work",
             ClientId = "c-abc123",
@@ -88,11 +83,10 @@ public class ClientConfigTests
     {
         var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");
         Assert.Equal((7443, 7443), (back.TcpPort, back.UdpPort));
-        Assert.False(back.Stealth);
     }
 
     [Fact]
-    public void Legacy_Dns_Field_Is_Ignored_On_Parse_And_Never_Emitted()
+    public void Old_Dns_Field_Is_Ignored_On_Parse_And_Never_Emitted()
     {
         // Plan server-controlled-dns: the config carries no DNS settings anymore. Old configs that still carry
         // "dns" (and old UIs that still send it) must parse cleanly — unknown fields are ignored — and new output
@@ -105,7 +99,7 @@ public class ClientConfigTests
     [Theory]
     [InlineData("{}")]                    // no server
     [InlineData("""{"server":"h","pskHex":"zz"}""")] // garbage hex must fail at parse time, not connect time
-    [InlineData("""{"server":"h","pskHex":"aa","clientId":"c-1","network":"default"}""")] // no nodeKeyHex = removed legacy form
+    [InlineData("""{"server":"h","pskHex":"aa","clientId":"c-1","network":"default"}""")] // no nodeKeyHex
     [InlineData("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1"}""")] // no network
     [InlineData("""{"server":"h","pskHex":"aa","nodeKeyHex":"ab","clientId":"c-1","network":"default"}""")] // nodeKeyHex not 32 bytes
     public void Invalid_Input_Throws(string json) => Assert.ThrowsAny<Exception>(() => ClientConfig.Parse(json));

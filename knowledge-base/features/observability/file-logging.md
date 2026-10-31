@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-10-31T09:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: loglevel
     resource: src/IdNet.Core/Logging/LogLevel.cs
     title: LogLevel enum (Debug < Info < Warn < Error)
@@ -68,7 +71,7 @@ sources:
     title: Server logger — Debug/Info/Warn/Error, stdout mirror info+ (max(info, level)) + 500-entry ring; Initialize(dataDir) opens the store at <data>/idnet.db; internal Store handle; LevelSource string
   - id: program-init
     resource: src/IdNet.Server/Program.cs
-    title: --log-level / IDNET_LOG_LEVEL resolved before the data dir (bad value = exit 2); SettingsStore.Open(<data>/settings.json) then StartupLogLevel seeds the level before anything logs; every diag sink wired to ServerLog.Debug unconditionally; --verbose / IDNET_VERBOSE accepted and ignored
+    title: --log-level / IDNET_LOG_LEVEL resolved before the data dir (bad value = exit 2); SettingsStore.Open(<data>/settings.json) then StartupLogLevel seeds the level before anything logs; every diag sink wired to ServerLog.Debug unconditionally
   - id: coord-server-log
     resource: src/IdNet.Core/Coordination/CoordinationServer.cs
     title: Always-on leveled log channel — per-control-connection lifecycle lines (accept, close incl. `(never registered)`, first-frame-timeout close) + handler-fault Warn; first control-frame read bounded by ctor timeout (null → 30 s, non-positive → no bound); `_diag` telemetry lands at debug
@@ -279,7 +282,7 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
   (first 4 chars + `…`).
 * Level seeding: `SettingsStore.Open(<data>/settings.json)` then `StartupLogLevel.Resolve(flag, env, settings)` runs
   before anything logs; `MinimumLevel` delegates to the `LoggingLevelSwitch`; `LevelSource` (`flag|env|settings|default`)
-  is what `GET /api/logs/level` reports. `--verbose` / `IDNET_VERBOSE` remain deprecated and ignored.
+  is what `GET /api/logs/level` reports. There is no separate verbose switch: diagnostics follow the level.
 * Per-control-connection lifecycle lines — accept, close with WHY-suffix, no-first-frame timeout close — plus
   handler-fault warnings land at Info/Warn through an always-on leveled channel; per-connection `_diag` telemetry at
   Debug. Live ring ≤500 entries (`Recent()`, internal) backs the default Logs-tab view.

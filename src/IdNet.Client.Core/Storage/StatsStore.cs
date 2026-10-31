@@ -8,11 +8,11 @@ namespace IdNet.Client.Storage;
 /// <summary>Locally-observed loss: local drops by reason + decrypt failures + stale sessions. End-to-end UDP
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>
 public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions, long AccessBlocked, // per-peer access rules (plan mesh-inter-device-access)
-    long SpoofedSource = 0); // inbound source-IP anti-spoofing (plan server-socks5-proxy) — appended optional, so stats.json files written before it still load (0)
+    long SpoofedSource = 0); // inbound source-IP anti-spoofing (plan server-socks5-proxy)
 
 /// <summary>The live session's counters (fresh node per session, so totals are since session start).</summary>
 public sealed record StatsSessionLive(
-    string Profile, string Host, string? Network, bool FullTunnel, bool Stealth,
+    string Profile, string Host, string? Network, bool FullTunnel,
     DateTime StartedUtc, double UptimeSec,
     long TxBytes, long RxBytes, long TxPackets, long RxPackets,
     long UdpTxBytes, long UdpRxBytes, StatsDrops Drops,
@@ -323,7 +323,7 @@ public sealed class StatsStore : IDisposable
             if (_session is { } s && _lastSample is { } cur)
             {
                 live = new StatsSessionLive(
-                    s.Profile, s.Host, s.Network, s.FullTunnel, s.Stealth, s.StartedUtc,
+                    s.Profile, s.Host, s.Network, s.FullTunnel, s.StartedUtc,
                     (DateTime.UtcNow - s.StartedUtc).TotalSeconds,
                     cur.TunTxBytes - _sessionBase.TunTxBytes,
                     cur.TunRxBytes - _sessionBase.TunRxBytes,
@@ -420,7 +420,7 @@ public sealed class StatsStore : IDisposable
         var d = c.Drops;
         _cumNoPeer = d.NoPeer; _cumNoExit = d.NoExit; _cumUnroutable = d.Unroutable;
         _cumQueueOverflow = d.QueueOverflow; _cumRxAuthFailed = d.RxAuthFailed; _cumStaleSessions = d.StaleSessions;
-        _cumAccessBlocked = d.AccessBlocked; _cumSpoofedSource = d.SpoofedSource; // absent in older files -> 0
+        _cumAccessBlocked = d.AccessBlocked; _cumSpoofedSource = d.SpoofedSource;
         _sessions.AddRange(file.Sessions);
         TrimLocked(_sessions);
         _drops.AddRange(file.Drops);

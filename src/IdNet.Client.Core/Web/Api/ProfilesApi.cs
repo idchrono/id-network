@@ -7,15 +7,10 @@ namespace IdNet.Client.Web.Api;
 /// Wire shapes mirror the server admin API.</summary>
 internal static class ProfilesApi
 {
-    // Old UIs may still send a "mode" field ("split"/"full"/"extended") — it no longer exists, so it is ignored.
     private sealed record SelectionBody(string? ProfileId);
 
-    // dnsMode/dohProvider of a pre-move UI stay ignored too: the DNS egress choice (plan client-dns-modes) moved out of
-    // the per-profile shape into GET/PUT /api/routing — machine-local state that applies to every profile, like the LAN
-    // bypass. The legacy dns/doh* fields of pre-server-controlled-dns UIs stay ignored. No fullTunnel either — the mode
-    // is a connection-time selection (POST /api/selection), not a profile field. A "stealth" field of an old UI is
-    // accepted-and-ignored as well: sealing became unconditional (plan control-channel-stealth-always-on), so it is no
-    // longer part of the profile shape and cannot be toggled here.
+    // The profile shape is server configuration only: the DNS egress choice (plan client-dns-modes) and the LAN bypass are
+    // machine-local state in GET/PUT /api/routing, and control-channel sealing is unconditional. Unknown fields are ignored.
     private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex);
 
     /// <summary>This area's routes in their original registration order.</summary>

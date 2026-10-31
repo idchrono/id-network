@@ -7,7 +7,6 @@
 #
 # It installs the binary, writes a unit under /etc/systemd/system/, enables and starts it.
 # Re-running updates the service in place. Use --dry-run to preview without touching the system.
-# The 'desktop' role replaces a legacy container client install (idnet-client.service) in place.
 
 set -euo pipefail
 
@@ -75,8 +74,7 @@ Server options:
 Desktop options:
    --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
                      client config FILE (carries the device key + network PSK). Without it the client
-                     starts config-less (web-UI driven); a legacy container client's /etc/idnet/client.json
-                     is picked up automatically. Every desktop connection routes ALL of this host's traffic
+                     starts config-less (web-UI driven). Every desktop connection routes ALL of this host's traffic
                      through the mesh's advertised exit node (full tunnel)
    --exit-node       run this device as an additional external internet exit gateway for the mesh (enables IP
                      forwarding + MASQUERADE; runs as root). The server already embeds its own always-on exit
@@ -159,7 +157,6 @@ if [[ "$ROLE" == desktop || "$ROLE" == server ]]; then
 else
   MODULES_LOAD=""
 fi
-LEGACY_CLIENT_UNIT=/etc/systemd/system/idnet-client.service
 
 # ---- helpers -----------------------------------------------------------------------
 run() { if $DRY_RUN; then echo "+ $*"; else "$@"; fi; }   # guarded argv command (systemctl, cp, mkdir, ...)
@@ -188,45 +185,6 @@ ensure_user() { # create the dedicated service account if it does not exist and 
   id -u "$RUN_AS" >/dev/null 2>&1 || run useradd --system --no-create-home --shell /usr/sbin/nologin "$RUN_AS"
 }
 
-# Replace a legacy container client deploy (unit idnet-client.service driving a docker/podman
-# container) in place: stop + remove the unit and the container, drop its env file, migrate the
-# state dir to the binary client's <home>/.config/idnet (only when the target is empty) and reuse
-# the container's /etc/idnet/client.json as --config. (Symmetric to what the container client
-# deploy did for the binary unit.)
-migrate_container_client() {
-  [[ "$ROLE" == desktop ]] || return 0
-  [[ -f "$LEGACY_CLIENT_UNIT" ]] || return 0
-  grep -qsE '^ExecStart=.*(docker|podman)' "$LEGACY_CLIENT_UNIT" || return 0
-  echo "-- replacing the container client install (idnet-client.service) with the binary client"
-  run systemctl disable --now idnet-client.service || true
-  # The container is ephemeral (--rm) but may still be running; the engine is docker or podman.
-  if $DRY_RUN; then
-    echo "+ docker/podman rm -f idnet-client (whichever engine is present)"
-  else
-    command -v docker >/dev/null 2>&1 && docker rm -f idnet-client 2>/dev/null || true
-    command -v podman >/dev/null 2>&1 && podman rm -f idnet-client 2>/dev/null || true
-  fi
-  run rm -f "$LEGACY_CLIENT_UNIT" /etc/idnet/client.env
-  run systemctl daemon-reload
-  local state_home state_target
-  state_home="$(getent passwd "$RUN_AS" 2>/dev/null | cut -d: -f6)"
-  state_target="${state_home:-/root}/.config/idnet"
-  if [[ -d /var/lib/idnet-client ]]; then
-    if [[ -e "$state_target" && -n "$(ls -A "$state_target" 2>/dev/null)" ]]; then
-      echo "  note: $state_target is not empty — keeping /var/lib/idnet-client in place (migrate it manually)"
-    else
-      echo "  migrating state: /var/lib/idnet-client -> $state_target"
-      run mkdir -p "$(dirname "$state_target")"
-      run mv /var/lib/idnet-client "$state_target"
-      run chown -R "$RUN_AS":"$(id -gn "$RUN_AS" 2>/dev/null || echo root)" "$state_target"
-    fi
-  fi
-  if [[ -z "$CLIENT_CONFIG" && -f /etc/idnet/client.json ]]; then
-    CLIENT_CONFIG=/etc/idnet/client.json
-    echo "  reusing the container client's config as --config: $CLIENT_CONFIG"
-  fi
-}
-
 # ---- remove path -------------------------------------------------------------------
 if $REMOVE; then
   echo "== removing ${UNIT}.service =="
@@ -247,7 +205,6 @@ fi
 
 # ---- install path ------------------------------------------------------------------
 resolve_binary
-migrate_container_client
 if [[ "$ROLE" == desktop && -z "$CLIENT_CONFIG" && "$WEB_PORT" == off ]]; then
   echo "error: 'desktop' role requires --config FILE|URL (or enable web UI to import one later)." >&2; usage; exit 2
 fi
@@ -300,9 +257,7 @@ if [[ "$ROLE" == server ]] || $EXIT_NODE; then
   if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
 fi
 
-# Ownership: the service account reads its secret and owns its data. The container deploys' data
-# dirs are uid-1654- (server image) or root-owned (client) — chowning an existing /var/lib/idnet to
-# the service user is also the data step of the container-server migration.
+# Ownership: the service account reads its secret and owns its data.
 if [[ "$(id -u)" == "0" && "$DRY_RUN" != true ]]; then
   if [[ -n "$PSK_FILE" && -f "$PSK_FILE" ]]; then
     chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$PSK_FILE" 2>/dev/null || chmod 644 "$PSK_FILE"

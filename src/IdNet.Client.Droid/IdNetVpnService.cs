@@ -45,7 +45,7 @@ public sealed class IdNetVpnService : VpnService
         var action = intent?.Action;
         AppLog.Info($"service start: action={action ?? "<system restart>"} flags={flags} app v{AppVersion.Current} network: {DescribeNetwork()}");
 
-        var app = AppHost.Init(this); // roots stores + migrates legacy prefs + constructs THE DesktopApp on the shared AndroidPlatform
+        var app = AppHost.Init(this); // roots stores + constructs THE DesktopApp on the shared AndroidPlatform
         AppHost.Platform.Attach(this); // this instance now backs Establish()/Protect() until OnDestroy — the per-app allowlist is read by the platform itself from routing.json at every establish (task 09)
         RenderNotification(); // first StartForeground of the FGS window (Android 14+ demands it promptly after start)
         if (!_subscribed) { app.StateChanged += OnEngineState; _subscribed = true; }

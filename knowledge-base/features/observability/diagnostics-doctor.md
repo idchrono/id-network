@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
   - id: diag-engine
     resource: src/IdNet.Client.Core/Diagnostics/DiagRunner.cs
     title: DiagRunner — layer-ordered execution, gate-skip propagation, per-check timeout + global cap, single-flight, progress callback, last-report cache
@@ -28,7 +31,7 @@ sources:
 
 # Purpose
 
-The plan `diagnostics-doctor-page` automates the manual workflow of `.claude/skills/troubleshooting/SKILL.md`: instead of an operator walking state → gateways → pings → logs by hand, the **running client process** runs a layer-ordered suite of connectivity checks and reports exactly which layer breaks. Everything is additive: no protocol change, old clients/servers unaffected. Out of scope by design: diagnosing a dead/stopped client (the tool needs the running instance), auto-fixing anything, continuous monitoring/history (a planned later consumer of the same engine), Android surface, server-side health endpoints.
+The plan `diagnostics-doctor-page` automates the manual workflow of `.claude/skills/troubleshooting/SKILL.md`: instead of an operator walking state → gateways → pings → logs by hand, the **running client process** runs a layer-ordered suite of connectivity checks and reports exactly which layer breaks. Everything is additive: no protocol change. Out of scope by design: diagnosing a dead/stopped client (the tool needs the running instance), auto-fixing anything, continuous monitoring/history (a planned later consumer of the same engine), Android surface, server-side health endpoints.
 
 # Interface
 

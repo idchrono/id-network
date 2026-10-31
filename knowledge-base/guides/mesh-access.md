@@ -4,7 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-27T17:37:22Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+sources:
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -115,7 +119,7 @@ Consequences worth knowing:
 | Platform | Where rules live | Hot reload |
 | --- | --- | --- |
 | Desktop, Linux + macOS (web UI / CLI) | `~/.config/idnet/access-rules.json` (mode 600 on POSIX; atomic tmp+move writes) | A `FileSystemWatcher` re-reads the file ~150 ms after any external change — so `idnet-client-linux access-rules add …` (or `idnet-client-mac access-rules add …`) from a second terminal applies to the running instance immediately. Memory is authoritative: a corrupt/partial read keeps the last good list. |
-| Android | The shared `access-rules.json` under the app-private files dir (`DesktopApp.AccessRules`, plan android-web-ui-parity — legacy SharedPreferences migrated once); the SPA Firewall page edits it over `/api/*` exactly like desktops | Immediate — the store watcher + API swap the policy in place; no reconnect. |
+| Android | The shared `access-rules.json` under the app-private files dir (`DesktopApp.AccessRules`, plan android-web-ui-parity); the SPA Firewall page edits it over `/api/*` exactly like desktops | Immediate — the store watcher + API swap the policy in place; no reconnect. |
 
 The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
 edits the JSON file directly, which is why it works even when you want a rule applied *before* starting the client.

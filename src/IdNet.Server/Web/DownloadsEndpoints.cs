@@ -30,12 +30,11 @@ internal static class DownloadsEndpoints
                 return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
             }
 
-            // The catalog is null when the download endpoint is off — nothing published to show. With the mutable
-            // holder wired (plan task 03) the card reads its CURRENT snapshot per request, so a publish appears here
-            // without a restart; without a holder the startup catalog is the fixed fallback. Either way the versions
-            // are newest-first and cross-checked against disk (a manifest entry without its files on disk never
+            // The holder is null when the download endpoint is off — nothing published to show. Otherwise the card
+            // reads its CURRENT snapshot per request (plan task 03), so a publish appears here without a restart. The
+            // versions are newest-first and cross-checked against disk (a manifest entry without its files on disk never
             // appears), so this just reshapes them for the wire; sha256/size ride verbatim from the manifest.
-            var catalog = o.DownloadsState?.Current ?? o.Downloads;
+            var catalog = o.DownloadsState?.Current;
             var latest = catalog?.Latest?.Version; // null when off or nothing published — no version is marked then
             var versions = new List<object>();
             foreach (var v in catalog?.Versions ?? Array.Empty<DownloadVersionEntry>())

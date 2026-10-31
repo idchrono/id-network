@@ -7,8 +7,8 @@ using AppGroup = IdNet.Client.Tunnel.AppGroup;
 namespace IdNet.Tests;
 
 /// <summary>The machine-local routing settings store (<c>~/.config/idnet/routing.json</c>): the LAN-bypass subnets,
-/// moved out of profiles because they have no server-side meaning. Covers defaults, roundtrip, and the one-time
-/// legacy-profiles migration (a pre-move profiles.json must not lose its LocalSubnets on upgrade).</summary>
+/// moved out of profiles because they have no server-side meaning. Covers defaults and roundtrip; a pre-move profiles.json's
+/// per-profile LocalSubnets is not read (old-format keys just fall back to the defaults).</summary>
 public class RoutingSettingsTests
 {
     private static string TempPath(string tag = "routing") => Path.Combine(Path.GetTempPath(), $"idnet-test-{tag}-{Guid.NewGuid():N}.json");
@@ -51,78 +51,7 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void SeedFromLegacyProfiles_Unionizes_All_Profiles_In_File_Order()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            // The store's own shape (PascalCase) with the pre-move per-profile field still present on two profiles.
-            File.WriteAllText(profiles, """
-            {"Profiles":[{"Id":"p1","Name":"a","LocalSubnets":["192.168.1.0/24"]},{"Id":"p2","Name":"b","LocalSubnets":["10.0.0.0/8","192.168.1.0/24"]}],"Active":"p2"}
-            """);
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            Assert.Equal(new[] { "192.168.1.0/24", "10.0.0.0/8" }, new RoutingSettings(routing).LocalSubnets); // deduped union
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Never_Overwrites_An_Existing_Routing_File()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            new RoutingSettings(routing).SetLocalSubnets(["172.16.0.0/12"]); // the user already configured it on this version
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","LocalSubnets":["192.168.1.0/24"]}]}""");
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            Assert.Equal(new[] { "172.16.0.0/12" }, new RoutingSettings(routing).LocalSubnets);
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Is_A_NoOp_Without_Legacy_Data()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a"}],"Active":"p1"}""");
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing); // nothing to migrate -> no file created
-
-            Assert.False(File.Exists(routing));
-            Assert.Equal(new[] { "192.168.1.0/24" }, new RoutingSettings(TempPath()).LocalSubnets); // default still applies
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void DesktopApp_Seeds_Routing_From_A_Legacy_Profiles_File_On_First_Start()
+    public void DesktopApp_Ignores_An_Old_Per_Profile_LocalSubnets_On_First_Start()
     {
         var profiles = TempPath("profiles");
         var routing = TempPath();
@@ -134,7 +63,8 @@ public class RoutingSettingsTests
                 accessRulesPath: TempPath("access"), routingPath: routing);
             try
             {
-                Assert.Equal(new[] { "10.20.30.0/24" }, app.Routing.LocalSubnets); // the machine's LAN bypass survived the upgrade
+                Assert.Equal(new[] { RoutingSettings.DefaultLan }, app.Routing.LocalSubnets); // the old per-profile key is not read: the default LAN
+                Assert.False(File.Exists(routing));                                                // …and nothing seeds routing.json
             }
             finally { app.Dispose(); }
         }
@@ -143,6 +73,48 @@ public class RoutingSettingsTests
             File.Delete(profiles); if (File.Exists(routing))
             {
                 File.Delete(routing);
+            }
+        }
+    }
+
+    [Fact]
+    public void DesktopApp_Starts_On_Old_Format_Profiles_And_Routing_Files_With_Defaults_For_The_Retired_Keys()
+    {
+        var profiles = TempPath("profiles");
+        var routing = TempPath();
+        var stats = TempPath("stats");
+        var access = TempPath("access");
+        try
+        {
+            // Retired profiles.json keys: the file-level Mode plus per-profile Stealth, LocalSubnets and DnsMode/DohProvider.
+            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","Host":"192.0.2.7","Stealth":true,"LocalSubnets":["10.20.30.0/24"],"DnsMode":"gateway","DohProvider":"google"}],"Active":"p1","Mode":"extended"}""");
+            // Retired routing.json keys: FullTunnel, the top-level AllowedApps list, ExitRulesEnabled, the removed "apps" route mode
+            // and a rule without a group.
+            File.WriteAllText(routing, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":true,"AllowedApps":["com.a"],"ExitRulesEnabled":false,"RouteMode":"apps","ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"}]}}""");
+
+            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing);
+            try
+            {
+                var p = Assert.IsType<Profile>(app.ActiveProfile);           // the profile itself loads…
+                Assert.Equal(("p1", "192.0.2.7"), (p.Id, p.Host));
+                Assert.Equal(new[] { "10.9.8.0/24" }, app.Routing.LocalSubnets); // …and so do the current routing keys,
+                Assert.Equal(RouteMode.Mesh, app.Routing.RouteMode);            // while an unknown mode takes the generic fallback,
+                Assert.Empty(app.Routing.AppGroups);                            // the top-level app list is not read,
+                Assert.Empty(app.Routing.TunnelApps);
+                Assert.Empty(app.Routing.ExitRules);                            // the group-less rule is not read,
+                Assert.True(app.Routing.DomainRulesEnabled);                    // ExitRulesEnabled switches nothing off
+                Assert.Equal("gw-1", app.Routing.DefaultExitNodeId);
+            }
+            finally { app.Dispose(); }
+        }
+        finally
+        {
+            foreach (var f in new[] { profiles, routing, stats, access })
+            {
+                if (File.Exists(f))
+                {
+                    File.Delete(f);
+                }
             }
         }
     }
@@ -185,7 +157,7 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Legacy_File_Without_An_ExitBlock_Stays_In_Its_Old_Shape()
+    public void A_File_Without_An_ExitBlock_Stays_In_Its_Minimal_Shape()
     {
         var path = TempPath();
         try
@@ -197,7 +169,7 @@ public class RoutingSettingsTests
                 Assert.Equal(new[] { "10.9.8.0/24" }, r.LocalSubnets);
                 Assert.Null(r.DefaultExitNodeId);
                 Assert.Empty(r.ExitRules);
-                Assert.Empty(r.Policy.Candidates(["example.ru"])); // no opinion at all — legacy pick path untouched
+                Assert.Empty(r.Policy.Candidates(["example.ru"])); // no opinion at all — the selection pick path decides
             }
 
             // ...and a subnets-only save must not start writing an empty ExitNodes block (upgrade keeps the old shape).
@@ -355,107 +327,27 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
-    public void Static_Save_Preserves_An_Existing_ExitBlock()
-    {
-        var path = TempPath();
-        try
-        {
-            using (var r = new RoutingSettings(path))
-            {
-                Assert.Null(r.SetExitNodes("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "x\\.", "gw-2", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-2")]));
-            }
-
-            // The first-start migration's writer must not wipe a configured policy.
-            RoutingSettings.Save(path, ["10.0.0.0/8"]);
-
-            using var reloaded = new RoutingSettings(path);
-            Assert.Equal(new[] { "10.0.0.0/8" }, reloaded.LocalSubnets);
-            Assert.Equal("gw-1", reloaded.DefaultExitNodeId); // the policy survived a subnets-only static save
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Master_Switch_Is_Persisted_Verbatim_And_No_Longer_Empties_The_Policy()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.True(r.ExitRoutingEnabled); // a missing key reads as ON — pre-toggle files keep working
-
-            Assert.Null(r.SetExitNodes("gw-1", [], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-2"), new IdNet.Client.Tunnel.ExitNodeGroup("Other", "gw-3")])); // groups for the rules below…
-            Assert.Null(r.AddExitRule("gw-2", "example\\.ru$", "work"));   // …one rule in a group (the ref resolves case-insensitively)…
-            Assert.Equal(1, r.Policy.RuleCount);                           // on: the policy is live...
-            Assert.Contains("gw-2", r.Policy.Candidates(["example.ru"]));
-
-            var changed = 0;
-            r.Policy.Changed += () => Interlocked.Increment(ref changed);
-
-            // Plan route-mode-selector: off is persisted verbatim (downgrade + mode inference) but the policy stays BUILT — the
-            // Engine applies it only in a domain-routing session, so the switch no longer changes the shared policy at all.
-            Assert.Null(r.SetExitRoutingEnabled(false));
-            Assert.Equal(1, r.Policy.RuleCount);
-            Assert.Contains("gw-2", r.Policy.Candidates(["example.ru"]));
-            Assert.Equal(0, changed);                    // a fingerprint no-op: nothing for a live session to react to
-            Assert.Single(r.ExitRules);
-            Assert.Equal("gw-1", r.DefaultExitNodeId);   // a fresh process sees the same off value — and the same built policy:
-            using (var reloaded = new RoutingSettings(path)) { Assert.False(reloaded.ExitRoutingEnabled); Assert.Contains("gw-2", reloaded.Policy.Candidates(["example.ru"])); }
-            Assert.Contains("\"ExitRulesEnabled\":false", File.ReadAllText(path));
-
-            // Editing rules while the legacy switch is off compiles them straight into the policy...
-            Assert.Null(r.AddExitRule("gw-3", "other\\.", "Other"));
-            Assert.Equal(2, r.Policy.RuleCount);
-            Assert.True(changed >= 1, "a rule edit must fire Changed so a domain-routing session re-applies");
-
-            // ...and re-enabling only persists the value — the policy is unchanged, so nothing fires.
-            var before = changed;
-            Assert.Null(r.SetExitRoutingEnabled(true));
-            Assert.Equal(2, r.ExitRules.Count);
-            Assert.Contains("gw-3", r.Policy.Candidates(["other.net"]));
-            Assert.Equal(before, changed);
-
-            using var final = new RoutingSettings(path); // and it survives a restart in the on state
-            Assert.True(final.ExitRoutingEnabled);
-            Assert.Equal(2, final.Policy.RuleCount);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
     // ---- observe-only capture flag + bulk add-from-capture (plan exit-node-domain-capture) -------------------
 
     [Fact]
-    public void ObserveDns_Flag_Roundtrips_And_Legacy_Files_Read_As_Off()
+    public void ObserveDns_Flag_Roundtrips_And_Files_Without_The_Key_Read_As_Off()
     {
         var path = TempPath();
         try
         {
-            // A pre-feature file: no ObserveDns key at all — it must read as OFF (observation follows rule presence)…
+            // A file with no ObserveDns key at all — it must read as OFF (observation follows rule presence)…
             File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
-            using (var legacy = new RoutingSettings(path))
+            using (var plain = new RoutingSettings(path))
             {
-                Assert.False(legacy.ObserveDns);
-                Assert.False(legacy.Policy.WantsObservation); // zero rules + flag off: no observation, exactly as before the feature
+                Assert.False(plain.ObserveDns);
+                Assert.False(plain.Policy.WantsObservation); // zero rules + flag off: no observation
             }
 
-            // …and a subnets-only save must not start writing an ObserveDns key (upgrade keeps the old shape).
+            // …and a subnets-only save must not start writing an ObserveDns key (the file stays minimal).
             new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
             Assert.DoesNotContain("ObserveDns", File.ReadAllText(path));
 
-            // Setting it ON persists and survives a restart; setting OFF again removes the key (WhenWritingNull keeps legacy shape).
+            // Setting it ON persists and survives a restart; setting OFF again removes the key (WhenWritingNull keeps the file minimal).
             using var r = new RoutingSettings(path);
             Assert.Null(r.SetObserveDns(true));
             Assert.True(r.ObserveDns);
@@ -499,35 +391,6 @@ public class RoutingSettingsTests
 
             using var reloaded = new RoutingSettings(path); // and a fresh process sees the same state: flag off, zero rules — no observation (the pre-feature default)
             Assert.False(reloaded.ObserveDns);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Master_Switch_No_Longer_Suppresses_Observe_Or_Rules()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.Null(r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "example\\.ru$", "gw-1", "Work")], [new IdNet.Client.Tunnel.ExitNodeGroup("Work", "gw-1")])); // a rule…
-            Assert.Null(r.SetObserveDns(true)); // …and the flag: observation is on either way
-
-            // Plan route-mode-selector: the legacy switch is persisted but no longer empties the policy — the Engine decides per
-            // session (only full tunnel applies rules + observation; RouteModeEngineTests covers that side).
-            Assert.Null(r.SetExitRoutingEnabled(false));
-            Assert.False(r.ExitRoutingEnabled);
-            Assert.True(r.Policy.WantsObservation);
-            Assert.Contains("gw-1", r.Policy.Candidates(["example.ru"]));
-
-            Assert.Null(r.SetExitRoutingEnabled(true));
-            Assert.True(r.Policy.WantsObservation);
         }
         finally
         {
@@ -618,40 +481,33 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Legacy_File_Without_Groups_Reads_Inert_And_Saves_Dont_Write_A_Groups_Key()
+    public void Old_Format_File_With_ExitRulesEnabled_And_Ungrouped_Rules_Loads_And_Both_Are_Gone_After_Save()
     {
         var path = TempPath();
         try
         {
-            // A pre-mandatory-group file: rules without any Group key — loads fine, groups read as empty…
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"example\\\\.ru$","Gateway":"gw-2"}]}}""");
-            using (var legacy = new RoutingSettings(path))
+            // An old-format file: the retired ExitRulesEnabled switch plus a rule without any Group key next to a grouped one.
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitRulesEnabled":false,"ExitNodes":{"Default":"gw-1","Groups":[{"Name":"Work","Gateway":"gw-w"}],"Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"},{"Id":"r2","Pattern":"work\\.example$","Gateway":"gw-w","Group":"Work"}]}}""");
+            using (var r = new RoutingSettings(path))
             {
-                Assert.Empty(legacy.ExitGroups);
-                Assert.Single(legacy.ExitRules);
-                Assert.Null(legacy.ExitRules[0].Group); // absent key = ungrouped, like an absent file key
+                Assert.Equal(new[] { "10.9.8.0/24" }, r.LocalSubnets); // the file loads fine…
+                Assert.True(r.DomainRulesEnabled);                  // …the retired key switches nothing off…
+                var rule = Assert.Single(r.ExitRules);              // …and the group-less rule is not read at all:
+                Assert.Equal("r2", rule.Id);
+                Assert.Equal(1, r.Policy.RuleCount);
+                Assert.Contains("gw-w", r.Policy.Candidates(["work.example"]));
+                Assert.Equal(new[] { "gw-1" }, r.Policy.Candidates(["old.example"])); // the default covers its domain
 
-                // …and the row is INERT in the live policy (variant c): stored and listed, never applied — no opinion from it…
-                Assert.Equal(0, legacy.Policy.RuleCount);
-                Assert.Null(legacy.Policy.FirstRuleMatch(["example.ru"]));       // …the default still covers its domain as a fallback:
-                Assert.Equal(new[] { "gw-1" }, legacy.Policy.Candidates(["example.ru"]));
+                Assert.Null(r.SetDefaultExitNode("gw-3")); // any save rewrites the file in the current shape
             }
 
-            // An unrelated exit-block write (the default pick) must not invent a "Groups" key or touch the legacy row…
-            using var afterSave = new RoutingSettings(path);
-            Assert.Null(afterSave.SetDefaultExitNode("gw-3"));
-            Assert.DoesNotContain("\"Groups\"", File.ReadAllText(path));
-
-            // …and the ungrouped rule survives untouched, still inert:
-            using (var reloaded = new RoutingSettings(path))
-            {
-                Assert.Equal("gw-3", reloaded.DefaultExitNodeId);
-                Assert.Single(reloaded.ExitRules);
-                Assert.Null(reloaded.ExitRules[0].Group);
-                Assert.Equal(0, reloaded.Policy.RuleCount);
-            }
-
-            // An empty group list is written as NO key too — clearing groups restores the pre-groups shape.
+            var raw = File.ReadAllText(path);
+            Assert.DoesNotContain("ExitRulesEnabled", raw);
+            Assert.DoesNotContain("\"gw-2\"", raw); // the group-less rule vanished
+            Assert.Contains("\"r2\"", raw);
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal("gw-3", reloaded.DefaultExitNodeId);
+            Assert.Equal("r2", Assert.Single(reloaded.ExitRules).Id);
         }
         finally
         {
@@ -748,7 +604,7 @@ public class RoutingSettingsTests
             Assert.Null(ok);
             Assert.Equal("YOUTUBE VIDEO", r.ExitRules[0].Group); // the ref is kept as given (trimmed) — matching stays case-insensitive
 
-            // A blank ref is rejected like a missing one — ungrouped rows are no longer writable through the store (legacy ones still load).
+            // A blank ref is rejected like a missing one — every rule must belong to a group.
             var blank = r.SetExitNodes(null, [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-ru", "   ")]);
             Assert.Contains("the group is required", blank);
         }
@@ -896,30 +752,6 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Legacy_Ungrouped_Only_File_Loads_Lists_But_Starts_No_Policy_And_No_Observation() // variant c
-    {
-        var path = TempPath();
-        try
-        {
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"ExitNodes":{"Rules":[{"Id":"r1","Pattern":"legacy\\\\.example$","Gateway":"gw-legacy"}]}}""");
-            using var r = new RoutingSettings(path);
-
-            Assert.Single(r.ExitRules);                            // the row loads and stays listed…
-            Assert.Null(r.ExitRules[0].Group);                     // …ungrouped as stored, untouched by the upgrade.
-            Assert.Equal(0, r.Policy.RuleCount);                   // but it is inert in the live policy — no opinion at all:
-            Assert.Empty(r.Policy.Candidates(["legacy.example"]));
-            Assert.False(r.Policy.WantsObservation);               // …and a file holding ONLY legacy rows must not start DNS observation.
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
     public void Cli_Add_Paths_Reject_A_Missing_Or_Unknown_Group_Before_Persisting() // the CLI's write paths
     {
         var path = TempPath();
@@ -1016,44 +848,6 @@ public class RoutingSettingsTests
             using (var reloaded = new RoutingSettings(path))           // …and nothing was written — a 400 must never leave a partial save
             {
                 Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets);
-            }
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void The_Static_Save_Preserves_A_Stored_Advertised_List()
-    {
-        // Save() is the first-start migration path — a read-modify-write that must never wipe an existing policy.
-        var path = TempPath();
-        try
-        {
-            using (var r = new RoutingSettings(path))
-            {
-                Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"]));
-            }
-
-            RoutingSettings.Save(path, ["172.16.0.0/12"]); // the migration writes subnets only…
-            using (var reloaded = new RoutingSettings(path))
-            {
-                Assert.Equal(new[] { "172.16.0.0/12" }, reloaded.LocalSubnets);   // …what it was told to write…
-                Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets); // …without touching the advertised list on disk
-            }
-
-            var bare = TempPath(); // a file that never had an advertised list keeps its exact pre-feature shape after a migration save too
-            try { RoutingSettings.Save(bare, ["172.16.0.0/12"]); Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(bare)); }
-            finally
-            {
-                if (File.Exists(bare))
-                {
-                    File.Delete(bare);
-                }
             }
         }
         finally
@@ -1217,201 +1011,14 @@ public class RoutingSettingsTests
         }
     }
 
-    [Fact]
-    public void SeedFromLegacyProfiles_Migrates_The_Active_Profiles_Dns_Choice()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            // A 24f9267-era profiles.json: two profiles disagree — the ACTIVE one's choice is what the next connect
-            // would have used, so it wins over file order.
-            File.WriteAllText(profiles, """
-            {"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"},{"Id":"p2","Name":"b","DnsMode":"tunnel-doh","DohProvider":"adguard"}],"Active":"p2"}
-            """);
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            using var r = new RoutingSettings(routing);
-            // The ACTIVE profile's provider survives, but "tunnel-doh" is a removed name (plan dns-two-mode-unification) —
-            // it migrates as "not set", so the machine lands on the system default with the stored preset kept.
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal("adguard", r.DohProvider);
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Falls_Back_To_The_First_Profile_Carrying_Dns_Keys()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            // The active profile has no DNS keys (a pre-move profile) — the first one carrying them is migrated instead.
-            File.WriteAllText(profiles, """
-            {"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"},{"Id":"p2","Name":"b"}],"Active":"p2"}
-            """);
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            using var r = new RoutingSettings(routing);
-            // The provider survives; the removed "gateway" name migrates as "not set" — the system default applies.
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal("google", r.DohProvider);
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Merges_Dns_Into_An_Existing_Routing_File_Without_Overwriting()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            new RoutingSettings(routing).SetLocalSubnets(["172.16.0.0/12"]); // the machine already has a routing file, but no DNS keys…
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            using (var r = new RoutingSettings(routing))
-            {
-                Assert.Equal(new[] { "172.16.0.0/12" }, r.LocalSubnets); // …so the subnets stay exactly as configured…
-                // …and only the missing DNS keys are merged in — the removed "gateway" name carries no mode, so the
-                // system default applies with the legacy provider preset on top.
-                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-                Assert.Equal("google", r.DohProvider);
-            }
-
-            // A machine that HAS a DNS choice is never overwritten by the migration — even with legacy keys still around.
-            using (var r = new RoutingSettings(routing))
-            {
-                Assert.Null(r.SetDns("direct-doh", null));
-            }
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, new RoutingSettings(routing).DnsMode);
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Ignores_Garbage_Legacy_Dns_Values()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            // Unparseable values migrate as "not set" — with nothing else to seed, no routing file is created at all.
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"split","DohProvider":"ftp://x/"}],"Active":"p1"}""");
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-
-            Assert.False(File.Exists(routing));
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
-    [Fact]
-    public void DesktopApp_Seeds_Dns_From_A_Legacy_Profiles_File_On_First_Start()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
-
-            var app = new DesktopApp(profilesPath: profiles, statsPath: TempPath("stats"),
-                accessRulesPath: TempPath("access"), routingPath: routing);
-            try
-            {
-                // The provider preset survived the upgrade; the removed "gateway" name migrates as "not set", so the
-                // system default applies (plan dns-two-mode-unification).
-                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, app.Routing.DnsMode);
-                Assert.Equal("google", app.Routing.DohProvider);
-            }
-            finally { app.Dispose(); }
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
-            }
-        }
-    }
-
     // ---- full-tunnel / mesh-only connect mode (plan mesh-only-mode) ------------------------------------------
-
-    [Fact]
-    public void AllowedApps_Slot_Persists_Only_A_NonEmpty_List_And_Keeps_Old_File_Shapes()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.Empty(r.AllowedApps); // no key yet = unrestricted (every app routed)…
-            Assert.False(File.Exists(path)); // …and reading defaults must not even mint the file, let alone the key
-
-            Assert.Null(r.SetAllowedApps([" com.android.chrome ", "com.android.chrome", "", "com.foo"])); // trims, drops empties, dedupes, keeps order
-            Assert.Equal(["com.android.chrome", "com.foo"], r.AllowedApps.ToArray());
-            Assert.Contains("\"AllowedApps\":[\"com.android.chrome\",\"com.foo\"]", File.ReadAllText(path)); // plan traffic-rules-app-groups: the tunnel-app mirror…
-            Assert.Contains("""AppGroups":[{"Name":"Apps","Gateway":"","Apps":["com.android.chrome","com.foo"]}]""", File.ReadAllText(path)); // …of the one migrated group
-
-            using (var reloaded = new RoutingSettings(path))   // a fresh process reads the list back — selection survives restarts
-            {
-                Assert.Equal(["com.android.chrome", "com.foo"], reloaded.AllowedApps.ToArray());
-            }
-
-            Assert.Null(r.SetAllowedApps([]));                 // clearing removes the KEY entirely (= all apps again)…
-            Assert.Empty(r.AllowedApps);
-            Assert.DoesNotContain("AllowedApps", File.ReadAllText(path));
-
-            // A pre-slot file with other keys configured gains NO AllowedApps key from an unrelated save.
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
-            new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
-            Assert.Equal("""{"LocalSubnets":["10.9.8.0/24"]}""", File.ReadAllText(path));
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
 
     // ---- app groups (plan traffic-rules-app-groups) -----------------------------------------------------------
 
     private static string AppGroupsText(RoutingSettings r) => string.Join(" | ", r.AppGroups.Select(g => $"{g.Name}@{g.Gateway}:{string.Join(",", g.Apps)}"));
 
     [Fact]
-    public void App_Groups_Roundtrip_Through_The_File_With_The_Tunnel_App_Mirror()
+    public void App_Groups_Roundtrip_Through_The_File()
     {
         var path = TempPath();
         try
@@ -1430,12 +1037,11 @@ public class RoutingSettingsTests
             Assert.Equal("Work@node-a:firefox,org.telegram.desktop | Direct@local:steam | Later@:chromium | Empty@node-b:", AppGroupsText(r));
             // Tunnel apps = members of node and not-chosen groups, in group order; "this device" members apart.
             Assert.Equal(["firefox", "org.telegram.desktop", "chromium"], r.TunnelApps);
-            Assert.Equal(r.TunnelApps, r.AllowedApps); // AllowedApps keeps its meaning: the apps that use the tunnel
             Assert.Equal(["steam"], r.LocalApps);
 
             var raw = File.ReadAllText(path);
             Assert.Contains("""AppGroups":[{"Name":"Work","Gateway":"node-a","Apps":["firefox","org.telegram.desktop"]},{"Name":"Direct","Gateway":"local","Apps":["steam"]},{"Name":"Later","Gateway":"","Apps":["chromium"]},{"Name":"Empty","Gateway":"node-b","Apps":[]}]""", raw);
-            Assert.Contains("\"AllowedApps\":[\"firefox\",\"org.telegram.desktop\",\"chromium\"]", raw); // the top-level mirror: tunnel apps only
+            Assert.DoesNotContain("AllowedApps", raw); // ExitNodes.AppGroups is the only app key: no top-level app list is written
 
             using (var reloaded = new RoutingSettings(path)) // a fresh process reads the groups back — ExitNodes.AppGroups is the truth
             {
@@ -1443,13 +1049,7 @@ public class RoutingSettingsTests
                 Assert.Equal(["steam"], reloaded.LocalApps);
             }
 
-            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Direct", "local", ["steam"])])); // only "this device" apps left…
-            raw = File.ReadAllText(path);
-            Assert.Contains("AppGroups", raw);
-            Assert.DoesNotContain("AllowedApps", raw); // …so the mirror has nothing to carry: no key
-            Assert.Empty(r.AllowedApps);
-
-            Assert.Null(r.MergeExitBlock(false, null, null, null, [])); // [] clears every group — the block and the mirror go with them
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [])); // [] clears every group — the block goes with them
             Assert.Empty(r.AppGroups);
             Assert.DoesNotContain("ExitNodes", File.ReadAllText(path));
         }
@@ -1462,32 +1062,21 @@ public class RoutingSettingsTests
         }
     }
 
-    [Theory]
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":[" com.a ","com.b","com.a",""],"ExitNodes":{"Default":"node-a","Rules":[]}}""", "node-a")] // the default is a node: the apps followed it
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a","com.b"],"ExitNodes":{"Default":"local","Rules":[]}}""", "")] // "this device" is no node: not chosen
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a","com.b"]}""", "")] // no default (auto): not chosen
-    public void A_PreFeature_App_List_Migrates_Into_One_Apps_Group_Persisted_By_The_Next_Write(string json, string gateway)
+    [Fact]
+    public void A_Top_Level_App_List_Is_Not_Read_And_Is_Dropped_By_The_Next_Write()
     {
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, json);
+            File.WriteAllText(path, """{"LocalSubnets":[],"AllowedApps":["com.a","com.b"],"ExitNodes":{"Default":"node-a","Rules":[]}}""");
             using (var r = new RoutingSettings(path))
             {
-                var group = Assert.Single(r.AppGroups);
-                Assert.Equal(("Apps", gateway), (group.Name, group.Gateway));
-                Assert.Equal(["com.a", "com.b"], group.Apps);
-                Assert.Equal(["com.a", "com.b"], r.AllowedApps); // the same apps keep using the tunnel
-                Assert.Equal(json, File.ReadAllText(path));      // reading alone never rewrites the file…
-
-                r.SetLocalSubnets(["10.0.0.0/8"]);               // …the next write persists the migrated group
+                Assert.Empty(r.AppGroups);   // an unknown key falls back to the default: no app group…
+                Assert.Empty(r.TunnelApps);  // …so no app is selected
+                r.SetLocalSubnets(["10.0.0.0/8"]);
             }
 
-            var raw = File.ReadAllText(path);
-            Assert.Contains($$"""AppGroups":[{"Name":"Apps","Gateway":"{{gateway}}","Apps":["com.a","com.b"]}]""", raw);
-            Assert.Contains("\"AllowedApps\":[\"com.a\",\"com.b\"]", raw); // the mirror keeps an older build routing them
-            using var reloaded = new RoutingSettings(path);
-            Assert.Equal($"Apps@{gateway}:com.a,com.b", AppGroupsText(reloaded));
+            Assert.Equal("""{"LocalSubnets":["10.0.0.0/8"],"ExitNodes":{"Default":"node-a","Rules":[]}}""", File.ReadAllText(path));
         }
         finally
         {
@@ -1549,7 +1138,7 @@ public class RoutingSettingsTests
             // One warning per problem and load (≥: a late watcher event on the hand-written file may reload it once more).
             Assert.True(CountLog($"routing.json: app “{app}” is in two groups: “{name}” and “Other” — keeping it in “{name}”") >= 1);
             Assert.True(CountLog($"routing.json: a second app group named “{twin}” — keeping the first, dropping this one") >= 1);
-            Assert.Equal([app, "com.x"], r.AllowedApps); // ExitNodes.AppGroups present: the top-level AllowedApps is a mirror, never read
+            Assert.Equal([app, "com.x"], r.TunnelApps); // the top-level AllowedApps key is never read
         }
         finally
         {
@@ -1638,237 +1227,32 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void SetAllowedApps_Replaces_The_App_Groups_With_The_Migrated_Group()
+    public void File_Without_A_RouteMode_Key_Reads_As_Full_And_An_Unrelated_Save_Adds_No_Key()
     {
         var path = TempPath();
         try
         {
-            using var r = new RoutingSettings(path);
-            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Work", "node-a", ["com.w"]), new AppGroup("Direct", "local", ["com.d"])]));
-
-            Assert.Null(r.SetAllowedApps([" com.a ", "com.a", "", "com.b"])); // no default (auto) → not chosen
-            Assert.Equal("Apps@:com.a,com.b", AppGroupsText(r));
-            Assert.Empty(r.LocalApps); // the whole list is replaced
-
-            Assert.Null(r.SetExitNodes("node-x", []));  // a node default…
-            Assert.Null(r.SetAllowedApps(["com.c"]));
-            Assert.Equal("Apps@node-x:com.c", AppGroupsText(r)); // …becomes the group's gateway
-            Assert.Null(r.SetExitNodes("local", []));   // "this device" is no node
-            Assert.Null(r.SetAllowedApps(["com.c"]));
-            Assert.Equal("Apps@:com.c", AppGroupsText(r));
-            Assert.Equal("Apps@:com.c", AppGroupsText(new RoutingSettings(path)));
-
-            Assert.Null(r.SetAllowedApps([])); // an empty list clears every group
-            Assert.Empty(r.AppGroups);
-            Assert.DoesNotContain("AppGroups", File.ReadAllText(path));
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void The_Static_Rewrite_Paths_Keep_The_App_Groups()
-    {
-        var routing = TempPath();
-        var profiles = TempPath("profiles");
-        try
-        {
-            const string groups = """{"Name":"Work","Gateway":"node-a","Apps":["com.w"]},{"Name":"Direct","Gateway":"local","Apps":["com.d"]}""";
-            File.WriteAllText(routing, $$"""{"LocalSubnets":["10.1.0.0/16"],"ExitNodes":{"Rules":[],"AppGroups":[{{groups}}]},"AllowedApps":["com.w"]}""");
-
-            RoutingSettings.Save(routing, ["10.2.0.0/16"]); // the first-start seed path rewrites the whole file…
-            var raw = File.ReadAllText(routing);
-            Assert.Contains("10.2.0.0/16", raw);
-            Assert.Contains(groups, raw);                        // …keeping the app groups…
-            Assert.Contains("\"AllowedApps\":[\"com.w\"]", raw); // …and their mirror
-
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DohProvider":"google"}],"Active":"p1"}""");
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing); // an existing file without DNS keys gains them…
-            raw = File.ReadAllText(routing);
-            Assert.Contains("\"DohProvider\":\"google\"", raw);
-            Assert.Contains(groups, raw); // …and keeps the app groups too
-        }
-        finally
-        {
-            foreach (var f in new[] { routing, profiles })
-            {
-                if (File.Exists(f))
-                {
-                    File.Delete(f);
-                }
-            }
-        }
-    }
-
-    [Fact]
-    public void FullTunnel_Defaults_To_On_And_Persists_Only_An_Explicit_Off()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.True(r.FullTunnel);  // a fresh machine (no key yet) reads as full tunnel ON — pre-feature files keep working…
-            Assert.False(r.MeshOnly);   // …and the consumer-facing name is its negation
-
-            Assert.Null(r.SetFullTunnel(false)); // the user unticks the box…
-            Assert.False(r.FullTunnel);          // …memory flips at once (no reconnect needed to observe it)…
-            Assert.True(r.MeshOnly);
-            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path)); // …and the file carries the explicit false…
-
-            using (var reloaded = new RoutingSettings(path)) // …which a fresh process reads back as mesh-only
-            {
-                Assert.False(reloaded.FullTunnel);
-                Assert.True(reloaded.MeshOnly);
-            }
-
-            Assert.Null(r.SetFullTunnel(true)); // ticking it back on writes NOTHING — the key leaves the file entirely…
-            Assert.True(r.FullTunnel);
-            Assert.False(r.MeshOnly);
-            Assert.DoesNotContain("FullTunnel", File.ReadAllText(path)); // …so a machine that never unticks keeps the exact old shape
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Legacy_File_Without_The_FullTunnel_Key_Reads_As_On_And_Keeps_Its_Old_Shape()
-    {
-        var path = TempPath();
-        try
-        {
-            // A pre-feature file: only the subnets key — it must read as full tunnel ON…
+            // Only the subnets key — it must read as full tunnel…
             File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"]}""");
-            using (var legacy = new RoutingSettings(path))
+            using (var keyless = new RoutingSettings(path))
             {
-                Assert.True(legacy.FullTunnel);
-                Assert.False(legacy.MeshOnly);
+                Assert.Equal(RouteMode.Full, keyless.RouteMode);
+                Assert.False(keyless.MeshOnly);
             }
 
-            // …and an unrelated save must not start writing a FullTunnel key (the upgrade keeps the file byte-identical).
+            // …and an unrelated save must not start writing a RouteMode key (full is written as NO key).
             new RoutingSettings(path).SetLocalSubnets(["10.9.8.0/24"]);
             var raw = File.ReadAllText(path);
-            Assert.DoesNotContain("FullTunnel", raw);
+            Assert.DoesNotContain("RouteMode", raw);
             Assert.Equal("""{"LocalSubnets":["10.9.8.0/24"]}""", raw);
 
-            Assert.True(new RoutingSettings(path).FullTunnel); // a fresh process still reads ON from the untouched file
+            Assert.Equal(RouteMode.Full, new RoutingSettings(path).RouteMode); // a fresh process still reads full from the untouched file
         }
         finally
         {
             if (File.Exists(path))
             {
                 File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public async Task Hand_Edited_FullTunnel_Hot_Reloads_Memory()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            r.SetLocalSubnets(["192.168.1.0/24"]); // create the file so there is something to hand-edit
-            Assert.True(r.FullTunnel);
-
-            // An external writer (the CLI, a hand edit) flips the switch — atomic tmp+move like any editor.
-            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"],"FullTunnel":false}""");
-            File.Move(path + ".tmp", path, overwrite: true);
-
-            var deadline = DateTime.UtcNow.AddSeconds(5); // watcher debounce is 150 ms — allow slow CI filesystems
-            while (!r.MeshOnly && DateTime.UtcNow < deadline)
-            {
-                await Task.Delay(50);
-            }
-
-            Assert.True(r.MeshOnly);    // the live store picked up the external edit…
-            Assert.False(r.FullTunnel); // …hot: no reconnect, no re-read by anyone else
-
-            // Dropping the key again resets memory to full tunnel ON (the last-good-state rule, applied at the next connect).
-            File.WriteAllText(path + ".tmp", """{"LocalSubnets":["192.168.1.0/24"]}""");
-            File.Move(path + ".tmp", path, overwrite: true);
-            var back = DateTime.UtcNow.AddSeconds(5);
-            while (r.MeshOnly && DateTime.UtcNow < back)
-            {
-                await Task.Delay(50);
-            }
-
-            Assert.True(r.FullTunnel);
-            Assert.False(r.MeshOnly);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Static_Save_Preserves_A_Stored_FullTunnel_Off()
-    {
-        var path = TempPath();
-        try
-        {
-            using (var r = new RoutingSettings(path))
-            {
-                Assert.Null(r.SetFullTunnel(false));
-            }
-
-            // The first-start migration's writer must not flip a stored mesh-only choice back to full tunnel.
-            RoutingSettings.Save(path, ["10.0.0.0/8"]);
-
-            using var reloaded = new RoutingSettings(path);
-            Assert.Equal(new[] { "10.0.0.0/8" }, reloaded.LocalSubnets); // …what it was told to write…
-            Assert.False(reloaded.FullTunnel);                          // …without touching the mesh-only choice on disk
-            Assert.True(reloaded.MeshOnly);
-            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path));
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void SeedFromLegacyProfiles_Preserves_A_Stored_FullTunnel_Off()
-    {
-        var profiles = TempPath("profiles");
-        var routing = TempPath();
-        try
-        {
-            new RoutingSettings(routing).SetFullTunnel(false); // the machine already runs mesh-only…
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
-
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing); // …and a legacy upgrade must not flip it back
-
-            using var r = new RoutingSettings(routing);
-            Assert.False(r.FullTunnel); // the mesh-only choice survived the migration…
-            Assert.True(r.MeshOnly);
-            // …while the DNS choice was merged in — the removed "gateway" name carries no mode, so the system
-            // default applies with the legacy provider preset on top (plan dns-two-mode-unification).
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal("google", r.DohProvider);
-        }
-        finally
-        {
-            File.Delete(profiles); if (File.Exists(routing))
-            {
-                File.Delete(routing);
             }
         }
     }
@@ -1935,40 +1319,14 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":false,"Transport":"carrier-pigeon"}""");
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"RouteMode":"mesh","Transport":"carrier-pigeon"}""");
             using var r = new RoutingSettings(path);
             Assert.Equal(DataTransport.Udp, r.Transport);            // garbage never reaches connect…
             Assert.Equal(new[] { "10.9.8.0/24" }, r.LocalSubnets);    // …and the rest of the file still loads
-            Assert.False(r.FullTunnel);
+            Assert.True(r.MeshOnly);
         }
         finally
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Static_Save_And_Legacy_Seed_Preserve_A_Stored_Tcp_Transport()
-    {
-        var profiles = TempPath("profiles");
-        var path = TempPath();
-        try
-        {
-            new RoutingSettings(path).SetTransport("tcp");
-            RoutingSettings.Save(path, ["10.0.0.0/8"]); // the first-start migration's writer…
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"gateway","DohProvider":"google"}],"Active":"p1"}""");
-            RoutingSettings.SeedFromLegacyProfiles(profiles, path); // …and the legacy DNS seed must not flip tcp back to udp
-
-            using var r = new RoutingSettings(path);
-            Assert.Equal(DataTransport.Tcp, r.Transport);
-            Assert.Equal(new[] { "10.0.0.0/8" }, r.LocalSubnets);
-        }
-        finally
-        {
-            File.Delete(profiles);
             if (File.Exists(path))
             {
                 File.Delete(path);
@@ -2031,7 +1389,7 @@ public class RoutingSettingsTests
 
     // ---- route mode (plan route-mode-selector; two modes since plan full-tunnel-app-domain-rules) ------------------------
 
-    private const string UnsupportedModeLine = "routing.json: route mode '{0}' is no longer supported — reading it as mesh only; pick Full tunnel to route internet traffic";
+    private const string UnsupportedModeLine = "routing.json: unknown route mode '{0}' — reading it as mesh only; pick Full tunnel to route internet traffic";
 
     private static int CountLog(string message) => IdNet.Client.AppLog.Entries().Count(e => e.Message == message);
 
@@ -2051,30 +1409,20 @@ public class RoutingSettingsTests
 
         foreach (var bad in new[] { null, "", "  ", "apps", "domains", "split", "full-tunnel", "mesh-only", "app" })
         {
-            Assert.Null(RouteModes.Parse(bad));               // unknown names — the removed ones included — are rejected…
+            Assert.Null(RouteModes.Parse(bad));               // unknown names are rejected…
             Assert.False(RouteModes.TryParse(bad, out _));   // …by both shapes of the helper
-        }
-
-        // The removed names are recognized only for the "was removed" error text.
-        Assert.True(RouteModes.IsRemoved("apps"));
-        Assert.True(RouteModes.IsRemoved(" Domains "));
-        foreach (var other in new[] { null, "", "full", "mesh", "split", "app" })
-        {
-            Assert.False(RouteModes.IsRemoved(other));
         }
     }
 
     [Theory]
-    // Files without a RouteMode key infer from FullTunnel alone: false → mesh, true/absent → full. The app list, rules and a
-    // LOCAL default are no inference inputs any more (plan full-tunnel-app-domain-rules) — full tunnel applies them all.
+    // Files without a RouteMode key read as full — whatever else they carry (the app list, rules and a LOCAL default all apply
+    // inside full tunnel). An old FullTunnel key is not read at all: it is ignored like any unknown key.
     [InlineData("""{"LocalSubnets":["10.9.8.0/24"]}""", "full")]
-    [InlineData("""{"LocalSubnets":[],"FullTunnel":true}""", "full")]
-    [InlineData("""{"LocalSubnets":[],"FullTunnel":false}""", "mesh")]
-    [InlineData("""{"LocalSubnets":[],"FullTunnel":false,"AllowedApps":["com.a"],"ExitNodes":{"Default":"local"}}""", "mesh")]
-    [InlineData("""{"LocalSubnets":[],"AllowedApps":["com.a"]}""", "full")] // a non-empty list no longer turns app split on
+    [InlineData("""{"LocalSubnets":[],"FullTunnel":false}""", "full")]
+    [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Rules":[],"AppGroups":[{"Name":"Apps","Gateway":"","Apps":["com.a"]}]}}""", "full")]
     [InlineData("""{"LocalSubnets":[],"ExitNodes":{"Default":"local","Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"x","Gateway":"n1","Group":"G"}]}}""", "full")]
     [InlineData("""{"LocalSubnets":[],"ObserveDns":true}""", "full")]
-    public void RouteMode_Is_Inferred_From_FullTunnel_For_Keyless_Files_Without_Rewriting_Them(string json, string expected)
+    public void RouteMode_Reads_As_Full_For_Keyless_Files_Without_Rewriting_Them(string json, string expected)
     {
         var path = TempPath();
         try
@@ -2083,9 +1431,7 @@ public class RoutingSettingsTests
             using (var r = new RoutingSettings(path))
             {
                 Assert.Equal(expected, r.RouteMode.ToWire());
-                Assert.Equal(expected != "mesh", r.FullTunnel); // FullTunnel/MeshOnly are derived from the mode
-                Assert.Equal(expected == "mesh", r.MeshOnly);
-                Assert.Equal(expected == "full", r.RouteModeStored); // full IS stored as no key; a keyless mesh is inference until the next save
+                Assert.Equal(expected == "mesh", r.MeshOnly); // MeshOnly is derived from the mode
             }
 
             Assert.Equal(json, File.ReadAllText(path)); // reading alone never rewrites the file
@@ -2100,31 +1446,26 @@ public class RoutingSettingsTests
     }
 
     [Theory]
-    [InlineData("apps")]     // the removed App split…
-    [InlineData("domains")]  // …and Domain routing
+    [InlineData("apps")]
     [InlineData(" DOMAINS ")]
-    [InlineData("warp")]     // garbage
+    [InlineData("warp")]
     public void Unknown_Stored_RouteMode_Reads_As_Mesh_With_A_Warning_And_Is_Rewritten_Canonically(string stored)
     {
         var path = TempPath();
         var line = string.Format(UnsupportedModeLine, stored.Trim());
         try
         {
-            // ExitRulesEnabled rides along: round-tripped verbatim, read by nothing.
-            File.WriteAllText(path, $$"""{"LocalSubnets":[],"AllowedApps":["com.a"],"ExitRulesEnabled":false,"ExitNodes":{"Default":"local"},"RouteMode":"{{stored}}"}""");
+            File.WriteAllText(path, $$"""{"LocalSubnets":[],"ExitNodes":{"Default":"local","AppGroups":[{"Name":"Apps","Gateway":"","Apps":["com.a"]}]},"RouteMode":"{{stored}}"}""");
             var before = CountLog(line);
             using var r = new RoutingSettings(path);
-            Assert.Equal(RouteMode.Mesh, r.RouteMode); // the user re-picks Full tunnel — no silent migration into full
+            Assert.Equal(RouteMode.Mesh, r.RouteMode); // the user re-picks Full tunnel — an unknown value never reads as full
             Assert.True(r.MeshOnly);
-            Assert.True(r.RouteModeStored);
-            Assert.True(CountLog(line) > before); // the warning names the value (≥: a parallel test may load the same removed name)
+            Assert.True(CountLog(line) > before); // the warning names the value (≥: a parallel test may load the same name)
 
             r.SetLocalSubnets(["10.0.0.0/8"]); // the next save rewrites it canonically
             var raw = File.ReadAllText(path);
             Assert.Contains("\"RouteMode\":\"mesh\"", raw);
-            Assert.Contains("\"FullTunnel\":false", raw);
-            Assert.Contains("\"ExitRulesEnabled\":false", raw);
-            Assert.Equal(["com.a"], r.AllowedApps.ToArray()); // nothing else is touched
+            Assert.Equal(["com.a"], r.TunnelApps.ToArray()); // nothing else is touched
             Assert.Equal("local", r.DefaultExitNodeId);
             Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
         }
@@ -2169,7 +1510,7 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void Mesh_Writes_RouteMode_And_The_FullTunnel_Mirror_Full_Writes_No_Key()
+    public void Mesh_Writes_RouteMode_Full_Writes_No_Key()
     {
         var path = TempPath();
         try
@@ -2177,21 +1518,20 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path);
             Assert.Equal(RouteMode.Full, r.RouteMode); // a fresh machine is full tunnel
             // Everything full tunnel applies is stored — none of it may force an explicit "full" key any more.
-            Assert.Null(r.SetAllowedApps(["com.a"]));
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["com.a"])]));
             Assert.Null(r.SetExitNodes("local", [new IdNet.Client.Tunnel.ExitNodeRule("", "youtube", "n1", "Video")], [new IdNet.Client.Tunnel.ExitNodeGroup("Video", "n1")]));
 
             Assert.Null(r.SetRouteMode(RouteMode.Mesh));
             var raw = File.ReadAllText(path);
             Assert.Contains("\"RouteMode\":\"mesh\"", raw);
-            Assert.Contains("\"FullTunnel\":false", raw); // the downgrade mirror: an older build reads this file as mesh-only
+            Assert.DoesNotContain("FullTunnel", raw); // the mode is the only key
             Assert.True(r.MeshOnly);
             Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
 
             Assert.Null(r.SetRouteMode(RouteMode.Full));
             raw = File.ReadAllText(path);
-            Assert.DoesNotContain("RouteMode", raw); // full is the shape a pre-feature file already has: NO key…
-            Assert.DoesNotContain("FullTunnel", raw); // …and the mirror is gone
-            Assert.True(r.FullTunnel);
+            Assert.DoesNotContain("RouteMode", raw); // full is written as NO key…
+            Assert.False(r.MeshOnly);
             Assert.Equal(RouteMode.Full, new RoutingSettings(path).RouteMode); // …and reads back as full
         }
         finally
@@ -2210,7 +1550,7 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetAllowedApps(["com.a", "com.b"]));
+            Assert.Null(r.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["com.a", "com.b"])]));
             Assert.Null(r.SetExitNodes("local", [new IdNet.Client.Tunnel.ExitNodeRule("", "youtube", "n1", "Video")], [new IdNet.Client.Tunnel.ExitNodeGroup("Video", "n1")]));
 
             foreach (var mode in new[] { RouteMode.Mesh, RouteMode.Full, RouteMode.Mesh, RouteMode.Full })
@@ -2221,7 +1561,7 @@ public class RoutingSettingsTests
                 Assert.Equal(mode, reloaded.RouteMode); // a fresh process reads the same mode
                 foreach (var s in new[] { r, reloaded })
                 {
-                    Assert.Equal(["com.a", "com.b"], s.AllowedApps.ToArray()); // nothing full tunnel applies is cleared
+                    Assert.Equal(["com.a", "com.b"], s.TunnelApps.ToArray()); // nothing full tunnel applies is cleared
                     Assert.Equal("youtube", Assert.Single(s.ExitRules).Pattern);
                     Assert.Equal("Video", Assert.Single(s.ExitGroups).Name);
                     Assert.Equal("local", s.DefaultExitNodeId);
@@ -2238,35 +1578,7 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void SetFullTunnel_Is_A_Shim_Over_The_Route_Mode()
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.Null(r.SetFullTunnel(false));            // false → mesh…
-            Assert.Equal(RouteMode.Mesh, r.RouteMode);
-            Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path));
-            Assert.Null(r.SetFullTunnel(true));             // …true from mesh → full…
-            Assert.Equal(RouteMode.Full, r.RouteMode);
-            var before = File.ReadAllText(path);
-            Assert.Null(r.SetFullTunnel(true));             // …true from full stays full and writes nothing
-            Assert.Equal(RouteMode.Full, r.RouteMode);
-            Assert.Equal(before, File.ReadAllText(path));
-            Assert.Null(r.SetFullTunnel(false));            // false from full → mesh again
-            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void SetRouteMode_By_Name_Accepts_Full_And_Mesh_And_Rejects_Removed_And_Unknown_Names_Without_Writing()
+    public void SetRouteMode_By_Name_Accepts_Full_And_Mesh_And_Rejects_Unknown_Names_Without_Writing()
     {
         var path = TempPath();
         try
@@ -2276,8 +1588,8 @@ public class RoutingSettingsTests
             Assert.Equal(RouteMode.Mesh, r.RouteMode);
             var before = File.ReadAllText(path);
 
-            Assert.Equal("route mode 'apps' was removed — use full or mesh", r.SetRouteMode("apps"));
-            Assert.Equal("route mode 'Domains' was removed — use full or mesh", r.SetRouteMode(" Domains "));
+            Assert.Equal("unknown route mode 'apps' — use full or mesh", r.SetRouteMode("apps"));
+            Assert.Equal("unknown route mode 'Domains' — use full or mesh", r.SetRouteMode(" Domains "));
             Assert.Equal("unknown route mode 'split' — use full or mesh", r.SetRouteMode("split"));
             Assert.NotNull(r.SetRouteMode((string?)null));
             Assert.NotNull(r.SetRouteMode((RouteMode)42)); // an undefined enum value is rejected too
@@ -2297,67 +1609,33 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void A_Stored_RouteMode_Wins_Over_Inference_And_Normalizes_The_Mirror_On_Save()
+    public void A_Stale_FullTunnel_Key_Is_Ignored_And_Dropped_On_Save()
     {
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"full","FullTunnel":false}"""); // a contradictory hand edit
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"full","FullTunnel":false}""");
             using (var r = new RoutingSettings(path))
             {
-                Assert.Equal(RouteMode.Full, r.RouteMode); // the key is the single source of truth…
-                r.SetLocalSubnets(["10.0.0.0/8"]);        // …and the next save writes full canonically: no key, no mirror
+                Assert.Equal(RouteMode.Full, r.RouteMode); // the RouteMode key is the single source of truth…
+                r.SetLocalSubnets(["10.0.0.0/8"]);        // …and the next save writes full canonically: no key at all
                 var raw = File.ReadAllText(path);
                 Assert.DoesNotContain("RouteMode", raw);
                 Assert.DoesNotContain("FullTunnel", raw);
             }
 
-            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"mesh"}"""); // mesh without its mirror
+            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"mesh","FullTunnel":true}""");
             using (var r = new RoutingSettings(path))
             {
                 Assert.Equal(RouteMode.Mesh, r.RouteMode);
                 r.SetLocalSubnets(["10.0.0.0/8"]);
-                Assert.Contains("\"FullTunnel\":false", File.ReadAllText(path)); // the mirror is added on save
+                var raw = File.ReadAllText(path);
+                Assert.Contains("\"RouteMode\":\"mesh\"", raw);
+                Assert.DoesNotContain("FullTunnel", raw);
             }
         }
         finally
         {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void Static_Save_And_Legacy_Seed_Preserve_A_Stored_Mesh_And_Canonicalize_An_Unknown_One()
-    {
-        var profiles = TempPath("profiles");
-        var path = TempPath();
-        try
-        {
-            new RoutingSettings(path).SetRouteMode(RouteMode.Mesh);
-            RoutingSettings.Save(path, ["10.0.0.0/8"]);                // the first-start migration's writer…
-            Assert.Equal(RouteMode.Mesh, new RoutingSettings(path).RouteMode);
-
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DnsMode":"direct-doh","DohProvider":"google"}],"Active":"p1"}""");
-            RoutingSettings.SeedFromLegacyProfiles(profiles, path);    // …and the legacy DNS seed must never drop a stored mode
-            using (var r = new RoutingSettings(path))
-            {
-                Assert.Equal(RouteMode.Mesh, r.RouteMode);
-                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode); // the seed did run
-                Assert.Equal(new[] { "10.0.0.0/8" }, r.LocalSubnets);
-            }
-
-            File.WriteAllText(path, """{"LocalSubnets":[],"RouteMode":"domains"}""");
-            RoutingSettings.Save(path, ["10.0.0.0/8"]); // a removed name is read as mesh and written back canonically, mirror included
-            var raw = File.ReadAllText(path);
-            Assert.Contains("\"RouteMode\":\"mesh\"", raw);
-            Assert.Contains("\"FullTunnel\":false", raw);
-        }
-        finally
-        {
-            File.Delete(profiles);
             if (File.Exists(path))
             {
                 File.Delete(path);
@@ -2377,10 +1655,10 @@ public class RoutingSettingsTests
             r.SetLocalSubnets(["192.168.1.0/24"]); // create the file so there is something to hand-edit
             Assert.Equal(RouteMode.Full, r.RouteMode);
 
-            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"mesh","FullTunnel":false}""", () => r.RouteMode == RouteMode.Mesh);
+            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"],"RouteMode":"mesh"}""", () => r.RouteMode == RouteMode.Mesh);
             Assert.True(r.MeshOnly);
 
-            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"]}""", () => r.RouteMode == RouteMode.Full); // key dropped → inference → full
+            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"]}""", () => r.RouteMode == RouteMode.Full); // key dropped → full
             Assert.False(r.MeshOnly);
 
             // A garbled key: mesh, warned once — even when the watcher fires again for the same value.
@@ -2451,32 +1729,6 @@ public class RoutingSettingsTests
     }
 
     [Fact]
-    public void A_Stale_Legacy_ExitRulesEnabled_False_Does_Not_Turn_Domain_Rules_Off()
-    {
-        var path = TempPath();
-        try
-        {
-            const string json = """{"LocalSubnets":[],"ExitRulesEnabled":false,"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1"}],"Rules":[{"Id":"1","Pattern":"example\\.ru$","Gateway":"n1","Group":"G"}]}}""";
-            File.WriteAllText(path, json);
-            using var r = new RoutingSettings(path);
-            Assert.False(r.ExitRoutingEnabled);  // the retired key is still read verbatim…
-            Assert.True(r.DomainRulesEnabled);   // …but it is NOT the new switch
-            Assert.Equal(1, r.Policy.RuleCount); // the rule applies
-            Assert.Contains("n1", r.Policy.Candidates(["example.ru"]));
-
-            r.SetLocalSubnets([]); // a rewrite keeps the retired key verbatim and adds no new one
-            Assert.Equal(json, File.ReadAllText(path));
-        }
-        finally
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
     public void Group_Enabled_Roundtrips_And_Only_A_Disabled_Group_Carries_The_Field()
     {
         var path = TempPath();
@@ -2503,7 +1755,7 @@ public class RoutingSettingsTests
             Assert.Equal([false, null], reloaded.AppGroups.Select(g => g.Enabled));
 
             // A hand edit spelling "Enabled":true loads as on and is rewritten without the field.
-            File.WriteAllText(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":true}],"Rules":[],"AppGroups":[{"Name":"A","Gateway":"","Apps":["x"],"Enabled":true}]},"AllowedApps":["x"]}""");
+            File.WriteAllText(path, """{"LocalSubnets":[],"ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":true}],"Rules":[],"AppGroups":[{"Name":"A","Gateway":"","Apps":["x"],"Enabled":true}]}}""");
             using var edited = new RoutingSettings(path);
             Assert.Null(Assert.Single(edited.ExitGroups).Enabled);
             Assert.Null(Assert.Single(edited.AppGroups).Enabled);
@@ -2601,20 +1853,8 @@ public class RoutingSettingsTests
             Assert.Equal(["Video", "Direct"], r.AppGroups.Select(g => g.Name));
             Assert.Equal(["org.video"], r.TunnelApps);
             Assert.Equal(["org.maps"], r.LocalApps);
-            Assert.Equal(["org.video"], r.AllowedApps); // the stored tunnel apps: the Android legacy landing must not re-migrate an all-off profile
 
-            // The top-level AllowedApps FILE mirror carries the ACTIVE tunnel apps: an older build honours the off states for apps.
-            var raw = File.ReadAllText(path);
-            if (activeTunnel.Length > 0)
-            {
-                Assert.Contains($"\"AllowedApps\":[\"{activeTunnel}\"]", raw);
-            }
-            else
-            {
-                Assert.DoesNotContain("AllowedApps", raw);
-            }
-
-            using var reloaded = new RoutingSettings(path); // ExitNodes.AppGroups is present, so a missing mirror never re-migrates
+            using var reloaded = new RoutingSettings(path); // a fresh process reads the same stored groups and switches
             Assert.Equal(["Video", "Direct"], reloaded.AppGroups.Select(g => g.Name));
             Assert.Equal(activeNames, string.Join(",", reloaded.ActiveAppGroups.Select(g => g.Name)));
         }
@@ -2660,43 +1900,6 @@ public class RoutingSettingsTests
             if (File.Exists(path))
             {
                 File.Delete(path);
-            }
-        }
-    }
-
-    [Fact]
-    public void The_Static_Rewrite_Paths_Keep_The_Switches()
-    {
-        var routing = TempPath();
-        var profiles = TempPath("profiles");
-        try
-        {
-            const string block = """ExitNodes":{"Groups":[{"Name":"G","Gateway":"n1","Enabled":false}],"Rules":[],"AppGroups":[{"Name":"A","Gateway":"n1","Apps":["com.a"],"Enabled":false}]}""";
-            File.WriteAllText(routing, $$"""{"LocalSubnets":["10.1.0.0/16"],"{{block}},"AppRulesEnabled":false,"DomainRulesEnabled":false}""");
-
-            RoutingSettings.Save(routing, ["10.2.0.0/16"]); // the first-start seed path rewrites the whole file…
-            var raw = File.ReadAllText(routing);
-            Assert.Contains(block, raw);                          // …keeping the group flags…
-            Assert.Contains("\"AppRulesEnabled\":false", raw);    // …and the section flags
-            Assert.Contains("\"DomainRulesEnabled\":false", raw);
-            Assert.DoesNotContain("AllowedApps", raw);            // the only app group is off: no active tunnel app to mirror
-
-            File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","DohProvider":"google"}],"Active":"p1"}""");
-            RoutingSettings.SeedFromLegacyProfiles(profiles, routing);
-            raw = File.ReadAllText(routing);
-            Assert.Contains("\"DohProvider\":\"google\"", raw);
-            Assert.Contains(block, raw);
-            Assert.Contains("\"AppRulesEnabled\":false", raw);
-            Assert.Contains("\"DomainRulesEnabled\":false", raw);
-        }
-        finally
-        {
-            foreach (var f in new[] { routing, profiles })
-            {
-                if (File.Exists(f))
-                {
-                    File.Delete(f);
-                }
             }
         }
     }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Deploy the idnet coordination SERVER to a remote host over SSH — the "send it to the VPS" step.
-# No container: builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
+# Builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
 # installs a systemd unit there via scripts/install-service-linux.sh server — no .NET needed on the target.
 #
 #   scripts/deploy-server.sh [options] <user@host>     # or an ssh-config alias, e.g. `vps`
@@ -14,11 +14,6 @@
 # Internet exit is BUILT IN: the deployed server always joins its own mesh as the `exit-node` device —
 # it NATs members' internet traffic out this host (ip_forward persisted in /etc/sysctl.d/90-idnet.conf)
 # and serves mesh DNS on its overlay IP:53. No exit flags exist; a separate exit host is optional.
-#
-# Migration: if the target runs the legacy container deploy (idnet-server.service whose ExecStart
-# drives docker/podman), it is replaced in place — unit + update timer stopped, container removed,
-# /var/lib/idnet kept and re-owned by the service user, the pinned web token from
-# /etc/idnet/container.env reused unless --web-token overrides it.
 
 set -euo pipefail
 
@@ -28,15 +23,14 @@ TCP_PORT=7443
 UDP_PORT=7443
 PSK_FILE=""
 WEB_TOKEN=""
-WEB_TOKEN_SRC=""                        # where the effective token came from: passed / container env / current unit ExecStart
 TRUST_PROXY=()                          # repeatable --trust-proxy IP|CIDR (trusted reverse proxies); non-secret, forwarded to the installer as-is
 REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
 FIREWALL=false
 RESTORE_FILE=""
-UNIT="idnet-server"                 # the binary and the legacy container deploy share this unit name
-DATA_DIR="/var/lib/idnet"           # same for both — that is what makes the in-place migration lossless
+UNIT="idnet-server"                 # systemd unit name on the target
+DATA_DIR="/var/lib/idnet"           # server state dir on the target (networks.json, clients.json)
 WEB_PORT=8787                       # installer default (web UI on by default, loopback-only)
 DL_PORT=""                          # client downloads endpoint port; empty = 8789 (default-on). Forwarded to the installer as --dl PORT.
 DL_DIR="/var/lib/idnet-downloads"   # target-side dir holding published client artifacts + manifest.json (--dl-dir DIR); outside $DATA_DIR so backups stay small
@@ -55,10 +49,9 @@ Deploy the idnet coordination server to a remote host over SSH.
 
 Usage: scripts/deploy-server.sh [options] <user@host>
 
-No container involved: the standalone binary is built here, rsynced to the target and installed as
-a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
-A legacy container deploy of the server (idnet-server.service driving docker/podman) is replaced in
-place — state (/var/lib/idnet) and the pinned web token survive.
+The standalone binary is built here, rsynced to the target and installed as a systemd service via
+scripts/install-service-linux.sh (no .NET needed on the target; systemd required). A re-run replaces
+it in place — state (/var/lib/idnet) and the pinned web token survive.
 
 The server IS the mesh's internet exit out of the box: an always-on embedded exit node joins its own
 mesh (device `exit-node`), NATs members' traffic out the host and serves mesh DNS — no exit flags, no
@@ -77,10 +70,9 @@ Options:
   --psk-file PATH   local PSK file to install as the default network's PSK. Default: ./idnet-psk.hex if
                     present; otherwise the target keeps its existing one or mints a private one into
                     networks.json. An existing target PSK is never overwritten.
-  --web-token CODE  admin code for the web UI. Without it an existing pinned token is reused (a legacy
-                    container deploy's, else one found in the installed unit's ExecStart); if there is none
-                    the server generates one on first start and logs it MASKED only. Tokens persist in
-                    /etc/idnet/web.env on the target. Sent over ssh stdin — never in argv, process lists or logs.
+  --web-token CODE  admin code for the web UI. Without it the token already stored in /etc/idnet/web.env on
+                    the target is kept; if there is none the server generates one on first start and logs it
+                    MASKED only. Sent over ssh stdin — never in argv, process lists or logs.
   --trust-proxy IP|CIDR
                     trusted reverse-proxy address whose X-Forwarded-* headers the web UI may trust, e.g. the
                     proxy's mesh/loopback/source IP or CIDR. Repeatable. Only meaningful with a reverse proxy
@@ -108,7 +100,7 @@ Options:
                     safety-copy /var/lib/idnet to /var/lib/idnet.pre-restore-<stamp>, extract, start.
                     The server must already be deployed on the target.
   -n, --dry-run     print the commands; change nothing
-  --remove          uninstall from the target (a leftover container deploy is cleaned up too, best effort)
+  --remove          uninstall from the target
   --purge-data      with --remove: also delete the PSK and state (/etc/idnet, /var/lib/idnet)
   -h, --help        show this help
 
@@ -127,7 +119,7 @@ while [[ $# -gt 0 ]]; do
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
     --psk-file)   PSK_FILE="$2"; shift 2 ;;
-    --web-token)  WEB_TOKEN="$2"; WEB_TOKEN_SRC="passed with --web-token"; shift 2 ;;
+    --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; exit 2; }
                    TRUST_PROXY+=("$2"); shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
@@ -255,55 +247,6 @@ prepare_remote_dir() {
     fi
   elif ! rsh "test -w '$REMOTE_DIR'"; then
     rsh "$SUDO chown '$REMOTE_USER' '$REMOTE_DIR'"
-  fi
-}
-
-# ---- legacy container deploy (migration) ---------------------------------------------
-# The container and the binary deploys share the unit name idnet-server.service — classify by
-# ExecStart: a docker/podman `run` is the container form. Replacing it in place keeps /var/lib/idnet
-# (the state both forms use) and reuses the pinned web token, so existing clients keep working.
-LEGACY_CONTAINER=false
-
-detect_legacy_container() {
-  $DRY_RUN && return
-  rsh "grep -qsE '^ExecStart=.*(docker|podman)' /etc/systemd/system/$UNIT.service" \
-    && LEGACY_CONTAINER=true || true
-}
-
-migrate_container_server() {
-  [[ "$LEGACY_CONTAINER" == true ]] || return 0
-  echo "-- replacing the container server install (idnet-server.service) with the binary server"
-  if $DRY_RUN; then
-    echo "+ ssh $TARGET 'stop idnet-server + update timer, rm -f the container, read/reuse IDNET_WEB_TOKEN from /etc/idnet/container.env, remove env file + timer units'"
-    return 0
-  fi
-  rsh "$SUDO systemctl disable --now ${UNIT}-update.timer 2>/dev/null || true"
-  rsh "$SUDO systemctl disable --now $UNIT.service 2>/dev/null || true"
-  # The container is ephemeral (--rm) but may still be running; the engine is docker or podman.
-  rsh "sh -c 'command -v docker >/dev/null 2>&1 && $SUDO docker rm -f $UNIT 2>/dev/null; command -v podman >/dev/null 2>&1 && $SUDO podman rm -f $UNIT 2>/dev/null; true'"
-  # Reuse the pinned web token unless --web-token was given (an update must not break admin access).
-  if [[ -z "$WEB_TOKEN" ]]; then
-    local legacy_token=""
-    legacy_token="$(rsh "$SUDO grep -s '^IDNET_WEB_TOKEN=' /etc/idnet/container.env | cut -d= -f2-" || true)"
-    if [[ -n "$legacy_token" ]]; then WEB_TOKEN="$legacy_token"; WEB_TOKEN_SRC="reused from the container deploy"; echo "  reusing the container deploy's pinned web token (pass --web-token to override)"; fi
-  fi
-  rsh "$SUDO rm -f /etc/idnet/container.env $REMOTE_DIR/idnet-update.sh $REMOTE_DIR/idnet-restore \
-        /etc/systemd/system/${UNIT}-update.service /etc/systemd/system/${UNIT}-update.timer && $SUDO systemctl daemon-reload"
-}
-
-# Migrate a pinned token that lives in the CURRENT unit's ExecStart (older binary deploys passed
-# --web-token on argv). The installer now stores the token in /etc/idnet/web.env, so after this
-# redeploy it appears in no argv anymore. Precedence: explicit --web-token > legacy container.env
-# (above) > current-unit ExecStart (here) > none (server generates one, logged masked only).
-migrate_unit_token() {
-  $DRY_RUN && return 0
-  [[ -n "$WEB_TOKEN" ]] && return 0
-  # systemctl cat also concatenates drop-ins — desirable, the token may live there; take the first match.
-  local t=""
-  t="$(rsh "$SUDO systemctl cat $UNIT 2>/dev/null" | grep -oE -- '--web-token [^ "]+' | head -n1 | cut -d' ' -f2 || true)"
-  if [[ -n "$t" ]]; then
-    WEB_TOKEN="$t"; WEB_TOKEN_SRC="migrated from the current unit's ExecStart"
-    echo "  reusing the web token from the current unit (now stored in /etc/idnet/web.env)"
   fi
 }
 
@@ -623,12 +566,6 @@ EOF
 # ---- remove --------------------------------------------------------------------------
 remove_remote() {
   echo "== removing idnet server from $TARGET =="
-  # Leftover container deploy, best effort: update timer + staging scripts, env file, the ephemeral
-  # container (engine docker or podman). The shared unit name is handled below either way.
-  rsh "$SUDO systemctl disable --now ${UNIT}-update.timer 2>/dev/null || true"
-  rsh "sh -c 'command -v docker >/dev/null 2>&1 && $SUDO docker rm -f $UNIT 2>/dev/null; command -v podman >/dev/null 2>&1 && $SUDO podman rm -f $UNIT 2>/dev/null; true'"
-  rsh "$SUDO rm -f /etc/idnet/container.env $REMOTE_DIR/idnet-update.sh $REMOTE_DIR/idnet-restore \
-        /etc/systemd/system/${UNIT}-update.service /etc/systemd/system/${UNIT}-update.timer && $SUDO systemctl daemon-reload || true"
   # systemd service + installed binary + staging dir.
   rsh "if [ -e /etc/systemd/system/$UNIT.service ]; then $SUDO systemctl disable --now $UNIT.service 2>/dev/null || true; $SUDO rm -f /etc/systemd/system/$UNIT.service; $SUDO systemctl daemon-reload || true; fi"
   rsh "$SUDO rm -f /usr/local/bin/idnet-server"
@@ -657,20 +594,12 @@ if $REMOVE; then
 fi
 
 probe_target
-detect_legacy_container
 
 if [[ -n "$RESTORE_FILE" ]]; then
-  # A restore targets an installed BINARY server — the legacy container form must be migrated first.
-  if ! $DRY_RUN && $LEGACY_CONTAINER; then
-    echo "error: $TARGET runs the legacy container deploy — migrate it first (re-run without --restore), then restore." >&2
-    exit 1
-  fi
   restore_remote "$RESTORE_FILE"
   exit 0
 fi
 
-$LEGACY_CONTAINER && migrate_container_server
-migrate_unit_token
 resolve_psk
 
 if $PUBLISH_REMOTE; then   # desktop clients ship with the server by default — one command, one stamp
@@ -691,7 +620,7 @@ if $PUBLISH_REMOTE; then
 fi
 
 ADMIN_NOTE="the generated admin code is logged masked only — set/pin one via --web-token or manage /etc/idnet/web.env on the target"
-[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (${WEB_TOKEN_SRC:-passed with --web-token}) — it now lives in /etc/idnet/web.env on the target"
+[[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (passed with --web-token) — it now lives in /etc/idnet/web.env on the target"
 if $PUBLISH_REMOTE; then
   CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from http://<target>:$DL_PORT/manifest.json; skip with --no-clients"
 else

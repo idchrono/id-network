@@ -26,9 +26,8 @@ public sealed record ClientRevokedEvent(string ClientId, string NodeIdHex);
 /// write path: "Add device" mints a node keypair (the per-client identity) and returns the one-time ClientConfig —
 /// whose <c>pskHex</c> is the NETWORK's PSK (shared, for the registration MAC + stealth) and whose <c>nodeKeyHex</c>
 /// is the client's private key. Revoke disables a record. Mirrors <see cref="NetworkStore"/>: one lock, atomic
-/// tmp+move rewrites when a path was given (null path = in-memory only, for tests). Rows are keyed by clientId alone —
-/// an old file's rows (which still carry a network field) load fine, the extra JSON field is tolerated and dropped on
-/// the next rewrite. The server reads records through <see cref="FindByNodeId"/> (registration) — server-only, NOT
+/// tmp+move rewrites when a path was given (null path = in-memory only, for tests). Rows are keyed by clientId alone.
+/// The server reads records through <see cref="FindByNodeId"/> (registration) — server-only, NOT
 /// part of IClientAdmin.</summary>
 public sealed class ClientStore : IClientAdmin
 {
@@ -120,9 +119,6 @@ public sealed class ClientStore : IClientAdmin
             TcpPort = _tcpPort,
             UdpPort = _udpPort,
             PskHex = _psk.ToHex(), // the NETWORK's PSK: the MAC + stealth key (shared)
-#pragma warning disable CS0618 // minted configs keep writing "stealth": true on purpose (plan control-channel-stealth-always-on): an OLD client build that reads the field seals too — strictly better than omitting it; current builds ignore the value entirely.
-            Stealth = true,
-#pragma warning restore CS0618
             Name = name,
             Network = NetworkInfo.DefaultNetworkId,
             ClientId = entry.ClientId,

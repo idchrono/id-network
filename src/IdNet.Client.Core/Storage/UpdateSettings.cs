@@ -9,9 +9,8 @@ namespace IdNet.Client.Storage;
 /// env <c>IDNET_AUTO_UPDATE</c> &gt; this file — resolved once at start-up by CliOptions/DesktopApp, so a service install
 /// can pin the switch at deploy time without fighting the web-UI toggle (which writes ONLY this file). Read once per
 /// start like dns.json: no watcher — an override is a process-lifetime decision. A corrupt or unreadable file falls
-/// back to OFF (the safe default) and the next save rewrites valid JSON over it. Legacy files that still carry the
-/// pre-client-desired-state-reconnect one-shot reconnect key load fine — unknown keys are ignored and dropped on the
-/// next save (restart restoration lives in connection-state.json now).</summary>
+/// back to OFF (the safe default) and the next save rewrites valid JSON over it. Unknown keys are ignored and dropped
+/// on the next save.</summary>
 public sealed class UpdateSettings
 {
     private readonly object _gate = new();

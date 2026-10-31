@@ -52,7 +52,7 @@ const NAMES = [
     "mac-mini-studio-recording-booth-left-rack",
     "sensor-hub",
     "vpn-tester",
-    "old-desktop-to-decommission-after-migration-2026",
+    "old-desktop-to-decommission-after-the-move-2026",
     "camera-front",
     "camera-back",
     "router-parents",

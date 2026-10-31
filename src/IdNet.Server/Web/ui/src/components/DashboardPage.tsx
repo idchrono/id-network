@@ -29,7 +29,7 @@ function Spark({ values, label }: { values: number[]; label: string }) {
 
 export default function DashboardPage() {
     const { api } = useAdmin();
-    // Last good response + a fetch-failure reason (an old server without the endpoint keeps showing its reason, not "…").
+    // Last good response + a fetch-failure reason (a failed fetch keeps showing its reason, not "…").
     const [data, setData] = useState<DashboardResponse | null>(null);
     const [reason, setReason] = useState<string | null>(null);
 

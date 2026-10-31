@@ -5,8 +5,8 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The one-shot CLI side of plan route-mode-selector (two modes since plan full-tunnel-app-domain-rules) over a redirected routing path: <c>route-mode</c> get (with the
-/// "inferred — not stored yet" note) / set / removed-name / bad-name, and <c>exit-rules</c> with its Domain rules switch <c>on|off</c> (aliases
+/// <summary>The one-shot CLI side of plan route-mode-selector over a redirected routing path: <c>route-mode</c> get / set / bad-name,
+/// and <c>exit-rules</c> with its Domain rules switch <c>on|off</c> (aliases
 /// <c>enable|disable</c>, plan traffic-rules-switches) and the <c>list</c> banner that follows the route mode and the switches.</summary>
 [Collection("WatcherSerial")] // console-redirecting facts: keep Console.SetOut/SetError swaps from racing other CLI tests
 public class RouteModeCliTests : IDisposable
@@ -53,23 +53,23 @@ public class RouteModeCliTests : IDisposable
         Run(() => ExitRulesCommand.Run(["exit-rules", .. args], "idnet-client-test", _path));
 
     [Fact]
-    public void RouteMode_Get_On_A_Fresh_File_Prints_Full_Without_The_Inferred_Note()
+    public void RouteMode_Get_On_A_Fresh_File_Prints_Full()
     {
         var (output, error, code) = RouteModeCli();
 
         Assert.Equal(0, code);
         Assert.Equal("", error);
-        Assert.Equal("route mode: full", output.Trim()); // no key IS how full is stored — nothing to freeze, so no note
+        Assert.Equal("route mode: full", output.Trim()); // no key IS how full is stored
     }
 
     [Fact]
-    public void RouteMode_Get_Says_Inferred_Until_A_Set_Stores_The_Mode()
+    public void RouteMode_Get_Prints_The_Stored_Mode_And_Ignores_A_FullTunnel_Key()
     {
-        File.WriteAllText(_path, """{"AllowedApps":["firefox"],"FullTunnel":false}"""); // a pre-feature file: only FullTunnel:false infers (mesh)
+        File.WriteAllText(_path, """{"FullTunnel":false}"""); // not a key this build reads: the file reads as full
 
         var (before, _, code) = RouteModeCli();
         Assert.Equal(0, code);
-        Assert.Equal("route mode: mesh (inferred — not stored yet)", before.Trim());
+        Assert.Equal("route mode: full", before.Trim());
         Assert.DoesNotContain("RouteMode", File.ReadAllText(_path)); // a get never writes
 
         var (set, setErr, setCode) = RouteModeCli("mesh");
@@ -79,7 +79,7 @@ public class RouteModeCliTests : IDisposable
         Assert.Contains("\"RouteMode\":\"mesh\"", File.ReadAllText(_path));
 
         var (after, _, _) = RouteModeCli();
-        Assert.Equal("route mode: mesh", after.Trim()); // stored now — the note is gone
+        Assert.Equal("route mode: mesh", after.Trim());
     }
 
     [Theory]
@@ -94,26 +94,6 @@ public class RouteModeCliTests : IDisposable
         Assert.Contains($"route mode set to {expected.ToWire()} — applies at the next connect", output);
         using var reloaded = new RoutingSettings(_path); // what the CLI wrote is what the running instance reads at the next connect
         Assert.Equal(expected, reloaded.RouteMode);
-        Assert.True(reloaded.RouteModeStored);
-    }
-
-    [Theory]
-    [InlineData("apps")]
-    [InlineData("domains")]
-    [InlineData(" Domains ")]
-    public void RouteMode_Removed_Name_Exits_2_With_The_Was_Removed_Message_And_Writes_Nothing(string name)
-    {
-        var (output, error, code) = RouteModeCli(name);
-
-        Assert.Equal(2, code);
-        Assert.Equal("", output);
-        Assert.Equal($"error: route mode '{name.Trim()}' was removed — app and domain rules now apply in full tunnel; use 'route-mode full' or 'route-mode mesh'", error.Trim());
-        Assert.False(File.Exists(_path)); // rejected before anything is written
-
-        const string file = """{"FullTunnel":false}""";
-        File.WriteAllText(_path, file);
-        Assert.Equal(2, RouteModeCli(name).Code);
-        Assert.Equal(file, File.ReadAllText(_path)); // an existing file is left exactly as stored
     }
 
     [Fact]
@@ -139,8 +119,8 @@ public class RouteModeCliTests : IDisposable
     [InlineData("enable", true)]
     public void ExitRules_On_Off_And_Their_Aliases_Set_The_Domain_Rules_Switch(string verb, bool on)
     {
-        // Start from the opposite state so every verb has something to change; the retired legacy key stays exactly as stored.
-        File.WriteAllText(_path, on ? """{"ExitRulesEnabled":false,"DomainRulesEnabled":false}""" : """{"ExitRulesEnabled":false}""");
+        // Start from the opposite state so every verb has something to change.
+        File.WriteAllText(_path, on ? """{"DomainRulesEnabled":false}""" : "{}");
 
         var (output, error, code) = ExitRulesCli(verb);
 
@@ -150,7 +130,6 @@ public class RouteModeCliTests : IDisposable
         Assert.Contains("a running client in full tunnel applies this live, no reconnect", output);
         using var reloaded = new RoutingSettings(_path); // what the CLI wrote is what the running instance hot-reloads
         Assert.Equal(on, reloaded.DomainRulesEnabled);
-        Assert.False(reloaded.ExitRoutingEnabled);       // the retired switch is untouched
         Assert.Equal(!on, File.ReadAllText(_path).Contains("DomainRulesEnabled")); // on is written as NO key
     }
 
@@ -244,19 +223,5 @@ public class RouteModeCliTests : IDisposable
         Assert.Equal("", error);
         Assert.Contains("not applied — route mode is mesh; the settings below are kept, 'route-mode full' applies them", output);
         Assert.DoesNotContain("DISABLED", output); // the retired master-switch banner is gone
-    }
-
-    [Fact]
-    public void ExitRules_List_Has_No_Banner_In_Full_Even_With_The_Legacy_Switch_Off()
-    {
-        File.WriteAllText(_path, """{"ExitRulesEnabled":false}""");
-        Assert.Equal(0, RouteModeCli("full").Code);
-
-        var (output, _, code) = ExitRulesCli("list");
-
-        Assert.Equal(0, code);
-        Assert.DoesNotContain("not applied", output); // the route mode — not the legacy switch — decides
-        Assert.DoesNotContain("DISABLED", output);
-        Assert.Contains("default exit-node:", output);
     }
 }

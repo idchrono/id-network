@@ -19,7 +19,7 @@ public class DesktopProfileTests
         TcpPort = 7443,
         UdpPort = 7443,
         PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
-        Name = name, // no Stealth: obsolete field ignored by current builds (plan control-channel-stealth-always-on)
+        Name = name, // no Stealth: the profile has no such field (sealing is unconditional)
         Network = "work",
         ClientId = clientId,
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
@@ -53,29 +53,29 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void Legacy_Profile_File_With_Dns_And_Doh_Fields_Loads_And_Drops_Them()
+    public void Old_Format_Profile_File_With_Dns_And_Doh_Fields_Loads_And_Drops_Them()
     {
-        // Plan server-controlled-dns migration: a pre-existing profiles.json that still carries per-profile
+        // Plan server-controlled-dns: an old-format profiles.json that still carries per-profile
         // dns + doh.* must load cleanly — the unknown fields are ignored and gone after the next save.
         var path = TempPath();
         try
         {
             // The store's own shape (PascalCase, per ProfileStore.FileShape) with the pre-feature fields still present
             // — including the brief per-profile DnsMode/DohProvider of 24f9267 (moved to routing.json 2026-10-08).
-            var legacy = """
+            var oldFormat = """
             {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.3","TcpPort":7443,"UdpPort":7443,"PskHex":"00","FullTunnel":true,"ProxyPort":1080,"Stealth":true,"Dns":["9.9.9.9"],"LocalSubnets":["192.168.1.0/24"],"DohUrl":"https://cloudflare-dns.com/dns-query","DohRoute":"tunnel","DohEnabled":true,"DnsMode":"gateway","DohProvider":"google","NodeKeyHex":"","ClientId":"","Network":"","DeviceName":""}],"Active":"p1","Mode":"extended"}
             """;
-            File.WriteAllText(path, legacy);
+            File.WriteAllText(path, oldFormat);
             var (loaded, active) = ProfileStore.Load(path);
             Assert.Single(loaded);
             Assert.Equal("p1", active);
             Assert.Equal("old", loaded[0].Name);
             Assert.Equal("192.0.2.3", loaded[0].Host);
 
-            ProfileStore.Save(loaded, active, path); // the next save rewrites the file without the legacy fields
+            ProfileStore.Save(loaded, active, path); // the next save rewrites the file without the old fields
             var raw = File.ReadAllText(path);
-            Assert.DoesNotContain("\"Dns\"", raw);      // the legacy per-profile resolver list…
-            Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the legacy doh* keys are gone —
+            Assert.DoesNotContain("\"Dns\"", raw);      // the old per-profile resolver list…
+            Assert.DoesNotContain("\"DohUrl\"", raw);   // …and the old doh* keys are gone —
             Assert.DoesNotContain("\"DohRoute\"", raw);
             Assert.DoesNotContain("\"DohEnabled\"", raw);
             Assert.DoesNotContain("\"DnsMode\"", raw);    // DNS egress moved to routing.json (RoutingSettings) too —
@@ -88,10 +88,10 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void Legacy_Profile_File_With_Stealth_False_Loads_And_Drops_The_Field()
+    public void Old_Format_Profile_File_With_Stealth_False_Loads_And_Drops_The_Field()
     {
         // Plan control-channel-stealth-always-on: Stealth left the Profile shape, but an on-disk profiles.json written
-        // by an older build still carries it (here even as FALSE). It must load cleanly — the unknown key is ignored,
+        // in the old format still carries it (here even as FALSE). It must load cleanly — the unknown key is ignored,
         // so the upgrade cannot lose the user's servers — and be gone after the next save. The session this profile
         // produces seals regardless of the flag (see DesktopAlwaysSealedTests).
         var path = TempPath();
@@ -105,7 +105,7 @@ public class DesktopProfileTests
             Assert.Equal("p1", active);
             Assert.Equal("192.0.2.4", loaded[0].Host);
 
-            ProfileStore.Save(loaded, active, path); // the next save rewrites without the legacy field
+            ProfileStore.Save(loaded, active, path); // the next save rewrites without the old field
             Assert.DoesNotContain("tealth", File.ReadAllText(path)); // neither "Stealth" nor any casing survives
         }
         finally { File.Delete(path); }
@@ -139,7 +139,7 @@ public class DesktopProfileTests
     }
 
     [Fact]
-    public void Legacy_Config_With_Dns_Imports_Cleanly()
+    public void Old_Format_Config_With_Dns_Imports_Cleanly()
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
         // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.

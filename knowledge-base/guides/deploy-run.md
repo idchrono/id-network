@@ -4,32 +4,34 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T15:28:33Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
 sources:
   - id: logging-engine
     resource: src/IdNet.Core/Logging/IdNetLogging.cs
     title: IDNET_LOG_LEVEL, default debug, console minimum max(info, level), flag-over-env resolution
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: server --log-level / IDNET_LOG_LEVEL; --verbose / IDNET_VERBOSE deprecated and ignored; masked admin code log lines, weak-code Warn, --web-trust-proxy (plan admin-public-exposure-hardening)
+    title: server --log-level / IDNET_LOG_LEVEL; masked admin code log lines, weak-code Warn, --web-trust-proxy (plan admin-public-exposure-hardening)
   - id: client-cli
     resource: src/IdNet.Client.Core/Cli/CliOptions.cs
     title: desktop client --log-level / IDNET_LOG_LEVEL
   - id: deploy-script
     resource: scripts/deploy-server.sh
-    title: --trust-proxy forwarded verbatim to the installer; pinned-token reuse + migration from container.env / current unit ExecStart into /etc/idnet/web.env; binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy); --firewall streams open-firewall.sh over ssh stdin after the health wait, --ssh-port from the target's $SSH_CONNECTION (plan vps-external-security-hardening)
+    title: --trust-proxy forwarded verbatim to the installer; --web-token stored in /etc/idnet/web.env on the target (kept when the flag is omitted); binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy); --firewall streams open-firewall.sh over ssh stdin after the health wait, --ssh-port from the target's $SSH_CONNECTION (plan vps-external-security-hardening)
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
     title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, downloads port, in on idnetE*, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
   - id: installer-script
     resource: scripts/install-service-linux.sh
     title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
+  - id: plan-remove-compat
+    resource: https://github.com/idchrono/id-network/issues/5
+    title: Remove all backward-compatibility and migration code
 ---
 
 # Deploy and run
 
-How to run the server (the standalone **`idnet-server` binary under systemd** — containerization was removed;
-hosts that ran the old container deploys are migrated in place by `deploy-server.sh`, see section 2), add clients,
+How to run the server (the standalone **`idnet-server` binary under systemd** — the only deploy form), add clients,
 and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build.sh) (`artifacts/idnet-server`,
 `artifacts/idnet-client-linux`, plus `artifacts/idnet-android.apk`) — they bundle the .NET runtime, so target hosts need
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
@@ -38,7 +40,7 @@ secret.
 > **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no PSK
 > needed) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
-> per-client record (the removed legacy shared-PSK/local-keypair form is refused by the server). The deployed server
+> per-client record minted by the server; a config without a node key is refused. The deployed server
 > IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
 > admin UI and egress; no separate exit host is needed.
 
@@ -134,9 +136,8 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   archived consistently), so a restored node comes up with **empty logs and empty dashboard history**. Restore it with
   `./scripts/deploy-server.sh vps --restore idnet-backup-….tar.gz` (uploaded over ssh stdin: stop → safety-copy the
   data dir to `/var/lib/idnet.pre-restore-<stamp>` → extract → fix ownership → start).
-- **Update** = re-run the script: binary and unit are replaced in place; a token pinned in an older unit's
-  `ExecStart`/drop-in is picked up (`systemctl cat`) and moved into `/etc/idnet/web.env` automatically (precedence:
-  explicit `--web-token` > legacy container.env > current unit). The version stamp lives inside the binary
+- **Update** = re-run the script: binary and unit are replaced in place; without `--web-token` the token already in
+  `/etc/idnet/web.env` on the target is kept (`--web-token` replaces it). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data, PSK and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is pushed
@@ -144,16 +145,6 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   so connected clients pick it up without reconnecting via
   self-update ([client self-update](../features/client-updates/client-self-update.md)).
   `--remove [--purge-data]` tears the unit down (+ optionally `/etc/idnet`, `/var/lib/idnet`).
-
-### Migrating a host off the old container deploy
-
-Hosts that ran the removed `deploy-container.sh` keep working until you migrate them — just run
-`./scripts/deploy-server.sh <host>`: it detects the container-driven `idnet-server.service` (its ExecStart runs
-docker/podman), stops the unit + the optional update timer, removes the ephemeral container and
-`/etc/idnet/container.env`, keeps `/var/lib/idnet` (re-owned to the service user) and reuses the pinned web token —
-existing clients keep working without re-joining. `--remove` on a migrated host also cleans up any leftover
-container install best-effort. The old deploy scripts staged under `/opt/idnet` are removed with it; uninstalling
-the docker/podman engine itself is left to the operator (optional).
 
 ## 3. Add a client (in the web UI)
 
@@ -239,21 +230,28 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
   collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
 
-## Legacy flow — REMOVED
+## One-time steps when upgrading to the 2026-10-31 release
 
-The old shared-PSK + local-keypair join (a config with just `server`/`ports`/`pskHex`, no `nodeKeyHex`) no longer
-exists: the server requires `Register.Network` on every join and a per-client `clients.json` record on **every**
-network (the `default` network included), and client configs must carry `nodeKeyHex`/`clientId`/`network`
-(`ClientConfig.Parse` rejects the old form). Old deployments' devices must be re-minted through the web UI
-(**Add device**) and re-imported from the fresh join link; their old configs/profiles stop working at connect time
-with a hint to import a fresh config. The default network's PSK still exists, but it alone no longer admits a device.
+This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writes and accepts only the current shapes
+— no settings migration, old-flag tolerance or older-build cleanup runs any more. Do these once by hand:
 
-Likewise, **containerization is removed**: `Dockerfile` / `Dockerfile.server`, `compose.yaml`, the entrypoint and
-`scripts/container.sh` are gone from the repo, along with the container deploys (`deploy-container.sh`,
-`deploy-client-container.sh`). The standalone binary deploy above is the only form. Hosts still running a container
-install migrate in place — server via section 2's migration note; client by re-running
-`install-service-linux.sh desktop` (see below; the consumer role deploy uses `deploy-client-node.sh`), which replaces the legacy `idnet-client.service`, moves its state from
-`/var/lib/idnet-client` to `/root/.config/idnet` and reuses `/etc/idnet/client.json`.
+- **Upgrade every peer together** (server and all clients): the protocol now requires the fields current builds always
+  send (`Register.Network`, `Registered.DataToken`), so a mixed fleet does not connect.
+- **Reinstall services whose arguments carry a removed flag** — a client with `--stealth` (launchd plist, Windows
+  `service-args.json`) or a server unit with `--verbose` exits with a usage error (exit 2). Re-run the current
+  installer (`install-service-macos.sh`, `install-service-windows.ps1`) or `deploy-server.sh`; drop `IDNET_VERBOSE`
+  from server environments (it is ignored).
+- **Linux hosts that ran builds from before 2026-10-27:** reboot once, or delete the old-build rules by hand
+  (`sudo ip rule del fwmark 0x4945 priority 101 lookup 200`, plus any `to <LAN CIDR> priority 98 lookup main` rule
+  without a fwmark) — `cleanup-routing` removes only the current rule forms. The tunnel-subnet rules that also live at
+  101 are current; leave those.
+- **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
+  its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
+  profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
+  rules or `RouteMode: apps|domains` reads as defaults (no app groups, no such rules, mesh-only with one warning).
+  Re-create them in the web UI.
+- Container installs are no longer converted by the scripts: every host must already run the binary deploy with
+  `/etc/idnet/web.env`.
 
 ## Log level
 
@@ -283,8 +281,7 @@ nodes that already configured a level are unaffected by it.
 | Windows service | add `"--log-level","info"` to the generated `service-args.json` beside the exe (re-running the installer regenerates the file, dropping the edit), or set the service's own environment: `reg add HKLM\SYSTEM\CurrentControlSet\Services\idnet-client-win /v Environment /t REG_MULTI_SZ /d IDNET_LOG_LEVEL=info`; restart the service |
 | Android | no flag/env and nothing persists: the in-app Logs view can move the level for the current run only; the default changes only with a release |
 
-**`IDNET_VERBOSE` / `--verbose` are deprecated and ignored**: still accepted so old units start, but they no longer
-change anything — diagnostics follow the log level. Remove them from units at the next touch.
+Diagnostics follow the log level only — there is no separate verbose switch (`--verbose` is an unknown option).
 
 ## Notes & troubleshooting
 
@@ -521,16 +518,8 @@ Notes:
 - The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
   drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
   node key + network PSK — the config is the whole credential. Without `--config` it starts web-UI driven (import a
-  link in the UI); if `/etc/idnet/client.json` exists from a legacy container client, it is picked up automatically.
+  link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
-
-### Migrating off the old container client deploy
-
-A host that ran the removed `deploy-client-container.sh` (unit `idnet-client.service`, state in `/var/lib/idnet-client`)
-is replaced by either entry point of this section — `install-service-linux.sh desktop` detects the legacy unit by its
-docker/podman ExecStart, stops and removes it (+ container + `/etc/idnet/client.env`), moves `/var/lib/idnet-client` to
-the binary client's state dir (`/root/.config/idnet`, only when that target is empty) and reuses
-`/etc/idnet/client.json` as `--config`. The profiles carry over, so the host keeps its mesh membership.
 
 ### External exit gateway & full tunnel via services
 

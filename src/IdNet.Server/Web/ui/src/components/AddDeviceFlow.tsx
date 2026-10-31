@@ -36,7 +36,7 @@ export function AddDeviceCard() {
                 if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2) {
                     throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
                 }
-                const body = { name: deviceName, stealth: true }; // app.js:380 — stealth is always on for web-created devices
+                const body = { name: deviceName };
                 const data = await api<AddClientResponse>("/api/clients", {
                     method: "POST",
                     body: JSON.stringify(body),

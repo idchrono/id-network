@@ -45,7 +45,7 @@ export interface PlatformInfo {
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
   appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
   appExitNodesReason?: string | null; // why not while the app list itself works (Android 8–9); null otherwise
-  appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships) — ABSENT (older backend) = as before: apps decides
+  appLocal?: boolean; // plan macos-app-groups: can an app group take "this device" (false on macOS until the reflection ships)
   appLocalReason?: string | null; // why not while the app list itself works (macOS phase 1); null otherwise
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
 }
@@ -64,14 +64,14 @@ export interface StateFrame {
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
   meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
   routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after the Android "this device" + empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
-  transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle / old backend
+  transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel
   overlayIp?: string | null;
   subnet?: string | null;
-  stateSeq?: number | null; // plan android-notification-tap-shows-disconnected task 03: capture-time stamp from DesktopApp.GetState — frames carrying a LOWER seq than the applied one are stale and dropped; absent (older server) = always fresh
+  stateSeq?: number | null; // plan android-notification-tap-shows-disconnected task 03: capture-time stamp from DesktopApp.GetState — frames carrying a LOWER seq than the applied one are stale and dropped
 }
 
 // GET /api/update — the client self-update state (plan client-auto-update), mirrored from UpdateService.
@@ -188,7 +188,7 @@ export interface WireExitRule {
   id: string;
   pattern: string;
   gateway: string; // node id hex, or the "local" sentinel (plan local-exit-node)
-  group?: string | null; // group NAME ref (matched case-insensitively by the store); canonical layout = each group's block then ungrouped last
+  group?: string | null; // group NAME ref (matched case-insensitively by the store); canonical layout = each group's block in group order
 }
 
 // Working-set rows of the exit-rules editor. Nothing is persisted until save. uid is client-side only (like ExitGroup's):
@@ -199,7 +199,7 @@ export interface ExitRule extends WireExitRule {
 
 // A named rule group: one label + ONE gateway for a set of patterns (plan exit-node-rule-groups). uid is client-side only.
 // enabled (plan traffic-rules-switches): the group's own on/off switch — false keeps the group and its rules (stored, editable) but none
-// of them match; absent (a group built before the field, a pre-feature backend) reads as on, a load sets it explicitly.
+// of them match; absent (a group just added in the editor) reads as on, a load sets it explicitly.
 export interface ExitGroup {
   uid: string;
   name: string;
@@ -208,8 +208,8 @@ export interface ExitGroup {
 }
 
 // One app group as the server stores it (GET/PUT /api/routing exitNodes.appGroups, plan traffic-rules-app-groups): a name, ONE gateway
-// for every member app — a node id, the "local" sentinel (this device: direct, outside the tunnel) or "" (not chosen: a group migrated
-// from the old flat app list follows the Connection page target) — and the member app ids (Android packages, Linux .desktop ids).
+// for every member app — a node id, the "local" sentinel (this device: direct, outside the tunnel) or "" (not chosen: the group
+// follows the Connection page target) — and the member app ids (Android packages, Linux .desktop ids).
 // enabled (plan traffic-rules-switches): the group's on/off switch — false keeps its apps as members (one group per app still holds)
 // but they behave as if in no group; absent = on (GET always sends a boolean, PUT sends only `false`).
 export interface WireAppGroup {
@@ -225,27 +225,23 @@ export interface AppGroupDraft extends WireAppGroup {
   uid: string;
 }
 
-// GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — exactly the
-// `data.x || …` / `!== false` / `=== true` chain of app.js's refreshRoutingSettings (pre-feature files).
+// GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — the
+// `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
   localSubnets?: string[] | null;
-  advertisedSubnets?: string[] | null; // plan exit-node-lan-access; [] on pre-feature files
-  exitRulesEnabled?: boolean | null; // the retired master switch (plan route-mode-selector replaced it with routeMode) — read by nothing here, never written
-  appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing (older backend) reads as on
-  domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch (a NEW key — never the retired one above); missing = on
-  observeDns?: boolean | null; // missing key (pre-feature file) reads as off
-  dnsMode?: "direct-doh" | "system" | string | null; // missing key (pre-move file) reads as "system"
+  advertisedSubnets?: string[] | null; // plan exit-node-lan-access
+  appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing reads as on
+  domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch; missing = on
+  observeDns?: boolean | null; // missing key reads as off
+  dnsMode?: "direct-doh" | "system" | string | null; // missing key reads as "system"
   dohProvider?: string | null;
-  fullTunnel?: boolean | null; // plan mesh-only-mode: since plan route-mode-selector DERIVED server-side (routeMode != mesh) — only the fallback for a backend without routeMode
-  routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored (or once-inferred) mode for the next connect
-  transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key (pre-feature server) reads as udp
-  // Compatibility note (plan traffic-rules-app-groups): GET still carries the old flat `allowedApps` list as a READ-ONLY mirror of the
-  // tunnel apps for older clients — this UI never reads it (exitNodes.appGroups is the truth) and PUT answers 400 to the key.
+  routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored mode for the next connect
+  transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   exitNodes?: {
     default?: string | null;
-    groups?: { name: string; gateway: string; enabled?: boolean | null }[] | null; // [] on pre-groups files; enabled: plan traffic-rules-switches (missing = on)
+    groups?: { name: string; gateway: string; enabled?: boolean | null }[] | null; // [] when none; enabled: plan traffic-rules-switches (missing = on)
     rules?: WireExitRule[] | null;
-    appGroups?: WireAppGroup[] | null; // plan traffic-rules-app-groups: [] when none; missing on an older backend (read as none)
+    appGroups?: WireAppGroup[] | null; // plan traffic-rules-app-groups: [] when none
   } | null;
 }
 
