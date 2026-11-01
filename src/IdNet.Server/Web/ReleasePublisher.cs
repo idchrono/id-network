@@ -30,6 +30,11 @@ public sealed class PublishInProgressException : InvalidOperationException
 public sealed class LastReleaseDeleteException(string version)
     : InvalidOperationException($"refusing to delete {version}: it is the only published release on disk");
 
+/// <summary>500-style: every check passed but the underlying disk operation failed — e.g. an artifact tree rsynced in
+/// by deploy-server.sh under another user, which the service user cannot recursively delete. The message carries the
+/// OS reason so the admin UI shows WHY instead of a bare 500.</summary>
+public sealed class PublishStorageException(string message, Exception inner) : IOException(message, inner);
+
 /// <summary>
 /// The release-publishing kernel (plan release-upload-web-ui, Approach 1): what <c>deploy-server.sh publish_clients</c>
 /// does with rsync + jq + a bash prune, done in-process from an admin upload. Staging (<see cref="Stage"/>) streams an
@@ -96,6 +101,7 @@ public class ReleasePublisher
     /// <summary>Validate, then stream <paramref name="body"/> into <c>&lt;dl-dir&gt;/.staging-&lt;version&gt;/&lt;name&gt;</c> computing SHA-256 chunk by chunk (no full-artifact buffering). Validation (stamp shape, name whitelist) happens BEFORE any disk touch. A re-stage of the same (version, name) replaces the previous body and record. The partial file is removed if streaming fails mid-way, so a failed stage never looks like an artifact.</summary>
     /// <exception cref="PublishRejectedException">bad version stamp or artifact name outside the whitelist.</exception>
     /// <exception cref="VersionAlreadyPublishedException">the version is already published — staging into it would only end at the same 409 at publish time.</exception>
+    /// <exception cref="PublishStorageException">the staged bytes could not be written to disk (permissions / IO).</exception>
     public StagedArtifact Stage(string version, string name, Stream body)
     {
         ValidateVersion(version);
@@ -139,10 +145,10 @@ public class ReleasePublisher
 
             return artifact;
         }
-        catch
+        catch (Exception e)
         {
             TryDeleteFile(path); // a half-streamed body is not an artifact — never leave it for a later publish to move
-            throw;
+            throw StorageFailure(e, $"could not stage '{name}'");
         }
     }
 
@@ -153,6 +159,7 @@ public class ReleasePublisher
     /// <exception cref="PublishRejectedException">bad stamp, nothing staged, unreadable expected manifest, or a cross-check mismatch (the message names the offending artifact).</exception>
     /// <exception cref="VersionAlreadyPublishedException">the version is already on disk — re-publishing is rejected, the endpoints map to 409.</exception>
     /// <exception cref="PublishInProgressException">another publish holds the gate — 409.</exception>
+    /// <exception cref="PublishStorageException">a disk failure during the move or the manifest rewrite; the staging dir is left in place so the upload can be retried once the cause is fixed.</exception>
     public DownloadsManifest Publish(string version, string? expectedManifestJson = null)
     {
         ValidateVersion(version);
@@ -201,7 +208,15 @@ public class ReleasePublisher
             }
         }
 
-        Directory.Move(StagingDir(version), VersionDir(version)); // atomic: staging lives inside the dl dir by construction
+        try
+        {
+            Directory.Move(StagingDir(version), VersionDir(version)); // atomic: staging lives inside the dl dir by construction
+        }
+        catch (Exception e)
+        {
+            throw StorageFailure(e, $"could not move staged release {version} into place");
+        }
+
         var retained = Prune(version);
         var merged = WriteMergedManifest(version, staged, retained);
 
@@ -261,6 +276,7 @@ public class ReleasePublisher
     /// <exception cref="PublishRejectedException">bad stamp.</exception>
     /// <exception cref="ReleaseNotFoundException">no such version dir — 404.</exception>
     /// <exception cref="LastReleaseDeleteException">the delete would leave zero version dirs — 409.</exception>
+    /// <exception cref="PublishStorageException">the version dir or the manifest could not be removed / rewritten on disk (permissions / IO) — e.g. an rsync-published tree owned by another user than the service account.</exception>
     public DownloadsManifest Delete(string version)
     {
         ValidateVersion(version);
@@ -276,7 +292,16 @@ public class ReleasePublisher
             throw new LastReleaseDeleteException(version);
         }
 
-        Directory.Delete(dir, recursive: true);
+        try
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+        catch (Exception e)
+        {
+            // the production shape of this: an rsync-published tree owned by another user — the OS reason names it
+            throw StorageFailure(e, $"could not remove the version dir of release {version}");
+        }
+
         lock (_stageGate)
         {
             _staged.Remove(version);
@@ -342,8 +367,16 @@ public class ReleasePublisher
     {
         var path = Path.Combine(_downloadsDir, ManifestFileName);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, manifest.ToJson());
-        File.Move(tmp, path, overwrite: true);
+        try
+        {
+            File.WriteAllText(tmp, manifest.ToJson());
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch (Exception e)
+        {
+            TryDeleteFile(tmp); // no half-written temp left behind next to the truth
+            throw StorageFailure(e, "could not rewrite manifest.json");
+        }
     }
 
     /// <summary>Reads and parses the root manifest. Null when absent, unreadable or corrupt — the merge degrades to the new entry only.</summary>
@@ -417,6 +450,10 @@ public class ReleasePublisher
             throw new PublishRejectedException($"'{version}' is not a release stamp (expected YYYY.MM.DD.HHMMSS)");
         }
     }
+
+    /// <summary>Wraps the IO family (<see cref="IOException"/>, <see cref="UnauthorizedAccessException"/> — permissions, disk full, vanished dir) into the typed surface so the endpoints answer with the OS reason instead of a bare 500; anything else passes through untouched.</summary>
+    private static Exception StorageFailure(Exception e, string what) =>
+        e is IOException or UnauthorizedAccessException ? new PublishStorageException($"{what}: {e.Message}", e) : e;
 
     private static void TryDeleteDir(string dir)
     {

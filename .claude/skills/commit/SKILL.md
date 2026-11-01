@@ -36,9 +36,9 @@ for the message.
     `master` *into* a work branch is fine.
   - If the current branch is `master` (or a detached HEAD), do not commit. Create a work branch from the current
     `master` (`git checkout -b <branch>`; uncommitted changes travel with it), commit there, and tell the user the
-    branch name: `feature/<name>`, `fix/<name>`, `refactor/<name>`, `docs/<name>`, `chore/<name>` (kebab-case, after
-    what the change does). A branch the session already sits on (e.g. a T3 worktree's `t3/<id>`) is a work branch —
-    commit there.
+    branch name — named by [`github-tracker.md`](../to-plan/github-tracker.md) → Branch naming: `<prefix>/<N>-<slug>`
+    when the commit finishes an issue, otherwise `<prefix>/<slug>`, kebab-case after what the change does. A branch
+    the session already sits on (e.g. a T3 worktree's `t3/<id>`) is a work branch — commit there.
   - If a commit already sits on local `master` ahead of `origin/master`, do not push it. Tell the user and offer to
     move it to a work branch; the reset that removes it from `master` needs their yes.
 - **Author.** If `user.name`/`user.email` are empty, stop and ask the user — do not invent an identity and do not
@@ -70,7 +70,8 @@ for the message.
   ones — in a throwaway worktree of `HEAD` (`git worktree add .tmp/baseline HEAD`, run there, then
   `git worktree remove .tmp/baseline`), never with `git stash` (the stash stack is shared across worktrees). Never
   commit with new failures without the user's explicit OK. If tests cannot run here (e.g. the Android project, a
-  platform-only path), say so in the body. A docs/skills-only change needs no test run.
+  platform-only path), say so in the body. A docs/skills-only change needs no test run. What a change must test is
+  the rule in [`CLAUDE.md`](../../../CLAUDE.md) §Testing; this section only covers running the suite.
 
 ## 2. Issues this commit completes
 
@@ -88,9 +89,12 @@ Work is tracked as issues on Project #1; every constant and MCP call (tool + arg
   GitHub when the PR carrying the commit is merged into `master`; the agent does not close it by hand, and the card
   stays `In review` until then. After the merge the project workflow `Item closed` moves the card to `Done`; if the
   user asks to check afterwards and it is not `Done`, set `Status` = `Done` with `update_project_item`.
-- **Comment:** after committing, post on each such issue `Committed in <full commit SHA> on \`<branch>\` —
+- **Comment:** after committing, show the comment(s) you will post on each such issue — `Committed in <full commit SHA> on \`<branch>\` —
   <subject>; closes when the PR into master is merged.`, plus any remaining manual checks as deployment-time
-  verification (`add_issue_comment`).
+  verification — and post them with `add_issue_comment` only after the user's OK
+  ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate). The `Closes #N` lines themselves are
+  local — the issue closes on the PR merge, not on the commit — but state them in the commit summary so the user
+  sees what is about to close.
 
 ## 3. Message
 
@@ -127,7 +131,7 @@ Plain prose paragraphs (no bullet lists, no headings), wrapped only at paragraph
 3. **Proof** — when the change affects runtime behavior, say how it was observed (a test that reproduces it, a run
    on a real node, an API response before and after) and exactly what differs.
 4. **Tests** — the project, `N passed, M failed`, and for every failure whether it fails the same way without this
-   change (name the failing tests).
+   change (name the failing tests); name the use cases of the changed code the run covers.
 5. `Closes #N` lines from [section 2](#2-issues-this-commit-completes), if any.
 
 A trivial change (typo, rename, doc or skill fix) gets a one- or two-sentence body. Never claim a test result or an
@@ -175,5 +179,5 @@ pushed.
 A new commit exists on a work branch — never on `master` — whose message is in English, follows the `type(scope):`
 convention with a prose body, carries no `Co-Authored-By:` or other attribution trailer, and contains only intended
 files; docs affected by the change are updated in the same commit. Every completed issue has a `Closes #N` line and a
-comment citing the commit SHA; issues with a partial result carry no `Closes` and the user was told why. When a PR
-was requested, it was opened through the to-pull-request skill.
+comment citing the commit SHA, posted only after the user's OK on what it says; issues with a partial result carry no
+`Closes` and the user was told why. When a PR was requested, it was opened through the to-pull-request skill.

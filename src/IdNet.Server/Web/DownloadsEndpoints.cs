@@ -81,6 +81,7 @@ internal static class DownloadsEndpoints
             }
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (VersionAlreadyPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 (permissions on the dl dir)
         });
 
         // Finalize a staged release. Error mapping (the kernel's typed exceptions): bad stamp / nothing staged /
@@ -134,6 +135,7 @@ internal static class DownloadsEndpoints
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (VersionAlreadyPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
             catch (PublishInProgressException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 (permissions on the dl dir)
         });
 
         // Roll back a release: drop the version dir + its manifest entry. Unknown stamp → 404; refusing to remove
@@ -159,6 +161,7 @@ internal static class DownloadsEndpoints
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (ReleaseNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); }
             catch (LastReleaseDeleteException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 — the live shape was an rsync-published tree the service user cannot delete
         });
     }
 }
