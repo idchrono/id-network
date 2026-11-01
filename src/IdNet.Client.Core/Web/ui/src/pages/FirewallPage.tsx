@@ -198,7 +198,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           </p>
         )}
         <Hint>
-          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply to direct peer-to-peer traffic only (full-tunnel exit routing is unaffected). Blocked packets are
+          Default is allow-all; an exact-node rule always outranks an all-nodes one, regardless of action. Rules apply only to traffic addressed to a mesh node (full-tunnel exit routing is unaffected). Blocked packets are
           dropped silently and counted in Statistics as lost. Rules live on this machine (
           <code>~/.config/idnet/access-rules.json</code>) — the CLI's <code>access-rules</code> command edits the same
           file.

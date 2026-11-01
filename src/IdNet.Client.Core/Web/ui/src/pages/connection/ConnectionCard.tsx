@@ -75,7 +75,7 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
       toast(
         next === "tcp"
           ? "transport TCP — all mesh traffic over one TCP link to the server; applies at the next connect"
-          : "transport UDP — direct peer-to-peer where possible; applies at the next connect",
+          : "transport UDP — mesh traffic as UDP datagrams relayed by the server; applies at the next connect",
       );
     } catch (e) {
       d({ type: "routing-patch", patch: { transport: prev } }); // revert so the selector never lies about state

@@ -2,7 +2,7 @@
 
 Technical documentation for **idnet**, a self-hosted **Home Lab Network** written in C# / .NET 10. It joins the
 devices of a home lab — servers, NAS boxes, workstations, laptops, phones — into one private IPv4 overlay (the
-`default` network, `100.64.0.0/16`) with end-to-end encryption and NAT traversal through a small coordination + relay
+`default` network, `100.64.0.0/16`) with end-to-end encryption, every frame relayed through a small coordination + relay
 server you run on your own host (typically a VPS). Clients exist for Linux, macOS, Windows and Android. The
 server hosts exactly one network, runs an embedded web admin UI (where devices are added and revoked) and an
 always-on **embedded exit node** — the mesh's internet exit (NAT egress out the server). DNS is client-side: every

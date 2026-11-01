@@ -2,16 +2,14 @@ using IdNet.Client.Storage;
 
 namespace IdNet.Client.Diagnostics.Checks;
 
-/// <summary>DataPlane probe over the peer directory (plan diagnostics-doctor-page check #6): every directory peer gets one
-/// summary line — online flag with lastSeen freshness and its UDP path (<c>direct &lt;ep&gt;</c> when a confirmed endpoint
-/// exists, else <c>relay</c> while replies are pinned to the server path, else a learned candidate, else no path at all).
-/// Path state comes from <see cref="DiagContext.PeerPathsProvider"/>, the read-only join of the state projection with the
-/// engine's own endpoint dump (the data behind the debug line <c>udp: endpoints for &lt;peer&gt; …</c>). Because local drop
-/// counters only speak through movement, drops are sampled twice through the same seams as data-plane-health
-/// (<see cref="DiagContext.StatsSnapshotProvider"/> / <see cref="DiagContext.SampleDelay"/>) and any growth is named in
-/// Detail with counts. Status: pass = every online peer has some live path and nothing grew; warn = offline peers listed,
-/// an online peer holds no path, or drop counters grew; skip = connected against an empty directory (nothing to trace) or
-/// no state source. Never Fail: per-peer path trouble says nothing about the layers above.</summary>
+/// <summary>DataPlane probe over the mesh peer list (plan diagnostics-doctor-page check #6): every listed peer gets one
+/// summary line — its online flag, with lastSeen freshness when offline. Every data-plane frame rides the server, so there
+/// is no per-peer path to report; peer rows come from <see cref="DiagContext.PeerPathsProvider"/> (the state projection).
+/// Because local drop counters only speak through movement, drops are sampled twice through the same seams as
+/// data-plane-health (<see cref="DiagContext.StatsSnapshotProvider"/> / <see cref="DiagContext.SampleDelay"/>) and any
+/// growth is named in Detail with counts. Status: pass = no offline peers and nothing grew; warn = offline peers listed or
+/// drop counters grew; skip = connected against an empty peer list (nothing to trace) or no state source. Never Fail:
+/// per-peer trouble says nothing about the layers above.</summary>
 public sealed class PeerPathCheck : IDiagCheck
 {
     private readonly TimeSpan _sampleSpacing;
@@ -31,12 +29,12 @@ public sealed class PeerPathCheck : IDiagCheck
     {
         if (ctx.PeerPathsProvider?.Invoke() is not { } peers)
         {
-            return Result(DiagStatus.Skip, "no live peer-directory/endpoint state to inspect", null);
+            return Result(DiagStatus.Skip, "no live peer state to inspect", null);
         }
 
         if (peers.Count == 0)
         {
-            return Result(DiagStatus.Skip, "connected with an empty mesh directory — no peers to trace", null);
+            return Result(DiagStatus.Skip, "connected with an empty mesh peer list — no peers to trace", null);
         }
 
         // Two samples across the spacing window; growth in any local drop reason means frames die on their way to a peer.
@@ -47,27 +45,17 @@ public sealed class PeerPathCheck : IDiagCheck
         IReadOnlyList<string> grown = first is { } from && second is { } to ? Growing(from, to) : [];
 
         var lines = new List<string>();
-        int offline = 0, pathless = 0;
+        int offline = 0;
         foreach (var p in peers)
         {
-            bool hasPath = !string.IsNullOrEmpty(p.DirectEndpoint) || p.LastRxViaRelay || p.CandidateEndpoints.Count > 0;
-            string path = !string.IsNullOrEmpty(p.DirectEndpoint) ? $"direct {p.DirectEndpoint}"
-                : p.LastRxViaRelay ? "relay"
-                : p.CandidateEndpoints.Count > 0 ? $"candidate [{string.Join(" ", p.CandidateEndpoints)}]"
-                : "no-path";
             if (!p.Online)
             {
-                offline++; // still listed with its last-known path: the FM6/FM8 story starts from here
-                lines.Add($"{p.Name}: offline ({Ago(p.LastSeenUtc)}), last path {path}");
+                offline++; // still listed with its last-seen freshness: the FM6/FM8 story starts from here
+                lines.Add($"{p.Name}: offline ({Ago(p.LastSeenUtc)})");
             }
             else
             {
-                if (!hasPath)
-                {
-                    pathless++; // online but we hold no endpoint and never exchanged a frame — nothing routes to it yet
-                }
-
-                lines.Add($"{p.Name}: online, {path}");
+                lines.Add($"{p.Name}: online");
             }
         }
 
@@ -77,25 +65,25 @@ public sealed class PeerPathCheck : IDiagCheck
                 ? "; drop counters not observed (no live session sample)"
                 : "; drop counters stable");
 
-        if (offline == 0 && pathless == 0 && grown.Count == 0)
+        if (offline == 0 && grown.Count == 0)
         {
             return Result(DiagStatus.Pass, detail, null);
         }
 
         var hints = new List<string>();
-        if (pathless > 0 || grown.Any(g => g.StartsWith("no-peer", StringComparison.Ordinal) || g.StartsWith("auth-failed", StringComparison.Ordinal)))
+        if (grown.Any(g => g.StartsWith("no-peer", StringComparison.Ordinal) || g.StartsWith("auth-failed", StringComparison.Ordinal)))
         {
-            hints.Add("FM5: an online peer with no working path or growing no-peer/auth-failed drops usually means handshakes looping at a stale endpoint after its restart — check the debug lines (`udp: endpoints for <peer>`, the dual-send recovery) and wait for the directory refresh");
+            hints.Add("growing no-peer/auth-failed drops usually mean a peer's session went stale (e.g. after it restarted) and handshakes keep failing — check both peers' debug logs for handshake errors and wait for the peer list to refresh");
         }
 
         if (offline > 0)
         {
-            hints.Add("FM8: directory 'offline' can lag process reality — confirm on the peer's own host before blaming the mesh");
+            hints.Add("FM8: the server's 'offline' flag can lag process reality — confirm on the peer's own host before blaming the mesh");
         }
 
         if (hints.Count == 0)
         {
-            hints.Add("growing local drop counters mean frames die before reaching peers — match the reasons in Detail against the per-peer paths above");
+            hints.Add("growing local drop counters mean frames die before reaching peers — match the reasons in Detail against the peers listed above");
         }
 
         return Result(DiagStatus.Warn, detail, string.Join(". ", hints));

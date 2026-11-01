@@ -184,7 +184,6 @@ export default function DashboardPage() {
             <p id="traffic-empty" className={"dim" + (traffic.rows.length > 0 ? " hidden" : "")}>
                 no traffic has been relayed for these months yet.
             </p>
-            <p className="dim">only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here.</p>
         </section>
     );
 }

@@ -187,7 +187,7 @@ public class WebApiTests : IAsyncLifetime
         var liveId = _clients.GetClients().Single(c => c.ClientId == clientId).NodeIdHex;
         _registry.UpsertDevice(new DeviceStatus(liveId, "office-phone", "100.64.1.2",
             Online: true, LastSeenUtc: new DateTime(2026, 9, 16, 4, 40, 0, DateTimeKind.Utc),
-            PublicEndpoint: null, Gateway: false, ClientVersion: "2026.09.16"));
+            Gateway: false, ClientVersion: "2026.09.16"));
 
         using var res = await AuthAsync(HttpMethod.Get, "/api/clients");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -221,9 +221,9 @@ public class WebApiTests : IAsyncLifetime
 
         var records = _clients.GetClients();
         _registry.UpsertDevice(new DeviceStatus(records.Single(c => c.ClientId == tcpId).NodeIdHex, "tcp-laptop", "100.64.1.3",
-            Online: true, LastSeenUtc: DateTime.UtcNow, PublicEndpoint: null, Transport: "tcp"));
+            Online: true, LastSeenUtc: DateTime.UtcNow, Transport: "tcp"));
         _registry.UpsertDevice(new DeviceStatus(records.Single(c => c.ClientId == offId).NodeIdHex, "sleepy", "100.64.1.4",
-            Online: false, LastSeenUtc: DateTime.UtcNow.AddHours(-1), PublicEndpoint: null, Transport: "tcp"));
+            Online: false, LastSeenUtc: DateTime.UtcNow.AddHours(-1), Transport: "tcp"));
 
         using var res = await AuthAsync(HttpMethod.Get, "/api/clients");
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
@@ -591,7 +591,7 @@ public class WebApiTests : IAsyncLifetime
         using var stream = await res.Content.ReadAsStreamAsync();
         using var reader = new StreamReader(stream);
         _registry.UpsertDevice(new DeviceStatus("cc", "phone", "100.64.1.9",
-            Online: true, LastSeenUtc: DateTime.UtcNow, PublicEndpoint: null));
+            Online: true, LastSeenUtc: DateTime.UtcNow));
 
         var buf = "";
         string? line;

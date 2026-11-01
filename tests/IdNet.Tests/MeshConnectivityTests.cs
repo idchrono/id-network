@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
+using IdNet.Core.Crypto;
+using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using System.Net.Sockets;
 using Xunit;
@@ -35,8 +37,10 @@ public class MeshConnectivityTests
     }
 
     [Fact]
-    public async Task Two_Nodes_Can_Communicate_Directly()
+    public async Task Two_Nodes_Can_Communicate_Via_Relay()
     {
+        // Relay-only data plane: every client<->client frame crosses the server, so its relayed= counter steps for every
+        // single packet in either direction — there is no other path a packet could have taken.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = MeshServerFixture.Create(Psk);
 
@@ -46,44 +50,38 @@ public class MeshConnectivityTests
         await using var a = fx.Node(tunA);
         await using var b = fx.Node(tunB);
 
-        var receivedByB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+        var receivedByA = new ConcurrentQueue<string>();
+        var receivedByB = new ConcurrentQueue<string>();
+        _ = obsA.RunAsync((pkt, len, _) => { receivedByA.Enqueue(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
-        obsA.Write(FakeIpv4(b.OverlayIp!, "hello-from-a", src: a.OverlayIp));
-
-        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.Equal("hello-from-a", System.Text.Encoding.UTF8.GetString(arrived[20..]));
-    }
-
-    [Fact]
-    public async Task Two_Nodes_Can_Communicate_Via_Relay()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
-
-        var (tunA, obsA) = LoopbackTun.CreatePair();
-        var (tunB, obsB) = LoopbackTun.CreatePair();
-
-        await using var a = fx.Node(tunA, with: o => o with { ForceRelay = true });
-        await using var b = fx.Node(tunB, with: o => o with { ForceRelay = true });
-
-        var receivedByB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
-
-        await a.StartAsync(cts.Token);
-        await b.StartAsync(cts.Token);
-
-        await WaitUntilAsync(() => a.GetPeers().Any(p => p.NodeIdHex == b.NodeIdHex));
-
+        // The first packet also carries the handshake (HsInit + HsReply): at least three relayed frames.
+        var beforeFirst = fx.Server.UdpRelayedCount;
         obsA.Write(FakeIpv4(b.OverlayIp!, "relay-test", src: a.OverlayIp));
+        await WaitUntilAsync(() => receivedByB.Contains("relay-test"));
+        await WaitUntilAsync(() => fx.Server.UdpRelayedCount >= beforeFirst + 3);
 
-        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.Equal("relay-test", System.Text.Encoding.UTF8.GetString(arrived[20..]));
+        for (int i = 0; i < 5; i++)
+        {
+            var toB = $"a-to-b-{i}";
+            var before = fx.Server.UdpRelayedCount;
+            obsA.Write(FakeIpv4(b.OverlayIp!, toB, src: a.OverlayIp));
+            await WaitUntilAsync(() => receivedByB.Contains(toB));
+            await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before); // this packet went through the server relay
+
+            var toA = $"b-to-a-{i}";
+            before = fx.Server.UdpRelayedCount;
+            obsB.Write(FakeIpv4(a.OverlayIp!, toA, src: b.OverlayIp));
+            await WaitUntilAsync(() => receivedByA.Contains(toA));
+            await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before); // ... and so did the reply direction
+        }
+
+        Assert.True(fx.Server.UdpRelayedCount - beforeFirst >= 3 + 10, $"relayed delta {fx.Server.UdpRelayedCount - beforeFirst} < 13 frames sent");
     }
 
     [Fact]
@@ -197,7 +195,7 @@ public class MeshConnectivityTests
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
         obsA.Write(FakeIpv4(b.OverlayIp!, "ping", src: a.OverlayIp));
         var atB = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
@@ -206,6 +204,90 @@ public class MeshConnectivityTests
         obsB.Write(FakeIpv4(a.OverlayIp!, "pong", src: b.OverlayIp));
         var atA = await receivedByA.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
         Assert.Equal("pong", System.Text.Encoding.UTF8.GetString(atA[20..]));
+    }
+
+    [Fact]
+    public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_And_The_Node_Keeps_Working()
+    {
+        // Types 4/5 were the retired plaintext peer-to-peer Ping/Pong; an old peer may still emit them. The server
+        // relays them verbatim, the receiving node must drop them as unknown types and its data plane must stay intact.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+
+        await using var a = fx.Node(tunA);
+        await using var b = fx.Node(tunB);
+
+        var receivedByB = new ConcurrentQueue<string>();
+        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.Enqueue(System.Text.Encoding.UTF8.GetString(pkt[20..len])); return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
+
+        // A non-member source id: the server must not re-learn a real member's endpoint from this test socket.
+        var strangerId = new byte[16];
+        Random.Shared.NextBytes(strangerId);
+        var bId = Identity.FromDisplay(b.NodeIdHex);
+        using var sock = new UdpClient();
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        var before = fx.Server.UdpRelayedCount;
+        await sock.SendAsync(Wire.Encode((UdpType)4, strangerId, bId, [1, 2, 3]), serverEp, cts.Token);
+        await sock.SendAsync(Wire.Encode((UdpType)5, strangerId, bId, []), serverEp, cts.Token);
+        await WaitUntilAsync(() => fx.Server.UdpRelayedCount >= before + 2); // both reached b's socket
+
+        obsA.Write(FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp));
+        await WaitUntilAsync(() => receivedByB.Contains("after-reserved"));
+    }
+
+    [Fact]
+    public async Task Relaying_To_A_Closed_Client_Port_Does_Not_Stop_The_Server_Udp_Loop()
+    {
+        // Every data-plane frame crosses the relay, so a restarted client's OLD port routinely receives relayed frames until
+        // its next WhoAmI. Windows answers that send with an ICMP port-unreachable reported as WSAECONNRESET on the server
+        // socket's NEXT receive — that must not end the relay loop for the whole network.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create(Psk);
+
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, _) = LoopbackTun.CreatePair();
+        await using var a = fx.Node(tunA);
+        await using var b = fx.Node(tunB);
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
+
+        // Point the relay at a port that then closes — what a client restart on a new port leaves behind.
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        var bId = Identity.FromDisplay(b.NodeIdHex);
+        string deadEp;
+        using (var gone = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+        {
+            deadEp = gone.Client.LocalEndPoint!.ToString()!;
+            await gone.SendAsync(Wire.Encode(UdpType.WhoAmI, bId, [], []), serverEp, cts.Token);
+            await gone.ReceiveAsync(cts.Token); // the WhoAmIResp — the server has taken the probe's source as b's relay target
+        }
+        await WaitUntilAsync(() => fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == b.NodeIdHex && m.ObservedUdp == deadEp));
+
+        var before = fx.Server.UdpRelayedCount;
+        obsA.Write(FakeIpv4(b.OverlayIp!, "to-the-old-port", src: a.OverlayIp)); // A's frames now land on the closed port
+        await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before);
+
+        // The UDP loop must still answer: a fresh WhoAmI gets its WhoAmIResp.
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var strangerId = new byte[16];
+        Random.Shared.NextBytes(strangerId);
+        UdpReceiveResult? answer = null;
+        for (var i = 0; answer is null && i < 10; i++)
+        {
+            await probe.SendAsync(Wire.Encode(UdpType.WhoAmI, strangerId, [], []), serverEp, cts.Token);
+            try { answer = await probe.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), cts.Token); } catch (TimeoutException) { }
+        }
+        Assert.NotNull(answer);
+        Assert.True(Wire.TryParse(answer.Value.Buffer, out var parsed));
+        Assert.Equal(UdpType.WhoAmIResp, parsed.Type);
     }
 
     [Fact]
@@ -226,48 +308,12 @@ public class MeshConnectivityTests
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
 
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
         var largePayload = new string('X', 1200);
         obsA.Write(FakeIpv4(b.OverlayIp!, largePayload, src: a.OverlayIp));
 
         var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
         Assert.Equal(largePayload, System.Text.Encoding.UTF8.GetString(arrived[20..]));
-    }
-
-    [Fact]
-    public async Task FullTunnel_Without_Socket_Exemption_Relays_P2P_Traffic()
-    {
-        // macOS full tunnel has no SO_MARK/protect equivalent: a raw "direct" send to an internet endpoint would match the
-        // /1 default routes and re-enter our own utun (self-encapsulating by whatever gateway is active — switching the
-        // preferred gateway to that peer blackholed all traffic). Unmarked full-tunnel nodes must relay every P2P frame.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
-
-        var (tunA, obsA) = LoopbackTun.CreatePair();
-        var (tunB, obsB) = LoopbackTun.CreatePair();
-
-        await using var a = fx.Node(tunA, with: o => o with { FullTunnel = true });
-        if (a.DirectSendsBypassTunnel)
-        {
-            return; // host exempted the socket (Linux + CAP_NET_ADMIN): relay fallback not in effect here
-        }
-
-        Assert.False(a.DirectSendsBypassTunnel);
-
-        var receivedByB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = obsB.RunAsync((pkt, len, _) => { receivedByB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
-
-        await using var b = fx.Node(tunB);
-        await a.StartAsync(cts.Token);
-        await b.StartAsync(cts.Token);
-
-        // Endpoint must be learned (directory/WhoAmI) even though A never sends raw — otherwise the relay path has nothing to target.
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
-
-        obsA.Write(FakeIpv4(b.OverlayIp!, "relay-despite-known-endpoint", src: a.OverlayIp));
-
-        var arrived = await receivedByB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.Equal("relay-despite-known-endpoint", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 }

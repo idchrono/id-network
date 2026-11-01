@@ -11,9 +11,9 @@ public enum UdpType : byte
     HsInit = 1,     // Noise message 1 (initiator -> responder)
     HsReply = 2,    // Noise message 2 (responder -> initiator)
     Data = 3,       // encrypted IP packet frame
-    Ping = 4,       // liveness / NAT keepalive probe
-    Pong = 5,       // reply to Ping (marks an endpoint as directly reachable)
-    WhoAmI = 6,     // node -> server: report my observed public endpoint (STUN-like)
+    // 4 and 5 are reserved (the retired plaintext peer-to-peer Ping/Pong; the data plane is relay-only) — never reuse them: an old peer
+    // may still send them, and receivers must keep dropping them as unknown types.
+    WhoAmI = 6,    // node -> server: report my observed public endpoint (STUN-like)
     WhoAmIResp = 7, // server -> node: your observed endpoint
 }
 
@@ -78,7 +78,7 @@ public static class Wire
         return true;
     }
 
-    /// <summary>Compact endpoint encoding for WhoAmIResp and punch hints: [family][addr][port BE u16].</summary>
+    /// <summary>Compact endpoint encoding for WhoAmIResp (the node's server-observed public endpoint): [family][addr][port BE u16].</summary>
     public static byte[] EncodeEndpoint(EndPoint ep) => ep switch
     {
         IPEndPoint v4 when v4.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork => Enc((byte)0, v4.Address.GetAddressBytes(), (ushort)v4.Port),

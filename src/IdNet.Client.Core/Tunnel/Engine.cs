@@ -423,13 +423,6 @@ public sealed class Engine
         get { var s = _session; return s is null ? null : (s.LocalExit?.IsLocalDefault == true ? Gateway.Local : s.Node.ActiveGatewayNodeId); }
     }
 
-    /// <summary>Per-peer UDP path state (candidate endpoints / confirmed direct / relay-pinned last rx) for the doctor's
-    /// peer-path check (plan diagnostics-doctor-page #6) — empty while idle. Read-only snapshot, safe from any thread.</summary>
-    public IReadOnlyList<MeshNode.PeerPath> PeerPaths
-    {
-        get { var s = _session; return s is null ? [] : s.Node.GetPeerPaths(); }
-    }
-
     /// <summary>Live DNS-observation status for verification (plan exit-node-domain-rules): whether the local resolver is
     /// a DoH one, whether system DNS was actually redirected through it, how many answers have flowed in so far, what
     /// names were observed most recently, and whether all of that adds up to observation the exit rules can actually use
@@ -709,7 +702,7 @@ public sealed class Engine
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
-                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and direct sends bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route. No Stealth option passed: sealing is unconditional (MeshNode.Options default), plan control-channel-stealth-always-on.
+                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and its relay frames to the server bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route. No Stealth option passed: sealing is unconditional (MeshNode.Options default), plan control-channel-stealth-always-on.
                 Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,

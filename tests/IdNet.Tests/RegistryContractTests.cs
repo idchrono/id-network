@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 public class RegistryContractTests
 {
     private static DeviceStatus Dev(string nodeId, string name, string ip) =>
-        new(nodeId, name, ip, Online: true, DateTime.UtcNow, PublicEndpoint: null);
+        new(nodeId, name, ip, Online: true, DateTime.UtcNow);
 
     [Theory]
     [InlineData("home-net", true)]

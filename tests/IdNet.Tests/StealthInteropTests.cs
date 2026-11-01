@@ -109,8 +109,8 @@ public class StealthInteropTests
                 serverDiag.Any(l => l.Contains("sniffed STEALTH envelope — sealed both ways")) &&
                 serverDiag.Any(l => l.Contains("sniffed PLAIN json")), 10_000);
 
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
-        var aIp = a.OverlayIp!; // registration awaited above — endpoints exist only after both nodes hold their overlay IPs
+        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
+        var aIp = a.OverlayIp!; // registration awaited above — relay-ready implies both nodes hold their overlay IPs
         var bIp = b.OverlayIp!;
 
         // The plain peer initiates first: its plain HsInit is accepted by the stealth node, which mirrors the

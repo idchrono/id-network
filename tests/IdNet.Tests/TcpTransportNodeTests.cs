@@ -133,7 +133,7 @@ public class TcpTransportNodeTests
             Assert.True(a.DataLinkUp && b.DataLinkUp);
             Assert.Equal("tcp", TransportOf(fx, a));
             Assert.Equal("tcp", TransportOf(fx, b));
-            Assert.Equal(0, a.UdpFramesSent);   // no direct/candidate/relay datagram...
+            Assert.Equal(0, a.UdpFramesSent);   // no UDP datagram at all...
             Assert.Equal(0, b.UdpFramesSent);
             Assert.Null(ObservedUdpOf(fx, a));  // ...and not even a WhoAmI: the server never saw a UDP packet from them
             Assert.Null(ObservedUdpOf(fx, b));

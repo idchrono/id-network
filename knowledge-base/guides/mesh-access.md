@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
@@ -18,9 +18,9 @@ sources:
 Every member of the network gets an overlay IP (`100.64.x.y`) and answers under the DNS name
 **`<name>.default.idnet`**, where `<name>` is its sanitized device label (the "Add device" name on the server) —
 the single hosted network is `default`. From any connected member you can therefore `ssh user@office-pc.default.idnet`,
-run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — direct P2P with relay fallback underneath (see
+run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — every frame rides the server relay underneath (see
 [node-agent.md](../core/node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
-This is peer-to-peer only — to reach a physical LAN device *behind* a connected member, use that member's
+This reaches mesh members only — to reach a physical LAN device *behind* a connected member, use that member's
 [port forwards](../features/port-forwarding/port-forwarding.md), which relay a listen port to a LAN target.
 Receivers can trust the overlay source: the **inbound source-IP anti-spoofing** policy ensures every decrypted
 packet carries only the source its sender is entitled to ([security-and-limitations.md](../core/security-and-limitations.md)),
@@ -49,7 +49,7 @@ outside the tunnel and cannot reach peers at all):
 | Mode | What reaches peers directly | Notes |
 | --- | --- | --- |
 | **Mesh only** | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface; nothing else on the host is touched. |
-| **Full tunnel** (default) | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Peer-to-peer traffic is still addressed straight at the peer. Only *internet* egress changes. On Android the apps of a "this device" group are left out of the tunnel (`AddDisallowedApplication`) and reach no peer. |
+| **Full tunnel** (default) | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Mesh traffic is still addressed to the peer (end-to-end encrypted, carried by the server relay). Only *internet* egress changes. On Android the apps of a "this device" group are left out of the tunnel (`AddDisallowedApplication`) and reach no peer. |
 | **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the tunnel at all | The phone restricts the tunnel to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect runs Mesh only. |
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live

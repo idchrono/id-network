@@ -14,8 +14,8 @@ public class DnsServerTests
     private static (InMemoryNetworkRegistry Reg, DnsServer Dns) StartFixture()
     {
         var reg = new InMemoryNetworkRegistry();
-        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow, null));
-        reg.UpsertDevice(new DeviceStatus("bb22", "other", "100.64.0.5", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
+        reg.UpsertDevice(new DeviceStatus("bb22", "other", "100.64.0.5", true, DateTime.UtcNow));
         var dns = new DnsServer(reg, 0);
         dns.Start();
         return (reg, dns);
@@ -52,7 +52,7 @@ public class DnsServerTests
     {
         var (reg, dns) = StartFixture();
         await using var _dns = dns;
-        reg.UpsertDevice(new DeviceStatus("cc33", "alice-pc", "100.64.0.20", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("cc33", "alice-pc", "100.64.0.20", true, DateTime.UtcNow));
         // "alice.pc" normalizes to "alice-pc" — the same normalization the server applied at registration.
         var (rcode, answers) = Query(dns, "alice.pc.work.idnet");
         Assert.Equal(DnsWire.RcodeNoError, rcode);

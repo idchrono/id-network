@@ -4,7 +4,7 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
@@ -597,8 +597,8 @@ The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; range
   sample, or a newest sample older than the window start → the whole `host` property is omitted**, never faked with
   zeros; a delta with nothing newer keeps `host` with `history: []`. `diskPath` and `loadAvg` are read LIVE per
   request (persisted rows don't carry them; off-Linux they simply omit themselves). Counters cover everything the server RELAYS for that node plus the
-  exit subset (`exitTxBytes`/`exitRxBytes`); direct peer-to-peer transfers that never transit the server are not
-  counted anywhere here.
+  exit subset (`exitTxBytes`/`exitRxBytes`) — with the relay-only data plane that is all of the node's mesh and exit
+  traffic.
 
 ### GET /api/events — presence stream (SSE)
 

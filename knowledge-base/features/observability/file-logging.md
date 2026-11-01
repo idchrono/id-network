@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
@@ -123,7 +123,7 @@ lowercase name. What lands where:
 
 | level | used for | store + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
 |---|---|---|---|---|
-| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/endpoints/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded exit-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded exit-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
 | `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
 | `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
 | `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |

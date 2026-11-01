@@ -59,7 +59,7 @@ public class DnsDohForwardTests
     private static InMemoryNetworkRegistry Registry()
     {
         var reg = new InMemoryNetworkRegistry();
-        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow, null));
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
         return reg;
     }
 

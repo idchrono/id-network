@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
@@ -299,18 +299,20 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   [tcp transport](#tcp-data-plane-transport) need only the TCP port — their whole data plane rides it.)
 - **Secret mismatch / revoked** → a node registers but is rejected (bad MAC, or `client revoked`) and never gets an
   overlay IP; the server logs the refusal reason (`[mesh] ! refused … : <reason>`). For a revoked device, re-add it.
-- **No direct path** (symmetric NAT): traffic transparently falls back to server relay — connectivity still works, just
-  slower.
+- **NAT type does not matter**: the data plane is relay-only — every frame goes client → server → client — so a client
+  needs only outbound UDP to the server's port (or the [tcp transport](#tcp-data-plane-transport)). The server's
+  per-minute `udp: rx=… relayed=… dropped=…` debug line shows relaying; `dropped=` growth means it has no known
+  endpoint/link for the destination yet.
 - **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
   activity. `clients.json`/`networks.json` persist under `/var/lib/idnet`, so records survive. tcp-transport nodes
   re-open their data-link with the new registration's token on their own.
 
 ### TCP data-plane transport
 
-Each client chooses its data-plane transport (plan tcp-data-transport): **`udp`** (default — direct peer-to-peer where
-NAT allows, server relay otherwise) or **`tcp`** — every mesh frame of that client rides ONE TCP connection (the
+Each client chooses its data-plane transport (plan tcp-data-transport): **`udp`** (default — UDP to the server, which
+relays every frame) or **`tcp`** — every mesh frame of that client rides ONE TCP connection (the
 *data-link*) to the server's existing control port (`7443/tcp`, no extra port or firewall rule) and is relayed by the
-server, even between two peers that could talk directly. udp and tcp clients interoperate freely; the server needs no
+server exactly like UDP frames. udp and tcp clients interoperate freely; the server needs no
 configuration (a current server always offers data-links; an older server simply leaves tcp-configured clients on UDP —
 the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`).
 
@@ -319,9 +321,8 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 - **TCP-over-TCP caveat**: on randomly lossy links inner TCP flows can do WORSE than over UDP (the outer TCP stream
   blocks every peer behind one lost segment — head-of-line — and both layers retransmit). All of a client's peers
   share its one link.
-- **Server load**: every tcp client's traffic — including its exit-node traffic, and an exit node running tcp
-  carries ALL its clients' exit traffic through the server — transits the VPS, with one extra TCP connection per tcp
-  client. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
+- **Server load**: the transport does not change WHAT transits the VPS (with the relay-only data plane every client's
+  traffic does, either way); tcp adds one TCP connection per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
   clients table marks online tcp clients with a `tcp` badge.
 - **How to set it**: desktop — Connection page transport selector (or `"Transport": "tcp"` in
   `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run
@@ -488,8 +489,8 @@ ufw (preferred when installed) — the rules in the order they are applied:
   reachable without a rule, and **any port you publish in compose is public whatever ufw says**: bind admin-ish ports
   to loopback (`127.0.0.1:8123:81`). A proxy that is *not* in Docker (native nginx, `network_mode: host`) needs
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
-- **Embedded exit node**: its mesh socket's ephemeral UDP port gets no rule. Replies to flows it starts pass via
-  conntrack; peers that would reach it inbound-first fall back to the server relay.
+- **Embedded exit node**: its mesh socket's ephemeral UDP port needs no rule — the exit rides a loopback data-link, and
+  every member reaches it through the server relay (the data plane is relay-only).
 - **Cloud firewall**: still open the idnet ports (and 80/443, the downloads port) in the provider's firewall if it
   has one — `--firewall` only manages the host.
 - **Preview** without changing anything — the deploy's dry run prints the exact remote command, and the script has
