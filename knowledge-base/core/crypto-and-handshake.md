@@ -4,12 +4,22 @@ title: Cryptography & handshake
 description: Primitives and XK-like authenticated key exchange, transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/qwen3.8, at: 2026-09-22T00:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T05:37:25Z }
+sources:
+  - id: plan-noise-ik-elligator2
+    resource: https://github.com/idchrono/id-network/issues/16
+    title: "Crypto core: Noise IK (Noise_IK_25519_ChaChaPoly_SHA256) with Elligator2-encoded ephemerals, vector-tested"
+  - id: noise-ik
+    resource: ../../src/IdNet.Core/Crypto/NoiseIK.cs
+    title: NoiseIK, NoiseSymmetricState, IEphemeralCodec, IdentityCodec, Elligator2Codec
+  - id: elligator2
+    resource: ../../src/IdNet.Core/Crypto/Elligator2.cs
+    title: Elligator2 (Decode, TryEncode, GenerateHiddenKeyPair)
 ---
 
 # Cryptography & handshake
 
-All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet.
+All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet. `NoiseIK.cs` and `Elligator2.cs` add a standard Noise IK handshake and Elligator2 key hiding for future client ↔ server sessions; they are tested but not used by any code path yet (see [Noise IK](#noise-ik-client--server) and [Elligator2](#elligator2-encoding) below).
 
 > ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
 
@@ -75,6 +85,92 @@ One `CipherState` per direction. A frame is:
 - The AEAD nonce comes from the same counter; the 8-byte header is passed as **associated data**, so a frame cannot be reordered or replayed without breaking its tag.
 - A **sliding-window replay guard** (window = 64 frames) additionally rejects captured-but-valid-looking replays: it tracks the highest accepted counter plus a 64-bit bitmap of recent counters, tolerating UDP reordering up to 64 behind and dropping duplicates or too-old frames (`IsFresh`/`MarkAccepted`).
 - `Reset(newKey)` zeroes counters + keys for reuse after a re-handshake on the same connection.
+
+## Noise IK (client ↔ server)
+
+> **Status: primitives ready, not yet wired (see #17).** `src/IdNet.Core/Crypto/NoiseIK.cs` is complete and vector-tested, but nothing in `MeshNode`, `CoordinationServer` or `ControlCryptoStream` calls it yet; the control channel and UDP still use the network-wide PSK. It is meant for per-client client ↔ server sessions (client static = its server-minted X25519 node key, server static = a new X25519 key pair). The peer ↔ peer XK-like handshake above is unrelated and unchanged. Like the rest of this file, it has **not had an external security audit**.
+
+**Pattern** `Noise_IK_25519_ChaChaPoly_SHA256` (`NoiseIK.ProtocolName`), Noise spec rev 34, implemented on the project's own primitives (no external Noise library):
+
+```
+<- s
+...
+-> e, es, s, ss
+<- e, ee, se
+```
+
+- **Symmetric state** (`internal NoiseSymmetricState`, spec §5.1–5.2): `h`, `ck`, `k`, `n` with `MixHash`, `MixKey`, `EncryptAndHash` / `DecryptAndHash` (AD = `h`) and `Split`. Hash SHA-256; AEAD = `Crypto.Seal` / `Open` (ChaCha20-Poly1305, nonce = 4 zero bytes ‖ `n` as u64 LE — already the Noise format); nonce 2^64−1 is reserved and throws. The Noise HKDF is RFC 5869 with salt = `ck`, ikm = DH output, empty info, 64 bytes (via `Crypto.HmacSha256`) — deliberately **not** `Crypto.HkdfSplit`, which takes `ck` as IKM with no salt.
+- **Initialisation and prologue.** `h = ck` = the protocol name (exactly 32 bytes, so used unhashed), then `MixHash(prologue)`, then `MixHash(responder static)` for the `<- s` pre-message. Both sides must pass the same prologue, otherwise message 1 fails to decrypt.
+- **Initiator** knows the responder's static public key; the **responder** learns the initiator's static key from m1. `ReadMessage1` proves nothing about freshness or authorisation — the caller decides whether it trusts that static key.
+
+**Ephemeral codec seam.** The `e` tokens go through `IEphemeralCodec` (`Generate()` → `EphemeralKeyPair(PrivateKey, Wire)`, `Decode(wire)` → X25519 u). Both codecs put exactly 32 bytes (`NoiseIK.EphemeralLength`) on the wire:
+
+| Codec | Wire bytes for `e` | Use |
+|---|---|---|
+| `IdentityCodec.Instance` | the X25519 public key as is (standard Noise) | official test vectors; recognisable on the wire |
+| `Elligator2Codec.Instance` | an Elligator2 representative from `Elligator2.GenerateHiddenKeyPair()` | production: indistinguishable from random bytes |
+
+The transcript always mixes the **decoded** public key, on both sides (the sender decodes its own wire bytes too). With `IdentityCodec` that is exactly standard Noise, so the vectors stay valid. With `Elligator2Codec` it is the *dirty* u the representative decodes to (see below), not the clean public key of the private key: the receiver can only see the dirty u, so the sender must hash the same bytes. DH against the dirty u equals DH against the clean key, so the key schedule is unaffected. Consequence: the two most significant bits of a representative, which `Decode` ignores, are **not authenticated** — flipping them on the wire changes neither the transcript nor any derived key (tested), which is harmless. Any other bit flip fails the handshake.
+
+**API**
+
+| Member | Meaning |
+|---|---|
+| `new NoiseIK.Initiator(localStaticPriv, remoteStaticPub, prologue, codec, ephemeral = null)` | `ephemeral` (copied) is for test vectors only; `null` generates one with `codec`. Reusing an ephemeral destroys forward secrecy. |
+| `Initiator.WriteMessage1(payload)` → m1 | `-> e, es, s, ss` + payload |
+| `Initiator.ReadMessage2(m2)` → payload | `<- e, ee, se`; authenticates the responder |
+| `new NoiseIK.Responder(localStaticPriv, prologue, codec, ephemeral = null)` | |
+| `Responder.ReadMessage1(m1)` → `(RemoteStaticPub, Payload)` | |
+| `Responder.WriteMessage2(payload)` → m2 | |
+| `Split()` → `(SendKey, RecvKey)` | once, after the last message; zeroes the remaining handshake state |
+| `HandshakeHash` | final `h` (a copy), for channel binding; throws `InvalidOperationException` before completion or after a failure |
+| `Message1Length(p)`, `Message2Length(p)`, `EphemeralLength` = 32, `MaxMessageLength` = 65535 | size helpers |
+
+**Message sizes** (payload length `p`, AEAD tag 16; asserted by tests):
+
+| Message | Layout | Size |
+|---|---|---|
+| m1 | `e(32) ‖ EncryptAndHash(s_I)(32+16) ‖ EncryptAndHash(payload)(p+16)` | 96 + p |
+| m2 | `e(32) ‖ EncryptAndHash(payload)(p+16)` | 48 + p |
+
+Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload throws `ArgumentException` before any state change (the object stays usable).
+
+**Split direction.** `Split()` derives `(k1, k2)` from the final `ck`: k1 encrypts initiator → responder, k2 the reverse. The initiator gets `SendKey = k1, RecvKey = k2`, the responder the opposite, with nonces 0, 1, … per direction in `Crypto.Seal` format. Transport framing, padding, replay windows and rekeying are not part of this primitive (they come with #17).
+
+**Failure and poisoning.** Each step runs exactly once and in order (initiator `WriteMessage1` → `ReadMessage2` → `Split`; responder `ReadMessage1` → `WriteMessage2` → `Split`); anything else throws `InvalidOperationException`. Any failure inside a step — wrong length, AEAD authentication failure (tampered byte, wrong responder static, mismatched prologue), an all-zero DH result from a low-order peer key — **poisons** the object: static and ephemeral private keys, `ck`, `h` and `k` are zeroed with `CryptographicOperations.ZeroMemory`, `CryptographicFailure` is thrown, and every later step or `Split` throws `CryptographicFailure` too. A failed handshake is never retried; start a new one. On success the private keys are zeroed as soon as the handshake completes, `ck` by `Split`. Low-order keys: BouncyCastle's `X25519Agreement` (inside `Crypto.Dh`) already throws on an all-zero result; `NoiseIK` maps that to `CryptographicFailure` and also checks the output with a branch-free OR.
+
+**Constant time.** Secrets only flow through X25519 (BouncyCastle, constant time), HMAC-SHA256 and ChaCha20-Poly1305; branches depend only on lengths, state and step success. Not thread-safe (one handshake per thread).
+
+**Test vectors** (`tests/IdNet.Tests/Vectors/NoiseIKVectors.cs`, `NoiseIKTests.cs`): every `Noise_IK_25519_ChaChaPoly_SHA256` entry of the official vector files as shipped by snow — <https://github.com/mcginty/snow> at commit `8ac60f51cfe3e010c84f0a454cc575ad9204fa12`, `tests/vectors/cacophony.txt` (1 entry; cacophony is released under the Unlicense) and `tests/vectors/snow.txt` (1 entry; snow is Apache-2.0 OR MIT). Both run with `IdentityCodec`: m1/m2 byte-exact, payloads, the cacophony handshake hash, crosswise split keys and all 6 transport messages. Property and negative tests cover the Elligator2-codec round trip, every-byte tampering of m1/m2, wrong responder static, truncation, reuse, low-order points and zeroing after a failure.
+
+**Measured cost** (full handshake = both objects, m1, m2, both `Split`, including generating both ephemerals; 100 iterations on the x86 dev machine, Debug build): **≈ 5 ms with `Elligator2Codec`** (4.8–5.2 ms; 5.9 ms in one Release run) and **≈ 1 ms with `IdentityCodec`** (0.8–1.0 ms). The planning estimate was 0.5–1 ms; the Elligator codec is about 5× over it. The extra ~4 ms is the two hidden key pairs (rejection sampling plus `BigInteger` field arithmetic, ~0.5–0.9 ms CPU each). Timings are noisy on that machine and not yet measured on ARM.
+
+## Elligator2 encoding
+
+> **Status: primitives ready, not yet wired (see #17).** `src/IdNet.Core/Crypto/Elligator2.cs` is used only by `Elligator2Codec` in `NoiseIK.cs`, which nothing calls yet. Not externally audited.
+
+Purpose: make ephemeral keys on the wire indistinguishable from uniform random bytes. A raw Curve25519 public key is a DPI fingerprint (top bit always clear, low bits that reveal the subgroup). Elligator2 maps between Montgomery u-coordinates and 32-byte **representatives**.
+
+**Port of Monocypher.** The code is a line-by-line port of Monocypher's Elligator scheme (`crypto_elligator_map`, `crypto_elligator_rev`, `crypto_x25519_dirty_fast`, `crypto_elligator_key_pair` in `src/monocypher.c`) — <https://github.com/LoupVaillant/Monocypher> at commit `f5f0a19a5dc6c14a49adb3cd63ea79a60f6ba77b`, licence BSD-2-Clause OR CC0-1.0. Nothing is written from scratch.
+
+| Member | Map | Behaviour |
+|---|---|---|
+| `Elligator2.Decode(representative)` → u | direct (`crypto_elligator_map`) | total: every 32-byte string decodes; the top 2 bits are ignored, so the 254-bit r is always canonical; output is a canonical 32-byte u |
+| `Elligator2.TryEncode(u, tweak, representative)` → bool | inverse (`crypto_elligator_rev`) | a representative exists iff u ≠ −A and −2u(u + A) is a square (about half of all u, independent of the tweak); tweak bit 0 picks the root (v sign), bits 6–7 become the representative's top 2 bits; the non-negative root is taken, so r < 2^254; false → output zeroed |
+| `Elligator2.GenerateHiddenKeyPair()` → `(Priv, Pub, Representative)` | `crypto_elligator_key_pair` | random private key + random tweak, retry until the dirty public key encodes (~2 tries); `Pub` is the clean public key, for diagnostics only — the wire carries `Representative` |
+
+One deliberate difference from Monocypher's C code: `TryEncode` **rejects u = −A** (as the paper and Monocypher's reference `elligator.py` do); the C code returns representative 0, which decodes to 0, not −A. No upstream vector covers that input.
+
+**Dirty keys — why.** A clean X25519 public key is always in the prime-order subgroup. Only one curve point in eight is, so representatives of clean keys decode to points an observer can test for subgroup membership — a perfect distinguisher. Following Monocypher, the encoded key is *dirty*: `[clamp(k)]·B + [k mod 8]·lop`, where lop is a point of order 8 and `k mod 8` are the 3 low bits of the raw private key (cleared by clamping, so not key material). The encoded point is then uniform over the whole curve. The peer's clamped scalar is a multiple of 8 and annihilates the low-order component, so `X25519(peerPriv, Decode(representative)) == X25519(peerPriv, Pub)` (property test, 1 000 iterations). The dirty u is computed from two constant-time BouncyCastle X25519 calls (scalars `clamp(k)` and `clamp(k) + 8`), y-recovery without a square root, and a Montgomery chord addition with the public low-order table entry; 36 dirty-key vectors generated with Monocypher's reference `elligator_scalarmult.py` pin the result.
+
+**Random top bits.** The inverse map produces only 254-bit values, so the two most significant bits of every representative are random tweak bits; `Decode` ignores them. A test over 10 000 generated representatives checks every one of the 256 bit positions is within 0.5 ± 0.03.
+
+**Variable time on public values only.** GF(2^255−19) arithmetic uses `System.Numerics.BigInteger` and is **variable-time on purpose**. The private scalar only goes through BouncyCastle's constant-time X25519; the `BigInteger` code works on the clean point P, P + [8]B, the dirty point D and the cofactor c, all of which anyone can compute from the published dirty key, so timing reveals nothing about the scalar modulo the group order. Keys that fail to encode are discarded and never published. The only branch on raw secret bits not in Monocypher is the clamped-scalar overflow case, taken with probability 2^-252. Cost: ~0.5–0.9 ms CPU per hidden key pair on the x86 dev machine.
+
+**Test vectors** (`tests/IdNet.Tests/Elligator2Tests.cs`, data inline with source, commit and licence in the header), all from Monocypher at `f5f0a19`:
+- direct map: 92 (representative, u) pairs — `tests/gen/vectors/elligator_dir` plus the deterministic output of `tests/gen/elligator-direct.py` (seed 12345), the same `elligator_dir.all.vec` upstream's `test.c` uses;
+- inverse map: 77 (u, tweak, status, representative) vectors, 9 of them "no representative" — `tests/gen/vectors/elligator_inv` plus `tests/gen/elligator-inverse.py` (seed 12345);
+- dirty keys: 36 vectors from `tests/gen/elligator_scalarmult.py` (Monocypher ships none for `crypto_x25519_dirty_fast` / `crypto_elligator_key_pair`; its `test.c` checks them only by properties).
 
 ## Known gaps / hardening TODOs (be honest)
 
