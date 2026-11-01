@@ -785,7 +785,7 @@ public sealed class RouteModeEngineTests
         public Profile AddProfile(MeshServerFixture fx)
         {
             var (cfg, _) = fx.Mint();
-            return App.UpsertProfile(new Profile
+            return App.AddProfile(new Profile
             {
                 Name = "route-mode",
                 Host = "127.0.0.1",

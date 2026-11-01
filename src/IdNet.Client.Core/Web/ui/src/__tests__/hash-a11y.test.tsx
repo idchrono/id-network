@@ -287,7 +287,7 @@ describe("accessibility sweep", () => {
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ["#new-profile", "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#new-app-group", "#add-app"]) { // #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #new-app-group / #add-app = the app groups modals (name + gateway; group pick + search box)
+    for (const opener of ['#profiles button[aria-label="edit"]', "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#new-app-group", "#add-app"]) { // the profile row's edit = the rename modal (plan import-only-profiles: its one input is the name); #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #new-app-group / #add-app = the app groups modals (name + gateway; group pick + search box)
       act(() => (root.querySelector(opener) as HTMLButtonElement).click());
       const dlg = document.querySelector('[role="dialog"]')!;
       expect(dlg).not.toBeNull();

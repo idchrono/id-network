@@ -233,7 +233,7 @@ describe("exit-node target picker", () => {
     expect(label.title).toContain("unmatched traffic goes");
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
     expect(gwSel(c).closest(".conn-settings")).not.toBeNull();
-    expect(gwSel(c).closest(".card-block")?.querySelector("#new-profile")).not.toBeNull(); // the only card around it is the Connection card
+    expect(gwSel(c).closest(".card-block")?.querySelector("#import-cfg")).not.toBeNull(); // the only card around it is the Connection card
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],

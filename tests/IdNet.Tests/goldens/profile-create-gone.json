@@ -1,0 +1,8 @@
+{
+  "method": "POST",
+  "path": "/api/profiles",
+  "status": 405,
+  "contentType": null,
+  "contentDisposition": "",
+  "body": ""
+}

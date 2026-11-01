@@ -36,7 +36,7 @@ public sealed class DesiredConnectionSupervisorTests
         var clients = new ClientStore(null, networks.Snapshot().Psk);
         var cfg = clients.CreateClient("self-heal", serverHost: "127.0.0.1");
 
-        var p = fx.App.UpsertProfile(new Profile { Name = "tunnel", Host = "127.0.0.1", TcpPort = tcpPort, UdpPort = udpPort, PskHex = cfg.PskHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
+        var p = fx.App.AddProfile(new Profile { Name = "tunnel", Host = "127.0.0.1", TcpPort = tcpPort, UdpPort = udpPort, PskHex = cfg.PskHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
 
         int transientFailures = 0;
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
@@ -73,7 +73,7 @@ public sealed class DesiredConnectionSupervisorTests
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } else { Interlocked.Increment(ref fatalFailures); } };
 
         var (cfg, _) = server.Mint(); // a REAL record exists — the identity below is deliberately NOT one of them (the lookup misses before any MAC check, so this refuses as unknown client regardless of its PSK)
-        var p = fx.App.UpsertProfile(new Profile { Name = "unknown", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfg.PskHex, NodeKeyHex = new string('a', 64), Network = cfg.Network });
+        var p = fx.App.AddProfile(new Profile { Name = "unknown", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfg.PskHex, NodeKeyHex = new string('a', 64), Network = cfg.Network });
 
         Assert.Null(fx.App.RequestConnect(p)); // a NON-restore entry point: the request passes validation and is handed to the engine — the rejection arrives asynchronously
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref fatalFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
@@ -175,8 +175,8 @@ public sealed class DesiredConnectionSupervisorTests
 
         int aPort = FreeLoopbackPort();
         int bTcp = FreeLoopbackPort(), bUdp = FreeLoopbackPort(); // reserved now (dead), re-bound by the in-process server later — B's profile already points at them
-        var a = fx.App.UpsertProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = new string('a', 64), NodeKeyHex = new string('b', 64), Network = NetworkInfo.DefaultNetworkId });
-        var b = fx.App.UpsertProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = bTcp, UdpPort = bUdp, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
+        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = new string('a', 64), NodeKeyHex = new string('b', 64), Network = NetworkInfo.DefaultNetworkId });
+        var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = bTcp, UdpPort = bUdp, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
 
         Assert.Null(fx.App.RequestConnect(a)); // desire names A; its registration dies on the refused dial
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
@@ -210,7 +210,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         // A points at a dead port (transient class — its credentials never matter because registration is never reached)
         int aPort = FreeLoopbackPort();
-        var a = fx.App.UpsertProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = Convert.ToHexString(ControlClient.PskDefault), NodeKeyHex = new string('a', 64), Network = NetworkInfo.DefaultNetworkId });
+        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = Convert.ToHexString(ControlClient.PskDefault), NodeKeyHex = new string('a', 64), Network = NetworkInfo.DefaultNetworkId });
 
         Assert.Null(fx.App.RequestConnect(a));
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // A's retry is now pending at +1 s
@@ -219,7 +219,7 @@ public sealed class DesiredConnectionSupervisorTests
         try
         {
             int retriesBefore = RetryLineCount(); // AppLog is process-wide and earlier tests in this class left retry lines in its ring — assert on what THIS test adds, not an absolute zero
-            var b = fx.App.UpsertProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
+            var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
             Assert.Null(fx.App.RequestConnect(b)); // the user's own connect lands inside A's backoff window: generation bump kills A's pending retry; state goes Connecting…
 
             await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000); // …and settles Connected. Every StateChanged frame in between was a wake-up for the supervisor — all of them no-ops on the State gate (AC "zero actions while State ∈ {Connecting, Connected}")
@@ -254,7 +254,7 @@ public sealed class DesiredConnectionSupervisorTests
         }
 
         /// <summary>A profile that passes every validation check but points at a dead control port — deterministic transient failure (refused dial) without any server fixture.</summary>
-        public Profile AddDeadProfile(string name, int tcpPort) => App.UpsertProfile(new Profile
+        public Profile AddDeadProfile(string name, int tcpPort) => App.AddProfile(new Profile
         {
             Name = name,
             Host = "127.0.0.1",

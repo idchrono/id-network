@@ -46,7 +46,7 @@ public sealed class DesiredConnectionStateTests
 
         /// <summary>A profile that passes every validation check, so Engine.Connect starts a (loopback-TUN) session whose
         /// handshake may fail in the background — the recorded intent is what the test asserts.</summary>
-        public Profile AddProfile(string name, string host = "127.0.0.1") => App.UpsertProfile(new Profile
+        public Profile AddProfile(string name, string host = "127.0.0.1") => App.AddProfile(new Profile
         {
             Name = name,
             Host = host,

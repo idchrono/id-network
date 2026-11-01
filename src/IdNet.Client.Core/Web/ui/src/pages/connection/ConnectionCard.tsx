@@ -1,4 +1,5 @@
-// The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with import/new-profile, then three stacked
+// The Connection card below the hoisted ConnectBar (plan dashboard-redesign item 13): a head row with "import config" — the only way
+// to add a profile since plan import-only-profiles (#20) — then three stacked
 // labelled setting lines (.conn-settings) — the Routing mode select (plan route-mode-selector, a native select with a #route-mode-desc line since
 // plan route-mode-combobox; two options since plan full-tunnel-app-domain-rules: Full tunnel, which applies the selected apps and the domain
 // rules and sends the rest to the Exit node line's target, and Mesh only) and Transport, each with its ApplyBadge, then Exit node — Full
@@ -26,7 +27,7 @@ const MODE_WORDS: Record<RouteMode, string> = {
 // picker; its own store subscription still re-renders it on a state frame
 const ExitNodeLine = memo(ExitNodeSetting);
 
-export default function ConnectionCard({ onImport, onNewProfile }: { onImport: () => void; onNewProfile: () => void }) {
+export default function ConnectionCard({ onImport }: { onImport: () => void }) {
   const { d, api, toast, getState } = useClient();
   const s = useStore(
     (x) => ({
@@ -89,9 +90,6 @@ export default function ConnectionCard({ onImport, onNewProfile }: { onImport: (
         <span className="spacer"></span>
         <button id="import-cfg" className="ghost" onClick={onImport}>
           import config
-        </button>
-        <button id="new-profile" className="primary" onClick={onNewProfile}>
-          + new profile
         </button>
       </div>
 

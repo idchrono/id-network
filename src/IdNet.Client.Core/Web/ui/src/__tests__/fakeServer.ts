@@ -9,6 +9,10 @@
 // /api/logs/level keeps state across calls (seeded from the override row; a valid PUT moves it and flips source to "settings",
 // anything else gets the endpoint's 400 wording), POST /api/logs/clean reports the seed's >7-day rows with their bounds, and
 // GET /api/logs/archive?<filters> streams those matches as rendered text typed application/gzip.
+// Since plan import-only-profiles (#20) profiles come only from an import: POST /api/profiles is gone (the desktop host's 405), and
+// PUT /api/profiles/{id} is a rename like ProfilesApi — a JSON object whose ONLY key is a non-blank `name` (any other key, a blank name or
+// a non-object body → that endpoint's 400 wording; an unknown id → 404), which the next GET /api/profiles reads back. An empty profile list is
+// the override `{ "/api/profiles": NO_PROFILES }` (the host's answer with nothing imported yet); with it POST /api/connect answers TunnelApi's 400.
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, vi } from "vitest";
@@ -25,6 +29,9 @@ export const RESPONSES: Record<string, unknown> = {
   "/api/domains": { domains: [] },
   "/api/update": {},
 };
+
+/** GET /api/profiles with nothing imported yet: an empty list, `activeId` omitted (the host's serializer drops the null). */
+export const NO_PROFILES = { profiles: [] };
 
 /** Override key holding the WireLogEntry[] seed that paged GET /api/logs?<filters> answers are computed from ([] default). */
 export const LOG_SEED_KEY = "/api/logs:paged";
@@ -144,6 +151,11 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
       }
       return { status: 200, ok: true, statusText: "OK", json: async () => ({ ...logLevel }) };
     }
+    if (path === "/api/profiles" && _init?.method === "POST") return { status: 405, ok: false, statusText: "Method Not Allowed", json: async () => ({}) };
+    if (path === "/api/connect" && _init?.method === "POST" && !((table["/api/profiles"] as { profiles?: unknown[] } | undefined)?.profiles?.length))
+      return { status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "no profile — import a config first" }) };
+    const pm = /^\/api\/profiles\/([^/?]+)$/.exec(path);
+    if (pm && _init?.method === "PUT") return renameProfile(table, decodeURIComponent(pm[1]), _init.body);
     if (path === "/api/logs/clean" && _init?.method === "POST") {
       const cutoff = Date.now() - 7 * 86_400_000; // the endpoint's fixed CleanOlderThanDays horizon
       const doomed = seed.map((e) => (e.tsUtc ? Date.parse(e.tsUtc) : NaN)).filter((t) => !Number.isNaN(t) && t < cutoff).sort((a, b) => a - b);
@@ -186,6 +198,28 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
+}
+
+// PUT /api/profiles/{id} as ProfilesApi answers it (plan import-only-profiles): the body is validated before the id lookup; a rename
+// replaces the table's /api/profiles row with a copy (never mutating the shared RESPONSES) so the next GET reads the new name back.
+function renameProfile(table: Record<string, unknown>, id: string, raw: BodyInit | null | undefined) {
+  const fail = (status: number, statusText: string, error: string) => ({ status, ok: false, statusText, json: async () => ({ error }) });
+  let body: unknown;
+  try {
+    body = JSON.parse(String(raw ?? ""));
+  } catch {
+    body = undefined;
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return fail(400, "Bad Request", "a JSON object body is required");
+  if (Object.keys(body).some((k) => k !== "name")) return fail(400, "Bad Request", "only 'name' can be changed — import a new config to change the server");
+  const name = (body as { name?: unknown }).name;
+  if (typeof name !== "string" || !name.trim()) return fail(400, "Bad Request", "'name' is required");
+  const list = (table["/api/profiles"] ?? { profiles: [] }) as { profiles?: { id: string; name: string }[] };
+  const prof = (list.profiles ?? []).find((p) => p.id === id);
+  if (!prof) return fail(404, "Not Found", `unknown profile '${id}'`);
+  const renamed = { ...prof, name: name.trim() };
+  table["/api/profiles"] = { ...list, profiles: (list.profiles ?? []).map((p) => (p.id === id ? renamed : p)) };
+  return { status: 200, ok: true, statusText: "OK", json: async () => ({ profile: renamed }) };
 }
 
 /** Makes PUT /api/routing stateful the way RoutingApi merges it (plan traffic-rules-app-groups' save → re-fetch round trip): top-level

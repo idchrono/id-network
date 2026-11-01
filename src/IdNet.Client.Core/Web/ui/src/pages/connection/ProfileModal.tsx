@@ -1,39 +1,37 @@
-// The new/edit profile modal (app.js's openProfileModal). An imported profile (nodeKeyHex) keeps its stored PSK — the
-// field shows "(imported — unchanged)" and the original pskHex is re-sent untouched.
+// The edit-profile modal (app.js's openProfileModal, cut down by plan import-only-profiles #20): a profile only ever comes from
+// importing a server-generated config, so the one thing a user may change is its local display NAME. The server side — host,
+// tcp/udp ports — and the device identity (device name, client id) are shown as plain read-only rows, not inputs, and the network key is
+// not shown at all; changing any of those means importing a new config. Save sends PUT /api/profiles/{id} with exactly {name}
+// (the endpoint 400s on any other key) and selects the renamed profile, as editing always did.
 import { useState } from "react";
 import Modal from "../../components/Modal";
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
 
-export default function ProfileModal({ existing, onClose }: { existing?: Profile; onClose: () => void }) {
+// One read-only "label: value" row — a caption + plain text (no form control, so nothing to focus or label)
+function ReadOnlyRow({ id, label, value }: { id: string; label: string; value: string }) {
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <div id={id} className="mono">
+        {value}
+      </div>
+    </div>
+  );
+}
+
+export default function ProfileModal({ profile, onClose }: { profile: Profile; onClose: () => void }) {
   const { api, d, toast, refreshProfiles, pushSelection } = useClient();
-  const p = existing || { name: "", host: "", tcpPort: 7443, udpPort: 7443, pskHex: "" };
-  const [name, setName] = useState(p.name);
-  const [host, setHost] = useState(p.host);
-  const [tcp, setTcp] = useState(String(p.tcpPort));
-  const [udp, setUdp] = useState(String(p.udpPort));
-  const [psk, setPsk] = useState(p.pskHex || "");
+  const [name, setName] = useState(profile.name);
   const [err, setErr] = useState("");
 
   const save = async () => {
-    const body = {
-      name: name.trim(),
-      host: host.trim(),
-      tcpPort: parseInt(tcp, 10),
-      udpPort: parseInt(udp, 10),
-      pskHex: existing && existing.nodeKeyHex ? existing.pskHex : psk.trim(),
-    };
     try {
-      const saved = (
-        existing
-          ? await api<{ profile: Profile }>("/api/profiles/" + existing.id, { method: "PUT", body: JSON.stringify(body) })
-          : await api<{ profile: Profile }>("/api/profiles", { method: "POST", body: JSON.stringify(body) })
-      ).profile;
+      const saved = (await api<{ profile: Profile }>("/api/profiles/" + profile.id, { method: "PUT", body: JSON.stringify({ name: name.trim() }) })).profile;
       onClose();
-      const editedActive = !!(existing && saved.id === existing.id); // editing a profile selects it
-      if (editedActive) d({ type: "active-id", id: saved.id });
-      const r = await refreshProfiles();
-      pushSelection(editedActive ? saved.id : r.activeId);
+      d({ type: "active-id", id: saved.id }); // editing a profile selects it
+      await refreshProfiles();
+      pushSelection(saved.id);
       toast(`profile “${saved.name}” saved`);
     } catch (e) {
       setErr((e as Error).message);
@@ -41,38 +39,21 @@ export default function ProfileModal({ existing, onClose }: { existing?: Profile
   };
 
   return (
-    <Modal title={existing ? "Edit profile" : "New profile"} onClose={onClose}>
+    <Modal title="Edit profile" onClose={onClose}>
       <div className="field">
         <label htmlFor="f-name">name</label>
         <input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
-      <div className="field">
-        {/* content diet: label parentheticals became placeholders — visible text stays a short label */}
-        <label htmlFor="f-host">server host</label>
-        <input id="f-host" placeholder="IPv4 address or DNS name" value={host} onChange={(e) => setHost(e.target.value)} />
+      <ReadOnlyRow id="f-host" label="server host" value={profile.host} />
+      <div className="field-row">
+        <ReadOnlyRow id="f-tcp" label="tcp port" value={String(profile.tcpPort)} />
+        <ReadOnlyRow id="f-udp" label="udp port" value={String(profile.udpPort)} />
       </div>
-      <div className="field field-row">
-        <div>
-          <label htmlFor="f-tcp">tcp port</label>
-          <input id="f-tcp" type="number" value={tcp} onChange={(e) => setTcp(e.target.value)} />
-        </div>
-        <div>
-          <label htmlFor="f-udp">udp port</label>
-          <input id="f-udp" type="number" value={udp} onChange={(e) => setUdp(e.target.value)} />
-        </div>
-      </div>
-      <div className="field">
-        <label htmlFor="f-psk">network PSK</label>
-        <input
-          id="f-psk"
-          value={psk}
-          placeholder={existing && existing.nodeKeyHex ? "(imported — unchanged)" : "hex key copied from the server"}
-          onChange={(e) => setPsk(e.target.value)}
-        />
-      </div>
+      <ReadOnlyRow id="f-device" label="device name" value={profile.deviceName || "— (this machine's hostname)"} />
+      <ReadOnlyRow id="f-client" label="client id" value={profile.clientId || "—"} />
       <p className="dim hint">
-        A profile is a saved SERVER configuration. DNS egress and local subnets are machine-wide settings on the Routing
-        page, not per profile.
+        Only the name is yours to change — the server and the device identity come from the imported config; import a new config to
+        change them. DNS egress and local subnets are machine-wide settings on the Routing page, not per profile.
       </p>
       <div className="btns">
         <button id="m-save" className="primary" onClick={() => void save()}>

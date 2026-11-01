@@ -306,16 +306,24 @@ public class DesktopWebApiTests : IAsyncLifetime
 
     // ---- old DNS fields (plan server-controlled-dns) -------------------------------------
 
+    /// <summary>A profile straight into the store — the API has no create route (plan #20: profiles are import-only).</summary>
+    private string AddProfile(string name, string pskHex) =>
+        _app.AddProfile(new Profile { Name = name, Host = "192.0.2.10", PskHex = pskHex }).Id;
+
     [Fact]
-    public async Task Profile_Old_Dns_And_Doh_Fields_Are_Ignored()
+    public async Task Profile_Old_Dns_And_Doh_Fields_Are_Refused_And_Never_Echoed()
     {
-        // Old UIs / old profiles.json entries still carry dns + doh.* — the deserializer must ignore them
-        // (the server is the DNS authority now) and the saved profile must not echo them back. A pre-move UI of the
-        // 24f9267 era still sends dnsMode/dohProvider too — the choice moved to /api/routing, so they are ignored alike.
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles",
-            new { name = "office", host = "192.0.2.10", pskHex = PskHex, dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel", dnsMode = "gateway", dohProvider = "google" });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
+        // Old UIs still send dns + doh.* (and, from the 24f9267 era, dnsMode/dohProvider) — the server is the DNS authority and
+        // the egress choice lives in /api/routing. Since plan #20 a profile edit is a rename only, so such a body is a 400, and
+        // the profile shape never reports a per-profile DNS choice.
+        var id = AddProfile("office", PskHex);
+        var refused = await SendAsync(HttpMethod.Put, "/api/profiles/" + id,
+            new { name = "office", dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel", dnsMode = "gateway", dohProvider = "google" });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+
+        var renamed = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "office" });
+        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+        using var doc = JsonDocument.Parse(await renamed.Content.ReadAsStringAsync());
         var p = doc.RootElement.GetProperty("profile");
         Assert.Equal("office", p.GetProperty("name").GetString());
         Assert.False(p.TryGetProperty("dns", out _));
@@ -329,14 +337,24 @@ public class DesktopWebApiTests : IAsyncLifetime
     // ---- profiles CRUD --------------------------------------------------------------------
 
     [Fact]
-    public async Task Fresh_Store_Has_One_Empty_Default_Profile()
+    public async Task Fresh_Store_Has_No_Profiles_And_No_Selection()
     {
+        // Plan #20 (import-only profiles): no blank seed — the store stays empty until a config is imported.
         var res = await SendAsync(HttpMethod.Get, "/api/profiles");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-        Assert.Equal(1, doc.RootElement.GetProperty("profiles").GetArrayLength());
-        Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("activeId").GetString()));
+        Assert.Equal(0, doc.RootElement.GetProperty("profiles").GetArrayLength());
+        Assert.False(doc.RootElement.TryGetProperty("activeId", out var active) && active.ValueKind != JsonValueKind.Null); // no selection: the null id is omitted on the wire
         Assert.False(doc.RootElement.TryGetProperty("mode", out _)); // the selectable mode no longer exists — every connection is full tunnel
+    }
+
+    [Fact]
+    public async Task Connect_With_No_Profiles_Is_400_Asking_For_An_Import()
+    {
+        var res = await SendAsync(HttpMethod.Post, "/api/connect", new { }); // no profile id → the (empty) selection
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("no profile — import a config first", doc.RootElement.GetProperty("error").GetString());
     }
 
     // ---- selection (the last-chosen target, persisted for the next window open) -----------------
@@ -344,13 +362,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Selection_Persists_The_Target()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.10", pskHex = PskHex });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
-        {
-            id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-        }
+        AddProfile("home", PskHex); // the first stored profile becomes the selection — the target below is a different one
+        var id = AddProfile("office", PskHex);
 
         var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -363,12 +376,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Selection_Without_A_Target_Keeps_The_Current_One()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.10", pskHex = PskHex });
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
-        {
-            id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString()!;
-        }
+        var id = AddProfile("office", PskHex);
 
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
 
@@ -387,46 +395,61 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Create_Update_Delete_Profile_Roundtrip()
+    public async Task Rename_Delete_Profile_Roundtrip()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles",
-            new { name = "office", host = "192.0.2.10", tcpPort = 7443, udpPort = 7444, pskHex = PskHex, fullTunnel = false, stealth = true, dns = new[] { "9.9.9.9" } });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        string id;
-        using (var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync()))
+        var id = AddProfile("office", PskHex);
+        var otherId = AddProfile("home", PskHex);
+
+        // a rename onto another profile's display name gets a unique suffix; the server fields stay as stored
+        var renamed = await SendAsync(HttpMethod.Put, "/api/profiles/" + otherId, new { name = "office" });
+        Assert.Equal(HttpStatusCode.OK, renamed.StatusCode);
+        using (var doc = JsonDocument.Parse(await renamed.Content.ReadAsStringAsync()))
         {
             var p = doc.RootElement.GetProperty("profile");
-            Assert.Equal("office", p.GetProperty("name").GetString());
-            // The body above carried an unknown "stealth" field: accepted-and-ignored (plan control-channel-stealth-always-on),
-            // and the profile shape no longer reports one — sealing is unconditional and not a profile property.
+            Assert.Equal("office-2", p.GetProperty("name").GetString());
+            Assert.Equal("192.0.2.10", p.GetProperty("host").GetString());
+            Assert.Equal(PskHex, p.GetProperty("pskHex").GetString());
+            // sealing is unconditional and the connect mode is machine-wide (/api/routing routeMode) — neither is a profile field
             Assert.False(p.TryGetProperty("stealth", out _));
-            Assert.False(p.TryGetProperty("fullTunnel", out _)); // the connect-mode choice is machine-wide (/api/routing routeMode) — never a profile field
-            id = p.GetProperty("id").GetString()!;
-        }
-
-        // a second profile with the same display name gets a unique suffix
-        var dup = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "office", host = "192.0.2.11", pskHex = PskHex });
-        Assert.Equal(HttpStatusCode.Created, dup.StatusCode);
-        using (var doc = JsonDocument.Parse(await dup.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("office-2", doc.RootElement.GetProperty("profile").GetProperty("name").GetString());
+            Assert.False(p.TryGetProperty("fullTunnel", out _));
         }
 
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using (var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync()))
         {
-            Assert.Equal(3, doc.RootElement.GetProperty("profiles").GetArrayLength()); // default + office + office-2
-        }
-
-        var updated = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "office", host = "192.0.2.99", pskHex = PskHex });
-        Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
-        using (var doc = JsonDocument.Parse(await updated.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("192.0.2.99", doc.RootElement.GetProperty("profile").GetProperty("host").GetString());
+            Assert.Equal(2, doc.RootElement.GetProperty("profiles").GetArrayLength()); // office + office-2 (no seeded default)
         }
 
         Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Delete, "/api/profiles/" + id)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("")]               // empty body
+    [InlineData("not json")]       // malformed
+    [InlineData("null")]           // JSON, but not an object
+    [InlineData("[\"office\"]")]
+    [InlineData("\"office\"")]
+    public async Task Rename_Without_A_Json_Object_Body_Is_400(string rawBody)
+    {
+        var id = AddProfile("office", PskHex);
+        var res = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, rawBody: rawBody);
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.Equal("a JSON object body is required", doc.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task Rename_Validates_The_Body_Before_Resolving_The_Id()
+    {
+        // A malformed rename is a 400 even for an unknown id; only a valid rename of an unknown id is a 404.
+        var forbidden = await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x", host = "192.0.2.99" });
+        Assert.Equal(HttpStatusCode.BadRequest, forbidden.StatusCode);
+        var nameless = await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = 5 });
+        Assert.Equal(HttpStatusCode.BadRequest, nameless.StatusCode);
+        using var doc = JsonDocument.Parse(await nameless.Content.ReadAsStringAsync());
+        Assert.Equal("'name' is required", doc.RootElement.GetProperty("error").GetString());
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x" })).StatusCode);
     }
 
     // ---- one-time config import (the web UI's Add-device JSON is the credential) ---------
@@ -476,7 +499,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var doc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         var profiles = doc.RootElement.GetProperty("profiles").EnumerateArray().ToList();
-        Assert.Equal(2, profiles.Count); // default + the one re-imported device
+        Assert.Single(profiles); // only the one re-imported device (no seeded default)
         Assert.Equal("office-pc-rename", profiles.Single(x => x.GetProperty("clientId").GetString() == "client-1").GetProperty("name").GetString());
     }
 
@@ -583,10 +606,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Connect_With_Bad_Psk_Is_409_Before_Touching_The_Kernel()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "nopsk", host = "192.0.2.10", pskHex = "" });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
-        var id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString();
+        var id = AddProfile("nopsk", "");
 
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
@@ -603,10 +623,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Connect_With_Proxy_Mode_Is_Accepted_And_Validates_Before_The_Kernel()
     {
-        var created = await SendAsync(HttpMethod.Post, "/api/profiles", new { name = "proxynopsk", host = "192.0.2.10", pskHex = "" });
-        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
-        using var doc = JsonDocument.Parse(await created.Content.ReadAsStringAsync());
-        var id = doc.RootElement.GetProperty("profile").GetProperty("id").GetString();
+        var id = AddProfile("proxynopsk", "");
 
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // rejected on the PSK check, never touching a TUN

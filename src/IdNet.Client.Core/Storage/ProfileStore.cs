@@ -50,8 +50,10 @@ public static class ProfileStore
 
     public static string DefaultPath => ConfigPaths.File("profiles.json");
 
-    /// <summary>Load the stored profiles and selection; a missing/corrupt file yields a single empty profile (the Droid behaviour,
-    /// so the UI always has something to select).</summary>
+    /// <summary>Load the stored profiles and selection. Profiles come only from importing a server config, so nothing is
+    /// seeded: a missing, corrupt or empty file yields an empty list and a null selection (the UI points at "import config").
+    /// A stored profile with neither a node key nor a host — the blank seed older builds created — is dropped. The selection
+    /// is the stored one while it still exists, else the first remaining profile, else null.</summary>
     public static (List<Profile> Profiles, string? ActiveId) Load(string? path = null)
     {
         path ??= DefaultPath;
@@ -59,18 +61,16 @@ public static class ProfileStore
         if (File.Exists(path))
         {
             try { shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path)); }
-            catch (JsonException) { /* corrupt -> reseed below */ }
+            catch (JsonException) { /* corrupt -> empty list below */ }
         }
 
-        var list = (shape?.Profiles is { Count: > 0 } p ? p : []).ToList();
-        if (list.Count == 0)
-        {
-            list.Add(new Profile());
-        }
-
-        var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list[0].Id;
+        var list = (shape?.Profiles ?? []).Where(p => p is not null && !IsBlankSeed(p)).ToList();
+        var active = shape?.Active is string a && list.Any(p => p.Id == a) ? a : list.FirstOrDefault()?.Id;
         return (list, active);
     }
+
+    /// <summary>The blank profile older builds seeded into an empty store: no imported identity and no server host.</summary>
+    private static bool IsBlankSeed(Profile p) => string.IsNullOrWhiteSpace(p.NodeKeyHex) && string.IsNullOrWhiteSpace(p.Host);
 
     public static void Save(List<Profile> profiles, string? activeId, string? path = null)
     {
