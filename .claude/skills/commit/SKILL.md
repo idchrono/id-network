@@ -70,7 +70,8 @@ for the message.
   ones — in a throwaway worktree of `HEAD` (`git worktree add .tmp/baseline HEAD`, run there, then
   `git worktree remove .tmp/baseline`), never with `git stash` (the stash stack is shared across worktrees). Never
   commit with new failures without the user's explicit OK. If tests cannot run here (e.g. the Android project, a
-  platform-only path), say so in the body. A docs/skills-only change needs no test run.
+  platform-only path), say so in the body. A docs/skills-only change needs no test run. What a change must test is
+  the rule in [`CLAUDE.md`](../../../CLAUDE.md) §Testing; this section only covers running the suite.
 
 ## 2. Issues this commit completes
 
@@ -130,7 +131,7 @@ Plain prose paragraphs (no bullet lists, no headings), wrapped only at paragraph
 3. **Proof** — when the change affects runtime behavior, say how it was observed (a test that reproduces it, a run
    on a real node, an API response before and after) and exactly what differs.
 4. **Tests** — the project, `N passed, M failed`, and for every failure whether it fails the same way without this
-   change (name the failing tests).
+   change (name the failing tests); name the use cases of the changed code the run covers.
 5. `Closes #N` lines from [section 2](#2-issues-this-commit-completes), if any.
 
 A trivial change (typo, rename, doc or skill fix) gets a one- or two-sentence body. Never claim a test result or an

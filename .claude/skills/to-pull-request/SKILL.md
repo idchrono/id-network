@@ -162,7 +162,7 @@ would be lost.
     method or file where it helps them find it>
 
   **Tests**
-  - <how it was verified: new or changed tests, suite results with counts, runs on real nodes>
+  - <how it was verified: the use cases covered, new or changed tests, suite results with counts, runs on real nodes>
 
   **Docs**
   - <knowledge-base pages and skills changed on the branch>
@@ -177,7 +177,9 @@ would be lost.
   - Several commits that build or fix up one change become one bullet. Leave out churn a reviewer does not need
     (renames inside the branch, fixes to the branch's own earlier commits).
   - **Tests** carries only numbers that appear in the commit bodies or that you ran yourself on this branch; never
-    estimate a count. If nothing was tested, say so (a docs/skills-only branch: "docs only, no tests run").
+    estimate a count. If nothing was tested, say so (a docs/skills-only branch: "docs only, no tests run"). Name the
+    use cases the run covers, and list a case that could not run here as a manual check
+    ([`CLAUDE.md`](../../../CLAUDE.md) §Testing).
   - If `master` was merged in, counts from the commit bodies predate the merge; say which results were taken after it
     ([Merge master in](#merge-master-in), step 4).
   - Drop **Docs** when the branch changes no docs or skills, and **Issues** when there are none. Each `Closes` line
