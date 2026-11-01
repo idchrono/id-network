@@ -20,8 +20,9 @@ Talk to the user in their language. The PR title and description are written in 
 - **The source is the current branch, and it is a work branch.** If the current branch is `master` or a detached
   HEAD, stop: there is nothing to propose. Point the user to the [commit](../commit/SKILL.md) skill, which moves work
   onto a branch.
-- **Nothing outward-facing happens before the user says "create".** That covers the push, the PR and the issue
-  comments. Their approval covers this one PR as summarised; any later change to it needs a new summary.
+- **Nothing outward-facing happens before the user says "create"** ([`github-tracker.md`](../to-plan/github-tracker.md)
+  → Approval gate). That covers the push, the PR and the issue comments. Their approval covers this one PR as
+  summarised; any later change to it needs a new summary.
 - **A PR is opened only when every change is committed and pushed.** If the working tree has uncommitted or untracked
   changes, stop before the summary. Right before creating the PR, check again that the tree is clean and that the
   local branch and `origin/<branch>` point at the same commit. If not, stop: no PR is opened from a branch whose
@@ -88,6 +89,10 @@ not 0) — see [Merge master in](#merge-master-in). Only then go on to the draft
 **Carry into the summary instead of stopping when** the branch is not on `origin` yet, or is ahead of
 `origin/<branch>`: list the commits that are not on `origin` yet (including a merge commit from
 [Merge master in](#merge-master-in)). They are pushed as part of "create" ([section 5](#5-create), step 1).
+
+**Carry into the summary** any deviation of the branch name from [`github-tracker.md`](../to-plan/github-tracker.md)
+→ Branch naming (`feat/…` instead of `feature/…`, an issue number missing, no prefix at all). A deviation is
+reported, never a reason to stop.
 
 ### Merge master in
 
@@ -185,24 +190,24 @@ would be lost.
 
 ## 4. Show the summary and ask
 
-Show the user, in their language:
+Fill the `PR summary` of [`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate with this branch's facts
+([section 1](#1-gather-the-facts), [section 2](#2-find-the-issues), [section 3](#3-draft-the-pr)) and show it to the
+user, in their language — every line of it:
 
-```
-PR: <branch> → master
-Title: <title>
-Description:
-  <description, verbatim>
-Commits (<n>): <hash subject, one per line>
-Changes: <files changed, insertions, deletions — from diff --stat; the largest files if many>
-Issues: Closes #N <title> · Refs #M <title> (<why open>) · …, or none
-Reviewers: none | <logins> · Draft: no | yes
-Push: all pushed | <n> commits to push: <hash subject, …>
-Master: up to date | merged <n> commits from master in <hash> (cleanly | conflicts resolved in …); build/tests after the merge: <results | not needed | not checked: …>
-```
+- **PR:** `<branch> → master` — add one parenthesis when the name deviates from Branch naming (`<how>`); **Title**
+  and the **Description** verbatim.
+- **Commits (<n>):** one `hash subject` per line.
+- **Changes:** from `git diff --stat` — files changed, insertions, deletions; the largest files if there are many.
+- **Issues:** `Closes #N <title> · Refs #M <title> (<why open>) · …`, or none.
+- **Reviewers:** none | `<logins>` · **Draft:** no | yes.
+- **Push:** all pushed | `<n>` commits to push: `hash subject, …`.
+- **Master:** up to date | merged `<n>` commits from master in `<hash>` (cleanly | conflicts resolved in …);
+  build/tests after the merge: `<results | not needed | not checked: …>`.
 
 Then ask one question: **create the PR, or change something?** The changes can be the title, the description, the
 issues, the reviewers or draft. Apply what the user asks, show the summary again, and ask again. Create only on an
-explicit "create" given after the latest summary.
+explicit "create" given after the latest summary — the summary is the Approval gate's `PR summary`, so that one OK
+also covers the push and the per-issue comments of [section 5](#5-create).
 
 ## 5. Create
 

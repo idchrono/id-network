@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 Create or update a structured plan as a **GitHub issue** in `idchrono/id-network`, tracked on Project #1 `id-network`. The issue body is the plan; the kind is a label; the board's `Status` / `Priority` fields say where it stands. Before creating anything new, always check for existing issues that overlap.
 
-Constants, Status/Priority meanings, the plan-as-issue format and every MCP call (tool + arguments) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise argument shapes.
+Constants, Status/Priority meanings, the plan-as-issue format and every MCP call (tool + arguments) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise argument shapes. Every write to GitHub also goes through its **Approval gate**: show the draft or the field diff, then write only after an explicit OK.
 
 ## Input from find-a-way
 
@@ -29,20 +29,22 @@ Done when someone who missed the conversation could implement the plan without r
 
 3. Overlap scan: `list_issues` (open, plus recently closed when relevant) and the Project #1 board items (`list_project_items`), with `search_issues` as a semantic supplement — its index lags, so it never replaces the list. Compare against the user's description looking for duplicates, overlaps, or conflicts.
 
-4. **If updating**: identify the target issue. If multiple candidates match, list them (number, title, link) and ask the user to pick one. Read it with `issue_read`, confirm with the user "Did you mean #N `<title>`?", then apply the requested changes with `issue_write` (method `update`, only the changed fields). If the change resolves or adds open decisions, or the user changes urgency, adjust `Status` / `Priority` with `update_project_item` (Backlog/Ready rule in step 7). Skip to step 9.
+4. **If updating**: identify the target issue. If multiple candidates match, list them (number, title, link) and ask the user to pick one. Read it with `issue_read`, confirm with the user "Did you mean #N `<title>`?", then show the `Issue update diff` (including `Status` / `Priority` when they move) and apply the requested changes with `issue_write` (method `update`, only the changed fields) only after the user's OK. If the change resolves or adds open decisions, or the user changes urgency, adjust `Status` / `Priority` with `update_project_item` (Backlog/Ready rule in step 8). Skip to step 10.
 
 5. **If creating and a similar/conflicting issue exists**: present the match(es) with number, title, link and summary. Ask whether to update the existing issue instead, merge into it, or proceed with a new one. If update, go to step 4. If merge, fold the content into the existing issue's body (step 4 path). If new, continue below.
 
 6. Ask clarifying questions until you have enough to fill every section of the template. Ask only what is genuinely missing. Group questions into a single message, and always include the proposed **Priority** (`P0` / `P1` / `P2`, with a one-line reason) for the user to confirm or change.
 
-7. Create the plan:
+7. **Show the draft and ask.** Fill every section of the template, then show the `Issue draft` ([`github-tracker.md`](github-tracker.md) → Approval gate) — title, kind label, `Status` (Backlog/Ready rule below), the `Priority` confirmed in step 6 and the full body verbatim — and ask one question: create it, or change something? Apply what the user asks and show the draft again; write only on an explicit yes after the latest draft. The draft covers the create, the board add and the `Status` / `Priority` writes as one package.
+
+8. Create the plan:
    - `issue_write` (method `create`): title = plan title, body = the template below filled in (every section; `N/A` only when truly not applicable), labels = `[<kind>]`.
    - `add_project_item` to put the issue on Project #1.
    - `update_project_item` twice: `Status` = **Backlog** if *Risks & Open Questions* still hold an unresolved decision, otherwise **Ready**; `Priority` = the value confirmed in step 6.
 
-8. Body size: if the body would exceed **65 536** chars, post `## Approach` as the first comment and replace the section in the body with `## Approach` + a link to that comment (see `github-tracker.md`). Logs and evidence go in `<details>` comments, never in the body.
+9. Body size: if the body would exceed **65 536** chars, post `## Approach` as the first comment and replace the section in the body with `## Approach` + a link to that comment (see `github-tracker.md`). Logs and evidence go in `<details>` comments, never in the body. That first comment is shown with the draft in step 7 and posted on the same OK.
 
-9. Report the issue URL (`https://github.com/idchrono/id-network/issues/N`) with its label, Status and Priority, and summarize what was created or updated in one sentence.
+10. Report the issue URL (`https://github.com/idchrono/id-network/issues/N`) with its label, Status and Priority, and summarize what was created or updated in one sentence.
 
 ## Template
 
@@ -81,4 +83,4 @@ Anything unresolved that could block progress.
 
 ## Completion criterion
 
-For creates: an issue exists in `idchrono/id-network` with every template section filled and the kind label, it is on Project #1 with `Status` (Backlog/Ready per the rule) and the user-confirmed `Priority`, no duplicate or conflicting issue was missed, and its URL was reported. For updates: the target issue's body reflects the requested changes and its `Status` / `Priority` are still consistent with it.
+For creates: an issue exists in `idchrono/id-network` with every template section filled and the kind label, it is on Project #1 with `Status` (Backlog/Ready per the rule) and the user-confirmed `Priority`, no duplicate or conflicting issue was missed, and its URL was reported. For updates: the target issue's body reflects the requested changes and its `Status` / `Priority` are still consistent with it. Neither happened before the user's OK on the latest shown draft — `Issue draft` for creates, `Issue update diff` for updates.
