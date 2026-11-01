@@ -30,7 +30,9 @@ public sealed class ApiContractGoldenTests
     private const string Token = "golden-contract-token";
 
     // pretty + relaxed escaping → readable fixtures whose apostrophes etc. stay literal; ordering is insertion order, stable by construction.
-    private static readonly JsonSerializerOptions GoldenJson = new() { WriteIndented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    // NewLine pinned to LF: WriteIndented otherwise uses Environment.NewLine, so the capture would be CRLF on Windows while the
+    // checked-in fixtures are LF everywhere (.gitattributes eol=lf).
+    private static readonly JsonSerializerOptions GoldenJson = new() { WriteIndented = true, NewLine = "\n", Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     private static bool Regenerate => Environment.GetEnvironmentVariable("IDNET_REGOLDEN") == "1";
 
