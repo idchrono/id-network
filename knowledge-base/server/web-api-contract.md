@@ -4,8 +4,14 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
+  - id: client-config
+    resource: src/IdNet.Core/Coordination/ClientConfig.cs
+    title: ClientConfig — nodeKeyHex + serverPubHex (required, 32-byte hex), no network secret
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -163,8 +169,8 @@ registration naming any other network is refused with `single-network server —
 Clients are created ONLY through the web UI (plan SPLIT T6) — the old `POST …/invite` endpoint and the CLI
 `gen-config` are removed.
 
-Request `{ "name": "office-phone" }` — the only field. Sealing is unconditional (plan control-channel-stealth-always-on),
-so there is no stealth switch; a stray `stealth` key is ignored like any unknown property.
+Request `{ "name": "office-phone" }` — the only field. Every client is sealed under its own session (plan #17), so there
+is no sealing switch; a stray `stealth` key is ignored like any unknown property.
 `name` must satisfy `NetworkInfo.IsSafeLabel` — it becomes the
 device's DNS label and is unique among ACTIVE clients; invalid → `400`, duplicate → `409`. A missing or malformed
 JSON body (absent/uninferable Content-Type included) reads as an empty name → that same `400`, never a raw 500
@@ -193,12 +199,16 @@ follows `Host`. The WAN address and the web listen port are **not** in the link 
 still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials.
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
-carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **network's shared PSK**
-`pskHex`, `clientId`, `network`, `name`, `server`/ports — no `stealth` field) now leaves the server only through
+carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **server's public key**
+`serverPubHex` (64 hex chars — the static key the client's session handshake authenticates; `ClientConfig.Parse`
+rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports — no shared secret, no `stealth`
+field) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
-registers later with a MAC under the network PSK bound to `(network, nodeId, pubkey)`, so a leaked config
-compromises exactly that device and can be revoked (below).
+later proves that key in its Noise IK handshake to the server key, and every byte it exchanges with the server is
+sealed under its own session keys, so a leaked config compromises exactly that device and can be revoked (below).
+Over plain HTTP an on-path attacker can read the config or swap its `serverPubHex` — serve the join link through TLS
+([web-admin-public-exposure](../guides/web-admin-public-exposure.md)).
 
 The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
 (injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
@@ -312,8 +322,8 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 
 ### Backups — the in-server backup service (plan container-deploy)
 
-The server snapshots its own data directory (a `tar.gz` of the whole dir: `networks.json` with the `default` network's
-PSK, `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the retired
+The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
+`networks.json` (id / name / subnet), `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the retired
 self-node build a stale `server-node.json` is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself, stray `*.tmp`, and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`

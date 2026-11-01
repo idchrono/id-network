@@ -99,7 +99,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
         // Mint the record first (the server admits only web-UI clients), then register with that identity — the RawRegisterAsync pattern.
         var (cfg, kp) = fx.Mint();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "update-pc", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "update-pc", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -132,7 +132,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
         // Before detection: registration succeeds but the field is omitted — never an unresolvable URL.
         var (cfg1, kp1) = fx.Mint();
-        var (conn1, reg1, rej1) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp1.Id), kp1.Public.ToHex(), Convert.FromHexString(cfg1.PskHex), cfg1.Network, "early-pc", cts.Token);
+        var (conn1, reg1, rej1) = await ControlClient.RawRegisterAsync(fx.Server, kp1, Convert.FromHexString(cfg1.ServerPubHex), cfg1.Network, "early-pc", cts.Token);
         using (conn1)
         {
             Assert.Null(rej1);
@@ -142,7 +142,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         // The address is detected; the NEXT registration announces it — no server restart needed.
         address = FakePublicIp;
         var (cfg2, kp2) = fx.Mint();
-        var (conn2, reg2, rej2) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp2.Id), kp2.Public.ToHex(), Convert.FromHexString(cfg2.PskHex), cfg2.Network, "late-pc", cts.Token);
+        var (conn2, reg2, rej2) = await ControlClient.RawRegisterAsync(fx.Server, kp2, Convert.FromHexString(cfg2.ServerPubHex), cfg2.Network, "late-pc", cts.Token);
         using (conn2)
         {
             Assert.Null(rej2);
@@ -160,7 +160,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         await using var fx = MeshServerFixture.Create(); // no updateAnnouncement wired — the pre-feature / downloads-off deployment
 
         var (cfg, kp) = fx.Mint();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "plain-pc", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "plain-pc", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -183,7 +183,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
         await using var fx = MeshServerFixture.Create(updateAnnouncement: provider);
         var (cfg, kp) = fx.Mint();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "empty-pc", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "empty-pc", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
@@ -488,7 +488,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     private async Task<UpdateAnnouncement> RegisterAsync(MeshServerFixture fx, string hostname, CancellationToken ct)
     {
         var (cfg, kp) = fx.Mint();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, hostname, ct);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, hostname, ct);
         using (conn)
         {
             Assert.Null(rej);

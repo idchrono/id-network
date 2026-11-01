@@ -1,178 +1,302 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Logging;
+using IdNet.Core.Protocol;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Per-client registration (plan SPLIT T2, revised): a node is admitted only when it holds a web-UI record —
-/// not revoked, pubkey matches, MAC verifies against the shared NETWORK PSK (the record's config carries exactly that
-/// PSK). A node without a record is refused. Raw control clients (no MeshNode) so the
-/// assertions are about the protocol. The server is wired to a real (in-memory) ClientStore via clientLookup.</summary>
+/// <summary>Admission by static key (plan per-client-keys #17): every control connection starts with a Noise IK handshake
+/// against the server key, the Register rides in m1 and the Registered in m2. A node is admitted only when the handshake
+/// authenticated a key whose web-UI record exists and is not revoked, and only once per TAI64N stamp. Every other case —
+/// wrong server key, garbage, plain JSON, unknown key, revoked record, replayed m1, foreign network, a first frame that
+/// never comes — closes the connection WITHOUT A BYTE written. Raw control clients (no MeshNode) so the assertions are
+/// about the protocol; the server is the production wiring (<see cref="MeshServerFixture"/>: clientLookup + evict-on-revoke).</summary>
 public class PerClientKeyTests
 {
-    /// <summary>Server wired to an in-memory ClientStore, exactly as production.</summary>
-    private sealed class Fixture : IAsyncDisposable
+    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(15);
+
+    /// <summary>The fixture plus a capture of the server's always-on log (where the silent refusals say why).</summary>
+    private static (MeshServerFixture Fx, ConcurrentQueue<string> Log) Server(TimeSpan? firstFrameTimeout = null)
     {
-        public readonly CoordinationServer Server;
-        public readonly ClientStore Clients;
-
-        private Fixture(CoordinationServer server, ClientStore clients)
-        { Server = server; Clients = clients; }
-
-        public static Fixture Create()
-        {
-            var networks = new NetworkStore(null, ControlClient.PskDefault);
-            var clients = new ClientStore(null, networks.Snapshot().Psk);
-            var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0, clientLookup: clients.FindByNodeId);
-            server.Start();
-            return new Fixture(server, clients);
-        }
-
-        public ValueTask DisposeAsync() => Server.DisposeAsync();
+        var log = new ConcurrentQueue<string>();
+        var fx = MeshServerFixture.Create(firstFrameTimeout: firstFrameTimeout, serverLog: (_, m) => log.Enqueue(m));
+        return (fx, log);
     }
 
-    /// <summary>The identity + secret a generated config implies (what the client-side agent would use).</summary>
-    private static (string NodeId, string Pub, byte[] Psk, string Network) IdentOf(ClientConfig cfg)
+    /// <summary>The identity a generated config implies (what the client-side agent holds): node key + server key it dials.</summary>
+    private static (KeyPair Kp, byte[] ServerPub) IdentOf(ClientConfig cfg) =>
+        (KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)), Convert.FromHexString(cfg.ServerPubHex));
+
+    /// <summary>A silent refusal: the handshake saw EOF with nothing received, and the socket is closed.</summary>
+    private static async Task AssertDroppedSilentlyAsync(RawControlConn conn, Registered? reg, RegisterRefusal? rej)
     {
-        var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
-        return (Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network);
-    }
-
-    [Fact]
-    public async Task Per_Client_Record_Is_Admitted_With_The_Network_Psk()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("office-phone", serverHost: "vps");
-        var (nodeId, pub, psk, network) = IdentOf(cfg); // psk here is the NETWORK's PSK (the config carries it)
-
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "office-phone", cts.Token);
-        using (conn)
-        {
-            Assert.Null(rej);
-            Assert.NotNull(reg);
-            Assert.StartsWith("100.64.0.", reg!.AssignedIp); // default-network subnet
-        }
-    }
-
-    [Fact]
-    public async Task Register_For_A_Non_Default_Network_Is_Refused_With_A_Clear_Reason()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("work-laptop", serverHost: "vps");
-        var (nodeId, pub, psk, _) = IdentOf(cfg);
-
-        // The wire field stays (old configs carry it) but the server hosts exactly one network: anything else is
-        // refused with the reason that tells the operator what to do — re-import from the web ui.
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, "work", "work-laptop", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
             Assert.NotNull(rej);
-            Assert.Contains("single-network server", rej!.Reason);
-            Assert.Contains("re-import a config from the server web ui", rej.Reason);
+            Assert.Equal(0, rej!.BytesReceived);                           // not one byte before the close…
+            Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn.Tcp)); // …and none after: closed
+        }
+    }
+
+    private static async Task<bool> WaitForLogAsync(ConcurrentQueue<string> log, string fragment)
+    {
+        try { await ControlClient.WaitUntilAsync(() => log.Any(l => l.Contains(fragment, StringComparison.Ordinal)), CancellationToken.None); return true; }
+        catch (TimeoutException) { return false; }
+    }
+
+    [Fact]
+    public async Task Recorded_Client_Is_Admitted_Through_M1_M2_And_Control_Frames_Then_Flow_Sealed()
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, _) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("office-phone", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var tap = new TapStream(conn.GetStream()); // records every byte we put on the wire
+        var register = new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "office-phone", Network = cfg.Network };
+        var registerJson = ControlFraming.Serialize(register);
+        var (session, reply) = await ControlSession.ConnectAsync(tap, kp.Private, serverPub, registerJson, cts.Token);
+        using var _session = session;
+
+        // m1 = [len][Elligator2(e) 32 ‖ enc(s) 48 ‖ enc(TAI64N 12 ‖ padLen 1 ‖ Register JSON ‖ pad 0..64) + tag 16]
+        var m1Wire = tap.Written.ToArray();
+        var m1Len = BinaryPrimitives.ReadInt32BigEndian(m1Wire);
+        Assert.Equal(4 + m1Len, m1Wire.Length); // exactly one frame so far
+        Assert.InRange(m1Len, NoiseIK.Message1Length(13 + registerJson.Length), NoiseIK.Message1Length(13 + registerJson.Length + 64));
+        Assert.Equal(-1, m1Wire.AsSpan().IndexOf("register"u8)); // the Register never hits the wire in clear
+
+        // m2 carried the Registered.
+        var reg = Assert.IsType<Registered>(ControlFraming.Deserialize(reply));
+        Assert.StartsWith("100.64.0.", reg.AssignedIp); // default-network subnet
+        Assert.False(string.IsNullOrEmpty(reg.DataToken));
+
+        // Control frames then flow sealed under the session: a ping is answered, and its wire frame is a session frame, not JSON.
+        await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(session, cts.Token));
+        var pingWire = tap.Written.ToArray()[m1Wire.Length..];
+        Assert.Equal(pingWire.Length - 4, BinaryPrimitives.ReadInt32BigEndian(pingWire)); // [len][nonce 12][AEAD(seq ‖ padLen ‖ frame ‖ pad)]
+        Assert.True(pingWire.Length - 4 >= SessionCipher.Overhead + ControlFraming.Frame(new ControlPing()).Length);
+        Assert.Equal(-1, pingWire.AsSpan().IndexOf("ping"u8));
+
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kp.Id));
+    }
+
+    [Fact]
+    public async Task Wrong_Server_Key_Is_Dropped_Silently()
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("phone", serverHost: "vps");
+        var (kp, _) = IdentOf(cfg);
+
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, KeyPair.Generate().Public, cfg.Network, "phone", cts.Token); // an outdated config: another server's key
+        await AssertDroppedSilentlyAsync(conn, reg, rej);
+        Assert.True(await WaitForLogAsync(log, "handshake failed"), "the server must log why it dropped the connection");
+    }
+
+    [Fact]
+    public async Task Garbage_Is_Dropped_Silently()
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, _) = Server();
+        await using var _fx = fx;
+
+        // A well-formed length with random content (long enough to reach the AEAD), and a nonsense length.
+        var body = RandomNumberGenerator.GetBytes(300);
+        var framed = new byte[4 + body.Length];
+        BinaryPrimitives.WriteInt32BigEndian(framed, body.Length);
+        body.CopyTo(framed, 4);
+        var nonsense = RandomNumberGenerator.GetBytes(64);
+        nonsense[0] = 0xFF; // a negative length prefix: refused before any body is read
+        foreach (var bytes in new[] { framed, nonsense })
+        {
+            using var conn = await ControlClient.SendRawAsync(fx.Server, bytes, cts.Token);
+            Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn));
         }
     }
 
     [Fact]
-    public async Task Revoked_Client_Is_Refused_And_Cannot_Rejoin()
+    public async Task Plain_Json_Register_Is_Dropped_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, _) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("prober", serverHost: "vps");
+        var (kp, _) = IdentOf(cfg);
+
+        // The pre-session probe: [len]{"t":"register",…} for a REAL record — it used to earn a plaintext answer.
+        var frame = ControlFraming.Frame(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "prober-with-a-long-enough-name", Network = cfg.Network });
+        using var conn = await ControlClient.SendRawAsync(fx.Server, frame, cts.Token);
+        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn));
+        Assert.DoesNotContain(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kp.Id));
+    }
+
+    [Fact]
+    public async Task Unknown_Key_Is_Dropped_Silently()
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        RegistrationRefused? refused = null;
+        fx.Server.RegistrationRefused += r => refused = r;
+
+        // A valid handshake with the right server key, but a node key with no clients.json record.
+        var kp = KeyPair.Generate();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, fx.ServerKey.Public, "default", "unregistered-laptop", cts.Token);
+        await AssertDroppedSilentlyAsync(conn, reg, rej);
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — unknown client key"), "the refusal reason belongs in the server log");
+        await ControlClient.WaitUntilAsync(() => refused is not null, cts.Token); // operator-side visibility of the authenticated attempt
+        Assert.Equal(Identity.Display(kp.Id), refused!.NodeIdHex);
+        Assert.Equal("unregistered-laptop", refused.Hostname);
+        Assert.StartsWith("127.0.0.1:", refused.RemoteAddress);
+    }
+
+    [Fact]
+    public async Task Revoked_Record_Is_Dropped_Silently()
+    {
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
         var cfg = fx.Clients.CreateClient("doomed", serverHost: "vps");
-        var (nodeId, pub, psk, network) = IdentOf(cfg);
+        var (kp, serverPub) = IdentOf(cfg);
 
         Assert.True(fx.Clients.RevokeClient(cfg.ClientId!));
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "doomed", cts.Token);
-        using (conn)
-        {
-            Assert.Null(reg);
-            Assert.NotNull(rej);
-            Assert.Contains("client revoked", rej!.Reason);
-            Assert.Contains(cfg.ClientId!, rej.Reason);
-        }
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, cfg.Network, "doomed", cts.Token);
+        await AssertDroppedSilentlyAsync(conn, reg, rej);
+        Assert.True(await WaitForLogAsync(log, $"refused silently — client revoked ({cfg.ClientId})"));
     }
 
     [Fact]
-    public async Task Key_Mismatch_For_The_Record_Is_Refused()
+    public async Task Replayed_M1_Is_Dropped_Silently_And_The_Live_Session_Is_Unaffected()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("phone", serverHost: "vps");
-        var (nodeId, _, psk, network) = IdentOf(cfg);
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("laptop", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
+        var register = ControlFraming.Serialize(new Register { NodeIdHex = Identity.Display(kp.Id), PubKeyHex = kp.Public.ToHex(), Hostname = "laptop", Network = cfg.Network });
 
-        // Claim the record's node id but present a DIFFERENT public key: the node id was minted for the record's key,
-        // so a foreign key under the same id is a tampered/stolen config — refuse it.
-        var impostor = KeyPair.Generate();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, impostor.Public.ToHex(), psk, network, "phone", cts.Token);
-        using (conn)
+        // The genuine connection, recorded on the wire.
+        using var conn = new TcpClient();
+        await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+        var tap = new TapStream(conn.GetStream());
+        var (session, _) = await ControlSession.ConnectAsync(tap, kp.Private, serverPub, register, cts.Token);
+        using var _session = session;
+        var recordedM1 = tap.Written.ToArray();
+
+        // An on-path attacker replays the recorded m1 byte for byte: same TAI64N, not newer than the accepted one.
+        using (var replay = await ControlClient.SendRawAsync(fx.Server, recordedM1, cts.Token))
         {
-            Assert.Null(reg);
-            Assert.NotNull(rej);
-            Assert.Contains("key mismatch", rej!.Reason);
-            Assert.Contains(cfg.ClientId!, rej.Reason);
+            Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(replay));
         }
+
+        Assert.True(await WaitForLogAsync(log, "refused silently — replayed or stale handshake"));
+
+        // A fresh handshake carrying an OLDER (or equal) stamp is the same replay class.
+        using (var stale = new TcpClient())
+        {
+            await stale.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
+            var counted = new ReadCountingStream(stale.GetStream());
+            var seams = new ControlSession.HandshakeSeams(Timestamp: Tai64N.Encode(DateTime.UtcNow.AddMinutes(-5)));
+            await Assert.ThrowsAsync<EndOfStreamException>(() => ControlSession.ConnectAsync(counted, kp.Private, serverPub, register, seams, cts.Token));
+            Assert.Equal(0, counted.BytesRead);
+        }
+
+        // The genuine session never noticed.
+        await ControlFraming.WriteAsync(session, new ControlPing(), cts.Token);
+        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(session, cts.Token));
     }
 
     [Fact]
-    public async Task Record_With_Wrong_Psk_Is_Refused()
+    public async Task Silent_First_Frame_Times_Out_Without_A_Byte()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
-        var cfg = fx.Clients.CreateClient("phone", serverHost: "vps");
-        var (nodeId, pub, _, network) = IdentOf(cfg);
-        var wrongPsk = System.Text.Encoding.UTF8.GetBytes("wrong-psk-0123456789abcdefghij");
+        var (fx, log) = Server(firstFrameTimeout: TimeSpan.FromSeconds(1));
+        await using var _fx = fx;
 
-        // Right keypair, but the wrong PSK: the MAC won't verify against the network's PSK, so a client that holds
-        // the wrong secret must not register.
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, wrongPsk, network, "phone", cts.Token);
-        using (conn)
-        {
-            Assert.Null(reg);
-            Assert.NotNull(rej);
-            Assert.Contains("PSK", rej!.Reason);
-        }
+        using var conn = await ControlClient.SendRawAsync(fx.Server, [], CancellationToken.None); // connect, then nothing
+        Assert.Equal(0, await ControlClient.ReadUntilClosedAsync(conn, timeoutMs: 10_000));
+        Assert.True(await WaitForLogAsync(log, "no first frame within 1s"));
     }
 
     [Fact]
-    public async Task Unrecorded_Client_Is_Refused_Even_On_Default_Network()
+    public async Task Foreign_Network_Or_Foreign_Identity_In_The_Register_Is_Dropped_Silently()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, log) = Server();
+        await using var _fx = fx;
+        var cfg = fx.Clients.CreateClient("work-laptop", serverHost: "vps");
+        var (kp, serverPub) = IdentOf(cfg);
 
-        // A node without a record: local keypair + the shared default PSK, no clients.json record. Refused even on the
-        // default network — every network is per-client now.
-        var kp = KeyPair.Generate();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, Identity.Display(kp.Id), kp.Public.ToHex(),
-            ControlClient.PskDefault, "default", "unregistered-laptop", cts.Token);
-        using (conn)
-        {
-            Assert.Null(reg);
-            Assert.NotNull(rej);
-            Assert.Contains("unknown client", rej!.Reason);
-        }
+        // The server hosts exactly one network: a Register naming another one is refused even for a real record.
+        var (c1, r1, j1) = await ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, "work", "work-laptop", cts.Token);
+        await AssertDroppedSilentlyAsync(c1, r1, j1);
+        Assert.True(await WaitForLogAsync(log, "network 'work' is not hosted"));
+
+        // The handshake proves the key — a Register claiming ANOTHER record's node id under it is refused.
+        var other = fx.Clients.CreateClient("victim", serverHost: "vps");
+        var otherId = Identity.Display(IdentOf(other).Kp.Id);
+        var (c2, r2, j2) = await ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, cfg.Network, "work-laptop", cts.Token, nodeIdHex: otherId);
+        await AssertDroppedSilentlyAsync(c2, r2, j2);
+        Assert.True(await WaitForLogAsync(log, "register names another identity than the handshake key"));
+        Assert.Empty(fx.Server.SnapshotMembers());
     }
 
     [Fact]
-    public async Task Register_For_An_Unknown_Network_Is_Refused_With_Its_Id()
+    public async Task Revoke_Evicts_The_Live_Session_Drops_Its_Next_Handshake_And_Leaves_Others_Connected()
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        await using var fx = Fixture.Create();
+        using var cts = new CancellationTokenSource(Budget);
+        var (fx, _) = Server();
+        await using var _fx = fx;
+        var cfgA = fx.Clients.CreateClient("revoked-one", serverHost: "vps");
+        var cfgB = fx.Clients.CreateClient("bystander", serverHost: "vps");
+        var (kpA, pubA) = IdentOf(cfgA);
+        var (kpB, pubB) = IdentOf(cfgB);
 
-        // A network id that is neither default nor known: refused before any record/MAC check, with the id quoted.
-        var kp = KeyPair.Generate();
-        var nodeId = Identity.Display(kp.Id);
-        var pub = kp.Public.ToHex();
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, ControlClient.PskDefault, "nope", "ghost", cts.Token);
-        using (conn)
+        var (connA, regA, _) = await ControlClient.RawRegisterAsync(fx.Server, kpA, pubA, cfgA.Network, "revoked-one", cts.Token);
+        using var _a = connA;
+        var (connB, regB, _) = await ControlClient.RawRegisterAsync(fx.Server, kpB, pubB, cfgB.Network, "bystander", cts.Token);
+        using var _b = connB;
+        Assert.NotNull(regA);
+        Assert.NotNull(regB);
+
+        Assert.True(fx.Clients.RevokeClient(cfgA.ClientId!)); // production wiring: ClientRevoked → EvictMember
+
+        // A's live session is closed under it…
+        ControlMessage? last;
+        do
         {
-            Assert.Null(reg);
-            Assert.NotNull(rej);
-            Assert.Contains("single-network server", rej!.Reason);
-            Assert.Contains("'nope'", rej.Reason);
+            try { last = await ControlFraming.ReadAsync(connA.GetStream(), cts.Token); }
+            catch (IOException) { last = null; }
         }
+        while (last is not null);
+        Assert.DoesNotContain(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kpA.Id));
+
+        // …and its next handshake is dropped without a byte.
+        var (again, regAgain, rejAgain) = await ControlClient.RawRegisterAsync(fx.Server, kpA, pubA, cfgA.Network, "revoked-one", cts.Token);
+        await AssertDroppedSilentlyAsync(again, regAgain, rejAgain);
+
+        // B never noticed beyond the directory update: its session still answers.
+        var streamB = connB.GetStream();
+        await ControlFraming.WriteAsync(streamB, new ControlPing(), cts.Token);
+        ControlMessage? reply;
+        do
+        {
+            reply = await ControlFraming.ReadAsync(streamB, cts.Token);
+        }
+        while (reply is PeerJoined or PeerLeft); // directory traffic about A
+        Assert.IsType<ControlPong>(reply);
+        Assert.Contains(fx.Server.SnapshotMembers(), m => m.NodeIdHex == Identity.Display(kpB.Id));
     }
 }

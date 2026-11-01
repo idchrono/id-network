@@ -9,44 +9,43 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>End-to-end for the server/client split (plan SPLIT T9): web-UI-minted per-client configs (node key + the
-/// shared network PSK, from a real ClientStore) drive actual MeshNodes over localhost, against a server wired to the
+/// server's public key, from a real ClientStore) drive actual MeshNodes over localhost, against a server wired to the
 /// store exactly as production (clientLookup + evict on revoke). Covers: two per-client configs join and ping over
-/// the mesh (network stealth on both planes, both directions); revoke severs the live session and refuses rejoin; a
+/// the mesh (per-client session keys on both planes, both directions); revoke severs the live session and refuses rejoin; a
 /// server restart restores clients.json and the client reconnects with the same config. In-process like
 /// <see cref="IntegrationTests"/> — no TUN root, no Android, no docker.</summary>
 public class ClientSplitIntegrationTests
 {
-    private static readonly byte[] SharedPsk = System.Text.Encoding.UTF8.GetBytes("split-e2e-default-psk-0123456789");
+    private static readonly KeyPair ServerKey = KeyPair.Generate(); // the server static key whose public half every minted config carries
 
     /// <summary>A server wired to a store the way Program.cs does it. The store may be in-memory (null path) or
     /// file-backed (for the restart test).</summary>
     private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0,
+        var server = new CoordinationServer(networks.Snapshot(), ServerKey, tcpPort: 0, udpPort: 0,
             clientLookup: clients.FindByNodeId);
         server.Start();
         clients.ClientRevoked += e => server.EvictMember(e.NodeIdHex); // R7: drop the live session
         return server;
     }
 
-    private static NetworkStore Networks() => new(null, SharedPsk);
+    private static NetworkStore Networks() => new(null);
 
-    /// <summary>An in-memory (or file-backed) ClientStore holding the network's shared PSK, exactly as the
-    /// production wiring does — the value stamped into every generated config's pskHex.</summary>
-    private static ClientStore MakeStore(NetworkStore networks, string? path) =>
-        new(path, networks.Snapshot().Psk);
+    /// <summary>An in-memory (or file-backed) ClientStore holding the server's public key, exactly as the
+    /// production wiring does — the value stamped into every generated config's serverPubHex.</summary>
+    private static ClientStore MakeStore(string? path) =>
+        new(path, ServerKey.Public);
 
     /// <summary>Build a MeshNode from a server-generated config, dialing the server's real ephemeral ports (the
     /// config's published ports are placeholders in-test; the agent dials what we point it at).</summary>
     private static MeshNode NodeFromConfig(CoordinationServer server, ClientConfig cfg, ITun tun)
     {
         var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
-        var psk = Convert.FromHexString(cfg.PskHex);
         var opt = new MeshNode.Options(
             new IPEndPoint(IPAddress.Loopback, server.TcpPort),
             new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-            NetworkId: cfg.Network, Name: cfg.Name); // no Stealth from the config — sealing is unconditional in current builds (plan control-channel-stealth-always-on)
-        return new MeshNode(kp, psk, tun, opt);
+            NetworkId: cfg.Network, Name: cfg.Name); // the node key + serverPubHex are the whole credential (plan per-client-keys)
+        return new MeshNode(kp, Convert.FromHexString(cfg.ServerPubHex), tun, opt);
     }
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
@@ -79,7 +78,7 @@ public class ClientSplitIntegrationTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var networks = Networks();
-        var clients = MakeStore(networks, null); // in-memory
+        var clients = MakeStore(null); // in-memory
         await using var server = MakeServer(networks, clients);
 
         var cfgA = clients.CreateClient("alice", serverHost: "vps");
@@ -105,8 +104,8 @@ public class ClientSplitIntegrationTests
         Assert.Contains(devices, d => d.NodeIdHex == a.NodeIdHex && d.Online);
         Assert.Contains(devices, d => d.NodeIdHex == b.NodeIdHex && d.Online);
 
-        // A ping rides the data plane end to end: network stealth sealed both control and UDP (the shared PSK, which
-        // is why B can open A's datagram), and the payload survived A's encrypt -> server relay/direct -> B's decrypt.
+        // A ping rides the data plane end to end: each leg is sealed under its sender's / receiver's
+        // own session (the server re-seals A's datagram for B), and the payload survived A's encrypt -> server relay/direct -> B's decrypt.
         const string payload = "per-client-ping";
         obsA.Write(FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp));
         var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
@@ -118,7 +117,7 @@ public class ClientSplitIntegrationTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var networks = Networks();
-        var clients = MakeStore(networks, null);
+        var clients = MakeStore(null);
         await using var server = MakeServer(networks, clients);
 
         var cfg = clients.CreateClient("doomed", serverHost: "vps");
@@ -131,17 +130,15 @@ public class ClientSplitIntegrationTests
         Assert.True(clients.RevokeClient(cfg.ClientId!));
         await WaitUntilAsync(() => !server.GetDevices().Any(d => d.NodeIdHex == node.NodeIdHex), 12_000);
 
-        // A plain (re)register with the now-revoked record is refused with the explicit reason (a plain frame: a
-        // revoked client's key is out of the sniffer's candidate list and a stealth channel would simply fail to open).
+        // A fresh handshake with the now-revoked record is dropped silently (plan per-client-keys): no m2, no reason on the wire.
         var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(),
-            Convert.FromHexString(cfg.PskHex), cfg.Network, "doomed", cts.Token);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "doomed", cts.Token);
         using (conn)
         {
             Assert.Null(reg);
             Assert.NotNull(rej);
-            Assert.Contains("client revoked", rej!.Reason);
         }
+
     }
 
     [Fact]
@@ -159,7 +156,7 @@ public class ClientSplitIntegrationTests
             // so the minted record is immediately visible to it.
             ClientConfig cfg;
             string nodeId;
-            var store1 = MakeStore(networks, path);
+            var store1 = MakeStore(path);
             await using (var server = MakeServer(networks, store1))
             {
                 cfg = store1.CreateClient("persistent", serverHost: "vps");
@@ -171,7 +168,7 @@ public class ClientSplitIntegrationTests
             } // server stopped; clients.json is on disk (the config's private key is NOT persisted — it lives on the client)
 
             // Restart: reload the store from the same file and wire a fresh server (same networks).
-            var reloaded = MakeStore(networks, path);
+            var reloaded = MakeStore(path);
             var saved = reloaded.GetClients().Single();
             Assert.Equal(nodeId, saved.NodeIdHex); // the record survived the restart
             await using var server2 = MakeServer(networks, reloaded);

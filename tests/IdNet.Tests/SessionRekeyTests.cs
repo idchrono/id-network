@@ -1,0 +1,386 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan per-client-keys, "Rekey": every 5 minutes (shortened here) the client runs a fresh IK handshake inside the
+/// sealed control channel (<c>rekey-init {m1}</c> / <c>rekey-ok {m2}</c>), both sides switch the tcp keys right after
+/// <c>rekey-ok</c> and the udp / link send keys with them, the previous udp / link receive keys stay valid for a grace period,
+/// and a client whose rekey goes unanswered reconnects with a full handshake.</summary>
+public class SessionRekeyTests
+{
+    // ---- primitives ------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Rekey_Messages_Have_A_Stable_Shape_And_Parse_As_Known_Types()
+    {
+        Assert.Equal("""{"t":"rekey-init","M1":"AQID"}""", System.Text.Encoding.UTF8.GetString(ControlFraming.Serialize(new RekeyInit { M1 = "AQID" })));
+        Assert.Equal("""{"t":"rekey-ok","M2":"BAU="}""", System.Text.Encoding.UTF8.GetString(ControlFraming.Serialize(new RekeyOk { M2 = "BAU=" })));
+
+        var ms = new MemoryStream();
+        await ControlFraming.WriteAsync(ms, new RekeyInit { M1 = "AQID" }, CancellationToken.None);
+        await ControlFraming.WriteAsync(ms, new RekeyOk { M2 = "BAU=" }, CancellationToken.None);
+        ms.Position = 0;
+        Assert.Equal("AQID", Assert.IsType<RekeyInit>(await ControlFraming.ReadAsync(ms, CancellationToken.None)).M1); // known types, not skipped as ControlUnknown
+        Assert.Equal("BAU=", Assert.IsType<RekeyOk>(await ControlFraming.ReadAsync(ms, CancellationToken.None)).M2);
+    }
+
+    [Fact]
+    public void Rekey_Handshake_Derives_The_Same_Fresh_Keys_On_Both_Sides()
+    {
+        var client = KeyPair.Generate();
+        var server = KeyPair.Generate();
+
+        var initiator = ControlSession.BeginRekey(client.Private, server.Public);
+        var responder = ControlSession.AcceptRekey(initiator.Message1, server.Private);
+        Assert.Equal(client.Public, responder.RemoteStaticPub); // the rekey proves the node key, like the connection's m1
+        Assert.True(Tai64N.TryDecode(responder.Timestamp, out _));
+
+        var (m2, serverKeys) = responder.Complete();
+        var clientKeys = initiator.Complete(m2);
+        Assert.Equal(serverKeys.TcpC2S, clientKeys.TcpC2S);
+        Assert.Equal(serverKeys.UdpS2C, clientKeys.UdpS2C);
+        Assert.Equal(serverKeys.LinkC2S, clientKeys.LinkC2S);
+
+        // A second rekey yields different keys (fresh ephemerals) and a newer stamp.
+        var again = ControlSession.AcceptRekey(ControlSession.BeginRekey(client.Private, server.Public).Message1, server.Private);
+        Assert.True(Tai64N.IsAfter(again.Timestamp, responder.Timestamp));
+        Assert.NotEqual(serverKeys.TcpC2S, again.Complete().Keys.TcpC2S);
+
+        // An m1 for another server key does not authenticate.
+        Assert.Throws<CryptographicFailure>(() => ControlSession.AcceptRekey(ControlSession.BeginRekey(client.Private, KeyPair.Generate().Public).Message1, server.Private));
+    }
+
+    [Fact]
+    public async Task Control_Transport_Switches_Keys_Without_Losing_A_Frame()
+    {
+        var keys = SessionKeys.Derive(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
+        var next = SessionKeys.Derive(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
+        var (c2s, s2c) = InMemoryDuplex.Create();
+        using var client = new ControlSession(c2s, keys, isInitiator: true, new byte[32], new byte[32]);
+        using var server = new ControlSession(s2c, keys, isInitiator: false, new byte[32], new byte[32]);
+
+        // Server side: arm the new receive key, then write the rekey-ok and switch its send key in one step.
+        var adopted = 0;
+        server.ArmReceiveKey(next.TcpC2S, () => adopted++);
+        await ControlFraming.WriteAsync(client, new ControlPing(), CancellationToken.None); // still the old key: opens under the current one
+        await server.WriteThenSwitchSendKeyAsync(ControlFraming.Frame(new RekeyOk { M2 = "AA==" }), next.TcpS2C, CancellationToken.None);
+        await ControlFraming.WriteAsync(server, new ControlPong(), CancellationToken.None); // already under the new key
+
+        Assert.IsType<ControlPing>(await ControlFraming.ReadAsync(server, CancellationToken.None));
+        Assert.Equal(0, adopted);
+
+        // Client side: the rekey-ok is the last frame under the old key; switch both directions after reading it.
+        Assert.IsType<RekeyOk>(await ControlFraming.ReadAsync(client, CancellationToken.None));
+        client.SwitchReceiveKey(next.TcpS2C);
+        await client.SwitchSendKeyAsync(next.TcpC2S, CancellationToken.None);
+        Assert.IsType<ControlPong>(await ControlFraming.ReadAsync(client, CancellationToken.None));
+
+        await ControlFraming.WriteAsync(client, new ControlPing(), CancellationToken.None);
+        await ControlFraming.WriteAsync(client, new SelectGateway(), CancellationToken.None);
+        Assert.IsType<ControlPing>(await ControlFraming.ReadAsync(server, CancellationToken.None));
+        Assert.Equal(1, adopted); // the first new-key frame adopted the armed key, once
+        Assert.IsType<SelectGateway>(await ControlFraming.ReadAsync(server, CancellationToken.None));
+        Assert.Equal(1, adopted);
+    }
+
+    [Fact]
+    public async Task DatagramPlane_Opens_The_Previous_Key_During_The_Grace_Period_Only()
+    {
+        var old = new SessionKeyPair(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
+        var fresh = new SessionKeyPair(RandomNumberGenerator.GetBytes(32), RandomNumberGenerator.GetBytes(32));
+        var plane = new DatagramPlane(old);
+        var peerOld = SessionCipher.ForDatagrams(old.Recv); // the peer's send cipher = our receive key
+        var peerNew = SessionCipher.ForDatagrams(fresh.Recv);
+
+        Assert.True(plane.TryOpen(peerOld.Seal([1]), out _));
+        Assert.False(plane.TryOpen(peerNew.Seal([2]), out _)); // not installed yet
+
+        plane.Rekey(fresh, TimeSpan.FromMilliseconds(400));
+        Assert.True(plane.TryOpen(peerNew.Seal([3]), out var p3));
+        Assert.Equal([3], p3);
+        Assert.True(plane.TryOpen(peerOld.Seal([4]), out var p4)); // in flight under the old key: still accepted
+        Assert.Equal([4], p4);
+
+        // The send side switched: what we seal now opens under the new key only.
+        var sealedNow = plane.Tx.Seal([5]);
+        Assert.True(SessionCipher.ForDatagrams(fresh.Send).TryOpen(sealedNow, out _));
+        Assert.False(SessionCipher.ForDatagrams(old.Send).TryOpen(sealedNow, out _));
+
+        await Task.Delay(600);
+        Assert.False(plane.TryOpen(peerOld.Seal([6]), out _)); // grace over
+        Assert.True(plane.TryOpen(peerNew.Seal([7]), out _));
+    }
+
+    // ---- server, driven by a raw client ---------------------------------------------------------
+
+    private static IPEndPoint ServerEp(MeshServerFixture fx) => new(IPAddress.Loopback, fx.Server.UdpPort);
+
+    private static async Task<byte[]?> ReceiveOrNullAsync(UdpClient sock, TimeSpan wait, CancellationToken ct)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(wait);
+        try { return (await sock.ReceiveAsync(timeout.Token)).Buffer; }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return null; }
+    }
+
+    /// <summary>One raw rekey: send rekey-init, read rekey-ok, switch the tcp keys, then ping under the new key (the confirmation
+    /// that makes the server switch its datagram send keys) and read the pong. Returns the client's new keys.</summary>
+    private static async Task<SessionSideKeys> RawRekeyAsync(RawControlConn conn, KeyPair kp, byte[] serverPub, CancellationToken ct, byte[]? m1 = null)
+    {
+        var session = (ControlSession)conn.GetStream();
+        var initiator = ControlSession.BeginRekey(kp.Private, serverPub);
+        await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(m1 ?? initiator.Message1) }, ct);
+        var ok = await ReadSkippingDirectoryAsync<RekeyOk>(session, ct);
+        var keys = initiator.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+        session.SwitchReceiveKey(keys.Tcp.Recv);
+        await session.SwitchSendKeyAsync(keys.Tcp.Send, ct);
+        await ControlFraming.WriteAsync(session, new ControlPing(), ct);
+        await ReadSkippingDirectoryAsync<ControlPong>(session, ct);
+        return keys;
+    }
+
+    /// <summary>The next control frame of type <typeparamref name="T"/>, skipping directory broadcasts (other members joining / leaving).</summary>
+    private static async Task<T> ReadSkippingDirectoryAsync<T>(Stream session, CancellationToken ct) where T : ControlMessage
+    {
+        while (true)
+        {
+            var msg = await ControlFraming.ReadAsync(session, ct);
+            if (msg is PeerJoined or PeerLeft)
+            {
+                continue;
+            }
+
+            return Assert.IsType<T>(msg);
+        }
+    }
+
+    [Fact]
+    public async Task Old_Udp_Receive_Keys_Open_During_The_Grace_Period_And_Are_Dropped_After_It()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        fx.Server.RekeyGrace = TimeSpan.FromMilliseconds(600);
+        var (conn, reg, rej, kp) = await ControlClient.RegisterAsync(fx, "rekey-grace", cts.Token);
+        using var member = conn;
+        Assert.Null(rej);
+        Assert.NotNull(reg);
+        using var sock = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+
+        byte[] OldWhoAmI() => conn.SealDatagram(UdpType.WhoAmI, kp.Id, [], []);
+        await sock.SendAsync(OldWhoAmI(), ServerEp(fx), cts.Token);
+        Assert.True(conn.TryOpenDatagram((await ReceiveOrNullAsync(sock, TimeSpan.FromSeconds(5), cts.Token))!, out _));
+
+        var keys = await RawRekeyAsync(conn, kp, fx.ServerKey.Public, cts.Token);
+        Assert.Equal(1, fx.Server.RekeyCount);
+        var newTx = SessionCipher.ForDatagrams(keys.Udp.Send);
+        var newRx = SessionCipher.ForDatagrams(keys.Udp.Recv);
+        byte[] NewWhoAmI() => newTx.Seal(Wire.Encode(UdpType.WhoAmI, kp.Id, [], []));
+
+        // Within the grace period an old-key datagram still opens and is answered — under the NEW key (the server switched
+        // its send key after our confirming ping), which the old receive key no longer opens.
+        await sock.SendAsync(OldWhoAmI(), ServerEp(fx), cts.Token);
+        var reply = await ReceiveOrNullAsync(sock, TimeSpan.FromSeconds(5), cts.Token);
+        Assert.NotNull(reply);
+        Assert.True(newRx.TryOpen(reply!, out _), "after the confirmed rekey the server must seal under the new udp-s2c key");
+        Assert.False(conn.TryOpenDatagram(reply!, out _));
+
+        await sock.SendAsync(NewWhoAmI(), ServerEp(fx), cts.Token);
+        Assert.True(newRx.TryOpen((await ReceiveOrNullAsync(sock, TimeSpan.FromSeconds(5), cts.Token))!, out _));
+
+        // After the grace period the old key opens nothing: dropped silently and counted.
+        await Task.Delay(900, cts.Token);
+        var dropped = fx.Server.UdpDroppedCount;
+        await sock.SendAsync(OldWhoAmI(), ServerEp(fx), cts.Token);
+        Assert.Null(await ReceiveOrNullAsync(sock, TimeSpan.FromMilliseconds(500), cts.Token));
+        Assert.Equal(dropped + 1, fx.Server.UdpDroppedCount);
+
+        await sock.SendAsync(NewWhoAmI(), ServerEp(fx), cts.Token);
+        Assert.True(newRx.TryOpen((await ReceiveOrNullAsync(sock, TimeSpan.FromSeconds(5), cts.Token))!, out _));
+    }
+
+    [Fact]
+    public async Task A_Replayed_Or_Foreign_Rekey_Closes_The_Connection()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+
+        // Replay: the m1 of an accepted rekey sent again is not newer than the last accepted stamp.
+        var (conn, _, _, kp) = await ControlClient.RegisterAsync(fx, "rekey-replay", cts.Token);
+        using (conn)
+        {
+            var initiator = ControlSession.BeginRekey(kp.Private, fx.ServerKey.Public);
+            var session = (ControlSession)conn.GetStream();
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(initiator.Message1) }, cts.Token);
+            var ok = await ReadSkippingDirectoryAsync<RekeyOk>(session, cts.Token);
+            var keys = initiator.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+            session.SwitchReceiveKey(keys.Tcp.Recv);
+            await session.SwitchSendKeyAsync(keys.Tcp.Send, cts.Token);
+
+            await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(initiator.Message1) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(conn.Tcp);
+            await ControlClient.WaitUntilAsync(() => fx.Server.SnapshotMembers().All(m => m.NodeIdHex != Identity.Display(kp.Id)), cts.Token);
+        }
+
+        // Foreign identity: a rekey m1 proving another (even a registered) node key is refused.
+        var (connA, _, _, _) = await ControlClient.RegisterAsync(fx, "rekey-a", cts.Token);
+        var (connB, _, _, kpB) = await ControlClient.RegisterAsync(fx, "rekey-b", cts.Token);
+        using (connA)
+        using (connB)
+        {
+            var foreign = ControlSession.BeginRekey(kpB.Private, fx.ServerKey.Public).Message1;
+            await ControlFraming.WriteAsync(connA.GetStream(), new RekeyInit { M1 = Convert.ToBase64String(foreign) }, cts.Token);
+            await ControlClient.ReadUntilClosedAsync(connA.Tcp);
+
+            // B's own session is untouched and still rekeys.
+            await RawRekeyAsync(connB, kpB, fx.ServerKey.Public, cts.Token);
+        }
+    }
+
+    // ---- MeshNode end to end ----------------------------------------------------------------
+
+    private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
+    {
+        var pkt = new byte[20 + payload.Length];
+        pkt[0] = 0x45;
+        dst.GetAddressBytes().CopyTo(pkt.AsSpan(16, 4));
+        src?.GetAddressBytes().CopyTo(pkt.AsSpan(12, 4));
+        System.Text.Encoding.UTF8.GetBytes(payload).CopyTo(pkt.AsSpan(20));
+        return pkt;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, int timeoutMs, string what)
+    {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException($"condition not met in time: {what}");
+            }
+
+            await Task.Delay(20);
+        }
+    }
+
+    [Theory]
+    [InlineData(DataTransport.Udp)]
+    [InlineData(DataTransport.Tcp)]
+    public async Task Traffic_And_Control_Pings_Continue_Without_Loss_Across_Several_Rekeys(DataTransport transport)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await using var fx = MeshServerFixture.Create();
+        var (tunA, obsA) = LoopbackTun.CreatePair();
+        var (tunB, obsB) = LoopbackTun.CreatePair();
+        var diags = new List<string>();
+        MeshNode.Options Fast(MeshNode.Options o) => o with
+        {
+            Diag = m => { lock (diags) { diags.Add($"{DateTime.Now:HH:mm:ss.fff} {m}"); } },
+            RekeyInterval = TimeSpan.FromMilliseconds(300),
+            PingInterval = TimeSpan.FromMilliseconds(150),
+            Transport = transport,
+        };
+        await using var a = fx.Node(tunA, with: Fast);
+        await using var b = fx.Node(tunB, with: Fast);
+        var lost = 0;
+        a.LinkLost += _ => Interlocked.Increment(ref lost);
+        b.LinkLost += _ => Interlocked.Increment(ref lost);
+
+        var gotB = new HashSet<string>();
+        var gotA = new HashSet<string>();
+        _ = obsB.RunAsync((pkt, len, _) => { lock (gotB) { gotB.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); } return ValueTask.CompletedTask; }, cts.Token);
+        _ = obsA.RunAsync((pkt, len, _) => { lock (gotA) { gotA.Add(System.Text.Encoding.UTF8.GetString(pkt[20..len])); } return ValueTask.CompletedTask; }, cts.Token);
+
+        await a.StartAsync(cts.Token);
+        await b.StartAsync(cts.Token);
+        if (transport == DataTransport.Udp)
+        {
+            await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000, "relay ready");
+        }
+        else
+        {
+            await WaitUntilAsync(() => a.DataLinkUp && b.DataLinkUp && a.GetPeers().Any(p => p.OverlayIp is not null) && b.GetPeers().Any(p => p.OverlayIp is not null), 8_000, "data-links up");
+        }
+
+        // Warm up the end-to-end peer sessions both ways.
+        try
+        {
+            obsA.Write(FakeIpv4(b.OverlayIp!, "warm-ab", src: a.OverlayIp));
+            await WaitUntilAsync(() => { lock (gotB) { return gotB.Contains("warm-ab"); } }, 8_000, "warm-up A->B");
+            obsB.Write(FakeIpv4(a.OverlayIp!, "warm-ba", src: b.OverlayIp));
+            await WaitUntilAsync(() => { lock (gotA) { return gotA.Contains("warm-ba"); } }, 8_000, "warm-up B->A");
+        }
+        catch (TimeoutException) { lock (diags) { throw new TimeoutException("warm-up; diags:\n" + string.Join("\n", diags.TakeLast(80))); } }
+
+        // A steady stream both ways while both nodes rekey every 300 ms: every packet must arrive.
+        var rekeysA = a.RekeyCount;
+        var rekeysB = b.RekeyCount;
+        const int count = 100;
+        for (var i = 0; i < count; i++)
+        {
+            obsA.Write(FakeIpv4(b.OverlayIp!, $"ab-{i}", src: a.OverlayIp));
+            obsB.Write(FakeIpv4(a.OverlayIp!, $"ba-{i}", src: b.OverlayIp));
+            await Task.Delay(15, cts.Token);
+            if (i == count - 1 && (a.RekeyCount - rekeysA < 3 || b.RekeyCount - rekeysB < 3))
+            {
+                i = count - 2; // keep the stream going until each node has rekeyed at least 3 times under traffic
+                await Task.Delay(50, cts.Token);
+            }
+        }
+
+        await WaitUntilAsync(() => { lock (gotB) { lock (gotA) { return gotB.Count(x => x.StartsWith("ab-")) >= count && gotA.Count(x => x.StartsWith("ba-")) >= count; } } }, 8_000,
+            $"all {count} packets each way (A->B {gotB.Count(x => x.StartsWith("ab-"))}, B->A {gotA.Count(x => x.StartsWith("ba-"))})");
+        for (var i = 0; i < count; i++)
+        {
+            Assert.Contains($"ab-{i}", gotB);
+            Assert.Contains($"ba-{i}", gotA);
+        }
+
+        Assert.True(a.RekeyCount - rekeysA >= 3, $"A rekeyed {a.RekeyCount - rekeysA} times under traffic");
+        Assert.True(b.RekeyCount - rekeysB >= 3, $"B rekeyed {b.RekeyCount - rekeysB} times under traffic");
+        Assert.True(fx.Server.RekeyCount >= 6);
+        Assert.Equal(0, Volatile.Read(ref lost)); // the control link (pings included) never dropped
+        Assert.NotNull(a.ControlRtt); // heartbeat pongs kept arriving across the key switches
+        Assert.NotNull(b.ControlRtt);
+    }
+
+    [Fact]
+    public async Task A_Missing_Rekey_Ok_Makes_The_Client_Reconnect_With_A_Full_Handshake()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var serverLines = new List<string>();
+        await using var fx = MeshServerFixture.Create(serverLog: (_, line) => { lock (serverLines) { serverLines.Add(line); } });
+        fx.Server.IgnoreRekeys = true;
+        var (tun, _) = LoopbackTun.CreatePair();
+        await using var node = fx.Node(tun, with: o => o with { RekeyInterval = TimeSpan.FromMilliseconds(300), RekeyTimeout = TimeSpan.FromMilliseconds(700) });
+        var lost = new List<ControlLinkLost>();
+        var restored = 0;
+        node.LinkLost += e => { lock (lost) { lost.Add(e); } };
+        node.LinkRestored += _ => Interlocked.Increment(ref restored);
+
+        await node.StartAsync(cts.Token);
+        await WaitUntilAsync(() => Volatile.Read(ref restored) >= 1, 15_000, "reconnect after the unanswered rekey");
+        lock (lost)
+        {
+            Assert.Equal("rekey-timeout", lost[0].Reason);
+        }
+
+        lock (serverLines)
+        {
+            Assert.True(serverLines.Count(l => l.Contains("connection from")) >= 2, string.Join("\n", serverLines)); // a second TCP connection = a full handshake, no resumption
+        }
+
+        Assert.Equal(0, node.RekeyCount);
+        Assert.Equal(0, fx.Server.RekeyCount);
+
+        // Once the server answers again, the reconnected session rekeys normally.
+        fx.Server.IgnoreRekeys = false;
+        await WaitUntilAsync(() => node.RekeyCount >= 1, 10_000, "a rekey on a reconnected session");
+    }
+}

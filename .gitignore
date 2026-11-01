@@ -14,7 +14,7 @@ artifacts/
 # wintun.dll is fetched into the project by scripts/build.sh / build.ps1 before publishing; never committed
 src/IdNet.Client.Windows/wintun.dll
 
-# server data dir (clients.json, networks.json — per-device keys + PSKs)
+# server data dir (clients.json, networks.json, server-key.json — per-device keys + the server static key)
 data/
 
 # client web UI sources build into Web/static/index.html (committed); only the node_modules are local

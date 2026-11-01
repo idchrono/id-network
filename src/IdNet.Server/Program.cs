@@ -11,21 +11,19 @@ using IdNet.Core;
 
 // idnet-server — the coordination + relay server (Linux, VPS). Clients are managed ONLY through the embedded web
 // UI (plan SPLIT): "Add device" mints a per-client node keypair (the device's identity), stores the record in
-// clients.json and hands the operator the one-time client config (node key + the network's shared PSK). The client
+// clients.json and hands the operator the one-time client config (node key + the server's public key). The client
 // binaries are separate: `idnet-client-linux` (src/IdNet.Client.Linux — the Linux client, also a headless service)
 // and Android (src/IdNet.Client.Droid).
 
 const string Usage = """
     idnet-server — self-hosted Home Lab Network, server side (Linux)
 
-      idnet-server [--tcp PORT] [--udp PORT] (--psk-hex HEX | --psk-file PATH)
+      idnet-server [--tcp PORT] [--udp PORT]
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
                     [--dl [PORT]] [--dl-dir DIR]
 
-      --psk-hex/--psk-file   the "default" network's shared PSK — that network's authorization + stealth key
-                                (env IDNET_PSK_HEX / IDNET_PSK_FILE); absent, a private one is minted.
-        --data DIR             data directory holding networks.json + clients.json (env IDNET_DATA_DIR, default ./data)
+        --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
          --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
                                   or mesh interface, so admin access from outside goes through ssh -L. The admin code is shown MASKED in
@@ -53,7 +51,7 @@ const string Usage = """
                                the flag wins; default debug). stdout (journald) always gets info and above only.
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
-        (7443), IDNET_DATA_DIR, IDNET_PSK_HEX / IDNET_PSK_FILE, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
+        (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
          IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL.
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
@@ -73,8 +71,6 @@ switch (args[0])
 {
     case "--tcp":
     case "--udp":
-    case "--psk-hex":
-    case "--psk-file":
     case "--data":
     case "--networks":
     case "--web":
@@ -108,13 +104,6 @@ int Serve(string[] a)
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
     int udp = GetInt(a, "--udp", EnvInt("IDNET_UDP_PORT", 7443));
-    // The shared PSK is the default network's authorization + stealth key: every client of that network proves
-    // itself with it (the MAC). Clients are admitted by their node key (minted in the web UI), so a fresh server can
-    // run without a PSK — a private one is minted for the default network.
-    byte[] psk;
-    try { psk = LoadPsk(GetVal(a, "--psk-hex"), GetVal(a, "--psk-file")) ?? MintPrivatePsk(); }
-    catch (Exception ex) { Console.Error.WriteLine(ex.Message + "\n" + Usage); return 2; }
-
     // Data directory: networks.json + clients.json live here (plan SPLIT). --data / IDNET_DATA_DIR, default ./data.
     var dataDir = GetVal(a, "--data") ?? Environment.GetEnvironmentVariable("IDNET_DATA_DIR") ?? "./data";
     try { Directory.CreateDirectory(dataDir); }
@@ -162,26 +151,33 @@ int Serve(string[] a)
     // and with no security.json the service simply starts disabled (today's behavior).
     var security = new IdNet.Server.SecurityService(Path.Combine(dataDir, "security.json"), log: ServerLog.Log);
 
-    // Hosted network: the store is always present; without an existing file the PSK IS the default network and the
-    // file appears at first boot. --networks keeps an explicit path; the file's "default" row (if present) wins over
-    // --psk. The server hosts exactly one network.
+    // Hosted network: the store is always present; without an existing file the default network's row (id / name /
+    // subnet) appears at first boot. --networks keeps an explicit path. The server hosts exactly one network.
     NetworkStore store;
     HostedNetwork network;
     try
     {
         var networksPath = GetVal(a, "--networks") ?? Path.Combine(dataDir, "networks.json");
-        store = new NetworkStore(networksPath, psk);
+        store = new NetworkStore(networksPath);
         network = store.Snapshot();
     }
     catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"networks store: {ex.Message}\n" + Usage); return 2; } // flush whatever warned before the fatal config error, then keep the raw usage echo on stderr.
 
+    // Server static key (plan per-client-keys #17): the Noise IK responder key whose public half every client config
+    // carries. Minted once into <data>/server-key.json (0600, part of every backup), loaded on later boots; a corrupt
+    // file is fatal — re-minting would silently invalidate every issued config.
+    IdNet.Core.Crypto.KeyPair serverKey;
+    bool serverKeyMinted;
+    try { serverKey = ServerKeyStore.LoadOrMint(Path.Combine(dataDir, ServerKeyStore.FileName), out serverKeyMinted); }
+    catch (Exception ex) { ServerLog.Shutdown(); Console.Error.WriteLine($"server key: {ex.Message}"); return 2; }
+
     // Configured clients (plan SPLIT T1/T6, revised): created ONLY through the web UI. A client's identity is its
-    // node key (a server-generated X25519 pair); its authorization + stealth key is the shared NETWORK PSK, taken
-    // from the networks store and stamped into the generated config.
-    var clients = new ClientStore(clientsPath, network.Psk, tcp, udp);
+    // node key (a server-generated X25519 pair), proven by the Noise IK session handshake against the server's static key,
+    // whose public half (serverPubHex) is stamped into every generated config.
+    var clients = new ClientStore(clientsPath, serverKey.Public, tcp, udp);
 
     // In-server backups (plan container-deploy): the server snapshots its own data directory on a schedule —
-    // a tar.gz of the whole dir (every network's PSK + all client records). The web UI (when up) is the
+    // a tar.gz of the whole dir (the server static key + all client records). The web UI (when up) is the
     // management surface; the same binary serves the plain deploy, so the feature is always constructed.
     var backups = new BackupService(dataDir, log: ServerLog.Log); // leveled [backup] lines: created Info, failed run Error, skipped scheduled run Warn.
 
@@ -255,8 +251,8 @@ int Serve(string[] a)
     }
 
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
-    // pubkey matches, MAC verifies against the network PSK. Stealth is per-network (the shared PSK), so no per-client
-    // boxes to maintain. Revoking one evicts its live session (R7); the next (re)register is refused as revoked.
+    // pubkey matches the static key the session handshake proved; each client gets its own session keys. Revoking one
+    // evicts its live session (R7); its next handshake is dropped silently.
     IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
     IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the exit node launches; disposed before it
 
@@ -279,7 +275,7 @@ int Serve(string[] a)
     catch (Exception ex) { ServerLog.Warn($"[metrics] host sample store unavailable — host vitals disabled this run: {ex.Message}"); }
     IdNet.Server.Metrics.HostMetricsReporter? hostMetrics = null;
 
-    var server = new CoordinationServer(network, tcp, udp,
+    var server = new CoordinationServer(network, serverKey, tcp, udp,
         diag: ServerLog.Debug, // per-connection + UDP counter diagnostics — always on at the debug level (--log-level decides whether it is kept); lifecycle/fault lines ride the leveled channel below (incident 2026-10-20)
         clientLookup: clients.FindByNodeId,
         persistAssignedIp: clients.SetAssignedIp,
@@ -336,22 +332,17 @@ int Serve(string[] a)
         ServerLog.Info($"network    : '{network.Id}' — {network.Name}  subnet={network.Subnet}");
 
         ServerLog.Info($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
-        // Echo the key actually in use: every "membership MAC mismatch" rejection means client ≠ this value, so printing it
-        // here turns a guessing game into a visual diff. Keep in mind it lands in terminal scrollback / journal — and since plan
-        // file-logging-incident-analysis task 03 also in <data>/logs/server-YYYYMMDD.log: an accepted trade-off (the admin host is
-        // operator-owned; the whole point of the file log is that post-mortems see exactly what was printed live).
-        // (Other networks' PSKs live in the networks file only — not printed.)
-        ServerLog.Info($"psk in use : {server.PskHex}   (network 'default')");
+        ServerLog.Info($"server key : {Convert.ToHexString(serverKey.Public).ToLowerInvariant()}   ({(serverKeyMinted ? "minted now" : "loaded")} — {ServerKeyStore.FileName}; public half of the session handshake's server static key)");
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
         ServerLog.Info("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
-        ServerLog.Info("stealth    : clients seal control + UDP unconditionally; plain (unsealed) mode is the embedded exit node's loopback link");
+        ServerLog.Info("sessions   : every client, the embedded exit node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
 
         // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
         // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
         // node's overlay IP hosts the web UI's mesh listener. Lifecycle lines always visible ([exit-node] bootstrap +
         // up/unavailable), MeshNode's diag at the debug level. NEVER fatal: a failed launch logs its disabled state and
         // coordination keeps running (graceful-degradation AC).
-        exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, store, server.TcpPort, server.UdpPort,
+        exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, serverKey.Public, server.TcpPort, server.UdpPort,
             log: ServerLog.Log, // leveled lifecycle lines ([exit-node] up/nat Info, degradations Warn, NAT failure Error; identity bootstrap at Debug)
             nodeDiag: ServerLog.Debug); // MeshNode's own event diag — debug, like every other diag sink
 
@@ -588,36 +579,6 @@ static string Short(string nodeIdHex) => nodeIdHex.Length >= 8 ? nodeIdHex[..8] 
 // Display label: prefer the device hostname, fall back to a short node id when unknown.
 static string Name(string? hostname, string nodeIdHex) => !string.IsNullOrEmpty(hostname) ? hostname : Short(nodeIdHex);
 static string Lbl(MeshPresence p) => Name(p.Name, p.NodeIdHex);
-
-/// <summary>The default network's shared PSK (authorization + stealth key for that network's clients). Returns null
-/// when none is supplied — the caller then mints a private one (a fresh server whose clients all come from the web UI
-/// needs no shared secret). A supplied-but-bad value still throws (an operator error that must fail loud, not silently regenerate).</summary>
-static byte[]? LoadPsk(string? hexArg, string? fileArg)
-{
-    var hex = hexArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_HEX");
-    if (!string.IsNullOrEmpty(hex))
-    {
-        return Convert.FromHexString(hex.Trim());
-    }
-
-    var path = fileArg ?? Environment.GetEnvironmentVariable("IDNET_PSK_FILE");
-    if (path is not null)
-    {
-        // PSK files are ASCII hex everywhere in this repo (every script writes `openssl rand -hex 32`):
-        // hex-decode so --psk-file/IDNET_PSK_FILE yields the SAME bytes as --psk-hex and a client config's pskHex.
-        // (Reading the raw file bytes used to make the container exit flow's server PSK differ from every client's.)
-        var text = File.ReadAllText(path).Trim();
-        try { return Convert.FromHexString(text); }
-        catch (FormatException) { throw new ArgumentException($"PSK file '{path}' is not a valid hex string (expected ASCII hex, e.g. `openssl rand -hex 32`)"); }
-    }
-    return null;
-}
-
-static byte[] MintPrivatePsk()
-{
-    Console.Error.WriteLine("note: no PSK supplied — minted a private one for the 'default' network. Clients join with configs generated in the web ui (they carry this value).");
-    return System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
-}
 
 static string? GetVal(string[] a, string flag) { for (int i = 0; i < a.Length - 1; i++) { if (a[i] == flag) { return a[i + 1]; } } return null; }
 static int GetInt(string[] a, string flag, int def) => int.TryParse(GetVal(a, flag), out var v) ? v : def;

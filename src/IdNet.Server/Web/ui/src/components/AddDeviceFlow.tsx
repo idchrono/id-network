@@ -46,7 +46,7 @@ export function AddDeviceCard() {
                 return () => {}; // keep the modal open — runAction closes on undefined otherwise (app.js:387)
             }}
         >
-            <p>Generates a one-time client config carrying this device's own key and PSK — treat it like a password. It is shown only once.</p>
+            <p>Generates a one-time client config carrying this device's own private key and the server's public key — treat it like a password. It is shown only once.</p>
             <Field label="device name">
                 {/* app.js:368 placeholder, verbatim */}
                 <input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} />

@@ -82,7 +82,7 @@ export default function ProfilesTable({ onEdit, onImport }: { onEdit: (profile: 
                     {prof.host}:{prof.tcpPort}
                   </td>
                   <td role="cell" data-label="flags">{prof.network ? <span className="badge">{prof.network}</span> : null}</td>
-                  <td role="cell" data-label="identity">{prof.nodeKeyHex ? <span className="badge key">device key</span> : <span className="badge">no key</span>}</td>
+                  <td role="cell" data-label="identity">{prof.serverPubHex ? <span className="badge key">server key</span> : <span className="badge">no server key — re-import</span>}</td>
                   <td role="cell" data-label="" className="row-actions">
                     {/* row icons (plan dashboard-redesign item 8): edit/delete became glyphs — title + aria-label keep the old words as the accessible name */}
                     <button aria-label="edit" title="edit this profile" onClick={() => onEdit(prof)}>
@@ -102,7 +102,7 @@ export default function ProfilesTable({ onEdit, onImport }: { onEdit: (profile: 
       )}
       <Hint>
         "import config" takes the one-time JSON the server's web UI generates (Add device) — it carries the device key +
-        network PSK, so nothing else to distribute.
+        the server's public key, so nothing else to distribute.
       </Hint>
     </>
   );

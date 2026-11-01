@@ -55,7 +55,7 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
         <textarea
           id="i-json"
           aria-label="config JSON"
-          placeholder='{"server": "…", "pskHex": "…", "nodeKeyHex": "…"}'
+          placeholder='{"server": "…", "serverPubHex": "…", "nodeKeyHex": "…"}'
           value={json}
           onChange={(e) => setJson(e.target.value)}
         ></textarea>

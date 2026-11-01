@@ -43,6 +43,6 @@ Everything else lives where desktops keep it: full-tunnel / mesh-only and the UD
 ## Notes / current limits
 
 - Hostname servers are resolved by the Engine at connect time (like every platform); IPv4 literals always work.
-- PSK stored as hex text in app-private `profiles.json` under the files dir — fine for MVP, Keystore-wrapping is a later hardening step.
+- The device's node key (its private X25519 key) is stored as hex text in app-private `profiles.json` under the files dir, next to the server's public key (`serverPubHex`) — fine for MVP, Keystore-wrapping is a later hardening step.
 - LAN-bypass carve-outs (Local subnets) do not take effect on device yet: `VpnService.Builder.ExcludeRoute` compiles but its Java counterpart is missing from the runtime binding, so each entry throws and is skipped with a warn line (pre-existing gap, see knowledge-base/clients/android-client.md#known-issues--platform-limitations).
 - Aggressive OEM battery managers may kill the service despite its foreground notification; excluding the app from battery optimization keeps reconnects reliable overnight.

@@ -7,7 +7,7 @@ namespace IdNet.Core.Coordination;
 
 /// <summary>The FULL server-side client record — exactly what clients.json holds (plan SPLIT T1). There is NO
 /// per-client secret here: the client's identity is its node key (the server-generated X25519 pair; <see cref="NodeIdHex"/>
-/// is the fingerprint of its public half), and the shared NETWORK PSK proves authorization + drives stealth. This is
+/// is the fingerprint of its public half), proven to the server by the Noise IK session handshake. This is
 /// NOT a management DTO: web/API consumers only ever see <see cref="ClientRecord"/>.</summary>
 public sealed record ClientEntry(
     string ClientId,
@@ -24,7 +24,7 @@ public sealed record ClientRevokedEvent(string ClientId, string NodeIdHex);
 
 /// <summary>Persisted registry of configured clients (the clients.json file) and the <see cref="IClientAdmin"/>
 /// write path: "Add device" mints a node keypair (the per-client identity) and returns the one-time ClientConfig —
-/// whose <c>pskHex</c> is the NETWORK's PSK (shared, for the registration MAC + stealth) and whose <c>nodeKeyHex</c>
+/// whose <c>serverPubHex</c> is the server's static public key (the session handshake's target) and whose <c>nodeKeyHex</c>
 /// is the client's private key. Revoke disables a record. Mirrors <see cref="NetworkStore"/>: one lock, atomic
 /// tmp+move rewrites when a path was given (null path = in-memory only, for tests). Rows are keyed by clientId alone.
 /// The server reads records through <see cref="FindByNodeId"/> (registration) — server-only, NOT
@@ -50,20 +50,25 @@ public sealed class ClientStore : IClientAdmin
     private readonly List<Row> _rows = new();
     private readonly string? _path;
     private readonly int _tcpPort, _udpPort;
-    private readonly byte[] _psk; // the network's shared secret for MAC + stealth, stamped into every generated config
+    private readonly string _serverPubHex; // the server's static X25519 public key (session handshake), stamped into every generated config
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     public event Action<ClientRevokedEvent>? ClientRevoked;
 
     /// <param name="path">Where to persist (clients.json); null keeps everything in memory (tests).</param>
-    /// <param name="psk">The network's shared PSK — stamped into every generated config as <c>pskHex</c>, since the
-    /// client proves itself to and shares stealth with the network, not with a per-client key.</param>
+    /// <param name="serverPub">The server's static X25519 public key (32 bytes, <c>server-key.json</c>) — stamped into every
+    /// generated config as <c>serverPubHex</c>, the remote static of the client's session handshake.</param>
     /// <param name="tcpPort">Address the generated configs tell clients to dial (the server's published ports).</param>
     /// <param name="udpPort">Same for the data port.</param>
-    public ClientStore(string? path, byte[] psk, int tcpPort = 7443, int udpPort = 7443)
+    public ClientStore(string? path, byte[] serverPub, int tcpPort = 7443, int udpPort = 7443)
     {
-        _path = path; _tcpPort = tcpPort; _udpPort = udpPort; _psk = psk;
+        if (serverPub is null || serverPub.Length != 32)
+        {
+            throw new ArgumentException("serverPub must be the server's 32-byte X25519 public key", nameof(serverPub));
+        }
+
+        _path = path; _tcpPort = tcpPort; _udpPort = udpPort; _serverPubHex = serverPub.ToHex();
         lock (_gate)
         {
             if (path is not null && File.Exists(path))
@@ -118,7 +123,7 @@ public sealed class ClientStore : IClientAdmin
             Server = serverHost.Trim(),
             TcpPort = _tcpPort,
             UdpPort = _udpPort,
-            PskHex = _psk.ToHex(), // the NETWORK's PSK: the MAC + stealth key (shared)
+            ServerPubHex = _serverPubHex, // the server's static public key: the client's handshake target
             Name = name,
             Network = NetworkInfo.DefaultNetworkId,
             ClientId = entry.ClientId,
@@ -208,12 +213,24 @@ public sealed class ClientStore : IClientAdmin
     // ---- server-only read (not part of IClientAdmin) ----------------------------------------
 
     /// <summary>The record that claims a given node id, or null (unknown client) — the registration path checks the
-    /// record is not revoked, the pubkey matches, and the MAC verifies against the NETWORK's PSK.</summary>
+    /// record is not revoked and the pubkey matches the static key the session handshake proved.</summary>
     public ClientEntry? FindByNodeId(string nodeIdHex)
     {
         lock (_gate)
         {
             return _rows.FirstOrDefault(r => r.NodeIdHex == nodeIdHex)?.Entry;
+        }
+    }
+
+    /// <summary>The record whose node public key is <paramref name="pubKey"/> (32 bytes), or null (unknown client) —
+    /// the session-handshake admission path looks the client up by the static key the handshake authenticated.
+    /// A revoked record is returned as-is: the caller refuses it.</summary>
+    public ClientEntry? FindByPubKey(byte[] pubKey)
+    {
+        var hex = pubKey.ToHex();
+        lock (_gate)
+        {
+            return _rows.FirstOrDefault(r => string.Equals(r.PubKeyHex, hex, StringComparison.OrdinalIgnoreCase))?.Entry;
         }
     }
 

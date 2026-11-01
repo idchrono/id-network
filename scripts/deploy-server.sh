@@ -6,10 +6,9 @@
 #   scripts/deploy-server.sh [options] <user@host>     # or an ssh-config alias, e.g. `vps`
 #
 # The target must run systemd. The server needs NO shared secret up front — clients are added in its
-# web UI (each gets a server-minted node key); without --psk-file the target keeps/generates its own
-# PSK for the default network. A supplied PSK travels over ssh stdin — never in argv, process lists
-# or logs; an existing target PSK is never overwritten. sudo is used on the target only when the ssh
-# user is not root (the ssh user must then be a passwordless sudoer).
+# web UI (each gets a server-minted node key); the server mints its own static key into
+# <data>/server-key.json on first start (kept on re-deploys, logged as a public key at startup). sudo is
+# used on the target only when the ssh user is not root (the ssh user must then be a passwordless sudoer).
 #
 # Internet exit is BUILT IN: the deployed server always joins its own mesh as the `exit-node` device —
 # it NATs members' internet traffic out this host (ip_forward persisted in /etc/sysctl.d/90-idnet.conf)
@@ -21,7 +20,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET=""
 TCP_PORT=7443
 UDP_PORT=7443
-PSK_FILE=""
 WEB_TOKEN=""
 TRUST_PROXY=()                          # repeatable --trust-proxy IP|CIDR (trusted reverse proxies); non-secret, forwarded to the installer as-is
 REMOTE_DIR="/opt/idnet"
@@ -67,9 +65,6 @@ stamp explicitly, CLIENT_RIDS="linux-x64 ..." narrows the staged RID set.
 Options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
-  --psk-file PATH   local PSK file to install as the default network's PSK. Default: ./idnet-psk.hex if
-                    present; otherwise the target keeps its existing one or mints a private one into
-                    networks.json. An existing target PSK is never overwritten.
   --web-token CODE  admin code for the web UI. Without it the token already stored in /etc/idnet/web.env on
                     the target is kept; if there is none the server generates one on first start and logs it
                     MASKED only. Sent over ssh stdin — never in argv, process lists or logs.
@@ -101,7 +96,7 @@ Options:
                     The server must already be deployed on the target.
   -n, --dry-run     print the commands; change nothing
   --remove          uninstall from the target
-  --purge-data      with --remove: also delete the PSK and state (/etc/idnet, /var/lib/idnet)
+  --purge-data      with --remove: also delete the state incl. the server key (/etc/idnet, /var/lib/idnet)
   -h, --help        show this help
 
 Examples:
@@ -118,7 +113,6 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
-    --psk-file)   PSK_FILE="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; exit 2; }
                    TRUST_PROXY+=("$2"); shift 2 ;;
@@ -248,42 +242,6 @@ prepare_remote_dir() {
   elif ! rsh "test -w '$REMOTE_DIR'"; then
     rsh "$SUDO chown '$REMOTE_USER' '$REMOTE_DIR'"
   fi
-}
-
-# ---- PSK (optional) -------------------------------------------------------------------
-# The server itself needs no shared secret up front (clients are added in its web UI). Upload one
-# only when the user has it: --psk-file > ./idnet-psk.hex. An existing target PSK always wins — an
-# installed server's default-network PSK lives in networks.json and must not be clobbered mid-mesh.
-PSK_SOURCE=""
-REMOTE_PSK="/etc/idnet/psk.hex"
-PSK_ARGS=()                       # installer args for the PSK: () or (--psk-file /etc/idnet/psk.hex)
-
-resolve_psk() {
-  if [[ -n "$PSK_FILE" ]]; then
-    [[ -s "$PSK_FILE" ]] || { echo "error: --psk-file '$PSK_FILE' is missing or empty." >&2; exit 1; }
-    PSK_SOURCE="$PSK_FILE"
-  elif [[ -s "$REPO_ROOT/idnet-psk.hex" ]]; then
-    PSK_SOURCE="$REPO_ROOT/idnet-psk.hex"
-  fi
-}
-
-upload_psk() { # fills PSK_ARGS for the installer call when a target-side PSK file applies
-  if [[ -z "$PSK_SOURCE" ]]; then
-    echo "-- PSK: none supplied — the target keeps its existing one at $REMOTE_PSK, else mints a private one into networks.json"
-    return 0
-  fi
-  local have_psk="no"
-  $DRY_RUN || have_psk="$(rsh "[ -s '$REMOTE_PSK' ] && echo yes || echo no")"
-  if [[ "$have_psk" == "yes" ]]; then
-    echo "-- PSK: keeping the target's existing $REMOTE_PSK (never overwritten)"
-    PSK_ARGS=(--psk-file "$REMOTE_PSK")
-    return 0
-  fi
-  echo "-- uploading PSK to $REMOTE_PSK (over ssh stdin — never in argv or logs)"
-  if $DRY_RUN; then echo "+ ssh $TARGET '<tee > $REMOTE_PSK>' < $PSK_SOURCE"; PSK_ARGS=(--psk-file "$REMOTE_PSK"); return 0; fi
-  rsh "$SUDO mkdir -p /etc/idnet"
-  "${SSH[@]}" "$TARGET" "$SUDO tee '$REMOTE_PSK' >/dev/null && $SUDO chmod 600 '$REMOTE_PSK'" < "$PSK_SOURCE"
-  PSK_ARGS=(--psk-file "$REMOTE_PSK")
 }
 
 # ---- client artifacts (plan client-auto-update) ---------------------------------------
@@ -482,19 +440,16 @@ deploy() {
     rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "$REPO_ROOT/scripts/install-service-linux.sh" "$TARGET:$REMOTE_DIR/"
   fi
 
-  upload_psk
-
   local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   # Downloads endpoint: always forwarded (default-on); the unit gets IDNET_DL=1 + port + dir.
   remote_cmd+=(--dl "$DL_PORT" --dl-dir "$DL_DIR")
   # Trusted reverse proxies (repeatable): plain network config, not secret — fine in argv/ssh command.
   if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote_cmd+=(--trust-proxy "$v"); done; fi
-  [[ ${#PSK_ARGS[@]} -gt 0 ]] && remote_cmd+=("${PSK_ARGS[@]}")
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
   # so the code itself never appears in any argv, process list or log.
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')   # literal "$t": expanded by the TARGET shell
-  echo "-- installing systemd unit on the target (role=server$([[ ${#PSK_ARGS[@]} -gt 0 ]] && echo ' + psk file')$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
+  echo "-- installing systemd unit on the target (role=server$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
   if $DRY_RUN; then
     if [[ -n "$WEB_TOKEN" ]]; then echo "+ ssh $TARGET 'read -r t; ${remote_cmd[*]}'   (web token via stdin)"
     else echo "+ ssh $TARGET $SUDO ${remote_cmd[*]}"; fi
@@ -573,9 +528,9 @@ remove_remote() {
   if $PURGE_DATA; then
     echo "--purge-data: deleting /etc/idnet and the state dir"
     rsh "$SUDO rm -rf /etc/idnet /var/lib/idnet"
-    echo "removed (PSK and state purged)."
+    echo "removed (server key and state purged)."
   else
-    echo "removed. (PSK/state kept: $REMOTE_PSK and $DATA_DIR — pass --purge-data to delete them.)"
+    echo "removed. (state kept: /etc/idnet and $DATA_DIR incl. server-key.json — pass --purge-data to delete them.)"
   fi
 }
 
@@ -599,8 +554,6 @@ if [[ -n "$RESTORE_FILE" ]]; then
   restore_remote "$RESTORE_FILE"
   exit 0
 fi
-
-resolve_psk
 
 if $PUBLISH_REMOTE; then   # desktop clients ship with the server by default — one command, one stamp
   stage_clients
@@ -631,7 +584,7 @@ cat <<EOF
 == idnet server deployed to $TARGET (systemd) ==
   status : ssh $TARGET '$SUDO systemctl status $UNIT'
   logs   : ssh $TARGET '$SUDO journalctl -u $UNIT -f'
-  update : re-run this script — binary and unit are replaced in place (data + PSK + token survive)
+  update : re-run this script — binary and unit are replaced in place (data + server key + token survive)
   remove : scripts/deploy-server.sh $TARGET --remove$([[ "$PURGE_DATA" == true ]] && echo ' --purge-data')
   exit   : built in — the server is the mesh's internet exit (embedded exit-node device; NAT + mesh dns out of the box, forwarding persisted in /etc/sysctl.d/90-idnet.conf)
   clients: add them in the web UI on the target's loopback — tunnel in with
@@ -639,8 +592,4 @@ cat <<EOF
   ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp + ${DL_PORT}/tcp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); the web UI is loopback-only, never opened to the internet.
   clients: $CLIENTS_NOTE
 EOF
-if [[ ${#PSK_ARGS[@]} -gt 0 ]]; then
-  echo "  PSK    : installed at $REMOTE_PSK on the target (the default network's PSK)."
-else
-  echo "  PSK    : managed on the target — minted into networks.json when absent; clients join with configs from the web UI."
-fi
+echo "  key    : the server mints its static key into $DATA_DIR/server-key.json on first start (public key in the startup log); clients join with configs from the web UI."

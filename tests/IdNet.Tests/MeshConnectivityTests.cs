@@ -10,7 +10,6 @@ namespace IdNet.Tests;
 
 public class MeshConnectivityTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("mesh-connectivity-test-psk-01234");
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
@@ -42,7 +41,7 @@ public class MeshConnectivityTests
         // Relay-only data plane: every client<->client frame crosses the server, so its relayed= counter steps for every
         // single packet in either direction — there is no other path a packet could have taken.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -88,7 +87,7 @@ public class MeshConnectivityTests
     public async Task Three_Nodes_All_To_All_Connectivity()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -149,7 +148,7 @@ public class MeshConnectivityTests
     public async Task Node_Joins_Later_And_Communicates()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -178,7 +177,7 @@ public class MeshConnectivityTests
     public async Task Bidirectional_Traffic_Works()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -210,9 +209,10 @@ public class MeshConnectivityTests
     public async Task Reserved_Udp_Types_4_And_5_Are_Dropped_And_The_Node_Keeps_Working()
     {
         // Types 4/5 were the retired plaintext peer-to-peer Ping/Pong; an old peer may still emit them. The server
-        // relays them verbatim, the receiving node must drop them as unknown types and its data plane must stay intact.
+        // relays them (re-sealed under the recipient's session), the receiving node must drop them as unknown types and
+        // its data plane must stay intact.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -227,15 +227,16 @@ public class MeshConnectivityTests
         await b.StartAsync(cts.Token);
         await WaitUntilAsync(() => fx.RelayReady(a, b));
 
-        // A non-member source id: the server must not re-learn a real member's endpoint from this test socket.
-        var strangerId = new byte[16];
-        Random.Shared.NextBytes(strangerId);
+        // A third, raw member emits them under its own session (the only datagrams the server opens).
+        var (c, cReg, _, cKp) = await ControlClient.RegisterAsync(fx, "old-peer", cts.Token);
+        using var _c = c;
+        Assert.NotNull(cReg);
         var bId = Identity.FromDisplay(b.NodeIdHex);
         using var sock = new UdpClient();
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
         var before = fx.Server.UdpRelayedCount;
-        await sock.SendAsync(Wire.Encode((UdpType)4, strangerId, bId, [1, 2, 3]), serverEp, cts.Token);
-        await sock.SendAsync(Wire.Encode((UdpType)5, strangerId, bId, []), serverEp, cts.Token);
+        await sock.SendAsync(c.SealDatagram((UdpType)4, cKp.Id, bId, [1, 2, 3]), serverEp, cts.Token);
+        await sock.SendAsync(c.SealDatagram((UdpType)5, cKp.Id, bId, []), serverEp, cts.Token);
         await WaitUntilAsync(() => fx.Server.UdpRelayedCount >= before + 2); // both reached b's socket
 
         obsA.Write(FakeIpv4(b.OverlayIp!, "after-reserved", src: a.OverlayIp));
@@ -247,46 +248,43 @@ public class MeshConnectivityTests
     {
         // Every data-plane frame crosses the relay, so a restarted client's OLD port routinely receives relayed frames until
         // its next WhoAmI. Windows answers that send with an ICMP port-unreachable reported as WSAECONNRESET on the server
-        // socket's NEXT receive — that must not end the relay loop for the whole network.
+        // socket's NEXT receive — that must not end the relay loop for the whole network. Raw members drive it: only a
+        // member's own session can move its relay target (plan per-client-keys), so the "restarted" member probes itself.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
-
-        var (tunA, obsA) = LoopbackTun.CreatePair();
-        var (tunB, _) = LoopbackTun.CreatePair();
-        await using var a = fx.Node(tunA);
-        await using var b = fx.Node(tunB);
-        await a.StartAsync(cts.Token);
-        await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => fx.RelayReady(a, b));
+        await using var fx = MeshServerFixture.Create();
+        var (a, aReg, _, aKp) = await ControlClient.RegisterAsync(fx, "sender", cts.Token);
+        using var _a = a;
+        var (b, bReg, _, bKp) = await ControlClient.RegisterAsync(fx, "restarted", cts.Token);
+        using var _b = b;
+        Assert.NotNull(aReg);
+        Assert.NotNull(bReg);
 
         // Point the relay at a port that then closes — what a client restart on a new port leaves behind.
         var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
-        var bId = Identity.FromDisplay(b.NodeIdHex);
+        var bNode = Identity.Display(bKp.Id);
         string deadEp;
         using (var gone = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
         {
             deadEp = gone.Client.LocalEndPoint!.ToString()!;
-            await gone.SendAsync(Wire.Encode(UdpType.WhoAmI, bId, [], []), serverEp, cts.Token);
+            await gone.SendAsync(b.SealDatagram(UdpType.WhoAmI, bKp.Id, [], []), serverEp, cts.Token);
             await gone.ReceiveAsync(cts.Token); // the WhoAmIResp — the server has taken the probe's source as b's relay target
         }
-        await WaitUntilAsync(() => fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == b.NodeIdHex && m.ObservedUdp == deadEp));
+        await WaitUntilAsync(() => fx.Server.SnapshotMembers().Any(m => m.NodeIdHex == bNode && m.ObservedUdp == deadEp));
 
+        using var sender = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
         var before = fx.Server.UdpRelayedCount;
-        obsA.Write(FakeIpv4(b.OverlayIp!, "to-the-old-port", src: a.OverlayIp)); // A's frames now land on the closed port
+        await sender.SendAsync(a.SealDatagram(UdpType.Data, aKp.Id, bKp.Id, [1, 2, 3]), serverEp, cts.Token); // relayed onto the closed port
         await WaitUntilAsync(() => fx.Server.UdpRelayedCount > before);
 
-        // The UDP loop must still answer: a fresh WhoAmI gets its WhoAmIResp.
-        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-        var strangerId = new byte[16];
-        Random.Shared.NextBytes(strangerId);
+        // The UDP loop must still answer: a fresh WhoAmI gets its (sealed) WhoAmIResp.
         UdpReceiveResult? answer = null;
         for (var i = 0; answer is null && i < 10; i++)
         {
-            await probe.SendAsync(Wire.Encode(UdpType.WhoAmI, strangerId, [], []), serverEp, cts.Token);
-            try { answer = await probe.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), cts.Token); } catch (TimeoutException) { }
+            await sender.SendAsync(a.SealDatagram(UdpType.WhoAmI, aKp.Id, [], []), serverEp, cts.Token);
+            try { answer = await sender.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromMilliseconds(500), cts.Token); } catch (TimeoutException) { }
         }
         Assert.NotNull(answer);
-        Assert.True(Wire.TryParse(answer.Value.Buffer, out var parsed));
+        Assert.True(a.TryOpenDatagram(answer.Value.Buffer, out var parsed));
         Assert.Equal(UdpType.WhoAmIResp, parsed.Type);
     }
 
@@ -294,7 +292,7 @@ public class MeshConnectivityTests
     public async Task Large_Packet_Transfer()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();

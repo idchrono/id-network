@@ -37,7 +37,7 @@ export default function BackupsPage() {
     return (
         <div className="card page">
             <h2>backups</h2>
-            <p>The server snapshots its own data directory on a schedule — a full credential dump (every network's PSK + all client records). Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites.</p>
+            <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites.</p>
             <div className="check">
                 <label className="inline">
                     <input type="checkbox" className="check" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
@@ -60,7 +60,7 @@ export default function BackupsPage() {
                 <button
                     className="primary"
                     disabled={creating}
-                    title="snapshot the data dir now — every network's PSK and all client records land in the archive"
+                    title="snapshot the data dir now — the server's private key and all client records land in the archive (treat it as a secret)"
                     onClick={() => {
                         setErr("");
                         setCreating(true);

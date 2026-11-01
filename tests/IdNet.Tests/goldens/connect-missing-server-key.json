@@ -4,6 +4,6 @@
   "status": 409,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "error": "profile 'golden-nopsk': PSK is empty — import a web-UI config or edit the profile"
+    "error": "profile 'golden-nokey': missing or malformed server key — import a fresh config from the server's web ui"
   }
 }

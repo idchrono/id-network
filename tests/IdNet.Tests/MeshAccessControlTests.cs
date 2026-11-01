@@ -11,7 +11,6 @@ namespace IdNet.Tests;
 /// live two-node mesh — blocked packets never arrive, are dropped silently (no ICMP back), and get counted.</summary>
 public class MeshAccessControlTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("access-control-test-psk-01234567");
 
     // A 20-byte IPv4 header (IHL=5) with the destination at offset 16; payload starts at byte 20.
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
@@ -186,7 +185,7 @@ public class MeshAccessControlTests
     public async Task Block_Rule_Drops_Packets_Silently_And_Counts_Them()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -234,7 +233,7 @@ public class MeshAccessControlTests
     public async Task Port_Specific_Allow_Overrides_A_Wildcard_Block()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();

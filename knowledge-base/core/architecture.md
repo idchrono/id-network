@@ -4,8 +4,11 @@ title: System architecture
 description: 'High-level system overview: server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.'
 tags: [architecture, overview]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
     title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
@@ -20,8 +23,8 @@ sources:
 
 idnet ships as a Linux server + client pair (plus an Android client) built from a shared core:
 
-- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/Coordination/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) learns each node's public UDP endpoint (`WhoAmI` and every relayed frame), (d) relays every encrypted data-plane frame between members — the data plane is relay-only, clients never send to each other directly, and (e) hosts the embedded web admin UI (per-device clients). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off. DNS is none of its business — every client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)).
-- **Node agent** (engine `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux the `idnet-client-linux` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and sends every frame through the server relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + network PSK + network id) — there is no local-keypair fallback.
+- **Coordination server** (`src/IdNet.Server` → `idnet-server`; engine `src/IdNet.Core/Coordination/CoordinationServer.cs`) — a small always-on service on a host with a public IP. It never sees plaintext traffic; it only (a) keeps the member directory, (b) hands out overlay IPs, (c) learns each node's public UDP endpoint (`WhoAmI` and every relayed frame), (d) relays every encrypted data-plane frame between members — the data plane is relay-only, clients never send to each other directly, and (e) hosts the embedded web admin UI (per-device clients). Clients are minted in that UI: each gets a server-generated X25519 node key and a record in `clients.json` (`ClientStore`), which is what registration and revocation key off. Every node talks to the server through its own **Noise IK session** (the server's static key lives in `<data>/server-key.json`): control, UDP and data-link traffic are sealed under per-client keys, and the relay opens each frame with the sender's session and re-seals it with the recipient's ([PROTOCOL.md](PROTOCOL.md#session-layer-client--server)). DNS is none of its business — every client resolves the `idnet.` zone itself ([client DNS modes](../features/system-dns/client-dns-modes.md)).
+- **Node agent** (engine `src/IdNet.Core/Mesh/MeshNode.cs`; on Linux the `idnet-client-linux` binary's `Engine`, headless via `--config FILE`) — runs on every device in the mesh. It owns a TUN interface, encrypts/decrypts packets to peers, and sends every frame through the server relay. It takes its identity + credentials from a web-UI-generated config file (`--config`: node key + the server's public key + network id) — there is no local-keypair fallback.
 
 The Android client (`src/IdNet.Client.Droid`) reuses `MeshNode` unchanged (`VpnService`); see [android-client.md](../clients/android-client.md). The desktop clients share one application layer, `src/IdNet.Client.Core` (profiles, the tunnel `Engine`, CLI and web UI), behind an OS seam (`IClientPlatform`): `src/IdNet.Client.Linux` is its Linux implementation (`idnet-client-linux` — `LinuxTun`, ip/iptables routing + exit-node NAT; consumer connections are full tunnel, the exit-node role routes its host normally) and `src/IdNet.Client.Mac` its Darwin one (`idnet-client-mac` — `MacTun`/utun, ifconfig/route, pf); see [desktop-client.md](../clients/desktop-client.md) and [macos-client.md](../clients/macos-client.md).
 
@@ -51,10 +54,10 @@ With the optional **tcp** transport a node opens a **third connection** — a se
 ## The two planes
 
 ### Control plane — TCP + length-prefixed JSON
-Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Carries registration and the peer directory (no peer addresses). Framing and message shapes are in [wire-protocol.md](wire-protocol.md). The node connects once at startup (`MeshNode.StartAsync`) and keeps the socket open; `ControlReadLoopAsync` applies incremental updates (`PeerJoined`, `PeerLeft`).
+Node ↔ server only. Reliable, easy to reason about through NATs/firewalls. Opens with the session handshake (m1 carries `Register`, m2 `Registered`); every later frame is sealed under the session's tcp keys. Carries registration, the peer directory (no peer addresses) and the 5-minute rekeys. Framing and message shapes are in [wire-protocol.md](wire-protocol.md). The node connects once at startup (`MeshNode.StartAsync`) and keeps the socket open; `ControlReadLoopAsync` applies incremental updates (`PeerJoined`, `PeerLeft`).
 
 ### Data plane — UDP with a fixed envelope
-Node → server → node: relay-only — every frame goes to the server, which forwards it to the destination member. Every datagram is `[magic|type|srcId16|dstId16|body]`. Because the destination id is always present, **one** UDP socket multiplexes every peer *and* can be relayed by the server verbatim — there is no separate "relay" message type. Details in [wire-protocol.md](wire-protocol.md).
+Node → server → node: relay-only — every frame goes to the server, which forwards it to the destination member. Every inner datagram is `[magic|type|srcId16|dstId16|body]`, sealed on the wire under the sender's session (`[nonce][AEAD(seq ‖ padLen ‖ datagram ‖ pad)]`). Because the destination id is always present, **one** UDP socket multiplexes every peer *and* the server can relay it — open with the sender's session, check `srcId`, re-seal with the recipient's — there is no separate "relay" message type. Details in [wire-protocol.md](wire-protocol.md).
 
 **Optional carrier: TCP data-link** (plan tcp-data-transport). A machine-wide, manual `transport = tcp` choice sends the same datagrams, byte for byte, as `[u16 len][datagram]` frames over a dedicated TCP connection to the server (same port as control, opened with a `data-link` hello carrying the `Registered.DataToken`). Such a node never sends UDP — every frame is relayed by the server, which picks link or UDP per destination. A server without support omits the token and the node silently stays on UDP. See [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link).
 
@@ -67,7 +70,10 @@ Node → server → node: relay-only — every frame goes to the server, which f
 | `CipherState` | CipherState.cs | One direction of an established session: counter-in-frame AEAD with a 64-frame sliding-window replay guard. |
 | `KeyPair`, `Identity` | Identity.cs | Long-term X25519 identity; NodeId = first 16 bytes of SHA-256(pubkey); JSON persistence. |
 | `Wire` | Wire.cs | UDP envelope encode/parse + compact endpoint encoding. |
-| Control DTOs, `Membership`, `ControlFraming` | Control.cs | TCP message records (polymorphic JSON), PSK HMAC auth, length-prefixed framing. |
+| Control DTOs, `ControlFraming` | Control.cs | TCP message records (polymorphic JSON, incl. `rekey-init` / `rekey-ok`), length-prefixed framing. |
+| `ControlSession` | ControlSession.cs | Client ↔ server Noise IK session: handshake (Register in m1, Registered in m2), sealed control transport stream, rekey. |
+| `SessionKeys`, `SessionCipher`, `DatagramPlane`, `ReplayWindow`, `Tai64N` | SessionKeys.cs, SessionCipher.cs, DatagramPlane.cs, ReplayWindow.cs, Tai64N.cs | Session key schedule, the `[nonce][AEAD(seq ‖ padLen ‖ payload ‖ pad)]` seal (strict seq / 64-entry window), rekeyable datagram planes, handshake timestamps. |
+| `NoiseIK`, `Elligator2` | NoiseIK.cs, Elligator2.cs | `Noise_IK_25519_ChaChaPoly_SHA256` with Elligator2-hidden ephemerals (see [crypto-and-handshake.md](crypto-and-handshake.md)). |
 | `ITun`, `LinuxTun`, `LoopbackTun` | Tun.cs | Layer-3 virtual interface: real Linux `/dev/net/tun` via ioctl; in-memory pair for tests. |
 | `CoordinationServer` | CoordinationServer.cs | The server (see [server.md](../server/server.md)). |
 | `MeshNode` | MeshNode.cs | The agent engine (see [node-agent.md](node-agent.md)). |
@@ -94,21 +100,21 @@ sequenceDiagram
     participant S as CoordinationServer
     participant B as MeshNode B
 
-    Note over A,B: Both nodes registered earlier; the server knows each one's<br/>observed UDP endpoint (WhoAmI) — peers never learn it.
+    Note over A,B: Both nodes registered earlier (each has its own session with the server); the server knows each one's<br/>observed UDP endpoint (WhoAmI) — peers never learn it.
     App->>A: IPv4 packet, dst = 100.64.x.y (B)
     A->>A: OnTunPacket → map overlay IP to peer B
     Note over A,B: No session yet → buffer packet, start handshake
     A->>S: HsInit (Noise m1), dstId = B
-    S->>B: relayed verbatim
+    S->>B: re-sealed for B's session
     B->>S: HsReply (Noise m2), dstId = A
-    S->>A: relayed verbatim
+    S->>A: re-sealed for A's session
     Note over A,B: Both derive matching transport keys; buffered packets flushed as Data frames
     A->>S: Data frame (ChaCha20-Poly1305)
-    S->>B: relayed verbatim
+    S->>B: re-sealed for B's session
     B->>App: decrypt → write to TUN(B)
 ```
 
-`MeshNode.SendFrameAsync` always sends the envelope to the server (UDP, or the data-link in tcp mode); the server forwards it verbatim to `dstId`'s data-link or observed endpoint. The receiving code is identical for both carriers — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](node-agent.md#relay-only-data-plane-sendframeasync).
+`MeshNode.SendFrameAsync` always sends the envelope to the server (UDP, or the data-link in tcp mode); the server opens it with the sender's session, checks `srcId`, and re-seals the same envelope under the destination's session to `dstId`'s data-link or observed endpoint (the end-to-end payload is untouched). The receiving code is identical for both carriers — relay transparency lives entirely in routing, not in new message types. See [node-agent.md](node-agent.md#relay-only-data-plane-sendframeasync).
 
 ## Overlay addressing
 

@@ -1,11 +1,8 @@
 using System.Buffers.Binary;
 using System.Text.Json;
-using IdNet.Core.Crypto;
 using System.Text.Json.Serialization;
 
 namespace IdNet.Core.Protocol;
-
-using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core.* a bare `Crypto` would bind to namespace IdNet.Core.Crypto (enclosing-namespace lookup) instead
 
 /// <summary>Control-plane messages between a node and the coordination server over TCP. Framing on the
 /// wire is [4-byte big-endian length][UTF-8 JSON]. Kept intentionally small — heavy lifting (data, relay)
@@ -17,12 +14,30 @@ using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core
 [JsonDerivedType(typeof(PeerLeft), "peer-left")]
 [JsonDerivedType(typeof(ControlPing), "ping")]
 [JsonDerivedType(typeof(ControlPong), "pong")]
-[JsonDerivedType(typeof(RegisterRejected), "rejected")]
 [JsonDerivedType(typeof(SelectGateway), "select-gateway")]
 [JsonDerivedType(typeof(DataLinkHello), "data-link")]
 [JsonDerivedType(typeof(DataLinkAccepted), "data-link-ok")]
 [JsonDerivedType(typeof(UpdateNotify), "update-notify")]
+[JsonDerivedType(typeof(RekeyInit), "rekey-init")]
+[JsonDerivedType(typeof(RekeyOk), "rekey-ok")]
 public abstract record ControlMessage;
+
+/// <summary>Client -> server, inside the sealed control session (plan per-client-keys "Rekey"): a fresh Noise IK m1 with the
+/// same static keys and a fresh TAI64N stamp (<see cref="ControlSession.BeginRekey"/>). The server answers
+/// <see cref="RekeyOk"/> only when the m1's static key is the session's own node key and its stamp is newer than the last one
+/// accepted for that node; otherwise it closes the connection. <see cref="M1"/> is base64.</summary>
+public sealed record RekeyInit : ControlMessage
+{
+    public required string M1 { get; init; }
+}
+
+/// <summary>Server -> client: the m2 answering a <see cref="RekeyInit"/> (base64). The server switches its tcp send key
+/// right after writing this frame; the client switches its tcp keys and its udp / link send keys right after reading it,
+/// and keeps the previous udp / link receive keys for a short grace period.</summary>
+public sealed record RekeyOk : ControlMessage
+{
+    public required string M2 { get; init; }
+}
 
 /// <summary>Node -> server, as the FIRST frame of a second TCP connection (plan tcp-data-transport): turn this
 /// connection into a data-link carrying mesh datagrams for the already-registered node <see cref="NodeIdHex"/>.
@@ -48,17 +63,15 @@ public sealed record ControlPing : ControlMessage;
 /// <summary>Server -> node: reply to a <see cref="ControlPing"/>. Receipt refreshes the node's liveness clock.</summary>
 public sealed record ControlPong : ControlMessage;
 
-/// <summary>Server -> node: registration refused (wrong PSK / bad membership MAC). The server closes the control
-/// connection right after this frame — without it a rejected client waits forever for a Registered reply.</summary>
-public sealed record RegisterRejected : ControlMessage { public required string Reason { get; init; } }
-
 /// <summary>Server -> node: a new member joined the mesh (incremental directory update).</summary>
 public sealed record PeerJoined : ControlMessage { public required PeerEntry Peer { get; init; } }
 
 /// <summary>Server -> node: a member left and its overlay IP is now free.</summary>
 public sealed record PeerLeft : ControlMessage { public required string NodeIdHex { get; init; } }
 
-/// <summary>Node -> server: join the mesh. Proves membership with an HMAC over the registration body.</summary>
+/// <summary>Node -> server: join the mesh. Travels as the payload of the session handshake's m1 (plan per-client-keys),
+/// so the server reads it only after the handshake authenticated the node's static key; <see cref="NodeIdHex"/> and
+/// <see cref="PubKeyHex"/> are cross-checks that must name that same key.</summary>
 public sealed record Register : ControlMessage
 {
     public required string NodeIdHex { get; init; }     // 16-byte fingerprint, hex
@@ -66,10 +79,9 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; omitted (null) otherwise. NOT part of the membership MAC: an unverified claim at the same trust level as the Gateway flag
+    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; omitted (null) otherwise. An unverified claim at the same trust level as the Gateway flag
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics
     public required string Network { get; init; }        // target network id — must name the server's hosted network
-    public required string AuthMac { get; init; }        // HMAC-SHA256(psk, canonical) hex — see Membership
 }
 
 /// <summary>Server -> node (inside Registered): client artifacts published on the server's public download endpoint
@@ -142,37 +154,43 @@ public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, 
 /// (new message types) never breaks a mixed-version mesh. Never serialized: it has no wire discriminator.</summary>
 public sealed record ControlUnknown(string Type) : ControlMessage;
 
-/// <summary>In-process view of a refused control connection (bad MAC or malformed frame), delivered by the server's event. NOT a wire message.</summary>
+/// <summary>In-process view of a refused registration (an authenticated handshake whose key has no usable record, a replayed
+/// m1, a foreign network), delivered by the server's event. The client itself gets no answer — the server closes silently. NOT a wire message.</summary>
 public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason, string NetworkId = "");
-
-/// <summary>Membership gate: the network PSK is a shared secret that authorises joining. A node proves it by
-/// MAC-ing its registration (network id + node id + pubkey) with the PSK, so only key-holders can enter, each
-/// join is bound to a specific identity, and a PSK stolen from one network cannot forge a join into another.</summary>
-public static class Membership
-{
-    /// <summary>Raw HMAC-SHA256 over the canonical registration identity, network-bound: the network id is mixed
-    /// into the MAC input so a PSK reused across networks cannot cross them. Callers hex-encode for the wire.</summary>
-    public static byte[] ComputeMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex) =>
-        Crypto.HmacSha256(psk, System.Text.Encoding.UTF8.GetBytes($"{networkId}|{nodeIdHex}|{pubKeyHex}"));
-
-    /// <summary>Constant-time verification of a registration MAC (provided as raw bytes).</summary>
-    public static bool VerifyMacForNetwork(byte[] psk, string networkId, string nodeIdHex, string pubKeyHex, byte[] provided) =>
-        System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(ComputeMacForNetwork(psk, networkId, nodeIdHex, pubKeyHex), provided);
-}
 
 /// <summary>Length-prefixed JSON framing shared by the TCP control channel (server and node).</summary>
 public static class ControlFraming
 {
     public static readonly JsonSerializerOptions Json = new() { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
-    public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct)
+    /// <summary>One message as bare JSON (no length prefix) — the session handshake's m1 / m2 payload (Register / Registered).</summary>
+    public static byte[] Serialize(ControlMessage msg) => JsonSerializer.SerializeToUtf8Bytes(msg, Json);
+
+    /// <summary>Inverse of <see cref="Serialize"/>: null when the bytes are not a known control message (garbage, an unknown
+    /// type) — never throws on malformed input.</summary>
+    public static ControlMessage? Deserialize(ReadOnlySpan<byte> json)
+    {
+        if (!TryGetKnownType(json, out _))
+        {
+            return null;
+        }
+
+        try { return JsonSerializer.Deserialize<ControlMessage>(json, Json); }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>One whole wire frame: [4-byte big-endian length][UTF-8 JSON].</summary>
+    public static byte[] Frame(ControlMessage msg)
     {
         var json = JsonSerializer.SerializeToUtf8Bytes(msg, Json);
-        var frame = new byte[4 + json.Length]; // one single write: StealthStream treats each call as exactly one frame to seal
+        var frame = new byte[4 + json.Length];
         BinaryPrimitives.WriteInt32BigEndian(frame, json.Length);
         json.CopyTo(frame.AsSpan(4));
-        await s.WriteAsync(frame, ct).ConfigureAwait(false);
+        return frame;
     }
+
+    public static async Task WriteAsync(Stream s, ControlMessage msg, CancellationToken ct) =>
+        await s.WriteAsync(Frame(msg), ct).ConfigureAwait(false); // one single write: a sealing stream treats each call as exactly one frame to seal
 
     public static async Task<ControlMessage?> ReadAsync(Stream s, CancellationToken ct)
     {
@@ -207,7 +225,7 @@ public static class ControlFraming
     private static readonly HashSet<string> KnownTypes = new()
     {
         "register", "registered", "peer-joined", "peer-left",
-        "ping", "pong", "rejected", "select-gateway", "data-link", "data-link-ok", "update-notify",
+        "ping", "pong", "select-gateway", "data-link", "data-link-ok", "update-notify", "rekey-init", "rekey-ok",
     };
 
     private static bool TryGetKnownType(ReadOnlySpan<byte> json, out string type)

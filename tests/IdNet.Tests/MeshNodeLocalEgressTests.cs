@@ -18,7 +18,6 @@ namespace IdNet.Tests;
 /// <see cref="AppFlowGatewayPickTests"/> harness: advertised gateways with TUN collectors, a full-tunnel client, a hook by source port.</summary>
 public sealed class MeshNodeLocalEgressTests
 {
-    private static readonly byte[] Psk = Encoding.UTF8.GetBytes("local-egress-psk-0123456789abcdef");
 
     private const int AppPort = 41001;      // the hook pins this source port's app to gwApp
     private const int LocalAppPort = 41002; // …this one's to "this device"
@@ -59,7 +58,7 @@ public sealed class MeshNodeLocalEgressTests
     public async Task Local_Verdicts_Are_Reflected_Only_While_The_Sink_Is_Wired(bool withEgress)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
         await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
@@ -112,7 +111,7 @@ public sealed class MeshNodeLocalEgressTests
     public async Task A_Local_Default_Reflects_Unmatched_Traffic(bool withEgress)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
         await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
@@ -168,7 +167,7 @@ public sealed class MeshNodeLocalEgressTests
     public async Task Fragments_Follow_A_Local_First_Fragment()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
         await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
@@ -224,7 +223,7 @@ public sealed class MeshNodeLocalEgressTests
     public async Task The_Sink_Can_Be_Wired_And_Cleared_Live()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
         await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);

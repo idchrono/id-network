@@ -19,7 +19,7 @@ namespace IdNet.Tests;
 /// tun-factory override, which is by design also the "no host routing, no iptables" switch.</summary>
 public class EmbeddedExitNodeTests : IDisposable
 {
-    private static readonly byte[] Psk = Convert.FromHexString(new string('7', 64)); // 32 bytes — the default network's shared PSK
+    private static readonly KeyPair ServerKey = KeyPair.Generate(); // the server static key (production: server-key.json) — one per run, so a restart test reuses it like a data dir would
 
     private readonly string _dataDir;
 
@@ -34,9 +34,9 @@ public class EmbeddedExitNodeTests : IDisposable
         try { Directory.Delete(_dataDir, recursive: true); } catch (IOException) { /* temp dir is ours; best effort */ }
     }
 
-    // The production store wiring minus the files that don't matter here: in-memory networks ("default" holds our PSK), clients.json inside the data dir.
-    private NetworkStore Networks() => new(null, Psk);
-    private ClientStore Clients(NetworkStore networks) => new(Path.Combine(_dataDir, "clients.json"), networks.Snapshot().Psk);
+    // The production store wiring minus the files that don't matter here: in-memory networks, clients.json inside the data dir.
+    private NetworkStore Networks() => new(null);
+    private ClientStore Clients() => new(Path.Combine(_dataDir, "clients.json"), ServerKey.Public);
 
     /// <summary>A server wired like Program.cs (clientLookup + IP persistence — the restart test leans on the latter), on ephemeral loopback ports.</summary>
     private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients) => MakeServer(networks, clients, tcpPort: 0, udpPort: 0);
@@ -44,7 +44,7 @@ public class EmbeddedExitNodeTests : IDisposable
     /// <summary>The same wiring on EXPLICIT ports — the reassignment test rebinds the same ports across server restarts so the node's supervisor reconnect lands on the fresh instance.</summary>
     private static CoordinationServer MakeServer(NetworkStore networks, ClientStore clients, int tcpPort, int udpPort)
     {
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort, udpPort, clientLookup: clients.FindByNodeId,
+        var server = new CoordinationServer(networks.Snapshot(), ServerKey, tcpPort, udpPort, clientLookup: clients.FindByNodeId,
             persistAssignedIp: clients.SetAssignedIp, assignedIps: clients.GetAssignedIps());
         server.Start();
         return server;
@@ -58,13 +58,12 @@ public class EmbeddedExitNodeTests : IDisposable
 
     /// <summary>A silent viewer of the directory broadcasts: registered first, then every PeerJoined it hears (Gateway bit
     /// per frame) — the wire-level directory the exit role rides.</summary>
-    private static async Task<(TcpClient Conn, Func<Task<PeerEntry?>> NextPeerJoined)> WatchDirectoryAsync(CoordinationServer server, ClientStore clients, CancellationToken ct, Action<string>? log = null)
+    private static async Task<(RawControlConn Conn, Func<Task<PeerEntry?>> NextPeerJoined)> WatchDirectoryAsync(CoordinationServer server, ClientStore clients, CancellationToken ct, Action<string>? log = null)
     {
         var kp = KeyPair.Generate();
         var rec = clients.EnsureClient("exit-watcher", Identity.Display(kp.Id), kp.Public.ToHex());
         log?.Invoke($"[watcher] {rec.ClientId} registered");
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(kp.Id), kp.Public.ToHex(),
-            Psk, NetworkInfo.DefaultNetworkId, "exit-watcher", ct);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(server, kp, ServerKey.Public, NetworkInfo.DefaultNetworkId, "exit-watcher", ct);
         Assert.NotNull(reg);
         Assert.Null(rej);
         var stream = conn.GetStream();
@@ -89,12 +88,12 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
         var natCalls = 0;
         var (watcher, nextPeer) = await WatchDirectoryAsync(server, clients, cts.Token, lines.Add);
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (_, m) => lines.Add(m),
             tunFactoryOverride: FakeTun,
             natSetupOverride: () => Interlocked.Increment(ref natCalls));
@@ -137,10 +136,10 @@ public class EmbeddedExitNodeTests : IDisposable
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
 
         await using var server1 = MakeServer(networks, clients);
-        await using var first = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
+        await using var first = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server1.TcpPort, server1.UdpPort,
             tunFactoryOverride: FakeTun);
         await first.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         var nodeId1 = server1.GetDevices().Single(d => d.Name == "exit-node").NodeIdHex;
@@ -150,7 +149,7 @@ public class EmbeddedExitNodeTests : IDisposable
 
         // Simulated restart: everything re-built over the same data dir (clients.json + exit-node-key.json ride it).
         await using var server2 = MakeServer(networks, clients);
-        await using var second = EmbeddedExitNode.Launch(clients, _dataDir, networks, server2.TcpPort, server2.UdpPort,
+        await using var second = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server2.TcpPort, server2.UdpPort,
             tunFactoryOverride: FakeTun);
         await second.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
 
@@ -166,12 +165,12 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
         // Simulated missing /dev/net/tun: the factory throws exactly what LinuxTun would throw without root/CAP_NET_ADMIN.
         var leveled = new List<(LogLevel Level, string Message)>();
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (l, m) => { lines.Add(m); leveled.Add((l, m)); }, tunFactoryOverride: () => throw new TunException(2, "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)"));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
@@ -188,8 +187,8 @@ public class EmbeddedExitNodeTests : IDisposable
         // … and the server itself is untouched: a real (admitted) registration still answers on the same fixture.
         var probe = KeyPair.Generate();
         clients.EnsureClient("probe", Identity.Display(probe.Id), probe.Public.ToHex());
-        var (_, reg, rej) = await ControlClient.RawRegisterAsync(server, Identity.Display(probe.Id), probe.Public.ToHex(),
-            Psk, NetworkInfo.DefaultNetworkId, "probe", cts.Token);
+        var (probeConn, reg, rej) = await ControlClient.RawRegisterAsync(server, probe, ServerKey.Public, NetworkInfo.DefaultNetworkId, "probe", cts.Token);
+        using var probeScope = probeConn;
         Assert.NotNull(reg); // an admitted register — coordination kept serving despite the exit node's failure (AC: never fatal)
         Assert.Null(rej);
     }
@@ -200,24 +199,23 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
-        // Pre-seed a REVOKED record whose key the runner will load: the server must refuse the register.
+        // Pre-seed a REVOKED record whose key the runner will load: the server must refuse the handshake (silently — plan per-client-keys).
         var kp = KeyPair.Generate();
         var revoked = clients.EnsureClient("exit-node", Identity.Display(kp.Id), kp.Public.ToHex());
         Assert.True(clients.RevokeClient(revoked.ClientId));
         File.WriteAllText(Path.Combine(_dataDir, "exit-node-key.json"),
             $$"""{"nodeKeyHex":"{{kp.Private.ToHex()}}","name":"exit-node"}""" + "\n"); // the exact file shape the runner persists
 
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
             registrationTimeout: TimeSpan.FromSeconds(5));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
 
         Assert.Equal(ExitNodeStatus.Disabled, runner.State.Status);
-        Assert.Contains("rejected", runner.State.Reason);     // the REAL server refusal surfaced (not a timeout masquerade)
-        Assert.Contains("revoked", runner.State.Reason);
+        Assert.Equal(MeshNode.HandshakeRefusedMessage, runner.State.Reason); // the REAL server refusal surfaced (not a timeout masquerade) — the server names no reason on the wire any more
         Assert.Contains(lines, l => l.Contains("[exit-node] embedded exit unavailable"));
         Assert.DoesNotContain(server.GetDevices(), d => d.Name == "exit-node" && d.Online);
     }
@@ -228,7 +226,7 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients); // up, but the node below never reaches it
 
         // A black-hole control port: accepts and holds, never answers a register — the "server did not answer" shape.
@@ -252,7 +250,7 @@ public class EmbeddedExitNodeTests : IDisposable
         try
         {
             var holePort = ((IPEndPoint)hole.LocalEndpoint).Port;
-            await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, holePort, server.UdpPort,
+            await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, holePort, server.UdpPort,
                 log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun,
                 registrationTimeout: TimeSpan.FromSeconds(2));
             await runner.Startup.WaitAsync(TimeSpan.FromSeconds(15), cts.Token);
@@ -271,16 +269,16 @@ public class EmbeddedExitNodeTests : IDisposable
     }
 
     [Fact]
-    public async Task Stealth_Client_Reaches_The_Plain_Embedded_Exit_Over_The_Relay() // the pinned stealth decision, exercised
+    public async Task Udp_Client_Reaches_The_Embedded_Exit_On_Its_Data_Link_Through_The_Session_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
-        // The embedded exit: PLAIN (Stealth: false — the self-node's loopback decision; see the pin comment in EmbeddedExitNode).
+        // The embedded exit: on the tcp transport — its datagrams ride the loopback data-link (no UDP presence).
         var (tunEx, obsEx) = LoopbackTun.CreatePair();
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             tunFactoryOverride: () => tunEx);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.True(runner.State.Status == ExitNodeStatus.Up);
@@ -289,22 +287,23 @@ public class EmbeddedExitNodeTests : IDisposable
         var egress = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsEx.RunAsync((pkt, len, _) => { egress.TrySetResult(System.Text.Encoding.UTF8.GetString(pkt.AsSpan(20, len - 20))); return ValueTask.CompletedTask; }, cts.Token);
 
-        // A STEALTH full-tunnel member of the same network: it seals its datagrams; the plain gateway must open them
-        // (every member holds the PSK box — parse always, seal only when stealth is on) and answer plainly.
+        // A UDP full-tunnel member: its datagrams are sealed under ITS session; the server opens them and re-seals them under
+        // the exit's session onto the exit's data-link, and the exit's replies take the reverse way (plan per-client-keys).
         var (tunC, obsC) = LoopbackTun.CreatePair();
-        var cfg = clients.CreateClient("stealth-client", serverHost: "127.0.0.1");
-        var client = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)), Convert.FromHexString(cfg.PskHex), tunC,
+        var cfg = clients.CreateClient("udp-client", serverHost: "127.0.0.1");
+        var client = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)), Convert.FromHexString(cfg.ServerPubHex), tunC,
+
             new MeshNode.Options(
                 ServerControlTcp: new IPEndPoint(IPAddress.Loopback, server.TcpPort),
                 ServerUdp: new IPEndPoint(IPAddress.Loopback, server.UdpPort),
-                FullTunnel: true, Stealth: true, NetworkId: NetworkInfo.DefaultNetworkId, Name: "stealth-client"));
+                FullTunnel: true, NetworkId: NetworkInfo.DefaultNetworkId, Name: "udp-client"));
         await using var clientRef = client;
         await client.StartAsync(cts.Token);
         await ControlClient.WaitUntilAsync(() => client.HasGateway, cts.Token, 8_000); // the directory (with the exit role) is in
 
-        obsC.Write(FakeIpv4(exitIp, "stealth-to-plain-embedded-exit", src: client.OverlayIp)); // an ip packet bound for the exit node itself
+        obsC.Write(FakeIpv4(exitIp, "udp-to-embedded-exit", src: client.OverlayIp)); // an ip packet bound for the exit node itself
         var arrived = await egress.Task.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
-        Assert.Equal("stealth-to-plain-embedded-exit", arrived); // the sealed handshake opened by the PLAIN node; the reply was understood
+        Assert.Equal("udp-to-embedded-exit", arrived); // the peer handshake completed across both sessions; the reply was understood
     }
 
     [Fact]
@@ -314,10 +313,10 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var leveled = new List<(LogLevel Level, string Message)>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (l, m) => { lock (leveled) { leveled.Add((l, m)); } }, tunFactoryOverride: FakeTun,
             natSetupOverride: () => throw new InvalidOperationException("simulated iptables failure"));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
@@ -337,13 +336,13 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
         var path = Path.Combine(_dataDir, "exit-node-key.json");
         File.WriteAllText(path, "{ not json"); // torn/corrupt credential file: refuse rather than overwrite (recreating would orphan the device record)
 
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token);
 
@@ -358,10 +357,10 @@ public class EmbeddedExitNodeTests : IDisposable
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             tunFactoryOverride: () => throw new InvalidOperationException("simulated no-tun"));
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(10), cts.Token); // settles Disabled (the catch-all proves the reason path too)
 
@@ -375,10 +374,10 @@ public class EmbeddedExitNodeTests : IDisposable
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
         await using var server = MakeServer(networks, clients);
 
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server.TcpPort, server.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server.TcpPort, server.UdpPort,
             tunFactoryOverride: FakeTun);
         await runner.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
         Assert.Equal(ExitNodeStatus.Up, runner.State.Status);
@@ -396,10 +395,10 @@ public class EmbeddedExitNodeTests : IDisposable
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var lines = new List<string>();
         var networks = Networks();
-        var clients = Clients(networks);
+        var clients = Clients();
 
         var server1 = MakeServer(networks, clients);
-        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, networks, server1.TcpPort, server1.UdpPort,
+        await using var runner = EmbeddedExitNode.Launch(clients, _dataDir, ServerKey.Public, server1.TcpPort, server1.UdpPort,
             log: (_, m) => lines.Add(m), tunFactoryOverride: FakeTun);
         var tcpPort = server1.TcpPort;
         var udpPort = server1.UdpPort;

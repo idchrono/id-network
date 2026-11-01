@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -337,7 +340,8 @@ location /downloads/ {               # optional: client downloads over HTTPS
   ([NPM hardening](#npm-hardening-advanced-tab)).
 - Without `--web-trust-proxy` the join link is `http://<your domain>/join/<token>`: the host follows the `Host` header
   NPM forwards, but the scheme is the raw `http` between NPM and the server. NPM's Force SSL redirects it to https,
-  yet that first request — carrying the single-use token, i.e. the device's key + PSK — goes out in clear. Set the
+  yet that first request — carrying the single-use token, i.e. the device's private key and the server public key
+  (`serverPubHex`) it will trust — goes out in clear (an on-path attacker could read the key or swap the server key). Set the
   trust list (checklist step 4) so the link is `https://` from the start.
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).

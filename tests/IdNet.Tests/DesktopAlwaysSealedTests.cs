@@ -29,7 +29,7 @@ public sealed class DesktopAlwaysSealedTests
         {
             // The store's own PascalCase shape.
             File.WriteAllText(profilesPath,
-                $$"""{"Profiles":[{"Id":"p1","Name":"always-seal","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"PskHex":"{{cfg.PskHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
+                $$"""{"Profiles":[{"Id":"p1","Name":"always-seal","Host":"127.0.0.1","TcpPort":{{fx.Server.TcpPort}},"UdpPort":{{fx.Server.UdpPort}},"ServerPubHex":"{{cfg.ServerPubHex}}","NodeKeyHex":"{{cfg.NodeKeyHex}}","ClientId":"{{cfg.ClientId}}","Network":"{{cfg.Network}}","DeviceName":""}],"Active":"p1"}""");
 
             var platform = new RecordingPlatform();
             var app = new DesktopApp(profilesPath, Path.Combine(dir, "stats.json"),
@@ -46,11 +46,12 @@ public sealed class DesktopAlwaysSealedTests
                 Assert.Null(app.RequestConnect()); // the profile loaded from disk connects
                 await ControlClient.WaitUntilAsync(() => app.Engine.State == TunnelState.Connected, CancellationToken.None, 20_000);
 
-                // The proof on the wire: this connection negotiated a SEALED control channel ("control: sealing enabled (anti-DPI)"
-                // comes from ControlCryptoStream through the engine's diag sink — logged at debug, no text prefix — on every sealed connect).
+                // The proof: this connection registered through the SEALED session handshake ("tcp: session handshake (m1 carries
+                // the register)" comes from MeshNode through the engine's diag sink — logged at debug, no text prefix — on every connect).
                 var newLines = AppLog.Snapshot().Split('\n').Where(l => !baseline.Contains(l)).ToList();
-                Assert.Contains(newLines, l => l.Contains("control: sealing enabled"));
-                Assert.Contains(AppLog.Entries(), e => e.Message.Contains("control: sealing enabled") && e.Level == IdNet.Core.Logging.LogLevel.Debug);
+                Assert.Contains(newLines, l => l.Contains("tcp: session handshake"));
+                Assert.Contains(AppLog.Entries(), e => e.Message.Contains("tcp: session handshake") && e.Level == IdNet.Core.Logging.LogLevel.Debug);
+
 
                 // /api/state has no stealth field while connected — sealing is not a reportable mode.
                 Assert.False(JsonSerializer.SerializeToElement(app.GetState()).TryGetProperty("stealth", out _));

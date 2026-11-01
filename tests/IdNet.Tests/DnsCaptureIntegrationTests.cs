@@ -115,7 +115,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
             {
                 engine.ExitRouting = settings.Policy;
                 var (cfg, _) = fx.Mint(name: "capture-client");
-                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null))); // positional — see the helper above for the shape
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null))); // positional — see the helper above for the shape
 
                 await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
                 Assert.Equal("zone-only", engine.DnsStatus!.Mode);        // the local resolver runs for mesh DNS…
@@ -155,7 +155,7 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
                 engine.ExitRouting = settings.Policy;
                 Assert.Equal(0, settings.Policy.RuleCount);
                 var (cfg, _) = fx.Mint(name: "capture-client");
-                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null, RouteMode: RouteMode.Full))); // plan full-tunnel-app-domain-rules: observe-only capture runs in every full-tunnel session
+                Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null, RouteMode: RouteMode.Full))); // plan full-tunnel-app-domain-rules: observe-only capture runs in every full-tunnel session
 
                 await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "zone-only" }, cts.Token, 20_000);
                 Assert.False(engine.DnsStatus!.ObservationActive);       // inactive, but…

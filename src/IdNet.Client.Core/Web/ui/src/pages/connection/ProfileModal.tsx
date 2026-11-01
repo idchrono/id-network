@@ -1,7 +1,7 @@
 // The edit-profile modal (app.js's openProfileModal, cut down by plan import-only-profiles #20): a profile only ever comes from
 // importing a server-generated config, so the one thing a user may change is its local display NAME. The server side — host,
-// tcp/udp ports — and the device identity (device name, client id) are shown as plain read-only rows, not inputs, and the network key is
-// not shown at all; changing any of those means importing a new config. Save sends PUT /api/profiles/{id} with exactly {name}
+// tcp/udp ports, the server's public key — and the device identity (device name, client id) are shown as plain read-only rows, not inputs;
+// the device's private key never reaches the UI (plan per-client-keys). Changing any of those means importing a new config. Save sends PUT /api/profiles/{id} with exactly {name}
 // (the endpoint 400s on any other key) and selects the renamed profile, as editing always did.
 import { useState } from "react";
 import Modal from "../../components/Modal";
@@ -49,6 +49,7 @@ export default function ProfileModal({ profile, onClose }: { profile: Profile; o
         <ReadOnlyRow id="f-tcp" label="tcp port" value={String(profile.tcpPort)} />
         <ReadOnlyRow id="f-udp" label="udp port" value={String(profile.udpPort)} />
       </div>
+      <ReadOnlyRow id="f-server-key" label="server key" value={profile.serverPubHex || "— (outdated config: import a fresh one)"} />
       <ReadOnlyRow id="f-device" label="device name" value={profile.deviceName || "— (this machine's hostname)"} />
       <ReadOnlyRow id="f-client" label="client id" value={profile.clientId || "—"} />
       <p className="dim hint">

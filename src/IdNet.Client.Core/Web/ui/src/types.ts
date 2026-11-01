@@ -9,8 +9,7 @@ export interface Profile {
   host: string;
   tcpPort: number;
   udpPort: number;
-  pskHex?: string | null; // present on imported profiles (device key + PSK from the server's join flow)
-  nodeKeyHex?: string | null;
+  serverPubHex?: string | null; // the server's public key from the imported config; empty = an outdated config (re-import). The device's private key is never sent back
   network?: string | null;
   clientId?: string | null; // the server's id for this device (revocation target) — from the imported config, read-only
   deviceName?: string | null; // the device's DNS label from the config; empty = the OS hostname

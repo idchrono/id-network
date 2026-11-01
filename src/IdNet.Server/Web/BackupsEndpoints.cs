@@ -6,7 +6,7 @@ namespace IdNet.Server.Web;
 
 /// <summary>The /api/backups area (plan container-deploy): the whole management surface of the in-server backup
 /// service — configure (enabled / interval / retention), create now, list, download, delete. A backup is a FULL
-/// CREDENTIAL DUMP (every network's PSK + all client records): every response here is Bearer-gated and downloads
+/// CREDENTIAL DUMP (the server static key + all client records): every response here is Bearer-gated and downloads
 /// are no-store.</summary>
 internal static class BackupsEndpoints
 {

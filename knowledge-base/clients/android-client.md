@@ -4,8 +4,11 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:18:04Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-import-only-profiles
     resource: https://github.com/idchrono/id-network/issues/20
     title: 'Clients: import-only profiles'
@@ -150,9 +153,9 @@ All state lives as the shared Client.Core JSON files under the app-private files
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 
-1. On the server's web UI, **Add device** (name only — the control channel is always sealed, so a config carries no stealth setting) → a **one-time join link** (`{scheme}://{host}/join/<token>` — the origin the admin UI was opened on, e.g. `https://<domain>/join/<token>` behind the reverse proxy) with QR code and expiry countdown (single-use, 10 minutes).
+1. On the server's web UI, **Add device** (name only — every connection runs the per-client Noise IK session, so a config carries no sealing setting; it holds the device's node key and the server's public key `serverPubHex`) → a **one-time join link** (`{scheme}://{host}/join/<token>` — the origin the admin UI was opened on, e.g. `https://<domain>/join/<token>` behind the reverse proxy) with QR code and expiry countdown (single-use, 10 minutes).
 2. Scan the QR → browser → **"Open in idnet app"** fires `idnet://join?url=<…/join/<token>/config>` → **`JoinActivity`** (unchanged intent filter: VIEW + BROWSABLE, scheme=idnet host=join; NoHistory so back can't re-burn the link) fetches and imports through `DesktopApp.ImportFromUrlAsync` (this consumes the token; re-import of the same device updates in place), then lands the shell — success shows as an SPA toast via the document-start extra on cold starts or the `idnet-shell-message` event on a live one; errors end in a native toast + main screen.
-3. **Connect** in the Connection page → consent handoff → tunnel up. The imported node key rides along, so the server admits this device from its `clients.json`.
+3. **Connect** in the Connection page → consent handoff → tunnel up. The imported node key rides along and the session handshake proves it to the server key from the config, so the server admits this device from its `clients.json`. A revoked device, or a config from before the server key changed, is dropped silently and shows "the server did not accept the connection — … import a new config".
 
 Copy-paste / file import moved into the SPA's Import modal (link URL or raw config JSON, textarea or `.json` file picker) against `/api/import-link` / `/api/import`. Profiles are import-only (plan #20): a fresh install has none — nothing is seeded — so the SPA shows its zero-profile state (placeholder select, disabled Connect, an "import config" button in the profiles card), the only hand edit is a profile's display name, and `POST /api/profiles` has no route (404 `no route POST /api/profiles`). A profile without an imported config still cannot connect (refused with a hint to import). With no profile at all, a `POST /api/connect` that reaches the dispatcher is still accepted (202 — consent and the service start come first), and the tunnel service then refuses with `no profile — import a config first`, shown as an `idnet: failed — …` notification; the desktop hosts answer that refusal as a 400 directly ([Linux desktop client](desktop-client.md#the-local-web-api-token-gated)). Hostname servers are now resolved by Engine **at connect time** like every platform.
 

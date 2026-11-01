@@ -240,7 +240,7 @@ public class DownloadEndpointTests : IAsyncLifetime
         var dll = ServerDll();
         Assert.True(File.Exists(dll), $"idnet-server.dll not found next to the tests ({dll})");
 
-        var run = await ServerRun.Start(dll, ["--data", TempDir(), "--psk-hex", "0123456789abcdef", "--tcp", FreePort().ToString(), "--udp", FreePort().ToString()]);
+        var run = await ServerRun.Start(dll, ["--data", TempDir(), "--tcp", FreePort().ToString(), "--udp", FreePort().ToString()]);
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop."), 60_000), $"server did not start:\n{run.Dump()}");
@@ -261,7 +261,7 @@ public class DownloadEndpointTests : IAsyncLifetime
         Assert.True(File.Exists(dll), $"idnet-server.dll not found next to the tests ({dll})");
 
         int dlPort = FreePort(), tcp = FreePort(), udp = FreePort();
-        var run = await ServerRun.Start(dll, ["--data", TempDir(), "--psk-hex", "0123456789abcdef", "--tcp", tcp.ToString(), "--udp", udp.ToString(), "--dl", dlPort.ToString()]);
+        var run = await ServerRun.Start(dll, ["--data", TempDir(), "--tcp", tcp.ToString(), "--udp", udp.ToString(), "--dl", dlPort.ToString()]);
         try
         {
             Assert.True(await run.WaitOut(l => l.StartsWith("downloads"), 60_000), $"download endpoint did not start:\n{run.Dump()}");

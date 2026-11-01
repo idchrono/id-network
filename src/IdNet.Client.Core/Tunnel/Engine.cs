@@ -17,14 +17,14 @@ namespace IdNet.Client.Tunnel;
 public enum TunnelState { Idle, Connecting, Connected }
 
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
-/// CLI's <c>up</c> takes. <see cref="Psk"/> is raw bytes; hex parsing/validation happens at the profile/API layer.
+/// CLI's <c>up</c> takes. <see cref="ServerPub"/> (the server's 32-byte static public key — the control session's handshake
+/// key, plan per-client-keys) is raw bytes; hex parsing/validation happens at the profile/API layer.
 /// <see cref="DnsMode"/> decides where THIS client's foreign-name lookups go (plan dns-two-mode-unification: direct-doh
 /// | system, default system — don't touch system DNS unless the user opted into DoH).
 /// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect.
-/// No stealth slot: control-channel + UDP sealing is unconditional since plan control-channel-stealth-always-on —
-/// the MeshNode built for every session seals by its own default; nothing here can turn it off.</summary>
+/// Every plane rides the per-client session keys (plan per-client-keys) — nothing here can turn sealing off.</summary>
 public sealed record ConnectParams(
-    string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] Psk,
+    string ProfileLabel, string Host, int TcpPort, int UdpPort, byte[] ServerPub,
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null,
@@ -697,12 +697,12 @@ public sealed class Engine
             var flowGatewayFor = FlowGatewayHookFor(p, _platform);
             // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
             // (plan dns-two-mode-unification).
-            var node = new MeshNode(kp, p.Psk, tun, new MeshNode.Options(
+            var node = new MeshNode(kp, p.ServerPub, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
-                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and its relay frames to the server bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route. No Stealth option passed: sealing is unconditional (MeshNode.Options default), plan control-channel-stealth-always-on.
+                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and its relay frames to the server bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route.
                 Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
@@ -752,7 +752,7 @@ public sealed class Engine
             AppLog.Info($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
                 // Plan mesh-only-mode: the mesh-only token replaces "full tunnel" AND the dns token reports the EFFECTIVE
                 // resolver shape (zone-only — system DNS is never touched), not the stored mode this session ignores.
-                (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") + " · stealth" + // sealed unconditionally (plan control-channel-stealth-always-on) — the token is now a constant of every desktop session line
+                (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") +
                 (p.Transport == DataTransport.Tcp ? " · tcp" : "") + // plan tcp-data-transport: the REQUESTED transport; "mesh up" reports the effective one once registered
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
@@ -1250,7 +1250,7 @@ public sealed class Engine
             var startTask = Task.Run(() => s.Node.StartAsync(ct), ct);
             WatchForTunnelDeath(s, ct); // plan auto-reconnect: a pump exit that is not our own teardown re-establishes the session
 
-            // Registration can fail for many reasons (refusal, PSK mismatch, server silence, socket error): surface the REAL one —
+            // Registration can fail for many reasons (dropped handshake, server silence, socket error): surface the REAL one —
             // previously this task's fault went unobserved and every failure looked like a generic overlay-IP timeout.
             var ipWait = NetConfig.WaitForOverlayIpAsync(() => s.Node.OverlayIp, TimeSpan.FromSeconds(15));
             if (await Task.WhenAny(startTask, ipWait) == startTask && !ct.IsCancellationRequested && startTask.IsFaulted)
@@ -1268,7 +1268,7 @@ public sealed class Engine
             if (ip is null)
             {
                 // Registration still hanging at the deadline — same family as register silence: no exception exists to classify, so it is transient by definition.
-                await FailConnectAsync(s, null, "timed out waiting for an overlay IP from the server (check the config's PSK/client id against the server's web ui — revoked or unknown clients are refused)");
+                await FailConnectAsync(s, null, "timed out waiting for an overlay IP from the server (check the client against the server's web ui — revoked or unknown clients are refused)");
                 return;
             }
 
@@ -1501,12 +1501,11 @@ public sealed class Engine
         await FailAsync(s, reasonText);
     }
 
-    /// <summary>The one fatal class: an explicit server-side rejection ("registration rejected by server:" — unknown/revoked client,
-    /// key or MAC mismatch). Nothing about the network can change that until config or credentials are fixed. Everything else is a
-    /// transient blip worth retrying while desire stands: register silence (TimeoutException), socket/DNS errors around dial/write/read
-    /// (SocketException / IOException / resolve failures) and any other unexpected fault.</summary>
-    private static bool IsFatalConnectFailure(Exception? e) =>
-        e is InvalidOperationException { Message: var m } && m.StartsWith("registration rejected by server:", StringComparison.Ordinal);
+    /// <summary>The one fatal class: the server refused our handshake (<see cref="HandshakeRejectedException"/> — it closed right
+    /// after m1: unknown/revoked client or an outdated server key in the config). Nothing about the network can change that until the
+    /// config is replaced. Everything else is a transient blip worth retrying while desire stands: register silence (TimeoutException),
+    /// socket/DNS errors around dial/write/read (SocketException / IOException / resolve failures) and any other unexpected fault.</summary>
+    private static bool IsFatalConnectFailure(Exception? e) => e is HandshakeRejectedException;
 
     /// <summary>Registration/connect failure: tear everything down and surface the error in the status line.</summary>
     private async Task FailAsync(Session s, string message)

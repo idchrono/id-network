@@ -39,22 +39,22 @@ public sealed class ServerConnTraceabilityTests
         /// <param name="firstFrameTimeout">The bound on the FIRST control-frame read only. Shrunk here so a silent client's close lands within seconds instead of 30 s (the production default); null reproduces that default.</param>
         public static Fixture Create(TimeSpan? firstFrameTimeout)
         {
-            var networks = new NetworkStore(null, ControlClient.PskDefault);
-            var clients = new ClientStore(null, networks.Snapshot().Psk);
+            var networks = new NetworkStore(null);
+            var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
+            var clients = new ClientStore(null, serverKey.Public);
             // The two task-03 ctor params are appended at the END of the signature so every pre-existing call site compiles unmodified; diag stays null — the verbose sink is deliberately untouched by this feature. `log` outlives this method: connection tasks keep calling into it from thread-pool threads for the fixture's whole life
             var log = new ChannelSink();
             // Method group, not a lambda: no closure to reason about and one construction (no placeholder server to dispose)
-            var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0, clientLookup: clients.FindByNodeId, log: log.Capture, firstFrameTimeout: firstFrameTimeout); // named after a named arg — C# requires it (CS8323)
+            var server = new CoordinationServer(networks.Snapshot(), serverKey, tcpPort: 0, udpPort: 0, clientLookup: clients.FindByNodeId, log: log.Capture, firstFrameTimeout: firstFrameTimeout); // named after a named arg — C# requires it (CS8323)
             server.Start();
             return new Fixture(server, clients, log);
         }
 
-        /// <summary>Mint a per-client record (what the web ui hands out) and return its identity + network PSK for RawRegisterAsync.</summary>
-        public (string NodeId, string Pub, byte[] Psk, string Network) Mint(string name = "trace-pc")
+        /// <summary>Mint a per-client record (what the web ui hands out) and return its node key + the server key it dials for RawRegisterAsync.</summary>
+        public (KeyPair Kp, byte[] ServerPub, string Network) Mint(string name = "trace-pc")
         {
             var cfg = Clients.CreateClient(name, serverHost: "127.0.0.1");
-            var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
-            return (Identity.Display(kp.Id), kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network);
+            return (KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)), Convert.FromHexString(cfg.ServerPubHex), cfg.Network);
         }
 
         public ValueTask DisposeAsync() => Server.DisposeAsync();
@@ -96,8 +96,9 @@ public sealed class ServerConnTraceabilityTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30)); // the 2.5 s deliberate idle gap dominates this budget
         await using var fx = Fixture.Create(TimeSpan.FromSeconds(1));
 
-        (string nodeId, string pub, byte[] psk, string network) = fx.Mint();
-        (TcpClient conn, Registered? reg, RegisterRejected? rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, pub, psk, network, "trace-pc", cts.Token);
+        (KeyPair kp, byte[] serverPub, string network) = fx.Mint();
+        string nodeId = Identity.Display(kp.Id);
+        (RawControlConn conn, Registered? reg, RegisterRefusal? rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, serverPub, network, "trace-pc", cts.Token);
 
         using (conn) // keep the session open across the idle gap below; disposal at block end is what triggers the close line asserted afterwards
         {
@@ -129,9 +130,11 @@ public sealed class ServerConnTraceabilityTests
         Assert.Equal(2, lines.Count); // accept + close: a successful register emits no lifecycle line of its own (refusals would — via Program's separate RegistrationRefused wiring, not this channel)
     }
 
-    /// <summary>AC#1 + AC#3: garbage that is neither '{' JSON nor an AEAD box any hosted PSK opens makes the sniffer throw InvalidDataException on the FIRST read (ControlCryptoStream.ResolveFrame) — exactly what a tampered or foreign client hits. The generic catch must log Warn with our remote endpoint and close cleanly ((never registered) suffix), instead of faulting the fire-and-forget task into unobserved-task noise.</summary>
+    /// <summary>AC#1 + AC#3: garbage that is neither a session m1 nor a sealed data-link hello — exactly what a tampered or foreign client
+    /// sends — is refused SILENTLY (plan per-client-keys): an Info line with our remote endpoint and the handshake failure, then a clean close
+    /// ((never registered) suffix), no Warn (a probe is expected traffic, not a handler fault) and no unobserved-task noise.</summary>
     [Fact]
-    public async Task Faulting_First_Read_Logs_Warn_With_Remote_Endpoint_Closes_Cleanly_No_Unobserved_Task()
+    public async Task Garbage_First_Frame_Logs_Handshake_Failure_With_Remote_Endpoint_Closes_Cleanly_No_Unobserved_Task()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         await using var fx = Fixture.Create(null); // the production default (30 s bound): irrelevant here — we send bytes immediately, so this also exercises the null→default ctor path
@@ -146,7 +149,7 @@ public sealed class ServerConnTraceabilityTests
             await conn.ConnectAsync(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), cts.Token);
             string remote = EndpointOf(conn);
 
-            // [4-byte BE length][body] — a VALID frame length whose body is neither '{' JSON nor an AEAD box: the sniffer's InvalidDataException path. Deterministic bytes; first byte (5) != '{'. 68 B ≥ nonce+17 so TryOpen actually attempts decryption and fails on the tag, like real foreign traffic would
+            // [4-byte BE length][body] — a VALID frame length whose body is neither a data-link hello box nor a session m1. Deterministic bytes. 68 B ≥ nonce+17 so the hello box's TryOpen actually attempts decryption and fails on the tag; too short for an m1, so the handshake refuses it on its length
             var garbage = new byte[68]; for (int i = 0; i < garbage.Length; i++) { garbage[i] = (byte)(i * 37 + 5); }
             var frame = new byte[4 + garbage.Length]; BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(), garbage.Length); garbage.CopyTo(frame, 4);
             await conn.GetStream().WriteAsync(frame, cts.Token);
@@ -157,22 +160,23 @@ public sealed class ServerConnTraceabilityTests
             int acceptIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == $"tcp: connection from {remote}");
             Assert.True(acceptIdx >= 0, "missing the always-on accept line; captured:\n" + Dump(lines));
 
-            // The full Warn shape pinned — remote endpoint AND exception type+message are what make this forensically useful with debug lines filtered out (em dash included)
-            string expectedWarn = $"tcp: {remote} handler faulted (InvalidDataException: stealth control frame failed authentication) — closing";
-            int warnIdx = IndexOf(lines, l => l.Level == LogLevel.Warn && l.Message == expectedWarn);
-            Assert.True(warnIdx >= 0, "missing the generic-catch Warn line; captured:\n" + Dump(lines));
+            // The full refusal shape pinned — remote endpoint AND the handshake failure are what make this forensically useful with debug lines filtered out (em dash included)
+            string expectedRefusal = $"tcp: {remote} handshake failed (session handshake: bad message length 68) — closing silently";
+            int warnIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == expectedRefusal);
+            Assert.True(warnIdx >= 0, "missing the handshake-failure Info line; captured:\n" + Dump(lines));
 
             // The finally block still ran: same close shape as every other unregistered connection end
             int closeIdx = IndexOf(lines, l => l.Level == LogLevel.Info && l.Message == $"tcp: {remote} closed (never registered)");
             Assert.True(closeIdx >= 0, "missing the always-on close line with its suffix; captured:\n" + Dump(lines));
 
             Assert.True(acceptIdx < warnIdx && warnIdx < closeIdx, $"lines out of order in:\n{Dump(lines)}");
-            Assert.Equal(3, lines.Count); // accept / fault / close — nothing else on a fixture that saw only this connection (diag null → the verbose sink stays silent by design)
+            Assert.Equal(3, lines.Count); // accept / refusal / close — nothing else on a fixture that saw only this connection (diag null → the verbose sink stays silent by design)
+            Assert.DoesNotContain(lines, l => l.Level >= LogLevel.Warn); // a probe is expected traffic: refused quietly, never a handler fault
 
-            // The Warn above IS the deterministic proof no exception escaped HandleControlAsync (the catch ran and returned normally). Belt-and-braces for AC#3: force finalization so any faulted-task holder a regression would leave behind reports within THIS window, then assert nothing did. Filter to InvalidDataException — other parallel test classes' tasks are not this scenario's concern; the full-suite run covers global noise (AC#3's second half)
+            // Belt-and-braces for AC#3: force finalization so any faulted-task holder a regression would leave behind reports within THIS window, then assert nothing did. Filter to the handshake's failure types — other parallel test classes' tasks are not this scenario's concern; the full-suite run covers global noise (AC#3's second half)
             GC.Collect(); GC.WaitForPendingFinalizers(); await Task.Delay(500, cts.Token);
 
-            Assert.DoesNotContain(unobserved, ex => ex is InvalidDataException); // a regression that drops the generic catch would fault this connection task with exactly our exception — it must not be left unobserved
+            Assert.DoesNotContain(unobserved, ex => ex is CryptographicFailure or InvalidDataException); // a regression that lets the refusal escape would fault this connection task — it must not be left unobserved
         }
         finally { TaskScheduler.UnobservedTaskException -= OnUnobserved; }
     }

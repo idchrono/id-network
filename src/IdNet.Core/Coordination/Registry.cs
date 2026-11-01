@@ -112,13 +112,13 @@ public sealed record ExitTrafficStats(long TxBytes, long RxBytes);
 
 /// <summary>Write side of client (device) configuration — the web UI's "Add device" / "Revoke", backed by
 /// clients.json (plan SPLIT T1, revised). There is no per-client secret: a client's identity is its node key (a
-/// server-generated X25519 pair) and its authorization is the shared network PSK. Secrets never surface as return
+/// server-generated X25519 pair), proven by the Noise IK session handshake against the server's static key. Secrets never surface as return
 /// values EXCEPT inside the one-time ClientConfig of CreateClient — that config is credential material (it carries
 /// the client's private node key) and must be delivered over a private channel, never logged.</summary>
 public interface IClientAdmin
 {
     /// <summary>"Add device": generates the client's X25519 node keypair (its per-client identity), stores the record,
-    /// and returns the ready <see cref="ClientConfig"/> (stamped with the network's shared PSK) — the ONLY moment the
+    /// and returns the ready <see cref="ClientConfig"/> (stamped with the server's static public key) — the ONLY moment the
     /// private key leaves the server. <paramref name="serverHost"/> = the address clients dial (required — the web
     /// layer passes its request Host). The config carries NO DNS settings: clients resolve the mesh themselves.
     /// Throws ArgumentException on an invalid name or a name

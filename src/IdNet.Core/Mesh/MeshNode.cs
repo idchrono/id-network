@@ -23,6 +23,12 @@ public sealed record ControlLinkLost(DateTime At, string Reason, string Detail, 
 /// <summary>A <see cref="ControlLinkLost"/> reconnect succeeded (re-registration done) — <see cref="Downtime"/> is the gap.</summary>
 public sealed record ControlLinkRestored(DateTime At, TimeSpan Downtime);
 
+/// <summary>The coordination server closed the control connection right after our handshake's m1, before any m2 — its
+/// silent refusal (plan per-client-keys): the device is unknown or revoked, the m1 was replayed, or the config carries an
+/// outdated server key. The server never says which, so the message names every cause and the one fix. Only a refused
+/// INITIAL handshake raises this; a dropped rekey m1 is an ordinary link loss that reconnects with a full handshake.</summary>
+public sealed class HandshakeRejectedException(Exception? inner = null) : Exception(MeshNode.HandshakeRefusedMessage, inner);
+
 /// <summary>Round-trip to the coordination server measured on the control heartbeat pongs (plan client-web-ui-server-ping).
 /// <see cref="LastMs"/> is the most recent sample; <see cref="AvgMs"/> is the ring mean and <see cref="JitterMs"/> its mean
 /// absolute deviation over the last 12 samples — both null until at least 2 samples exist; <see cref="AtUtc"/> is when the
@@ -60,8 +66,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="PingInterval">Optional shrink of the control-heartbeat cadence (plan client-web-ui-server-ping) for tests
     /// that force heartbeats quickly — the heartbeat-pong RTT snapshot rides those pings. Null = the unchanged 15 s default;
     /// production behaviour stays byte-identical.</param>
-    /// <param name="Stealth">Anti-DPI sealing of control TCP frames and UDP datagrams. Defaults to TRUE: always true for real
-    /// clients since plan control-channel-stealth-always-on; false only for the embedded exit's loopback link and mixed-mode tests.</param>
+    /// <param name="RekeyInterval">Session rekey cadence (plan per-client-keys): a fresh IK handshake inside the control channel
+    /// this long after every registration and every completed rekey. Null = 5 minutes; tests shrink it.</param>
+    /// <param name="RekeyTimeout">How long a rekey may wait for the server's <c>rekey-ok</c> before the node tears the control
+    /// link down and reconnects with a full handshake. Null = 30 s; tests shrink it.</param>
+    /// <param name="RekeyGrace">How long the previous udp / link receive keys keep opening datagrams after a rekey. Null = 10 s.</param>
     /// <param name="FlowGatewayFor">Optional per-flow app gateway (plan traffic-rules-app-groups): the host's answer to "which exit
     /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
     /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
@@ -79,11 +88,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
-        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = true,
+        bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null);
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
+        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -92,7 +102,7 @@ public sealed class MeshNode : IAsyncDisposable
     public const string LocalGatewayId = "local";
 
     private readonly KeyPair _kp;
-    private readonly byte[] _psk;
+    private readonly byte[] _serverPub; // the server's static public key (config serverPubHex): the IK responder key the control session authenticates (plan per-client-keys)
     private readonly ITun _tun;
     private readonly Options _opt;
     private volatile IReadOnlyList<IPAddress>? _dnsServers;
@@ -189,6 +199,22 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly List<double> _rttSamples = []; // last 12 heartbeat RTTs in ms, oldest first
     private DateTime? _rttLastAtUtc;
     private TimeSpan _pingInterval = PingInterval;  // the const above; Options.PingInterval (test knob) may shrink it
+
+    // ---- Session rekey (plan per-client-keys): every RekeyInterval the node runs a fresh IK handshake inside the sealed
+    // control channel (rekey-init m1 / rekey-ok m2) and switches the tcp keys and its udp / link send keys; the previous
+    // udp / link receive keys stay valid for RekeyGrace. No rekey-ok within RekeyTimeout = tear down + full reconnect.
+    private readonly TimeSpan _rekeyInterval = TimeSpan.FromMinutes(5);
+    private readonly TimeSpan _rekeyTimeout = TimeSpan.FromSeconds(30);
+    private readonly TimeSpan _rekeyGrace = TimeSpan.FromSeconds(10);
+    private PendingRekey? _pendingRekey; // the rekey-init awaiting its rekey-ok (null when none is in flight)
+    private long _rekeys;
+
+    /// <summary>A sent rekey-init: the session it was sent on, the initiator state that completes it, and the signal the rekey
+    /// loop waits on.</summary>
+    private sealed record PendingRekey(ControlSession Session, ControlSession.RekeyInitiator Initiator, TaskCompletionSource Done);
+
+    /// <summary>Test hook — rekeys completed since start.</summary>
+    internal long RekeyCount => Interlocked.Read(ref _rekeys);
 
     /// <summary>Snapshot of the control-link RTT measured on the heartbeat pongs — null until the first sample.
     /// Thread-safe read for hosts and the UI; aggregates see the ring whole under its lock.</summary>
@@ -383,16 +409,27 @@ public sealed class MeshNode : IAsyncDisposable
 
     public sealed record ExitTraffic(long TxBytes, long RxBytes);
 
-    /// <summary>Anti-DPI obfuscation box for the UDP plane: seals outgoing datagrams when Options.Stealth is on, and ALWAYS
-    /// opens sealed ones. Every member holds the network PSK, so a stealth-off node must still parse boxes — without it a
-    /// sealed HsInit from a stealth member is silently dropped and the pair dead-ends ("unreachable" exit). Mixed
-    /// stealth/plain meshes must interoperate; verbatim relay needs the same dual-parse.</summary>
-    private readonly StealthBox _udpBox;
+    // The datagram planes of the current control session (plan per-client-keys): the send cipher seals every datagram we send
+    // to the server, the receive cipher opens every one it relays to us — [nonce 12][AEAD(seq ‖ padLen ‖ Wire datagram ‖
+    // pad 0..32)] with a 64-entry replay window. Built from the session's udp keys for UDP (udp-c2s / udp-s2c) and from its
+    // link keys for the TCP data-link (link-c2s / link-s2c, which also seal its hello / accept). Replaced whole on every
+    // (re)registration and rekeyed in place by a session rekey (DatagramPlane: the previous receive key keeps opening for the
+    // grace period); null before the first registration. Plain datagrams are neither sent nor accepted.
+    private volatile DatagramPlane? _udpPlane;
+    private volatile DatagramPlane? _linkPlane; // the data-link plane of the same session — a link opened for this registration carries it (DataLinkConn.Plane)
 
-    public MeshNode(KeyPair kp, byte[] psk, ITun tun, Options opt)
+    /// <param name="kp">The node's static key (the web-UI-minted node key): its identity and the initiator static of every control session.</param>
+    /// <param name="serverPub">The server's 32-byte static X25519 public key (config <c>serverPubHex</c>).</param>
+    public MeshNode(KeyPair kp, byte[] serverPub, ITun tun, Options opt)
     {
         ArgumentException.ThrowIfNullOrEmpty(opt.NetworkId); // a node joins a NAMED network with its web-UI-minted identity
-        _kp = kp; _psk = psk; _tun = tun; _opt = opt;
+        ArgumentNullException.ThrowIfNull(serverPub);
+        if (serverPub.Length != 32)
+        {
+            throw new ArgumentException("the server public key must be 32 bytes (X25519)", nameof(serverPub));
+        }
+
+        _kp = kp; _serverPub = (byte[])serverPub.Clone(); _tun = tun; _opt = opt;
         RegisteredName = string.IsNullOrWhiteSpace(opt.Name) ? System.Net.Dns.GetHostName() : opt.Name!.Trim(); // the hostname we register under — also what our own local zone answers for us (plan resolver-self-name-nxdomain)
         _dnsServers = opt.DnsServers;
         _preferredGatewayNodeId = opt.PreferredGatewayNodeId;
@@ -400,8 +437,10 @@ public sealed class MeshNode : IAsyncDisposable
         _localEgress = opt.LocalEgress;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
+        _rekeyInterval = opt.RekeyInterval ?? _rekeyInterval; // test knobs — production keeps 5 min / 30 s / 10 s
+        _rekeyTimeout = opt.RekeyTimeout ?? _rekeyTimeout;
+        _rekeyGrace = opt.RekeyGrace ?? _rekeyGrace;
         NodeIdHex = Identity.Display(kp.Id);
-        _udpBox = new StealthBox(StealthBox.DeriveKey(psk, "idnet-stealth-udp-v1")); // parse always; sealing is gated by Options.Stealth
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive — on a socket
         // that talks to many peers that is noise, not a failure. SIO_UDP_CONNRESET off makes it behave like Linux/macOS.
@@ -440,7 +479,6 @@ public sealed class MeshNode : IAsyncDisposable
         public Handshake.PendingInitiator? Pending;   // set while we wait for HsReply
         public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
 
-        public bool? LastRxSealed;                    // null = never heard from this peer; true/false = how its last frame arrived. Replies mirror the peer's mode: a stealth-off peer holds no box and could never open a sealed frame
         public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
         public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
         public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
@@ -1096,8 +1134,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// goes straight to a peer's own address.</summary>
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
-        var datagram = SealDatagram(type, dstNodeIdHex, body, peer);
+        if (_udpPlane is null)
+        {
+            return; // no session yet: nothing the server could open
+        }
 
+        var envelope = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
         if (type == UdpType.Data && peer is not null && body.Length > 0)
         {
             peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
@@ -1105,11 +1147,12 @@ public sealed class MeshNode : IAsyncDisposable
 
         if (ActiveTransport == DataTransport.Tcp)
         {
-            // Tcp transport (plan tcp-data-transport): the same datagram rides the data-link; the server relays it as
-            // if it had arrived on UDP. A down link drops it (counted) — handshake retries and keepalives heal that.
-            if (_link is { } link && link.TryEnqueue(datagram))
+            // Tcp transport (plan tcp-data-transport): the envelope rides the data-link sealed under its session's link-c2s
+            // key; the server relays it as if it had arrived on UDP. A down link drops it (counted) — handshake retries and
+            // keepalives heal that.
+            if (_link is { } link && link.Plane.Tx.Seal(envelope) is var sealedFrame && link.TryEnqueue(sealedFrame))
             {
-                _stats.LinkFrameSent(datagram.Length);
+                _stats.LinkFrameSent(sealedFrame.Length);
             }
             else
             {
@@ -1119,24 +1162,18 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
+        if (SealDatagram(envelope) is not { } datagram)
+        {
+            return;
+        }
+
         await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
         _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
     }
 
-    /// <summary>Encode a data-plane frame into its wire datagram and apply the stealth envelope when required.</summary>
-    private byte[] SealDatagram(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer)
-    {
-        var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
-        // Seal unless the peer has shown it sends plain: unknown peer (first frame) -> seal, that is what a stealth
-        // member asked for, and every PSK-holding peer can open it (stealth-off members dual-parse too); once a peer
-        // has shown plain, mirror it so its wire stays as the operator configured it.
-        if (_opt.Stealth && (peer?.LastRxSealed ?? true))
-        {
-            datagram = _udpBox.Seal(datagram, 32); // cap padding so envelope+body stays under the MTU
-        }
-
-        return datagram;
-    }
+    /// <summary>Seal one <see cref="Wire"/> envelope under the current session's udp-c2s key (next seq, padding 0..32 so
+    /// envelope + body stays under the MTU); null before the first registration.</summary>
+    private byte[]? SealDatagram(byte[] envelope) => _udpPlane?.Tx.Seal(envelope);
 
     // ---- UDP receive -> TUN ------------------------------------------------------------
 
@@ -1170,16 +1207,18 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Parses one received data-plane datagram and dispatches it — shared by the UDP receive loop and the TCP
     /// data-link reader (plan tcp-data-transport). Every frame arrives via the server relay, so link frames follow the
-    /// same rules as UDP ones; <paramref name="viaLink"/> only picks the traffic counter.
+    /// same rules as UDP ones; <paramref name="link"/> (the link it was read from, null for UDP) picks the plane that opens
+    /// it — the link's session link-s2c key, else the session's udp-s2c key — and the traffic counter.
     /// Throws on handler faults — the caller's loop logs and continues.</summary>
-    private async Task HandleDatagramAsync(byte[] buffer, bool viaLink = false)
+    private async Task HandleDatagramAsync(byte[] buffer, DataLinkConn? link = null)
     {
-        if (!Wire.TryParseAny(buffer, _udpBox, out var env))
+        var plane = link is null ? _udpPlane : link.Plane;
+        if (plane is null || !plane.TryOpen(buffer, out var envelope) || !Wire.TryParse(envelope, out var env))
         {
-            return; // not our protocol / foreign traffic
+            return; // not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently
         }
 
-        if (viaLink)
+        if (link is not null)
         {
             _stats.LinkFrameReceived(buffer.Length);
         }
@@ -1188,21 +1227,15 @@ public sealed class MeshNode : IAsyncDisposable
             _stats.UdpFrameReceived(buffer.Length);
         }
 
-        // Reply-mode hint: remember whether this peer's last frame was sealed so our replies mirror it.
-        if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
-        {
-            known.LastRxSealed = env.Sealed;
-        }
-
         switch (env.Type)
         {
-            case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), env.Sealed).ConfigureAwait(false); break;
+            case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
             case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
             case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
         }
     }
 
-    private async Task OnHandshakeInit(byte[] srcId, byte[] m1, bool sealedRx)
+    private async Task OnHandshakeInit(byte[] srcId, byte[] m1)
     {
         if (srcId.AsSpan().SequenceEqual(_kp.Id))
         {
@@ -1227,7 +1260,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Send = new CipherState(done.SendKey!);
             peer.Recv = new CipherState(done.RecvKey!);
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
-            peer.LastRxSealed = sealedRx; // mirror the initiator's mode in our HsReply (a stealth-off initiator can't open a sealed one)
         }
 
         await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
@@ -1405,6 +1437,10 @@ public sealed class MeshNode : IAsyncDisposable
         return clean.Count > 0 ? clean : null;
     }
 
+    /// <summary>What a silently refused handshake surfaces as (the server closed right after m1 — it never says why): the text of
+    /// every <see cref="HandshakeRejectedException"/>, carried verbatim into the client's status line and connect-failure event.</summary>
+    public const string HandshakeRefusedMessage = "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config";
+
     /// <summary>Opens the control channel and registers; returns once the server's assignment + snapshot arrived.
     /// Throws on failure — callers decide whether that is fatal (first connect) or retryable (reconnect).</summary>
     private async Task<(TcpClient Client, Stream Stream)> ConnectAndRegisterAsync(CancellationToken ct)
@@ -1422,29 +1458,41 @@ public sealed class MeshNode : IAsyncDisposable
         Diag?.Invoke($"tcp: connected to {_opt.ServerControlTcp} in {sw.ElapsedMilliseconds} ms");
         control.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true); // OS-level backstop; app pings are what actually survive aggressive NATs
 
-        var stream = (Stream)new ControlCryptoStream(control.GetStream(), _psk, _opt.Stealth, diag: Diag); // seals every control frame when stealth is on; plain passthrough otherwise
-        // The network-bound MAC mixes the target network id into the proof — the only form the server accepts. LanSubnets is deliberately NOT in its input: an advertisement is a claim at the same trust level as the Gateway flag, not part of the membership identity (plan exit-node-lan-access).
-        var mac = Membership.ComputeMacForNetwork(_psk, _opt.NetworkId!, NodeIdHex, _kp.Public.ToHex()).ToHex();
-        await ControlFraming.WriteAsync(stream, new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId!, AuthMac = mac }, ct).ConfigureAwait(false);
-        Diag?.Invoke($"tcp: register sent (stealth={_opt.Stealth}), waiting for answer…");
+        // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
+        // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
+        // frame is sealed under the session's tcp keys. LanSubnets is an unverified claim at the same trust level as the
+        // Gateway flag (plan exit-node-lan-access).
+        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! };
+        Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
 
-        // A silent server (one that never answers a register, or a middlebox eating the reply) must not hang us.
+        // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
         using var responseTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         responseTimeout.CancelAfter(TimeSpan.FromSeconds(10));
+        ControlSession session;
         try
         {
-            switch (await ControlFraming.ReadAsync(stream, responseTimeout.Token).ConfigureAwait(false))
+            (session, var reply) = await ControlSession.ConnectAsync(control.GetStream(), _kp.Private, _serverPub, ControlFraming.Serialize(register), responseTimeout.Token).ConfigureAwait(false);
+            _udpPlane = new DatagramPlane(session.LocalKeys.Udp); // every datagram from now on rides this session's keys (the server bound them before m2)
+            _linkPlane = new DatagramPlane(session.LocalKeys.Link);
+            if (ControlFraming.Deserialize(reply) is not Registered reg)
             {
-                case Registered reg: ApplyRegistration(reg); Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}"); break;
-                case RegisterRejected rej: Diag?.Invoke($"tcp: REJECTED after {sw.ElapsedMilliseconds} ms: {rej.Reason}"); throw new InvalidOperationException($"registration rejected by server: {rej.Reason}");
-                default: Diag?.Invoke($"tcp: unexpected reply after {sw.ElapsedMilliseconds} ms (expected Registered)"); throw new InvalidOperationException("expected Registered response from server");
+                Diag?.Invoke($"tcp: unexpected m2 payload after {sw.ElapsedMilliseconds} ms (expected Registered)");
+                throw new InvalidOperationException("expected Registered response from server");
             }
+
+            ApplyRegistration(reg);
+            Diag?.Invoke($"tcp: registered ok in {sw.ElapsedMilliseconds} ms — ip={reg.AssignedIp} peers={reg.Peers.Count}");
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new TimeoutException("coordination server accepted the TCP connection but never answered our register");
         }
-        return (control, stream);
+        catch (EndOfStreamException e) // the server read m1 and closed without m2: its silent refusal (unknown / revoked key, replay, wrong server key) — the explicit-rejection class
+        {
+            Diag?.Invoke($"tcp: server closed the connection after m1 ({sw.ElapsedMilliseconds} ms) — handshake refused");
+            throw new HandshakeRejectedException(e);
+        }
+        return (control, session);
     }
 
     /// <summary>Starts the next control read. The fault-observation continuation matters because a dead link is detected
@@ -1475,11 +1523,29 @@ public sealed class MeshNode : IAsyncDisposable
                 Volatile.Write(ref _lastControlActivityUtcTicks, DateTime.UtcNow.Ticks);
                 _linkUpAtUtc = DateTime.UtcNow; // top of the outer loop = (re)registered: the link-uptime clock starts
 
+                // Session rekey (plan per-client-keys): a timer per live session; its failure (no rekey-ok in time) ends this read phase.
+                using var rekeyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var rekeyFailed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var liveSession = liveStream as ControlSession;
+                if (liveSession is not null)
+                {
+                    _ = Task.Run(() => RekeyLoopAsync(liveSession, rekeyFailed, rekeyCts.Token), CancellationToken.None);
+                }
+
                 // Exactly one read is ever in flight per stream: starting a second would corrupt the length-prefixed framing.
                 var pendingRead = StartPendingRead(liveStream, ct);
                 while (!ct.IsCancellationRequested)
                 {
-                    if (await Task.WhenAny(pendingRead, Task.Delay(_pingInterval)).ConfigureAwait(false) != pendingRead)
+                    var woke = await Task.WhenAny(pendingRead, Task.Delay(_pingInterval), rekeyFailed.Task).ConfigureAwait(false);
+                    if (woke == rekeyFailed.Task)
+                    {
+                        var why = rekeyFailed.Task.Result;
+                        NoteLinkLost("rekey-timeout", why);
+                        Diag?.Invoke($"control: {why} — reconnecting with a full handshake");
+                        break;
+                    }
+
+                    if (woke != pendingRead)
                     {
                         // Idle interval elapsed: heartbeat out, and check whether replies have stopped coming back.
                         bool pingFailed = false;
@@ -1555,6 +1621,10 @@ public sealed class MeshNode : IAsyncDisposable
                                 Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
                                 break;
 
+                            case RekeyOk rekeyOk when liveSession is not null:
+                                await CompleteRekeyAsync(liveSession, rekeyOk, ct).ConfigureAwait(false);
+                                break;
+
                             case ControlPong: // liveness clock already refreshed above — heartbeat RTT observation, purely additive
                                 var pingSent = Volatile.Read(ref _pingSentTicks);
                                 if (pingSent != 0)
@@ -1572,6 +1642,8 @@ public sealed class MeshNode : IAsyncDisposable
                     pendingRead = StartPendingRead(liveStream, ct); // next frame only after consuming this one
                 }
 
+                rekeyCts.Cancel(); // this session is over: its rekey timer stops (a reconnect starts a fresh one)
+                Interlocked.Exchange(ref _pendingRekey, null);
                 if (ct.IsCancellationRequested)
                 {
                     return;
@@ -1579,6 +1651,10 @@ public sealed class MeshNode : IAsyncDisposable
             }
 
             try { await Task.Delay(backoff, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            if (_disposed)
+            {
+                return; // a disposed node never re-registers: its session would displace a live incarnation of the same identity (plan per-client-keys: the newest registration owns the node's datagram keys)
+            }
             backoff = TimeSpan.FromSeconds(Math.Min(30, backoff.TotalSeconds * 2)); // server may be briefly down or restarting
 
             var dead = Interlocked.Exchange(ref _control, null); // close the broken socket so the server observes our departure...
@@ -1603,8 +1679,68 @@ public sealed class MeshNode : IAsyncDisposable
                 }
             }
             catch (OperationCanceledException) { return; } // shutting down mid-reconnect
-            catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / bad PSK */ }
+            catch (Exception e) when (!ct.IsCancellationRequested) { Diag?.Invoke($"tcp: reconnect attempt #{_reconnects} failed — {e.Message}; retrying with backoff"); /* unreachable server / dropped handshake */ }
         }
+    }
+
+    /// <summary>Rekey timer of one live control session (plan per-client-keys): every <see cref="Options.RekeyInterval"/> it
+    /// sends a <see cref="RekeyInit"/> carrying a fresh IK m1 and waits for the read loop to complete it
+    /// (<see cref="CompleteRekeyAsync"/>). No <see cref="RekeyOk"/> within <see cref="Options.RekeyTimeout"/> — or a failed
+    /// write — completes <paramref name="failed"/> with the reason, and the supervisor tears the link down and reconnects
+    /// with a full handshake. Ends when <paramref name="ct"/> (this session's lifetime) is cancelled.</summary>
+    private async Task RekeyLoopAsync(ControlSession session, TaskCompletionSource<string> failed, CancellationToken ct)
+    {
+        try
+        {
+            while (!ct.IsCancellationRequested)
+            {
+                await Task.Delay(_rekeyInterval, ct).ConfigureAwait(false);
+                var pending = new PendingRekey(session, ControlSession.BeginRekey(_kp.Private, _serverPub), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                Volatile.Write(ref _pendingRekey, pending); // before the write: the rekey-ok may race back before WriteAsync returns
+                using (var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    writeCts.CancelAfter(PingWriteTimeout); // a stalled write must not hold the timer past its own deadline
+                    await _sendGate.WaitAsync(writeCts.Token).ConfigureAwait(false);
+                    try { await ControlFraming.WriteAsync(session, new RekeyInit { M1 = Convert.ToBase64String(pending.Initiator.Message1) }, writeCts.Token).ConfigureAwait(false); }
+                    finally { _sendGate.Release(); }
+                }
+
+                try { await pending.Done.Task.WaitAsync(_rekeyTimeout, ct).ConfigureAwait(false); }
+                catch (TimeoutException)
+                {
+                    Interlocked.CompareExchange(ref _pendingRekey, null, pending);
+                    failed.TrySetResult($"no rekey-ok within {_rekeyTimeout.TotalSeconds:0.#}s");
+                    return;
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { /* the session ended */ }
+        catch (Exception e) { failed.TrySetResult($"rekey-init failed ({e.GetType().Name}: {e.Message})"); }
+    }
+
+    /// <summary>Completes the in-flight rekey on its <see cref="RekeyOk"/> (control read loop, between frames). The server
+    /// switched its tcp send key right after that frame, so the receive key switches first; then the udp / link planes get
+    /// the new keys (send switched now, the old receive keys open for <see cref="Options.RekeyGrace"/> more), then the tcp
+    /// send key. The ping that follows is the first frame under the new tcp key — it tells the server we hold the new keys,
+    /// which is when it switches its own udp / link send keys. Throws on an unsolicited or invalid m2 (the caller reconnects).</summary>
+    private async Task CompleteRekeyAsync(ControlSession session, RekeyOk ok, CancellationToken ct)
+    {
+        if (Interlocked.Exchange(ref _pendingRekey, null) is not { } pending || !ReferenceEquals(pending.Session, session))
+        {
+            throw new InvalidDataException("rekey-ok without a rekey in flight");
+        }
+
+        var keys = pending.Initiator.Complete(Convert.FromBase64String(ok.M2)).ForInitiator();
+        session.SwitchReceiveKey(keys.Tcp.Recv);
+        _udpPlane?.Rekey(keys.Udp, _rekeyGrace);
+        _linkPlane?.Rekey(keys.Link, _rekeyGrace);
+        await session.SwitchSendKeyAsync(keys.Tcp.Send, ct).ConfigureAwait(false);
+        Interlocked.Increment(ref _rekeys);
+        pending.Done.TrySetResult();
+        using var writeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        writeCts.CancelAfter(PingWriteTimeout);
+        await ControlWriteAsync(new ControlPing(), writeCts.Token).ConfigureAwait(false);
+        Diag?.Invoke("control: session rekeyed");
     }
 
     /// <summary>Periodically ask the server for our observed public endpoint, keeping its relay target and our NAT binding fresh. On the tcp
@@ -1612,16 +1748,11 @@ public sealed class MeshNode : IAsyncDisposable
     /// probing if a later registration falls back to UDP.</summary>
     private async Task WhoAmILoopAsync(CancellationToken ct)
     {
-        var probe = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
-        if (_opt.Stealth)
-        {
-            probe = _udpBox.Seal(probe, 32);
-        }
-
+        var envelope = Wire.Encode(UdpType.WhoAmI, _kp.Id, Array.Empty<byte>(), ReadOnlySpan<byte>.Empty);
         for (var tick = 0; !ct.IsCancellationRequested; tick++)
         {
             var tcp = ActiveTransport == DataTransport.Tcp;
-            if (!tcp)
+            if (!tcp && SealDatagram(envelope) is { } probe) // sealed per probe: every datagram needs its own seq (a repeat is a replay), under the CURRENT session
             {
                 try { await _udp.SendAsync(probe, _opt.ServerUdp, ct).ConfigureAwait(false); } catch { /* transient */ }
             }
@@ -1668,10 +1799,15 @@ public sealed class MeshNode : IAsyncDisposable
 
         public Stream Raw { get; }
 
-        public DataLinkConn(TcpClient client, Stream raw, Action onDropped)
+        /// <summary>The link plane of the session this link was opened for (plan per-client-keys): link-c2s seals what we
+        /// send on it, link-s2c opens what the server relays to us over it.</summary>
+        public DatagramPlane Plane { get; }
+
+        public DataLinkConn(TcpClient client, Stream raw, DatagramPlane plane, Action onDropped)
         {
             _client = client;
             Raw = raw;
+            Plane = plane;
             _queue = Channel.CreateBounded<byte[]>(
                 new BoundedChannelOptions(QueueCapacity) { FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true },
                 _ => onDropped());
@@ -1713,12 +1849,13 @@ public sealed class MeshNode : IAsyncDisposable
     private Task? RestartDataLink(CancellationToken nodeCt)
     {
         var token = _dataToken;
+        var plane = _linkPlane; // the same registration's session as the token: the server checks both against it
         CancellationTokenSource? old, next = null;
         lock (_linkGate)
         {
             old = _linkCts;
             _linkCts = null;
-            if (!_disposed && ActiveTransport == DataTransport.Tcp && token is not null)
+            if (!_disposed && ActiveTransport == DataTransport.Tcp && token is not null && plane is not null)
             {
                 next = CancellationTokenSource.CreateLinkedTokenSource(nodeCt);
                 _linkCts = next;
@@ -1732,7 +1869,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         var firstAttempt = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _ = Task.Run(() => DataLinkSupervisorAsync(token!, next, firstAttempt), CancellationToken.None);
+        _ = Task.Run(() => DataLinkSupervisorAsync(token!, plane!, next, firstAttempt), CancellationToken.None);
         return firstAttempt.Task;
     }
 
@@ -1755,8 +1892,8 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Owns one registration's data-link: opens it, runs it until it drops, and reconnects with capped backoff
-    /// (1→2→4…30 s) using the same token. A refusal ends the supervisor — the next registration starts a new one.</summary>
-    private async Task DataLinkSupervisorAsync(string token, CancellationTokenSource cts, TaskCompletionSource firstAttempt)
+    /// (1→2→4…30 s) using the same token and link plane. A refusal ends the supervisor — the next registration starts a new one.</summary>
+    private async Task DataLinkSupervisorAsync(string token, DatagramPlane plane, CancellationTokenSource cts, TaskCompletionSource firstAttempt)
     {
         var ct = cts.Token;
         var backoff = TimeSpan.FromSeconds(1);
@@ -1766,7 +1903,7 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 DataLinkConn? link = null;
                 string? failure = null;
-                try { link = await OpenDataLinkAsync(token, ct).ConfigureAwait(false); }
+                try { link = await OpenDataLinkAsync(token, plane, ct).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
                 catch (DataLinkRefusedException) { Diag?.Invoke("transport: data-link refused by the server — waiting for the next registration"); return; }
                 catch (Exception e) { failure = $"{e.GetType().Name}: {e.Message}"; }
@@ -1804,9 +1941,10 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Dials the server's control port with a fresh socket (marked/protected like the control socket), sends
-    /// <see cref="DataLinkHello"/> through <see cref="ControlCryptoStream"/> (sealed when stealth is on) and waits for
-    /// <see cref="DataLinkAccepted"/>. Throws <see cref="DataLinkRefusedException"/> when the server closes instead.</summary>
-    private async Task<DataLinkConn> OpenDataLinkAsync(string token, CancellationToken ct)
+    /// <see cref="DataLinkHello"/> sealed under the session's link-c2s key (<see cref="DataLinkFraming.SealOpening"/>) and
+    /// waits for <see cref="DataLinkAccepted"/> sealed under link-s2c. Throws <see cref="DataLinkRefusedException"/> when the
+    /// server closes instead (or answers anything that does not open under our link key).</summary>
+    private async Task<DataLinkConn> OpenDataLinkAsync(string token, DatagramPlane plane, CancellationToken ct)
     {
         var client = new TcpClient(AddressFamily.InterNetwork); // created up front so it can be marked/protected before connect
         try
@@ -1825,14 +1963,14 @@ public sealed class MeshNode : IAsyncDisposable
                 client.NoDelay = true; // small frames (handshakes, keepalives, interactive traffic) must not wait for Nagle
                 client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 var raw = client.GetStream();
-                using var hello = new ControlCryptoStream(raw, _psk, _opt.Stealth); // only the hello/accept exchange; disposing it leaves the socket open
-                await ControlFraming.WriteAsync(hello, new DataLinkHello { NodeIdHex = NodeIdHex, Token = token }, timeout.Token).ConfigureAwait(false);
-                if (await ControlFraming.ReadAsync(hello, timeout.Token).ConfigureAwait(false) is not DataLinkAccepted)
+                await raw.WriteAsync(DataLinkFraming.SealOpening(plane.Tx, new DataLinkHello { NodeIdHex = NodeIdHex, Token = token }), timeout.Token).ConfigureAwait(false);
+                if (await DataLinkFraming.ReadOpeningAsync(raw, timeout.Token).ConfigureAwait(false) is not { } reply
+                    || DataLinkFraming.OpenOpening(plane.Rx, reply) is not DataLinkAccepted)
                 {
                     throw new DataLinkRefusedException();
                 }
 
-                return new DataLinkConn(client, raw, _stats.DropDataLink);
+                return new DataLinkConn(client, raw, plane, _stats.DropDataLink);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -1864,7 +2002,7 @@ public sealed class MeshNode : IAsyncDisposable
                     break;
                 }
 
-                try { await HandleDatagramAsync(frame, viaLink: true).ConfigureAwait(false); }
+                try { await HandleDatagramAsync(frame, link).ConfigureAwait(false); }
                 catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
@@ -1912,7 +2050,6 @@ public sealed class MeshNode : IAsyncDisposable
         StopDataLink(); // closes the data-link socket — the server unbinds it
         _udp.Dispose();
         _control?.Dispose(); // closing the control socket makes the server observe our departure and broadcast PeerLeft
-        _udpBox.Dispose();
         await Task.CompletedTask;
     }
 }

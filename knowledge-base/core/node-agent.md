@@ -4,8 +4,17 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
+  - id: control-session
+    resource: src/IdNet.Core/Protocol/ControlSession.cs
+    title: client side of the Noise IK session (ConnectAsync, BeginRekey)
+  - id: datagram-plane
+    resource: src/IdNet.Core/Crypto/DatagramPlane.cs
+    title: the node's rekeyable UDP and data-link planes
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
     title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
@@ -35,14 +44,15 @@ Runs on every device in the mesh: owns the TUN interface, establishes encrypted 
 
 ## Lifecycle (`StartAsync`)
 
-1. Connect TCP control socket to the server; send `Register` with a PSK MAC over our identity.
-2. Read the first reply — must be `Registered{AssignedIp, Peers[]}` → store `OverlayIp`, populate peer directory (and an overlay-IP→nodeId map for fast TUN lookup).
+1. Connect TCP control socket to the server and run the client side of the [session handshake](PROTOCOL.md#session-layer-client--server) (`ControlSession.ConnectAsync`): m1 proves our node key to the server key from the config (`serverPub`, 32 bytes — the `MeshNode(KeyPair, serverPub, ITun, Options)` ctor) and carries `Register`.
+2. Read m2 — its payload must be `Registered{AssignedIp, Peers[]}` → store `OverlayIp`, populate peer directory (and an overlay-IP→nodeId map for fast TUN lookup); install the session's UDP and data-link planes (`DatagramPlane` from the session's `udp-*` / `link-*` keys). EOF right after m1 (the server refused silently: unknown/revoked key, wrong server key, replay) throws `HandshakeRejectedException` with `MeshNode.HandshakeRefusedMessage` — "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config" — which the client `Engine` treats as a fatal connect failure (no endless retry). Every later control frame is sealed under the session's tcp keys.
 3. Launch background loops and **return** (so callers can proceed):
    - `_tun.RunAsync(OnTunPacket…)` — the data-plane driver,
    - `UdpReceiveLoopAsync` — inbound frames → decrypt → write to TUN,
     - `ControlReadLoopAsync` — apply `PeerJoined` / `PeerLeft`,
     - `WhoAmILoopAsync` — send a `WhoAmI` probe immediately, then every 10 s, so the server's view of our UDP endpoint (its relay target for us) and our NAT binding stay fresh (no probe while the tcp transport is active — the loop then only carries the stats heartbeat),
-    - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, stale-session teardown.
+    - `KeepaliveSweepAsync` — every 20 s: encrypted keepalive to idle sessioned peers, stale-session teardown,
+    - `RekeyLoopAsync` (one per live control session) — every `Options.RekeyInterval` (5 min) sends `rekey-init` and, on `rekey-ok`, switches the tcp keys, rekeys the UDP / link planes (the previous receive key stays valid for `RekeyGrace`, 10 s) and pings under the new key; no `rekey-ok` within `RekeyTimeout` (30 s) → `LinkLost("rekey-timeout")` and a full reconnect ([rekey](PROTOCOL.md#rekey-rekey-init--rekey-ok)).
 4. With `Options.Transport = Tcp`, open the [TCP data-link](#data-plane-transport-udp--tcp-data-link) before returning (waits ≤ 12 s for the first attempt; a slow link keeps retrying in the background).
 
 The UDP socket is bound to an ephemeral local port in the constructor (so receives work and `WhoAmI` reports a real address); it stays bound in tcp mode too (unused).
@@ -70,7 +80,7 @@ flowchart TD
 `ExtractDestination` reads the IPv4 destination at header offset 16 (IPv4-only in this MVP). If no session exists yet, the packet is queued and a handshake begins; once it completes, `FlushQueueAsync` drains buffered packets as Data frames.
 
 ## Inbound path: UDP → TUN (`UdpReceiveLoopAsync`)
-Per-datagram dispatch lives in `HandleDatagramAsync(buffer, viaLink)`, shared by the UDP loop and the TCP data-link reader (`viaLink` only picks the traffic counter — every frame arrives via the server relay either way, and the source address is never recorded; `LastRxSealed` applies unchanged). It parses the envelope and dispatches `HsInit` / `HsReply` / `Data`; any other type (including the reserved 4/5) is ignored. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
+Per-datagram dispatch lives in `HandleDatagramAsync(buffer, link)`, shared by the UDP loop and the TCP data-link reader: it first opens the session datagram with the receiving plane (the link's plane for a data-link frame, the UDP plane otherwise — a datagram that does not open, e.g. a replay or another session's keys, is dropped; before the first registration there is no plane and everything is dropped). Every frame arrives via the server relay either way, and the source address is never recorded. It then parses the inner envelope and dispatches `HsInit` / `HsReply` / `Data`; any other type (including the reserved 4/5) is ignored. Each packet is processed inside a per-frame guard so one bad frame can never kill the receive loop: `CryptographicFailure` (forged handshake/data) is dropped silently, any other exception is logged (`udp: receive handler faulted (…) — frame dropped, loop continues`) and skipped; cancellation/disposal during teardown ends the loop cleanly. Established-session data is decrypted with that peer's recv `CipherState`; on success it's written straight to the TUN (on macOS that write must use a pinned buffer — see [macos-client.md](../clients/macos-client.md#known-pitfalls)). A zero-length decrypted payload is a keepalive probe, not an IP packet — it is answered in kind and never handed to the stack.
 
 ## Session establishment
 - **Initiator** (`StartHandshakeAsync`): `Handshake.Initiate(ourPriv, peerPub)`, store `Pending`, send `HsInit`. On `HsReply`: `Pending.Complete(m2)` → set Send/Recv ciphers → flush queue. An attempt that never gets an `HsReply` (dropped packet, peer still starting or not yet known to the relay) is abandoned and re-initiated on the next outbound packet once it is older than 8 s (diag `udp: handshake to <peer> went unanswered — re-initiating`) — a single lost first attempt must not wedge the peer pair forever. A placeholder peer whose static key the directory hasn't delivered yet is skipped (nothing to authenticate against) until `UpsertPeer` adopts the real key.
@@ -78,7 +88,7 @@ Per-datagram dispatch lives in `HandleDatagramAsync(buffer, viaLink)`, shared by
 - **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and any pending handshake dropped, the next packet re-handshakes. Nothing about the peer's address needs fixing on our side — the relay already follows the restarted peer's fresh `ObservedUdp` (its first `WhoAmI` or relayed frame). The sweep also probes: idle session-ready peers get an encrypted empty-payload Data keepalive, which keeps the session's liveness clock and our NAT binding toward the server fresh.
 
 ## Relay-only data plane (`SendFrameAsync`)
-Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — goes to the **server**, which relays it verbatim by `dstId` (plan #15 removed the direct peer-to-peer path):
+Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — is sealed under our session (`SealDatagram`: udp-c2s, or link-c2s on a data-link) and goes to the **server**, which opens it, re-seals it under the recipient's session and relays it by `dstId` (plan #15 removed the direct peer-to-peer path; #17 made the outer seal per client):
 
 - `ActiveTransport == Tcp` → enqueue on the [data-link](#data-plane-transport-udp--tcp-data-link) (a down link drops and counts the frame — handshake retries and keepalives heal it);
 - otherwise → UDP from the node's single socket to `Options.ServerUdp`.
@@ -93,7 +103,7 @@ There is no other send target: the node keeps no per-peer endpoint state, the di
 
 - **Effective transport.** `ActiveTransport` follows `Options.Transport` once registered (every `Registered` carries the required `DataToken` that opens the link); before the first registration it reads `Udp`. It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value.
 - **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). Like every node, its traffic to peers and exits always transits the server.
-- **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` through a `ControlCryptoStream` (sealed when stealth is on), await `DataLinkAccepted` (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
+- **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` in a sealed opening frame under the session's link-c2s key (`DataLinkFraming.SealOpening`), await a `DataLinkAccepted` that opens under link-s2c (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
 - **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… up|down` and `transport=tcp|udp`, and its `drops … data-link=N` counter carries the link drops; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
 - **Trade-offs.** TCP-over-TCP: helps where loss is UDP-specific (policing, aggressive UDP NAT timeouts), can be worse than UDP on randomly lossy links (outer head-of-line blocking + double retransmission); all of a node's peers share one stream. See [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
 
@@ -103,16 +113,17 @@ The Linux **`idnet-client-linux`** client binary (separate from the server's `id
 `Engine` runs the exact lifecycle below:
 
 ```bash
-# a web-UI-generated config file (carries the node key + network PSK + server/ports + network id):
+# a web-UI-generated config file (carries the node key + the server's public key + server/ports + network id):
 sudo idnet-client-linux --config office-phone.json --web off
 
 idnet-client-linux cleanup-routing                          # remove full-tunnel ip rules/table left behind (crash recovery)
 ```
 
-With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the PSK from `pskHex` (the
-network's) — nothing else to distribute; the network is the config's. `ClientConfig.Parse` requires `server`, a 32-byte
-`nodeKeyHex` and a valid `network`, and a profile lacking a node key or network is refused at connect with a hint to
-re-import a fresh config.
+With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the server's identity from
+`serverPubHex` (its X25519 public key) — nothing else to distribute; the network is the config's. `ClientConfig.Parse`
+requires `server`, a 32-byte `nodeKeyHex`, a 32-byte `serverPubHex` and a valid `network`, and a profile lacking a node
+key, server key or network is refused at connect with a hint to re-import a fresh config (the removed `pskHex` field of an
+old config is ignored).
 
 The client logs everything to its ring buffer (web UI log panel + stderr for a service/journal — and on desktop processes additionally into a SQLite store at `<config dir>/idnet.db`, see [logging](../features/observability/file-logging.md)): connect/disconnect,
 mesh up with the assigned overlay IP, `[mesh] + <name> joined` presence events, and debug-level event diagnostics (the

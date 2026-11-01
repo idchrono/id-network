@@ -15,18 +15,13 @@ public class ProtocolVectorsTests
     private const string PubAHex = "7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522";
 
     [Fact]
-    public void Identity_And_Membership_Mac()
+    public void Identity_Fingerprint()
     {
         var pub = Crypto.PublicKeyFromPrivate(PrivA);
         Assert.Equal(PubAHex, Convert.ToHexString(pub).ToLowerInvariant());
 
         var nodeIdHex = Identity.Display(Identity.Fingerprint(pub));
         Assert.Equal("2397429a87d7d9ba0bbcf46f399ec017", nodeIdHex);
-
-        var psk = Encoding.UTF8.GetBytes("test-mesh-psk-0123456789abcdef");
-        // The network-bound form is the ONLY MAC the server accepts: HMAC(psk, "<networkId>|<nodeIdHex>|<pubKeyHex>").
-        Assert.Equal("3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
-            Convert.ToHexString(Membership.ComputeMacForNetwork(psk, "default", nodeIdHex, PubAHex)).ToLowerInvariant());
     }
 
     [Fact]
@@ -77,6 +72,127 @@ public class ProtocolVectorsTests
             Convert.ToHexString(cs.Seal(Encoding.UTF8.GetBytes("idnet"))).ToLowerInvariant());
     }
 
+    // ---- Session layer (plan #17): Noise IK message shape and the control transport frame ----------------------
+
+    private static readonly byte[] ServerPriv = Enumerable.Repeat((byte)0x53, 32).ToArray();
+
+    /// <summary>A deterministic Elligator2 hidden ephemeral: the first SHA-256(label ‖ i) whose dirty public key has a
+    /// representative (tweak 0).</summary>
+    private static EphemeralKeyPair FixedHiddenEphemeral(string label)
+    {
+        for (byte i = 0; ; i++)
+        {
+            var priv = Crypto.Sha256([.. Encoding.ASCII.GetBytes(label), i]);
+            var representative = new byte[32];
+            if (Elligator2.TryEncode(Elligator2.DirtyPublicKey(priv), 0, representative))
+            {
+                return new EphemeralKeyPair(priv, representative);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Session_IK_Message_Shape()
+    {
+        var clientE = FixedHiddenEphemeral("idnet-vector-client-e");
+        var serverE = FixedHiddenEphemeral("idnet-vector-server-e");
+        var stamp = Tai64N.Encode(new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal("400000006955b90a00000000", Convert.ToHexString(stamp).ToLowerInvariant());
+        var register = Encoding.UTF8.GetBytes("""{"t":"register"}""");
+        var registered = Encoding.UTF8.GetBytes("""{"t":"registered"}""");
+        var clientSeams = new ControlSession.HandshakeSeams(clientE, stamp, [0xEE, 0xEE, 0xEE]);
+        var serverSeams = new ControlSession.HandshakeSeams(serverE, FixedPad: [0xDD, 0xDD]);
+
+        var (clientStream, serverStream) = InMemoryDuplex.Create();
+        var clientTap = new TapStream(clientStream);
+        var serverTap = new TapStream(serverStream);
+        var clientTask = ControlSession.ConnectAsync(clientTap, PrivA, Crypto.PublicKeyFromPrivate(ServerPriv), register, clientSeams, CancellationToken.None);
+        var incoming = await ControlSession.AcceptAsync(serverTap, ServerPriv, serverSeams, CancellationToken.None);
+        Assert.Equal(PubAHex, Convert.ToHexString(incoming.RemoteStaticPub).ToLowerInvariant());
+        Assert.Equal(stamp, incoming.Timestamp);
+        Assert.Equal(register, incoming.Payload);
+        using var server = await incoming.CompleteAsync(registered, CancellationToken.None);
+        var (client, reply) = await clientTask;
+        using var _ = client;
+        Assert.Equal(registered, reply);
+
+        // m1 = [len 4][e 32][enc(s) 32+16][enc(TAI64N 12 ‖ padLen 1 ‖ JSON ‖ pad) + 16]
+        var m1 = clientTap.Written.ToArray();
+        Assert.Equal(4 + 32 + 48 + 12 + 1 + register.Length + 3 + 16, m1.Length);
+        Assert.Equal(m1.Length - 4, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(m1));
+        Assert.Equal(clientE.Wire, m1[4..36]);
+        // m2 = [len 4][e 32][enc(padLen 1 ‖ JSON ‖ pad) + 16]
+        var m2 = serverTap.Written.ToArray();
+        Assert.Equal(4 + 32 + 1 + registered.Length + 2 + 16, m2.Length);
+        Assert.Equal(m2.Length - 4, System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(m2));
+        Assert.Equal(serverE.Wire, m2[4..36]);
+
+        // Fixed keys, ephemerals, stamp and padding make the whole exchange deterministic.
+        Assert.Equal("115c33e24463083121565df2a82f8a68cba876fd0fa31f7dfea570ad18ec850e", Convert.ToHexString(Crypto.Sha256(m1)).ToLowerInvariant());
+        Assert.Equal("e9704ac22ebfed65f7832f7e34c8b4c3811079efd59638cf97af7e42a1fea807", Convert.ToHexString(Crypto.Sha256(m2)).ToLowerInvariant());
+        Assert.Equal("aa2d862dec207fcd575c98c49f0b2908b6fe3b4ed826dbb38796ff1ecf011f4f", Convert.ToHexString(client.HandshakeHash).ToLowerInvariant());
+        Assert.Equal("d72fa3da6db8e8cd3c77b0c3e96a0a49dc9815346cd4e51feb87d976aa4e0971", Convert.ToHexString(client.Keys.TcpC2S).ToLowerInvariant());
+        Assert.Equal(client.HandshakeHash, server.HandshakeHash);
+        Assert.Equal(client.Keys.TcpC2S, server.Keys.TcpC2S);
+    }
+
+    [Fact]
+    public async Task Session_Transport_Frame_Layout()
+    {
+        var keys = SessionKeys.Derive(
+            Enumerable.Repeat((byte)0x01, 32).ToArray(),
+            Enumerable.Repeat((byte)0x02, 32).ToArray(),
+            Enumerable.Repeat((byte)0x03, 32).ToArray());
+        var ping = new MemoryStream();
+        await ControlFraming.WriteAsync(ping, new ControlPing(), CancellationToken.None);
+        var inner = ping.ToArray(); // [len 4]{"t":"ping"}
+
+        // Hand-built per the spec: [len 4][nonce 12][ChaCha20-Poly1305_tcp-c2s(seq u64 BE ‖ padLen ‖ frame ‖ pad) ‖ tag 16].
+        var nonce = Enumerable.Range(0, 12).Select(i => (byte)i).ToArray();
+        byte[] pad = [0xAA, 0xAA, 0xAA];
+        byte[] plain = [0, 0, 0, 0, 0, 0, 0, 0, (byte)pad.Length, .. inner, .. pad];
+        var ct = new byte[plain.Length];
+        var tag = new byte[16];
+        using (var aead = new System.Security.Cryptography.ChaCha20Poly1305(keys.TcpC2S))
+        {
+            aead.Encrypt(nonce, plain, ct, tag);
+        }
+
+        var body = nonce.Concat(ct).Concat(tag).ToArray();
+        var frame = new byte[4 + body.Length];
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(frame, body.Length);
+        body.CopyTo(frame, 4);
+        Assert.Equal(4 + 12 + 8 + 1 + inner.Length + pad.Length + 16, frame.Length);
+        Assert.Equal("00000038000102030405060708090a0b29ea928dda94b540706319d0001c63543ac868b84acd0c35417e707e865dde3729a6a0a35b3bf19c150e2e62", Convert.ToHexString(frame).ToLowerInvariant());
+
+        // The server side (receives tcp-c2s) opens it and re-emits the inner ControlFraming frame.
+        using var server = new ControlSession(new MemoryStream(frame), keys, isInitiator: false, new byte[32], new byte[32]);
+        Assert.IsType<ControlPing>(await ControlFraming.ReadAsync(server, CancellationToken.None));
+
+        // And a frame the client side seals has exactly that layout, with seq 0 then 1.
+        var wire = new MemoryStream();
+        using var client = new ControlSession(wire, keys, isInitiator: true, new byte[32], new byte[32]);
+        for (ulong seq = 0; seq < 2; seq++)
+        {
+            wire.SetLength(0);
+            await ControlFraming.WriteAsync(client, new ControlPing(), CancellationToken.None);
+            var sealedFrame = wire.ToArray();
+            var len = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(sealedFrame);
+            Assert.Equal(sealedFrame.Length - 4, len);
+            var opened = new byte[len - 12 - 16];
+            using (var aead = new System.Security.Cryptography.ChaCha20Poly1305(keys.TcpC2S))
+            {
+                aead.Decrypt(sealedFrame.AsSpan(4, 12), sealedFrame.AsSpan(16, opened.Length), sealedFrame.AsSpan(16 + opened.Length, 16), opened);
+            }
+
+            Assert.Equal(seq, System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(opened));
+            var padLen = opened[8];
+            Assert.InRange(padLen, 0, 64);
+            Assert.Equal(8 + 1 + inner.Length + padLen, opened.Length);
+            Assert.Equal(inner, opened[9..(9 + inner.Length)]);
+        }
+    }
+
     [Fact]
     public void Control_Json_Framing_Is_Stable()
     {
@@ -87,10 +203,10 @@ public class ProtocolVectorsTests
             Hostname = "phone",
             Gateway = true,
             Network = "default",
-            AuthMac = "3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d",
         };
-        // Register carries no DNS capability bit (plan dns-two-mode-unification removed it).
-        Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Network":"default","AuthMac":"3eb36f2d3874ad5691ef8a313a8fc44f0ec5767f7016f41ea22d0b7f10cd3f0d"}""",
+        // Register carries no DNS capability bit (plan dns-two-mode-unification removed it) and no MAC (plan per-client-keys: it rides
+        // inside the session handshake's m1, which already proves the node key).
+        Assert.Equal("""{"t":"register","NodeIdHex":"2397429a87d7d9ba0bbcf46f399ec017","PubKeyHex":"7a1a4e709bf085ac494aba0469b9b1eda0ab1f78b16aabb79ffeda90623e8522","Hostname":"phone","Gateway":true,"Network":"default"}""",
             Encoding.UTF8.GetString(JsonSerializer.SerializeToUtf8Bytes(reg, ControlFraming.Json)));
 
         Assert.Equal("""{"t":"ping"}""", // serialized as the base type — discriminator first, nulls omitted

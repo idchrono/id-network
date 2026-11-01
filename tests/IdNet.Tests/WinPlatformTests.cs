@@ -162,7 +162,7 @@ public class WinPlatformTests
     {
         Name = "win",
         Host = "192.0.2.10", // TEST-NET-1: never resolved here — the platform refusal comes first
-        PskHex = new string('a', 64),
+        ServerPubHex = ControlClient.ServerPubHexPlaceholder,
         NodeKeyHex = new string('b', 64),
         Network = "default",
     });

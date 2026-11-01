@@ -13,12 +13,12 @@ public class DesktopProfileTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
 
-    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null) => new()
+    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null) => new()
     {
         Server = "192.0.2.50",
         TcpPort = 7443,
         UdpPort = 7443,
-        PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+        ServerPubHex = serverPub ?? new string('e', 64),
         Name = name, // no Stealth: the profile has no such field (sealing is unconditional)
         Network = "work",
         ClientId = clientId,
@@ -125,13 +125,34 @@ public class DesktopProfileTests
         Assert.False(app.ConnectionState.ConnectOnStart);             // a refused connect marks no desire
     }
 
+    [Theory]
+    [InlineData("")]                 // missing — e.g. a profile from a build that stored a PSK instead
+    [InlineData("zz")]               // not hex
+    [InlineData("abcd")]             // hex, but not a 32-byte X25519 key
+    public void Connect_With_A_Missing_Or_Malformed_Server_Key_Is_Refused_With_A_Clear_Error(string serverPubHex)
+    {
+        // Plan per-client-keys: the server's static public key replaced the PSK as the profile's connect prerequisite — the
+        // session handshake cannot start without it, so connect refuses up front and points at the fix (a fresh import).
+        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var p = app.AddProfile(new Profile
+        {
+            Name = "office",
+            Host = "192.0.2.10",
+            ServerPubHex = serverPubHex,
+            NodeKeyHex = new string('b', 64),
+            Network = "work",
+        });
+        Assert.Equal("profile 'office': missing or malformed server key — import a fresh config from the server's web ui", app.RequestConnect(p.Id));
+        Assert.False(app.ConnectionState.ConnectOnStart); // refused before anything starts
+    }
+
     [Fact]
     public void Save_Then_Load_Roundtrips_Profiles_And_Active()
     {
         var path = TempPath();
         try
         {
-            var p1 = new Profile { Name = "a", Host = "192.0.2.1", PskHex = "00" };
+            var p1 = new Profile { Name = "a", Host = "192.0.2.1", ServerPubHex = new string('e', 64) };
             var p2 = new Profile { Name = "b", Host = "192.0.2.2" };
             ProfileStore.Save([p1, p2], p2.Id, path);
 
@@ -174,6 +195,7 @@ public class DesktopProfileTests
             Assert.DoesNotContain("FullTunnel", raw); // the per-profile mode is gone for good — every connection is full tunnel now
             Assert.DoesNotContain("LocalSubnets", raw); // LAN bypass moved to routing.json (RoutingSettings) — not a profile field anymore
             Assert.DoesNotContain("\"Mode\"", raw);    // the selectable tunnel mode no longer exists at all
+            Assert.DoesNotContain("PskHex", raw);      // plan per-client-keys: the legacy network PSK is ignored on read and never written back
         }
         finally { File.Delete(path); }
     }
@@ -222,6 +244,7 @@ public class DesktopProfileTests
         var cfg = Cfg();
         var p = ProfileStore.FromClientConfig(cfg);
         Assert.Equal(cfg.NodeKeyHex, p.NodeKeyHex);
+        Assert.Equal(cfg.ServerPubHex, p.ServerPubHex);
         Assert.Equal(cfg.ClientId, p.ClientId);
         Assert.Equal(cfg.Network, p.Network);
         Assert.Equal(cfg.Name, p.Name);
@@ -242,6 +265,7 @@ public class DesktopProfileTests
             tcpPort = 7443,
             udpPort = 7443,
             pskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+            serverPubHex = new string('e', 64),
             stealth = true,
             name = "office-pc",
             dns = new[] { "9.9.9.9" },
@@ -282,6 +306,29 @@ public class DesktopProfileTests
     }
 
     [Fact]
+    public void Import_Stores_ServerPubHex_On_The_Profile_And_A_Reimport_Replaces_It()
+    {
+        // Plan per-client-keys #17: the profile keeps the server's static public key from the config (the session
+        // handshake's remote static); re-importing the same device (e.g. after the server key changed) refreshes it.
+        var path = TempPath();
+        try
+        {
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var keyA = new string('1', 64);
+            var keyB = new string('2', 64);
+            var imported = app.ImportConfig(Cfg("office-pc", "c-1", serverPub: keyA).ToJson());
+            Assert.Equal(keyA, imported.ServerPubHex);
+            Assert.Equal(keyA, Assert.Single(ProfileStore.Load(path).Profiles).ServerPubHex); // persisted
+
+            var again = app.ImportConfig(Cfg("office-pc", "c-1", serverPub: keyB).ToJson()); // same device, reissued config
+            Assert.Equal(imported.Id, again.Id);
+            Assert.Equal(keyB, again.ServerPubHex);
+            Assert.Equal(keyB, Assert.Single(ProfileStore.Load(path).Profiles).ServerPubHex);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Hand_Edit_Preserves_Imported_Identity()
     {
         // Plan #20 (import-only profiles): the only hand edit is a rename — the server and the identity stay as imported.
@@ -292,7 +339,7 @@ public class DesktopProfileTests
             var imported = app.ImportConfig(Cfg("office-pc", "c-1", nodeKey: new string('c', 64)).ToJson());
             var edited = app.RenameProfile(imported.Id, "  laptop  ");
             Assert.NotNull(edited);
-            Assert.Equal(imported with { Name = "laptop" }, edited); // trimmed name; every other field (id, host, ports, PSK, identity) unchanged
+            Assert.Equal(imported with { Name = "laptop" }, edited); // trimmed name; every other field (id, host, ports, server key, identity) unchanged
 
             var (profiles, _) = ProfileStore.Load(path);
             Assert.Equal(edited, Assert.Single(profiles)); // persisted

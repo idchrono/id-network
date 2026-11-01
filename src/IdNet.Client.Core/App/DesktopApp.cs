@@ -296,7 +296,7 @@ public sealed class DesktopApp
     {
         lock (_gate)
         {
-            return new { profiles = _profiles.ToList(), activeId = _activeId };
+            return new { profiles = _profiles.Select(ProfileView.From).ToList(), activeId = _activeId }; // no secrets on the wire (plan per-client-keys)
         }
     }
 
@@ -333,8 +333,8 @@ public sealed class DesktopApp
         }
     }
 
-    /// <summary>Rename a stored profile — the only hand edit left (plan #20 import-only profiles): the server address, ports, PSK
-    /// and identity all come from an import. The name is trimmed and made unique among the OTHER profiles, so keeping its own name
+    /// <summary>Rename a stored profile — the only hand edit left (plan #20 import-only profiles): the server address, ports, server
+    /// key and identity all come from an import. The name is trimmed and made unique among the OTHER profiles, so keeping its own name
     /// is a no-op. Returns the stored profile, or null for an unknown id; an empty/whitespace name throws
     /// <see cref="ArgumentException"/> (the API rejects it with a 400 before calling).</summary>
     public Profile? RenameProfile(string id, string name)
@@ -441,7 +441,7 @@ public sealed class DesktopApp
                     Host = imported.Host,
                     TcpPort = imported.TcpPort,
                     UdpPort = imported.UdpPort,
-                    PskHex = imported.PskHex,
+                    ServerPubHex = imported.ServerPubHex,
                     NodeKeyHex = imported.NodeKeyHex,
                     ClientId = imported.ClientId,
                     Network = imported.Network,
@@ -515,14 +515,14 @@ public sealed class DesktopApp
             return $"profile '{p.Name}' has no server host — edit it first";
         }
 
-        if (string.IsNullOrWhiteSpace(p.PskHex))
+        byte[] serverPub;
+        try { serverPub = Convert.FromHexString(p.ServerPubHex.Trim()); }
+        catch (FormatException) { serverPub = []; }
+        if (serverPub.Length != 32)
         {
-            return $"profile '{p.Name}': PSK is empty — import a web-UI config or edit the profile";
+            return $"profile '{p.Name}': missing or malformed server key — import a fresh config from the server's web ui";
         }
 
-        byte[] psk;
-        try { psk = Convert.FromHexString(p.PskHex.Trim()); }
-        catch (FormatException) { return $"profile '{p.Name}': PSK is not valid hex — edit the profile"; }
         if (string.IsNullOrWhiteSpace(p.NodeKeyHex) || string.IsNullOrWhiteSpace(p.Network))
         {
             return $"profile '{p.Name}': missing node key or network — import a fresh config from the server's web ui";
@@ -530,10 +530,10 @@ public sealed class DesktopApp
 
         var (routeMode, meshOnly) = ConnectRouteMode();
         var err = Engine.Connect(new ConnectParams(
-            p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, psk,
+            p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it). No Stealth passed — sealing is unconditional since plan control-channel-stealth-always-on.
+            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it).
                                                                                                                      // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
             DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
             // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
@@ -787,7 +787,7 @@ public sealed class DesktopApp
                 return;
             }
 
-            if (failure.Fatal)   // explicit server-side rejection: only fixing the profile helps. Log the reason ONCE for this generation and stop pacing until a new user Connect starts one — the engine's status line already carries it verbatim ("error: registration rejected by server: …")
+            if (failure.Fatal)   // the server refused our handshake (revoked device / outdated config or server key): only importing a new config helps. Log the reason ONCE for this generation and stop pacing until a new user Connect starts one — the engine's status line already carries it verbatim ("error: " + MeshNode.HandshakeRefusedMessage)
             {
                 AppLog.Error($"desired connect will not retry (fatal): {failure.Reason}");
                 _lastConnectFailure = null; // consumed — later wake-ups no-op instead of re-reporting the same rejection

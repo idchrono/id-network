@@ -16,10 +16,9 @@ namespace IdNet.Core.Coordination;
 /// (<see cref="NetworkInfo.DefaultNetworkId"/>). A register naming any other network is refused.</summary>
 public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDeviceDirectory, ITrafficRegistry
 {
-    // The one hosted network: PSK + members + allocator + leases.
+    // The one hosted network: members + allocator + leases.
     private sealed class Net(HostedNetwork info)
     {
-        public readonly byte[] Psk = info.Psk;
         public readonly OverlaySubnet Subnet = OverlaySubnet.Parse(info.Subnet); // validated at boot: a bad CIDR fails fast, not mid-allocation
         public readonly Dictionary<string, Member> Members = new();   // nodeIdHex -> member
         public readonly Dictionary<string, (string Ip, DateTime Utc)> Leases = new(); // short-lived IP leases for quick reconnects
@@ -27,7 +26,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     }
 
     private readonly Net _net;
-    private readonly StealthBox _udpBox;                    // parse-only stealth box (stealth datagrams carry no network id)
+    // UDP plane (plan per-client-keys): every datagram is sealed under its sender's session. The hot path finds that
+    // session by the datagram's source endpoint (one AEAD open); on a miss — a new NAT mapping, a first datagram — it tries
+    // the active sessions, newest first. Both views only ever hold LIVE sessions: a closed one is dropped from them.
+    private readonly ConcurrentDictionary<IPEndPoint, UdpSession> _udpByEndpoint = new();
+    private UdpSession[] _activeUdp = [];                   // copy-on-write under _gate, newest first — the trial order
+    private readonly KeyPair _serverKey;                    // the server's static X25519 key (server-key.json): the Noise IK responder key every control session authenticates against (plan per-client-keys)
+    private readonly Dictionary<string, byte[]> _lastHandshakeTs = new(); // nodeIdHex -> TAI64N of the last ACCEPTED m1 (in memory, guarded by _gate): a replayed m1 is not newer and is dropped silently
     private readonly TimeSpan _presenceTimeout; // members silent longer than this are evicted by the reaper
     private readonly TcpListener _tcp;
     private readonly UdpClient _udp;
@@ -35,8 +40,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private readonly Action<LogLevel, string>? _log; // ALWAYS-ON leveled channel for per-connection lifecycle + handler faults: visible even when debug lines are filtered out. The 2026-10-20 incident (register accepted but never answered) left zero forensic trail because every line was verbose-gated — null in tests that don't inject one
     private readonly TimeSpan _firstFrameTimeout; // bound on ONLY the first control-frame read of a connection: a client that accepts TCP and then sends nothing must not hold an open socket forever (same incident). Later reads stay unbounded, non-positive = no bound (opt-out)
     // Per-client registration (plan SPLIT T2, revised): nodeIdHex -> the web-UI-minted record, or null
-    // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key; the shared
-    // network PSK proves authorization and drives stealth — so no per-client stealth boxes.
+    // when the node is unknown. Wired by the host to ClientStore.FindByNodeId. Identity is the node key, proven by the
+    // control session's IK handshake (plan per-client-keys): nodeId = fingerprint of the authenticated static key.
     private readonly Func<string, ClientEntry?> _clientLookup;
     // Writes back a persisted IP assignment after allocation so it survives restarts. Wired to ClientStore.SetAssignedIp.
     private readonly Action<string, string>? _persistAssignedIp;
@@ -80,12 +85,23 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     public int TcpPort { get; private set; }
     public int UdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
-    /// <summary>The hosted network's PSK, lowercase hex — the shared authorization/stealth key (printed at startup
-    /// so an operator can diff it against a client's config).</summary>
-    public string PskHex => Convert.ToHexString(_net.Psk).ToLowerInvariant();
-
     /// <summary>Frames relayed over UDP since start — the heartbeat's <c>relayed=</c> counter (tests).</summary>
     internal long UdpRelayedCount => Interlocked.Read(ref _udpRelayed);
+
+    /// <summary>Datagrams dropped on the UDP port since start — the heartbeat's <c>dropped=</c> counter (tests).</summary>
+    internal long UdpDroppedCount => Interlocked.Read(ref _udpDropped);
+
+    /// <summary>How long a member's previous udp / link receive keys keep opening datagrams after a rekey (plan
+    /// per-client-keys: 10 s). Tests shorten it; set before clients connect.</summary>
+    internal TimeSpan RekeyGrace { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Test seam: read <see cref="RekeyInit"/> frames but never answer them (a server that "loses" rekeys).</summary>
+    internal bool IgnoreRekeys { get; set; }
+
+    /// <summary>Rekeys answered since start (tests).</summary>
+    internal long RekeyCount => Interlocked.Read(ref _rekeys);
+
+    private long _rekeys;
 
     /// <summary>Flat snapshot of every member for the management plane (web UI, tests).
     /// Names may be empty when a client registered without one.</summary>
@@ -108,8 +124,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// Carries the device hostname (when known) so the CLI can label members by name. Core stays free of console I/O.</summary>
     public event Action<MeshPresence>? PresenceChanged;
 
-    /// <summary>Raised when a control connection is refused (bad membership MAC, unknown network, malformed frame). Carries the
-    /// remote address and the network that was targeted, so an operator can spot misconfigured clients.</summary>
+    /// <summary>Raised when an authenticated handshake is refused (no record for its key, revoked, replayed m1, foreign
+    /// network). The client gets no answer — the connection is closed silently; this event and the log line are the only
+    /// trace. Carries the remote address and the network that was targeted, so an operator can spot misconfigured clients.</summary>
     public event Action<RegistrationRefused>? RegistrationRefused;
 
     /// <summary>Raised whenever the GATEWAY presence changes: registration (incl. re-registration, where the
@@ -133,7 +150,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
-        public Stream? ControlStream; // the member's MODE-AWARE stream (crypto-wrapped when stealth) — never write raw to ControlConn.GetStream(): broadcasts leaked plaintext into sealed sessions
+        public Stream? ControlStream; // the member's sealed control stream (its ControlSession) — never write raw to ControlConn.GetStream(): every server->client frame must ride the session
+        public ControlSession? Session; // plan per-client-keys: the live session of this registration (node key + derived tcp/udp/link keys from the IK handshake); replaced on every re-registration
+        public volatile UdpSession? Udp; // this registration's datagram ciphers (the session's udp + link keys) — null between registrations and after removal, so a UDP lookup or a data-link hello for a removed session misses
         public IPEndPoint? ObservedUdp;   // learned from WhoAmI or any relayed packet's source
         public string? PreferredGatewayNodeId; // per-client preferred exit-node (set via SelectGateway message)
         public byte[]? DataToken;           // plan tcp-data-transport: fresh per registration, proves a DataLinkHello belongs to this registration
@@ -148,6 +167,49 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public readonly SemaphoreSlim SendGate = new(1, 1);
     }
 
+    /// <summary>The datagram half of one member's session (plan per-client-keys): the udp plane (udp-s2c send cipher for the
+    /// relay re-seal and WhoAmIResp, udp-c2s receive cipher) and the link plane of its TCP data-link (link-s2c / link-c2s:
+    /// hello, accept and every link datagram) — each receive cipher with its own 64-entry replay window. Both planes are
+    /// rekeyed in place (<see cref="DatagramPlane"/>): a rekey installs the new receive keys with the old ones in a grace
+    /// period, and switches the send keys once the client proved it holds the new keys. <see cref="SessionCipher"/> is
+    /// thread-safe, so the UDP loop, the data-link loops and relays toward this member share one instance per direction.
+    /// Closing only marks it dead (no Dispose: a relay may be sealing on another thread); a datagram that still opened under
+    /// a closed session is dropped.</summary>
+    private sealed class UdpSession(Member member, SessionSideKeys keys)
+    {
+        public readonly Member Member = member;
+        public readonly byte[] NodeId = Identity.FromDisplay(member.NodeIdHex);
+        public readonly DatagramPlane Udp = new(keys.Udp);
+        public readonly DatagramPlane Link = new(keys.Link);
+        private volatile bool _closed;
+
+        /// <summary>The current udp-s2c send cipher.</summary>
+        public SessionCipher Tx => Udp.Tx;
+
+        /// <summary>The current link-s2c send cipher.</summary>
+        public SessionCipher LinkTx => Link.Tx;
+
+        /// <summary>The current link-c2s receive cipher (data-link hellos are always sealed under the newest keys).</summary>
+        public SessionCipher LinkRx => Link.Rx;
+
+        public bool IsClosed => _closed;
+
+        public void Close() => _closed = true;
+
+        /// <summary>Open a datagram sealed under this session and parse its envelope; false when the tag, the replay window
+        /// or the envelope rejects it, or when the session was closed meanwhile.</summary>
+        public bool TryOpen(ReadOnlySpan<byte> sealedDatagram, out Wire.Parsed env) => TryOpen(Udp, sealedDatagram, out env);
+
+        /// <summary>The same for a datagram read off this session's data-link (link-c2s key, its own replay window).</summary>
+        public bool TryOpenLink(ReadOnlySpan<byte> sealedDatagram, out Wire.Parsed env) => TryOpen(Link, sealedDatagram, out env);
+
+        private bool TryOpen(DatagramPlane plane, ReadOnlySpan<byte> sealedDatagram, out Wire.Parsed env)
+        {
+            env = default;
+            return !_closed && plane.TryOpen(sealedDatagram, out var inner) && Wire.TryParse(inner, out env) && !_closed;
+        }
+    }
+
     /// <summary>A member's TCP data-link (plan tcp-data-transport): the relay side enqueues datagrams without ever
     /// blocking (bounded, drop-oldest — a stalled consumer only loses its OWN oldest frames), and one writer task drains
     /// the queue onto the raw socket with <see cref="DataLinkFraming"/>. Closing is idempotent and ends the writer.</summary>
@@ -160,8 +222,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         private readonly CancellationTokenSource _cts = new();
         private int _closed;
 
-        public DataLink(TcpClient conn, Stream raw, Action onDropped)
+        /// <summary>The session this link is bound to (plan per-client-keys): its link keys seal and open everything on the
+        /// link, and closing the session closes the link.</summary>
+        public UdpSession Session { get; }
+
+        public DataLink(UdpSession session, TcpClient conn, Stream raw, Action onDropped)
         {
+            Session = session;
             _conn = conn;
             _raw = raw;
             _queue = Channel.CreateBounded<byte[]>(
@@ -199,10 +266,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <param name="network">The hosted network (from the NetworkStore snapshot): its PSK and overlay subnet.</param>
+    /// <param name="network">The hosted network (from the NetworkStore snapshot): its id and overlay subnet.</param>
+    /// <param name="serverKey">The server's static X25519 keypair (server-key.json, plan per-client-keys): every control
+    /// connection starts with a Noise IK handshake against it, and its public half is the <c>serverPubHex</c> in every
+    /// minted config.</param>
     /// <param name="clientLookup">Per-client records (web-UI "Add device"): nodeIdHex -> record or null.
-    /// Every registering node must have a record (not revoked, pubkey matches, MAC verifies against the network
-    /// PSK) — a join without a record is refused.</param>
+    /// Every registering node must have a record (not revoked, pubkey = the handshake's authenticated key) — a join without
+    /// a record is closed silently.</param>
     /// <param name="persistAssignedIp">Writes back a persisted IP assignment: (nodeIdHex, ip). Called after
     /// allocating an IP at registration so it survives restarts. null = no persistence (tests).</param>
     /// <param name="assignedIps">Persisted IP assignments at startup, used to initialize the sequential
@@ -220,7 +290,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// <param name="log">(plan startup-connect-self-heal task 03) ALWAYS-ON leveled channel for per-connection lifecycle lines and handler faults: visible even when debug lines are filtered out, unlike <paramref name="diag"/>. An incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink — null = silent (most tests).</param>
     /// <param name="firstFrameTimeout">Bound on ONLY the first control-frame read of each connection: a client that accepts TCP and then sends nothing must not hold an open socket forever. Later reads keep their unbounded behaviour, and DataLinkHello connections are covered too since they also start with a frame. null (default) = 30 s; non-positive = no bound. Nullable because C# parameter defaults must be compile-time constants — same pattern as <paramref name="presenceTimeout"/>.</param>
     /// <param name="traffic">(plan sqlite-storage-and-server-dashboard task 07) Optional per-node byte ledger tapped from both relay paths next to the AccountExitTraffic call sites — its exit subset reconciles with the Devices column while its totals cover all relayed frames. null = tap disabled (every direct-construction test + any host without metrics wiring): one volatile-null check per frame, zero added work.</param>
-    public CoordinationServer(HostedNetwork network, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
+    public CoordinationServer(HostedNetwork network, KeyPair serverKey, int tcpPort, int udpPort, Func<string, ClientEntry?> clientLookup, Action<string, string>? persistAssignedIp = null, IReadOnlyList<(string NodeIdHex, string Ip)>? assignedIps = null, TimeSpan? presenceTimeout = null, Action<string>? diag = null, Action<IPEndPoint>? endpointObserved = null, Func<UpdateAnnouncement?>? updateAnnouncement = null, Action<LogLevel, string>? log = null, TimeSpan? firstFrameTimeout = null, TrafficLedger? traffic = null)
     {
         if (!NetworkInfo.IsSafeLabel(network.Id))
         {
@@ -248,7 +318,8 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
         }
 
-        _udpBox = new StealthBox(StealthBox.DeriveKey(network.Psk, "idnet-stealth-udp-v1")); // parse-only: sealed datagrams reveal no network id
+        ArgumentNullException.ThrowIfNull(serverKey);
+        _serverKey = serverKey;
 
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
@@ -285,7 +356,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 members = _net.Members.Count;
             }
 
-            _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => wrong PSK or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
+            _diag?.Invoke($"udp: rx={Interlocked.Read(ref _udpRx)} relayed={Interlocked.Read(ref _udpRelayed)} dropped={Interlocked.Read(ref _udpDropped)}, members={members}"); // dropped>0 with rx==0 => datagrams no live session opens (stale/foreign keys, replays, noise) or port not really forwarded; rx growing but clients see nothing => forward points elsewhere
             _diag?.Invoke($"data-link: rx={Interlocked.Read(ref _linkRx)} relayed={Interlocked.Read(ref _linkRelayed)} dropped={Interlocked.Read(ref _linkDropped)}");
         }
     }
@@ -305,86 +376,110 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
+    /// <summary>One TCP connection on the control port. Its first frame — bounded by the first-frame timeout — decides:
+    /// a <see cref="DataLinkHello"/> sealed under a live session's link-c2s key turns it into a data-link bound to that session;
+    /// anything else must be the m1 of a Noise IK
+    /// session handshake (plan per-client-keys) carrying the <see cref="Register"/>. Every failure before an admitted
+    /// m1 — EOF, timeout, a bad length, garbage, plain JSON, the wrong server key — and every refused m1 (unknown or
+    /// revoked key, replay, foreign network) closes the socket at once without writing a byte; only the server's own log
+    /// says why. After m2 every frame in both directions rides the sealed session.</summary>
     private async Task HandleControlAsync(TcpClient client, CancellationToken ct)
     {
         string? nodeIdHex = null;
         Member? self = null; // bound after a successful Register; carries the send gate + liveness clock for this connection
-        bool firstFrame = true;      // a DataLinkHello is honoured only as the very first frame of a connection
         string? dataLinkNode = null; // set once this connection became a data-link (for the close diag)
+        ControlSession? session = null;
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         Log(LogLevel.Info, $"tcp: connection from {remote}"); // always-on lifecycle line — NOT _diag: it must survive with debug lines filtered out (incident 2026-10-20 left no forensic trail)
         try
         {
-            // Sniffs the first frame: plain JSON or the stealth box (stealth is per-network — the shared PSK — not
-            // per-client). Replies follow the client's mode.
-            using var stream = (Stream)ControlCryptoStream.ForServer(client.GetStream(), [_net.Psk], diag: m => _diag?.Invoke($"{remote}: {m}"));
-            while (!ct.IsCancellationRequested)
+            var raw = client.GetStream();
+            byte[]? first;
+            using (var frameCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
             {
-                ControlMessage? msg;
-                if (firstFrame && _firstFrameTimeout > TimeSpan.Zero) // bound ONLY the first read — a silent client must not hold an open socket forever (incident 2026-10-20); later reads stay unbounded, non-positive = no-bound opt-out. DataLinkHello connections are covered too: they also start with a frame
+                if (_firstFrameTimeout > TimeSpan.Zero)
                 {
-                    using var frameCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    frameCts.CancelAfter(_firstFrameTimeout);
-                    try
-                    {
-                        msg = await ControlFraming.ReadAsync(stream, frameCts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameCts.IsCancellationRequested) // the bound fired — not a server shutdown: report and close instead of dying in the silent OCE swallow below. A parent cancellation makes BOTH tokens fire, so ct is checked first to keep shutdowns quiet as before
-                    {
-                        Log(LogLevel.Info, $"tcp: {remote} no first frame within {_firstFrameTimeout.TotalSeconds:0}s — closing");
-                        return; // finally disposes the socket + logs the (never registered) close line
-                    }
-                }
-                else
-                {
-                    msg = await ControlFraming.ReadAsync(stream, ct).ConfigureAwait(false);
+                    frameCts.CancelAfter(_firstFrameTimeout); // bound ONLY the first frame (m1 or a data-link hello) — a silent client must not hold an open socket forever (incident 2026-10-20); non-positive = no-bound opt-out
                 }
 
+                try
+                {
+                    first = await ReadFirstFrameAsync(raw, frameCts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && frameCts.IsCancellationRequested) // the bound fired — not a server shutdown: report and close instead of dying in the silent OCE swallow below. A parent cancellation makes BOTH tokens fire, so ct is checked first to keep shutdowns quiet as before
+                {
+                    Log(LogLevel.Info, $"tcp: {remote} no first frame within {_firstFrameTimeout.TotalSeconds:0}s — closing");
+                    return; // finally disposes the socket + logs the (never registered) close line
+                }
+            }
+
+            if (first is null)
+            {
+                Log(LogLevel.Info, $"tcp: {remote} closed or sent a malformed first frame — closing silently");
+                return;
+            }
+
+            if (TryOpenDataLinkHello(first) is { } opened) // plan tcp-data-transport: this connection becomes a data-link (never mixed with a control session)
+            {
+                var bound = await AcceptDataLinkAsync(opened.Session, opened.Hello, raw, remote, ct).ConfigureAwait(false);
+                if (bound is null)
+                {
+                    return; // refused — finally closes the socket
+                }
+
+                dataLinkNode = bound.Member.NodeIdHex;
+                await DataLinkLoopAsync(bound, client, remote, ct).ConfigureAwait(false);
+                return;
+            }
+
+            ControlSession.Incoming incoming;
+            try { incoming = ControlSession.Accept(raw, first, _serverKey.Private); }
+            catch (Exception e) when (e is CryptographicFailure or ArgumentException or InvalidDataException) // wrong server key, garbage, plain JSON — nothing authenticated
+            {
+                Log(LogLevel.Info, $"tcp: {remote} handshake failed ({e.Message}) — closing silently");
+                return;
+            }
+
+            var admitted = await OnRegister(incoming, client, remote, ct).ConfigureAwait(false);
+            if (admitted is null)
+            {
+                return; // refused silently (OnRegister logged why); finally closes the socket
+            }
+
+            (self, session) = admitted.Value;
+            nodeIdHex = self.NodeIdHex;
+            while (!ct.IsCancellationRequested)
+            {
+                var msg = await ControlFraming.ReadAsync(session, ct).ConfigureAwait(false);
                 if (msg is null)
                 {
                     break; // peer closed
                 }
 
-                if (msg is DataLinkHello hello) // plan tcp-data-transport: this connection becomes a data-link (never mixed with a control session)
-                {
-                    if (!firstFrame)
-                    {
-                        _diag?.Invoke($"data-link: {remote} sent a hello after other control frames — closing");
-                        return;
-                    }
-
-                    var bound = await AcceptDataLinkAsync(hello, stream, remote, ct).ConfigureAwait(false);
-                    if (bound is null)
-                    {
-                        return; // refused — finally closes the socket
-                    }
-
-                    dataLinkNode = bound.NodeIdHex;
-                    await DataLinkLoopAsync(bound, client, remote, ct).ConfigureAwait(false);
-                    return;
-                }
-                firstFrame = false;
-
-                self?.LastSeenUtc = DateTime.UtcNow; // any frame — including pings — proves the member is alive
+                self.LastSeenUtc = DateTime.UtcNow; // any frame — including pings — proves the member is alive
 
                 switch (msg)
                 {
-                    case Register reg:
-                        var member = await OnRegister(reg, client, stream, ct).ConfigureAwait(false);
-                        if (member is null)
-                        {
-                            return; // rejected — RegisterRejected already sent; finally closes the socket
-                        }
-
-                        self = member; nodeIdHex = member.NodeIdHex;
-                        break;
-                    case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
-                        await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
+                    case ControlPing: // heartbeat reply keeps the node's own liveness clock fresh too
+                        await SendOnGateAsync(self, session, new ControlPong(), ct).ConfigureAwait(false);
                         break;
 
-                    case SelectGateway sg when self is not null:
+                    case SelectGateway sg:
                         OnSelectGateway(self, sg);
                         break;
+
+                    case RekeyInit rekey: // plan per-client-keys: a fresh IK handshake inside the session, every 5 minutes
+                        if (!await OnRekeyAsync(self, session, rekey, remote, ct).ConfigureAwait(false))
+                        {
+                            return; // refused (logged): close — the client reconnects with a full handshake
+                        }
+
+                        break;
+
+                    case DataLinkHello: // a data-link is its own connection, opened BEFORE any session — never mixed into a control session
+                        _diag?.Invoke($"data-link: {remote} sent a hello inside its control session — closing");
+                        return;
+
 
                     case ControlUnknown uk: // a newer client build sending a message type this server predates: skip, never fatal
                         _diag?.Invoke($"{remote}: skipping unknown control message type '{uk.Type}' (newer client?)");
@@ -393,6 +488,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
         }
         catch (IOException e) { _diag?.Invoke($"tcp: {remote} reset — {e.Message}"); } // connection reset mid-session
+        catch (InvalidDataException e) { _diag?.Invoke($"tcp: {remote} bad session frame — {e.Message}"); } // tag / sequence / length failure on the sealed session: the stream is unusable
         catch (ObjectDisposedException) { /* torn down out-of-band by a presence reap, eviction or shutdown; the finally block cleans up */ }
         catch (OperationCanceledException) { /* server shutting down while this read was pending */ }
         catch (Exception e) { Log(LogLevel.Warn, $"tcp: {remote} handler faulted ({e.GetType().Name}: {e.Message}) — closing"); return; } // last-resort net AFTER the specific catches: an unexpected exception must never kill a connection task silently again (incident 2026-10-20)
@@ -412,59 +508,140 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             }
 
             Log(LogLevel.Info, $"tcp: {remote} closed{(dataLinkNode is not null ? $" (data-link node={dataLinkNode[..Math.Min(8, dataLinkNode.Length)]})" : nodeIdHex is null ? " (never registered)" : $" node={nodeIdHex[..Math.Min(8, nodeIdHex.Length)]}")}"); // always-on lifecycle line — the suffixes carry WHY this connection ended
+            session?.Dispose();
             client.Dispose();
         }
     }
 
+    /// <summary>Reads the connection's first <c>[4-byte BE len][body]</c> frame: null on EOF or a length outside
+    /// 1..<see cref="NoiseIK.MaxMessageLength"/> (the largest m1; a sealed data-link hello is far smaller) — the length is
+    /// checked before the body is read, so garbage cannot make us buffer more than that.</summary>
+    private static async Task<byte[]?> ReadFirstFrameAsync(Stream raw, CancellationToken ct)
+    {
+        var header = new byte[4];
+        if (!await ReadFullAsync(raw, header, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var len = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(header);
+        if (len is <= 0 or > NoiseIK.MaxMessageLength)
+        {
+            return null;
+        }
+
+        var body = new byte[len];
+        return await ReadFullAsync(raw, body, ct).ConfigureAwait(false) ? body : null;
+    }
+
+    private static async Task<bool> ReadFullAsync(Stream s, byte[] dst, CancellationToken ct)
+    {
+        for (var off = 0; off < dst.Length;)
+        {
+            var n = await s.ReadAsync(dst.AsMemory(off), ct).ConfigureAwait(false);
+            if (n == 0)
+            {
+                return false;
+            }
+
+            off += n;
+        }
+
+        return true;
+    }
+
+    /// <summary>The first frame as a <see cref="DataLinkHello"/> sealed under a live session's link-c2s key
+    /// (<see cref="DataLinkFraming.SealOpening"/>), with the session that opened it; null when no session opens it or it is
+    /// not a hello. The token is inside the seal, so the session cannot be looked up by it: the frame is tried over the
+    /// ACTIVE sessions, newest first (like a UDP miss) — an m1 or garbage opens under none of them and goes on to the
+    /// handshake, and a replayed hello fails its session's replay window the same way.</summary>
+    private (UdpSession Session, DataLinkHello Hello)? TryOpenDataLinkHello(byte[] first)
+    {
+        foreach (var candidate in Volatile.Read(ref _activeUdp))
+        {
+            if (!candidate.IsClosed && DataLinkFraming.OpenOpening(candidate.LinkRx, first) is { } msg)
+            {
+                return msg is DataLinkHello hello ? (candidate, hello) : null; // sealed by this session's client — but only a hello opens a link
+            }
+        }
+
+        return null;
+    }
     /// <summary>Always-on leveled channel for per-connection lifecycle + faults: unlike _diag it is NOT a debug-level diag line — an incident where a register got no answer was undiagnosable precisely because every line went through the verbose sink. No-op when no host wired one (most tests).</summary>
     private void Log(LogLevel level, string message) => _log?.Invoke(level, message);
 
-    private async Task<Member?> OnRegister(Register reg, TcpClient client, Stream stream, CancellationToken ct)
+    /// <summary>Admission after an authenticated m1: the Register must name the handshake's own key and the hosted
+    /// network, the record must exist, be unrevoked and hold that key, and the m1's TAI64N stamp must be newer than the last
+    /// accepted one for this node (replay). Any refusal aborts the handshake — the socket closes without a byte written —
+    /// and is logged with its reason. On acceptance the member (re)binds to this connection, an older live connection of
+    /// the node is closed, and m2 carries the <see cref="Registered"/>. Null = refused.</summary>
+    private async Task<(Member Member, ControlSession Session)?> OnRegister(ControlSession.Incoming incoming, TcpClient client, string remote, CancellationToken ct)
     {
-        // Per-client only: the target network must name the one hosted network, and the node must hold a web-UI record:
-        // identity is its node key (nodeId = fingerprint of its public half), the record is not revoked, the pubkey
-        // matches, and the MAC verifies against the network PSK. A node without a record is refused.
-        if (reg.Network != NetworkInfo.DefaultNetworkId)
+        var pub = incoming.RemoteStaticPub;
+        var keyNodeId = Identity.Display(Identity.Fingerprint(pub));
+        var keyHex = pub.ToHex();
+        var reg = ControlFraming.Deserialize(incoming.Payload) as Register;
+
+        string? refuse;
+        if (reg is null)
         {
-            // A created network's client (or any mistyped id): the server hosts only 'default' now, so the PSK these
-            // bytes would verify against is not hosted here — a clear reason beats a generic MAC-mismatch refusal.
-            await RejectAsync(stream, client, reg, $"single-network server — re-import a config from the server web ui (network '{reg.Network}' is not hosted)", reg.Network);
+            refuse = "m1 payload is not a register frame";
+        }
+        else if (!string.Equals(reg.NodeIdHex, keyNodeId, StringComparison.Ordinal) || !string.Equals(reg.PubKeyHex, keyHex, StringComparison.Ordinal))
+        {
+            refuse = "register names another identity than the handshake key";
+        }
+        else if (reg.Network != NetworkInfo.DefaultNetworkId)
+        {
+            refuse = $"single-network server — network '{reg.Network}' is not hosted";
+        }
+        else if (_clientLookup(keyNodeId) is not { } rec)
+        {
+            refuse = "unknown client key — add it via the web ui";
+        }
+        else if (rec.Revoked)
+        {
+            refuse = $"client revoked ({rec.ClientId})";
+        }
+        else if (!string.Equals(rec.PubKeyHex, keyHex, StringComparison.OrdinalIgnoreCase))
+        {
+            refuse = $"key mismatch for client {rec.ClientId}";
+        }
+        else
+        {
+            refuse = null;
+        }
+
+        if (refuse is null)
+        {
+            lock (_gate) // check-and-advance in one step: two copies of one m1 racing each other cannot both pass
+            {
+                if (_lastHandshakeTs.TryGetValue(keyNodeId, out var last) && !Tai64N.IsAfter(incoming.Timestamp, last))
+                {
+                    refuse = "replayed or stale handshake (timestamp not newer than the last accepted one)";
+                }
+                else
+                {
+                    _lastHandshakeTs[keyNodeId] = incoming.Timestamp;
+                }
+            }
+        }
+
+        if (refuse is not null)
+        {
+            var refused = new RegistrationRefused(RefusedAddr(client), keyNodeId, reg?.Hostname ?? "", refuse, reg?.Network ?? ""); // read the address BEFORE the abort disposes the socket
+            incoming.Abort(); // closes without writing a byte — the client learns nothing about why
+            Log(LogLevel.Info, $"tcp: {remote} node={keyNodeId[..8]} refused silently — {refuse}");
+            RegistrationRefused?.Invoke(refused);
             return null;
         }
 
         var net = _net;
-
-        // null = admitted.
-        string? rejectReason;
-        var rec = _clientLookup(reg.NodeIdHex);
-        if (rec is null)
-        {
-            rejectReason = "unknown client — add it via the web ui";
-        }
-        else if (rec.Revoked)
-        {
-            rejectReason = $"client revoked ({rec.ClientId})";
-        }
-        else if (!string.Equals(rec.PubKeyHex, reg.PubKeyHex, StringComparison.Ordinal))
-        {
-            rejectReason = $"key mismatch for client {rec.ClientId}";
-        }
-        else
-        {
-            rejectReason = VerifyNetworkMac(net, reg); // network PSK; the record's config carries it, so the MAC matches
-        }
-
-        if (rejectReason is not null)
-        {
-            await RejectAsync(stream, client, reg, rejectReason, reg.Network);
-            return null;
-        }
-
         List<PeerEntry> snapshot;
-        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway; Member member;
+        string assignedIp, displayName, dataToken; bool isNewMember, wasGateway, gated; Member member; TcpClient? replaced;
         lock (_gate)
         {
-            isNewMember = !net.Members.ContainsKey(reg.NodeIdHex);
+            isNewMember = !net.Members.ContainsKey(reg!.NodeIdHex);
             member = net.Members.TryGetValue(reg.NodeIdHex, out var existing) && existing != null
                 ? existing : AddMemberLocked(net, reg);
             if (!string.IsNullOrEmpty(reg.Hostname))
@@ -483,8 +660,12 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
             member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
+            replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
             member.ControlConn = client;   // (re)bind the live control connection
-            member.ControlStream = stream; // and its mode-aware wrapper — all server->client writes go through it
+            member.ControlStream = null;   // bound to the new session below, while we hold the send gate
+            member.Session = null;
+            CloseUdpSessionLocked(member); // the superseded session's datagram keys stop opening anything right now
+            gated = member.SendGate.Wait(0); // take the gate from INSIDE the lock: a broadcast issued after this point queues behind m2 and then rides the new session (a fresh member's gate is always free)
             assignedIp = member.OverlayIp;
             displayName = member.Hostname;
             dataToken = Convert.ToHexString(member.DataToken).ToLowerInvariant();
@@ -492,10 +673,37 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             snapshot = net.Members.Values.Where(m => m.NodeIdHex != reg.NodeIdHex).Select(ToEntry).ToList();
         }
 
-        await SendOnGateAsync(member, stream, new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken }, ct).ConfigureAwait(false);
+        try { replaced?.Dispose(); } catch { /* already gone */ } // its handler sees EOF; it no longer owns the member, so it removes nothing
+
+        if (!gated)
+        {
+            await member.SendGate.WaitAsync(ct).ConfigureAwait(false); // an in-flight write to the replaced connection — it fails fast now that the socket is closed
+        }
+
+        ControlSession session;
+        try
+        {
+            var registered = new Registered { AssignedIp = assignedIp, Peers = snapshot, ServerVersion = AppVersion.Current, Subnet = net.Subnet.Cidr, Update = _updateAnnouncement?.Invoke(), DataToken = dataToken };
+            session = await incoming.CompleteAsync(ControlFraming.Serialize(registered), established: s =>
+            {
+                lock (_gate)
+                {
+                    if (member.ControlConn == client) // not superseded by an even newer registration meanwhile
+                    {
+                        member.Session = s;
+                        member.ControlStream = s; // all server->client writes go through it (we still hold the send gate, so nothing overtakes m2)
+                        InstallUdpSessionLocked(member, s); // BEFORE m2 is written: the client's first WhoAmI may land the instant it reads m2
+                    }
+                }
+            }, ct).ConfigureAwait(false); // m2
+        }
+        finally
+        {
+            member.SendGate.Release();
+        }
 
         // Tell everyone else about the newcomer.
-        Broadcast(new PeerJoined { Peer = ToEntry(net.Members[reg.NodeIdHex]) }, except: reg.NodeIdHex);
+        Broadcast(new PeerJoined { Peer = ToEntry(member) }, except: reg.NodeIdHex);
         if (isNewMember)
         {
             var version = member.ClientVersion ?? "";
@@ -507,27 +715,92 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             GatewayPresenceChanged?.Invoke(); // gateway lifecycle extension point (no in-repo subscriber since dns-two-mode-unification)
         }
 
-        return member;
+        return (member, session);
     }
-
-    /// <summary>Network-bound membership proof: the MAC mixes the target network id into the input, so a correctly-
-    /// configured node (the record's config carries this network's PSK) always verifies, and a PSK from elsewhere —
-    /// or a MAC not bound to this network — never does. Returns null when verified, else the refusal reason.</summary>
-    private static string? VerifyNetworkMac(Net net, Register reg)
+    /// <summary>Answers a <see cref="RekeyInit"/> (plan per-client-keys "Rekey"). The m1 must authenticate under the server
+    /// key, prove the session's OWN node key (a rekey cannot switch identity) and carry a TAI64N stamp newer than the last one
+    /// accepted for that node (the same table as the connection handshake, so a rekey m1 cannot be replayed either), and the
+    /// session must still be the member's current one; otherwise false (logged) and the caller closes the connection.
+    /// Key switch, in this order — nothing is lost in either direction:
+    /// <list type="number">
+    /// <item>the new udp / link receive keys are installed BEFORE <see cref="RekeyOk"/> goes out (the client switches its
+    /// send keys the moment it reads it); the old ones keep opening for <see cref="RekeyGrace"/>;</item>
+    /// <item>the new tcp receive key is armed: frames keep opening under the old key until the client's first frame under
+    /// the new one;</item>
+    /// <item><see cref="RekeyOk"/> is written under the old tcp send key and the send key switched in the same gate hold
+    /// (no other frame can slip between them);</item>
+    /// <item>the udp / link SEND keys switch when the armed tcp key first opens a frame — the client only seals under the
+    /// new keys after reading <see cref="RekeyOk"/>, so it already holds the new receive keys by then (it pings right after
+    /// switching).</item>
+    /// </list></summary>
+    private async Task<bool> OnRekeyAsync(Member member, ControlSession session, RekeyInit init, string remote, CancellationToken ct)
     {
+        if (IgnoreRekeys)
+        {
+            return true; // test seam: swallow it — the client must give up and reconnect
+        }
+
+        var shortId = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
+        ControlSession.RekeyResponder? responder = null;
+        string? refuse = null;
+        try { responder = ControlSession.AcceptRekey(Convert.FromBase64String(init.M1), _serverKey.Private); }
+        catch (Exception e) when (e is FormatException or CryptographicFailure or ArgumentException) { refuse = $"rekey m1 invalid ({e.Message})"; }
+
+        if (responder is not null && !responder.RemoteStaticPub.AsSpan().SequenceEqual(session.RemoteStaticPub))
+        {
+            refuse = "rekey proves another static key than the session's node";
+        }
+
+        UdpSession? udp = null;
+        if (refuse is null)
+        {
+            lock (_gate) // check-and-advance in one step, shared with the connection handshake's replay table
+            {
+                if (!ReferenceEquals(member.Session, session) || member.Udp is not { } current)
+                {
+                    refuse = "session superseded";
+                }
+                else if (_lastHandshakeTs.TryGetValue(member.NodeIdHex, out var last) && !Tai64N.IsAfter(responder!.Timestamp, last))
+                {
+                    refuse = "replayed or stale rekey (timestamp not newer than the last accepted one)";
+                }
+                else
+                {
+                    _lastHandshakeTs[member.NodeIdHex] = responder!.Timestamp;
+                    udp = current;
+                }
+            }
+        }
+
+        if (refuse is not null)
+        {
+            Log(LogLevel.Info, $"tcp: {remote} node={shortId} rekey refused — {refuse}; closing");
+            return false;
+        }
+
+        var (m2, keys) = responder!.Complete();
+        var mine = keys.ForResponder();
+        udp!.Udp.InstallReceiveKey(mine.Udp.Recv, RekeyGrace);
+        udp.Link.InstallReceiveKey(mine.Link.Recv, RekeyGrace);
+        session.ArmReceiveKey(mine.Tcp.Recv, switched: () =>
+        {
+            udp.Udp.SwitchSendKey(mine.Udp.Send);
+            udp.Link.SwitchSendKey(mine.Link.Send);
+        });
+
+        await member.SendGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var provided = Convert.FromHexString(reg.AuthMac);
-            return Membership.VerifyMacForNetwork(net.Psk, reg.Network!, reg.NodeIdHex, reg.PubKeyHex, provided)
-                ? null : "membership MAC mismatch (wrong PSK?)";
+            await session.WriteThenSwitchSendKeyAsync(ControlFraming.Frame(new RekeyOk { M2 = Convert.ToBase64String(m2) }), mine.Tcp.Send, ct).ConfigureAwait(false);
         }
-        catch (FormatException) { return "malformed AuthMac in register frame"; } // not valid hex — likely a foreign or corrupted client
-    }
+        finally
+        {
+            member.SendGate.Release();
+        }
 
-    private async Task RejectAsync(Stream stream, TcpClient client, Register reg, string reason, string netId)
-    {
-        try { await ControlFraming.WriteAsync(stream, new RegisterRejected { Reason = reason }, CancellationToken.None).ConfigureAwait(false); } catch (IOException) { /* client already gone */ }
-        RegistrationRefused?.Invoke(new RegistrationRefused(RefusedAddr(client), reg.NodeIdHex ?? "", reg.Hostname ?? "", reason, netId));
+        Interlocked.Increment(ref _rekeys);
+        _diag?.Invoke($"tcp: {remote} node={shortId} session rekeyed");
+        return true;
     }
 
     private Member AddMemberLocked(Net net, Register reg)
@@ -604,24 +877,30 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             catch (ObjectDisposedException) { break; }
 
             _endpointObserved?.Invoke(r.RemoteEndPoint); // plan auto-server-address: the source is the client's dial-able endpoint, protocol or not
-            if (!TryParseDatagram(r.Buffer, out var env)) { Interlocked.Increment(ref _udpDropped); continue; } // not our protocol (plain magic or the stealth box) — wrong PSK or foreign noise
+            if (FindUdpSession(r.Buffer, r.RemoteEndPoint) is not { } found) { Interlocked.Increment(ref _udpDropped); continue; } // no live session opens it: a replay, stale/foreign keys or noise — dropped silently, never answered
+            var (sender, env) = found;
             Interlocked.Increment(ref _udpRx);
+            if (!env.SrcId.AsSpan().SequenceEqual(sender.NodeId))
+            {
+                Interlocked.Increment(ref _udpDropped); // anti-spoof: a session speaks only for its own node
+                continue;
+            }
 
             switch (env.Type)
             {
                 case UdpType.WhoAmI:
-                    await _udp.SendAsync(Wire.Encode(UdpType.WhoAmIResp, Array.Empty<byte>(), env.SrcId, Wire.EncodeEndpoint(r.RemoteEndPoint)), r.RemoteEndPoint).ConfigureAwait(false);
-                    RecordObserved(env.SrcId, r.RemoteEndPoint);
+                    RecordObserved(sender, r.RemoteEndPoint);
+                    await _udp.SendAsync(sender.Tx.Seal(Wire.Encode(UdpType.WhoAmIResp, Array.Empty<byte>(), env.SrcId, Wire.EncodeEndpoint(r.RemoteEndPoint))), r.RemoteEndPoint).ConfigureAwait(false);
                     break;
 
-                default: // relay any peer-directed frame verbatim to its destination endpoint (membership check below)
+                default: // relay any peer-directed frame to its destination, re-sealed under the destination's session (membership check below)
                     if (env.DstId.Length == 16)
                     {
-                        RecordObserved(env.SrcId, r.RemoteEndPoint); // relaying also reveals the sender's address
-                        if (RelayTo(env.DstId, r.Buffer))
+                        RecordObserved(sender, r.RemoteEndPoint); // relaying also reveals the sender's address
+                        if (RelayTo(env.DstId, Wire.Encode(env.Type, env.SrcId, env.DstId, env.Body.Span)))
                         {
                             Interlocked.Increment(ref _udpRelayed);
-                            AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length);
+                            AccountExitTraffic(env.SrcId, env.DstId, r.Buffer.Length); // the sender's sealed datagram as received — the same bytes as before the session plane
                             _traffic?.Tap(env.SrcId, env.DstId, r.Buffer.Length); // task 07 additive ledger tap — allocation-free (Interlocked/volatile only), runs AFTER RelayTo like the adjacent accounting call, never spanning it
                         }
                         else { Interlocked.Increment(ref _udpDropped); } // counted, not logged per frame — the minute `dropped=` heartbeat shows it
@@ -631,28 +910,78 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <summary>Plain envelope first (constant magic, no allocation), then the stealth box — a sealed datagram
-    /// carries no network id, and AEAD tags make a wrong-key open cryptographically negligible.</summary>
-    private bool TryParseDatagram(ReadOnlySpan<byte> data, out Wire.Parsed parsed)
+    /// <summary>The live session a received datagram is sealed under, with its opened envelope; null when none opens it.
+    /// Hot path: the session last seen at this source endpoint (one AEAD open). Miss (new NAT mapping, first datagram, a
+    /// roamed client): trial over the ACTIVE sessions only, newest first, and a hit re-points the endpoint at its session.
+    /// A replay fails its session's window here exactly like a wrong key fails the tag.</summary>
+    private (UdpSession Session, Wire.Parsed Env)? FindUdpSession(byte[] datagram, IPEndPoint from)
     {
-        if (Wire.TryParse(data, out parsed))
+        _udpByEndpoint.TryGetValue(from, out var hot);
+        if (hot is not null && hot.TryOpen(datagram, out var env))
         {
-            return true;
+            return (hot, env);
         }
 
-        if (_udpBox.TryOpen(data, out var inner) && Wire.TryParse(inner, out parsed))
+        foreach (var candidate in Volatile.Read(ref _activeUdp))
         {
-            return true;
+            if (!ReferenceEquals(candidate, hot) && candidate.TryOpen(datagram, out env))
+            {
+                _udpByEndpoint[from] = candidate;
+                if (candidate.IsClosed)
+                {
+                    _udpByEndpoint.TryRemove(new KeyValuePair<IPEndPoint, UdpSession>(from, candidate)); // closed while we mapped it: a removed session's lookups must miss
+                }
+
+                return (candidate, env);
+            }
         }
 
-        parsed = default;
-        return false;
+        return null;
     }
 
-    /// <summary>Relay a frame verbatim to its destination's observed endpoint. Frames for non-members are dropped,
-    /// not forwarded: the envelope names only node ids, so enforcement has to happen here from the membership
-    /// table — a non-member can at worst push bytes that a member will fail to decrypt (AEAD), never reach one.</summary>
-    private bool RelayTo(byte[] dstId, byte[] originalDatagram)
+    /// <summary>Binds a member's new session's datagram ciphers (caller holds <see cref="_gate"/>): any previous one is closed
+    /// first, and the new one heads the trial order (newest first).</summary>
+    private void InstallUdpSessionLocked(Member member, ControlSession session)
+    {
+        CloseUdpSessionLocked(member);
+        var udp = new UdpSession(member, session.LocalKeys);
+        member.Udp = udp;
+        _activeUdp = [udp, .. _activeUdp];
+    }
+
+    /// <summary>Closes a member's datagram session (caller holds <see cref="_gate"/>): re-registration, control EOF, eviction,
+    /// revoke, shutdown. Its endpoint mappings go too, so a datagram under the removed keys misses every lookup, and a data-link
+    /// bound to it is unbound and closed (its keys died with the session).</summary>
+    private void CloseUdpSessionLocked(Member member)
+    {
+        if (member.Udp is not { } udp)
+        {
+            return;
+        }
+
+        member.Udp = null;
+        udp.Close();
+        if (member.DataLink is { } link && ReferenceEquals(link.Session, udp))
+        {
+            member.DataLink = null;
+            link.Close();
+        }
+
+        _activeUdp = [.. _activeUdp.Where(x => !ReferenceEquals(x, udp))];
+        foreach (var kv in _udpByEndpoint)
+        {
+            if (ReferenceEquals(kv.Value, udp))
+            {
+                _udpByEndpoint.TryRemove(kv);
+            }
+        }
+    }
+
+    /// <summary>Relay one envelope to its destination member, re-sealed under the destination's session. Frames for
+    /// non-members (or members without a live session or a reachable transport) are dropped, not forwarded: the envelope
+    /// names only node ids, so enforcement has to happen here from the membership table. The end-to-end peer payload
+    /// inside the envelope is untouched — the server cannot read it.</summary>
+    private bool RelayTo(byte[] dstId, byte[] envelope)
     {
         Member? target;
         lock (_gate)
@@ -660,74 +989,72 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             _net.Members.TryGetValue(Identity.Display(dstId), out target);
         }
 
-        if (target is null || (target.DataLink is null && target.ObservedUdp is null))
-        {
-            return false; // no known destination -> drop
-        }
-
-        return Deliver(target, originalDatagram);
+        return target is not null && Deliver(target, envelope); // unknown destination -> drop
     }
 
-    /// <summary>Transport-aware delivery (plan tcp-data-transport): the member's data-link when one is bound (enqueue
-    /// never blocks), else UDP to its observed endpoint, else drop. Verbatim either way — the server forwards with no
-    /// re-encoding and no special relay message type.</summary>
-    private bool Deliver(Member target, byte[] datagram)
+    /// <summary>Transport-aware delivery (plan tcp-data-transport): hands the envelope to the member's data-link when one is
+    /// bound, sealed under its session's link-s2c key (next seq — plan per-client-keys; enqueue never blocks), else sends it
+    /// as UDP to its observed endpoint sealed under the session's udp-s2c key, else drops.</summary>
+    private bool Deliver(Member target, byte[] envelope)
     {
-        if (target.DataLink is { } link && link.TryEnqueue(datagram))
+        if (target.DataLink is { } link && !link.Session.IsClosed && link.TryEnqueue(link.Session.LinkTx.Seal(envelope)))
         {
             return true;
         }
 
-        var ep = target.ObservedUdp;
-        if (ep is null)
+        if (target.Udp is not { } session || target.ObservedUdp is not { } ep)
         {
-            return false;
+            return false; // no live session (between registrations / removed) or no known transport -> drop
         }
 
-        _udp.Send(datagram, ep);
+        _udp.Send(session.Tx.Seal(envelope), ep);
         return true;
     }
 
     // ---- Data plane (TCP data-links, plan tcp-data-transport) -------------------------
 
-    /// <summary>Validates a <see cref="DataLinkHello"/> (registered node, constant-time token match) and replies
-    /// <see cref="DataLinkAccepted"/> through the mode-aware control stream. Null = refused (the caller closes).</summary>
-    private async Task<Member?> AcceptDataLinkAsync(DataLinkHello hello, Stream stream, string remote, CancellationToken ct)
+    /// <summary>Validates a <see cref="DataLinkHello"/> that opened under <paramref name="session"/>'s link-c2s key: the
+    /// session must still be its member's current one, and the hello must name that member and carry this registration's
+    /// <see cref="Registered.DataToken"/> (constant-time) — another node's token, or an older registration's, is refused.
+    /// Replies <see cref="DataLinkAccepted"/> sealed under the session's link-s2c key. Null = refused (the caller closes
+    /// without writing anything).</summary>
+    private async Task<UdpSession?> AcceptDataLinkAsync(UdpSession session, DataLinkHello hello, Stream raw, string remote, CancellationToken ct)
     {
-        var who = hello.NodeIdHex ?? "";
-        var shortId = who[..Math.Min(8, who.Length)];
-        Member? member; byte[]? expected;
+        var member = session.Member;
+        var shortId = member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)];
+        byte[]? expected; bool current;
         lock (_gate)
         {
-            _net.Members.TryGetValue(who, out member);
-            expected = member?.DataToken;
+            current = ReferenceEquals(member.Udp, session) && _net.Members.TryGetValue(member.NodeIdHex, out var cur) && ReferenceEquals(cur, member);
+            expected = member.DataToken;
         }
 
         byte[] provided;
         try { provided = Convert.FromHexString(hello.Token ?? ""); }
         catch (FormatException) { provided = []; }
 
-        if (member is null || expected is null || !CryptographicOperations.FixedTimeEquals(expected, provided))
+        if (!current || expected is null || hello.NodeIdHex != member.NodeIdHex || !CryptographicOperations.FixedTimeEquals(expected, provided))
         {
-            _diag?.Invoke($"data-link: {remote} node={shortId} refused — {(member is null ? "node not registered" : "token mismatch")}");
+            _diag?.Invoke($"data-link: {remote} node={shortId} refused — {(!current ? "session no longer current" : "token mismatch")}");
             return null;
         }
 
-        await ControlFraming.WriteAsync(stream, new DataLinkAccepted(), ct).ConfigureAwait(false); // before the link's writer exists: nothing else writes this socket yet
-        return member;
+        await raw.WriteAsync(DataLinkFraming.SealOpening(session.LinkTx, new DataLinkAccepted()), ct).ConfigureAwait(false); // before the link's writer exists: nothing else writes this socket yet
+        return session;
     }
-
-    /// <summary>Runs an accepted data-link: binds it to the member (replacing and closing any previous link), then reads
-    /// <see cref="DataLinkFraming"/> frames off the RAW socket and relays them exactly like the UDP default branch.
-    /// Frames whose srcId is not the bound node are dropped (anti-spoof); WhoAmI is meaningless here and ignored.</summary>
-    private async Task DataLinkLoopAsync(Member member, TcpClient client, string remote, CancellationToken ct)
+    /// <summary>Runs an accepted data-link: binds it to the member and its session (replacing and closing any previous link),
+    /// then reads <see cref="DataLinkFraming"/> frames off the RAW socket, opens them under the session's link-c2s key and
+    /// relays them exactly like the UDP default branch. Frames that do not open, and frames whose srcId is not the bound node
+    /// (anti-spoof), are dropped; WhoAmI is meaningless here and ignored.</summary>
+    private async Task DataLinkLoopAsync(UdpSession session, TcpClient client, string remote, CancellationToken ct)
     {
+        var member = session.Member;
         var raw = client.GetStream();
-        var link = new DataLink(client, raw, () => Interlocked.Increment(ref _linkDropped));
+        var link = new DataLink(session, client, raw, () => Interlocked.Increment(ref _linkDropped));
         DataLink? old = null; bool bound = false;
         lock (_gate)
         {
-            if (_net.Members.TryGetValue(member.NodeIdHex, out var cur) && ReferenceEquals(cur, member))
+            if (_net.Members.TryGetValue(member.NodeIdHex, out var cur) && ReferenceEquals(cur, member) && ReferenceEquals(member.Udp, session))
             {
                 bound = true;
                 old = member.DataLink;
@@ -738,7 +1065,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         old?.Close();
         if (!bound)
         {
-            link.Close(); // removed between hello and bind
+            link.Close(); // removed or re-registered between hello and bind
             return;
         }
 
@@ -754,7 +1081,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 }
 
                 member.LastSeenUtc = DateTime.UtcNow; // link traffic proves liveness like control frames do
-                if (!TryParseDatagram(frame, out var env))
+                if (!session.TryOpenLink(frame, out var env)) // the bound session's link key — no trial on a link
                 {
                     Interlocked.Increment(ref _linkDropped);
                     continue;
@@ -772,7 +1099,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                     continue; // no UDP endpoint to report over a TCP link
                 }
 
-                if (RelayTo(env.DstId, frame))
+                if (RelayTo(env.DstId, Wire.Encode(env.Type, env.SrcId, env.DstId, env.Body.Span)))
                 {
                     Interlocked.Increment(ref _linkRelayed);
                     AccountExitTraffic(env.SrcId, env.DstId, frame.Length);
@@ -826,14 +1153,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     }
 
     /// <summary>Record a node's observed public UDP endpoint — where the relay delivers frames addressed to it (and what the
-    /// dashboard shows). Peers never learn it: the data plane is relay-only, so nothing is re-broadcast.</summary>
-    private void RecordObserved(byte[] nodeId, IPEndPoint ep)
+    /// dashboard shows). Only an authenticated datagram of the node's CURRENT session moves it (anti-spoof: no other node can
+    /// redirect its traffic). Peers never learn it: the data plane is relay-only, so nothing is re-broadcast.</summary>
+    private void RecordObserved(UdpSession sender, IPEndPoint ep)
     {
         lock (_gate)
         {
-            if (_net.Members.TryGetValue(Identity.Display(nodeId), out var mm))
+            if (ReferenceEquals(sender.Member.Udp, sender))
             {
-                mm.ObservedUdp = ep;
+                sender.Member.ObservedUdp = ep;
             }
         }
     }
@@ -906,13 +1234,26 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
     private static async Task SafeSendAsync(Member target, ControlMessage msg)
     {
-        var stream = target.ControlStream; // may be replaced by a re-registration mid-flight; the gate keeps frames atomic per member either way
-        if (stream is null || target.ControlConn?.Connected != true)
+        try
         {
-            return;
-        }
+            // Gate FIRST, then read the stream: a registration in flight holds the gate until its session is bound, so a
+            // broadcast issued meanwhile waits for m2 and then rides the new session instead of being skipped.
+            await target.SendGate.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                var stream = target.ControlStream; // may be replaced by a re-registration; the gate keeps frames atomic per member either way
+                if (stream is null || target.ControlConn?.Connected != true)
+                {
+                    return;
+                }
 
-        try { await SendOnGateAsync(target, stream, msg, CancellationToken.None).ConfigureAwait(false); }
+                await ControlFraming.WriteAsync(stream, msg, CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                target.SendGate.Release();
+            }
+        }
         catch { /* peer vanished; cleanup happens on its read loop */ }
     }
 
@@ -963,6 +1304,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             {
                 gone = m;
                 overlayIp = m!.OverlayIp; hostname = m.Hostname ?? "";
+                CloseUdpSessionLocked(m); // control EOF / eviction / revoke: UDP lookups for this session miss from now on
                 _net.Leases[nodeIdHex] = (overlayIp, DateTime.UtcNow); // lease the address for a quick reconnect
                 _traffic?.SetMember(nodeIdHex, present: false, gateway: false); // task 07 mirror: departure clears exit classification under the same gate (pending byte counters survive until TakeDelta)
             }
@@ -1089,7 +1431,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         // Close live control connections so nodes observe EOF immediately and reconnect elsewhere instead of waiting out a dead link.
         List<Member> members;
-        lock (_gate) { members = [.. _net.Members.Values]; _net.Members.Clear(); }
+        lock (_gate)
+        {
+            members = [.. _net.Members.Values];
+            _net.Members.Clear();
+            foreach (var m in members)
+            {
+                CloseUdpSessionLocked(m);
+            }
+        }
         foreach (var m in members)
         {
             try { m.ControlConn?.Dispose(); } catch { /* already gone */ }
@@ -1097,7 +1447,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         _udp.Dispose();
-        _udpBox.Dispose();
     }
 }
 

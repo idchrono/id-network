@@ -192,7 +192,7 @@ public sealed class MeshOnlyModeTests
     private static string? Connect(Engine engine, MeshServerFixture fx, bool meshOnly, ClientDnsMode mode = ClientDnsMode.System, string? deviceName = null)
     {
         var (cfg, _) = fx.Mint(name: deviceName);
-        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, deviceName,
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, deviceName,
             DnsMode: mode, DohProvider: "cloudflare", MeshOnly: meshOnly));
     }
 

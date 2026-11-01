@@ -1,20 +1,66 @@
 using System.Buffers.Binary;
+using IdNet.Core.Crypto;
 
 namespace IdNet.Core.Protocol;
 
-/// <summary>Binary framing of a TCP data-link (plan tcp-data-transport): after <see cref="DataLinkAccepted"/> both
+/// <summary>Binary framing of a TCP data-link (plan tcp-data-transport). The link opens with one sealed
+/// <see cref="DataLinkHello"/> / <see cref="DataLinkAccepted"/> exchange (<see cref="SealOpening"/>); after it both
 /// directions are a stream of <c>[len : u16 big-endian][datagram : len bytes]</c>, where <c>datagram</c> is
-/// byte-identical to what would go on UDP (plain <see cref="Wire"/> envelope or stealth-sealed box). Written on the
-/// raw stream — datagrams are already sealed, so no extra crypto layer. A length of 0 or above
-/// <see cref="MaxDatagram"/> is a protocol error: the link must be closed. Callers keep a single writer per direction.</summary>
+/// <c>[nonce 12][AEAD(seq ‖ padLen ‖ Wire envelope ‖ pad 0..32)]</c> under the session's link-c2s / link-s2c key (plan
+/// per-client-keys) — the same <see cref="SessionCipher"/> format as UDP, with its own keys. Written on the raw stream —
+/// datagrams are already sealed, so no extra crypto layer. A length of 0 or above <see cref="MaxDatagram"/> is a
+/// protocol error: the link must be closed. Callers keep a single writer per direction.</summary>
 public static class DataLinkFraming
 {
     /// <summary>Largest datagram one frame can carry — the u16 length field's cap. Real frames are far smaller
-    /// (≤ ~1600 B: a TUN MTU-sized packet plus envelope/AEAD/stealth overhead).</summary>
+    /// (≤ ~1600 B: a TUN MTU-sized packet plus the session envelope's AEAD + padding overhead).</summary>
     public const int MaxDatagram = ushort.MaxValue;
 
     /// <summary>Size of the length prefix.</summary>
     public const int HeaderSize = 2;
+
+    /// <summary>Largest body of an opening frame (<see cref="ReadOpeningAsync"/>): a sealed hello or accept is a few hundred
+    /// bytes, so anything bigger is not one.</summary>
+    public const int MaxOpening = 4096;
+
+    /// <summary>One opening frame of a data-link (plan per-client-keys): <c>[4-byte BE len][nonce 12][AEAD_link(seq ‖ padLen ‖
+    /// message JSON ‖ pad)]</c>, sealed with the session's link cipher of the sending side — the client's
+    /// <see cref="DataLinkHello"/> under link-c2s, the server's <see cref="DataLinkAccepted"/> under link-s2c. It takes the
+    /// next sequence number of that cipher, so the datagrams that follow continue its sequence and a replayed hello fails
+    /// the receiver's replay window.</summary>
+    public static byte[] SealOpening(SessionCipher tx, ControlMessage msg)
+    {
+        var box = tx.Seal(ControlFraming.Serialize(msg));
+        var frame = new byte[4 + box.Length];
+        BinaryPrimitives.WriteInt32BigEndian(frame, box.Length);
+        box.CopyTo(frame.AsSpan(4));
+        return frame;
+    }
+
+    /// <summary>Opens the body of an opening frame (without its 4-byte length) under <paramref name="rx"/>; null when the key
+    /// does not open it, the replay window rejects it, or it is not a known control message.</summary>
+    public static ControlMessage? OpenOpening(SessionCipher rx, ReadOnlySpan<byte> body) =>
+        rx.TryOpen(body, out var json) ? ControlFraming.Deserialize(json) : null;
+
+    /// <summary>Reads one opening frame's body; null on EOF or a length outside 1..<see cref="MaxOpening"/> (checked before
+    /// the body is read).</summary>
+    public static async Task<byte[]?> ReadOpeningAsync(Stream s, CancellationToken ct)
+    {
+        var header = new byte[4];
+        if (await ReadFull(s, header, ct).ConfigureAwait(false) < header.Length)
+        {
+            return null;
+        }
+
+        var len = BinaryPrimitives.ReadInt32BigEndian(header);
+        if (len is <= 0 or > MaxOpening)
+        {
+            return null;
+        }
+
+        var body = new byte[len];
+        return await ReadFull(s, body, ct).ConfigureAwait(false) < len ? null : body;
+    }
 
     public static async Task WriteAsync(Stream s, ReadOnlyMemory<byte> datagram, CancellationToken ct)
     {
