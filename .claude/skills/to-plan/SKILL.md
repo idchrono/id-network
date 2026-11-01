@@ -65,8 +65,8 @@ What is included and explicitly excluded.
 
 ## Acceptance Criteria
 
-- [ ] Criterion 1
-- [ ] Criterion 2
+- [ ] A use case of the changed code, written as the real entry point, the input and the observable outcome
+- [ ] Another case
 
 ## Approach
 
@@ -80,6 +80,9 @@ Rejected options and why they lost. `N/A` when no alternatives were weighed.
 
 Anything unresolved that could block progress.
 ```
+
+The `## Acceptance Criteria` entries are use cases of the code — the real entry point, the input and the observable
+outcome — so each one can be proved by a single test, per [`CLAUDE.md`](../../../CLAUDE.md) §Testing.
 
 ## Completion criterion
 
