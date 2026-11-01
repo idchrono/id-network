@@ -4,6 +4,6 @@
   "status": 400,
   "contentType": "application/json; charset=utf-8",
   "body": {
-    "error": "client config is invalid: 'not json at all' is an invalid JSON literal. Expected the literal 'null'. Path: $ | LineNumber: 0 | BytePositionInLine: 1. — configs without nodeKeyHex/clientId/network are the removed legacy form; re-generate the config in the server's web ui"
+    "error": "client config is invalid: 'not json at all' is an invalid JSON literal. Expected the literal 'null'. Path: $ | LineNumber: 0 | BytePositionInLine: 1. — re-generate the config in the server's web ui"
   }
 }
