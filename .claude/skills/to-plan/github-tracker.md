@@ -1,6 +1,6 @@
 # GitHub tracker reference
 
-Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills. Every skill that writes to GitHub also obeys the **[Approval gate](#approval-gate)** below — it lives here, not in the skills.
+Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills. Every skill that writes to GitHub also obeys the **[Approval gate](#approval-gate)** below — it lives here, not in the skills — and every skill that creates or names a branch follows **[Branch naming](#branch-naming)**.
 
 ## Approval gate
 
@@ -70,6 +70,21 @@ Reviewers: none | <logins> · Draft: no | yes
 Push: all pushed | <n> commits to push: <hash subject, …>
 Master: up to date | merged <n> commits from master in <hash> (cleanly | conflicts resolved in …); build/tests after the merge: <results | not needed | not checked: …>
 ```
+
+## Branch naming
+
+**One scheme, wherever a branch is born** — `commit` §1 names a new branch by it, `implement` step 2 brings the plan's branch to it, `to-pull-request` §1 reports a deviation.
+
+| Situation | Name |
+|---|---|
+| The branch implements an issue | `<prefix>/<N>-<slug>` — `N` is that issue's number |
+| There is no issue | `<prefix>/<slug>` |
+
+- **`<prefix>`** comes from the issue's kind label: `feature/` (feature), `fix/` (bug), `refactor/` (task); with no issue, `docs/` or `chore/` by what the change does. **`feat/` is never used**: the branch prefix is `feature/`, even though the commit type is `feat`.
+- **`<slug>`** is kebab-case, a few words, after what the change does — no issue number inside it and no `implement-issue-` filler.
+- **`t3/<id>`** is a temporary T3 worktree name, not a plan branch. Once the plan is known, `implement` asks the user what to do — rename the branch to the scheme, create the plan's branch from `origin/master`, or continue on the current one — and the answer is recorded in `PROGRESS.md`, the start comment and the result.
+
+Follow the scheme: `feature/17-per-client-keys`, `refactor/15-relay-only-data-plane`, `docs/github-action-approval-rules`. Not: `feat/implement-issue-26` (a prefix outside the set, with the issue number buried in the slug instead of the name).
 
 ## Constants
 
