@@ -58,7 +58,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Minimal-diff rule: unless the plan or the task itself is explicitly about refactoring/cleanup, change only what the criterion requires — no incidental renames, reformatting, or restructuring of existing code while passing through it.
    - Order by dependency; record `Depends on` explicitly.
    - Every plan acceptance criterion is covered by at least one task's acceptance criteria; every task criterion is checkable (a command, a test, an observable behaviour, a file state).
-   - Tests ship inside the task that changes behaviour, not in a separate trailing task.
+   - Tests ship inside the task that changes behaviour, not in a separate trailing task, and follow **Testing Rules** below.
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
@@ -88,6 +88,13 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 
 8. **Clean up.** Delete the task folder `.tmp/implement/<N>-<slug>/`. Report to the user: outcome, issue URL, tasks done/failed/blocked, manual checks left, the card's Status, the branch, and that the changes are uncommitted.
 
+## Testing Rules
+
+A test is evidence for an acceptance criterion or a regression guard — never a deliverable on its own:
+
+- **No tests for the sake of tests.** Write a test only when it proves an acceptance criterion or guards behaviour with real regression risk. No coverage filler, no tests of trivial code (getters, config plumbing, generated stubs), no assertions that just restate the implementation. Litmus test: if deleting the test could never let a plausible bug ship, don't write it.
+- **Test real use cases.** Drive the code the way it will actually be used in production: real entry points, realistic inputs (real wire formats, configs, payloads, peer/device behaviour), asserting observable outcomes. Don't mock away the very thing under test, don't exercise private helpers directly, don't invent scenarios nobody runs. When the plan involves a protocol or client/server interaction, reproduce that scenario end-to-end as far as the environment allows; what cannot run here goes to manual checks, not into a pretend unit test.
+
 ## Subagent brief
 
 Send this, filled in, as the subagent's prompt:
@@ -108,7 +115,7 @@ WORKING-STYLE RULES (violations have killed previous runs of this plan):
 Then implement:
 1. Read CLAUDE.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
 2. Read the plan (issue body and comments) and your task file. Implement exactly the task's Description, matching the surrounding code's style. Keep the diff minimal: touch only what your criteria require and refactor existing code only when the task says to.
-3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests (add tests where behaviour changes), and run any command a criterion names.
+3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests, and run any command a criterion names. Where behaviour changes, add tests — but only tests with purpose: each must prove an acceptance criterion or guard a real regression risk (no coverage filler, no tests restating the implementation), and each must drive the code through its real production entry points with realistic inputs, asserting observable outcomes rather than mocking away the thing under test.
 4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted: do not commit, push, switch branches or create git worktrees.
 5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
 ```

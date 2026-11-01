@@ -2,6 +2,11 @@ root = true
 
 [*]
 indent_style = space
+# The project is developed on Linux; keep LF everywhere so diffs stay clean
+# regardless of which machine edits a file.
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
 
 [*.cs]
 indent_size = 4
