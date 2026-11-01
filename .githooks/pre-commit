@@ -17,11 +17,58 @@ if ! printf '%s\n' "$staged" | grep -qE '\.(cs|js)$|\.(csproj|slnx)$|^\.editorco
 fi
 
 cd "$root"
-echo "pre-commit: running 'dotnet format IdNet.slnx whitespace style'..."
-if ! { dotnet format IdNet.slnx whitespace && dotnet format IdNet.slnx style; }; then
+
+# Format only the staged C# files, unless a build/style file changed (then everything is in scope). Scoping keeps the
+# hook fast and stops it from rewriting unrelated files (on a Windows checkout with core.autocrlf=true the formatter
+# would otherwise convert every CRLF working copy to the LF that .editorconfig requires).
+# Plain arrays + while-read: macOS still ships bash 3.2 (no mapfile, empty "${a[@]}" trips set -u).
+include=()
+if ! printf '%s\n' "$staged" | grep -qE '\.(csproj|slnx)$|^\.editorconfig$'; then
+    while IFS= read -r f; do
+        [ -n "$f" ] && include+=("$f")
+    done < <(printf '%s\n' "$staged" | grep -E '\.cs$' || true)
+fi
+inc=()
+if [ ${#include[@]} -gt 0 ]; then
+    inc=(--include "${include[@]}")
+fi
+
+fail() {
     echo "" >&2
     echo "ERROR: dotnet format failed — see output above. Fix the reported errors and commit again." >&2
     exit 1
+}
+
+echo "pre-commit: dotnet format whitespace (${#include[@]} staged .cs file(s), 0 = whole solution)..."
+dotnet format IdNet.slnx whitespace ${inc[@]+"${inc[@]}"} || fail
+
+# The style pass needs a restored, semantic workspace. IdNet.Client.Core also targets net10.0-android, so restoring
+# IdNet.slnx fails ("Restore operation failed", NETSDK1147) on hosts without the android workload. There, restore the
+# desktop projects for net10.0 only and style-check each non-Android project separately (a project's workspace does
+# not format the projects it references, so the solution cannot be covered through the test project alone).
+if dotnet workload list 2>/dev/null | grep -qiE '^[[:space:]]*android[[:space:]]'; then
+    echo "pre-commit: dotnet format style (solution)..."
+    dotnet format IdNet.slnx style ${inc[@]+"${inc[@]}"} || fail
+else
+    echo "pre-commit: no android workload — style-checking the non-Android projects (net10.0 only)..."
+    dotnet restore tests/IdNet.Tests/IdNet.Tests.csproj -p:TargetFrameworks=net10.0 -v q || fail # references every desktop project
+    while IFS= read -r proj; do
+        [ -n "$proj" ] || continue
+        dir="${proj%/*}/"
+        if [ ${#include[@]} -gt 0 ]; then
+            # Only projects that own a staged file (the test project also compiles a linked Droid file).
+            owns=0
+            for f in "${include[@]}"; do
+                case "$f" in
+                    "$dir"*) owns=1 ;;
+                    src/IdNet.Client.Droid/*) if [ "$dir" = "tests/IdNet.Tests/" ]; then owns=1; fi ;;
+                esac
+            done
+            [ $owns -eq 1 ] || continue
+        fi
+        echo "  - $proj"
+        dotnet format "$proj" style --no-restore ${inc[@]+"${inc[@]}"} || fail
+    done < <(grep -oE 'Path="[^"]+\.csproj"' IdNet.slnx | cut -d'"' -f2 | grep -v 'IdNet\.Client\.Droid')
 fi
 
 # Re-stage only files that were already staged (never pull in unrelated work).
