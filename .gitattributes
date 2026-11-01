@@ -1,0 +1,5 @@
+# Keep LF in the repository AND in every working copy, whatever core.autocrlf says (Git for Windows installs
+# core.autocrlf=true system-wide, which checks text files out as CRLF). Matches end_of_line = lf in .editorconfig;
+# without it dotnet format flags every CRLF working copy and the API golden files fail to compare on Windows.
+# Git still detects binary files itself (text=auto) and leaves them untouched.
+* text=auto eol=lf
