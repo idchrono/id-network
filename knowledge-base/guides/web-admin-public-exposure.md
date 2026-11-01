@@ -4,7 +4,7 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B, at: 2026-11-01T17:23:05Z }
 sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
@@ -15,6 +15,9 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
+  - id: plan-download-button
+    resource: https://github.com/idchrono/id-network/issues/27
+    title: "Server web UI: Download button for published artifacts in the Downloads tab"
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
     title: --firewall default-deny; per --trust-proxy value `ufw allow proto tcp from <cidr> to any port <web-port>` / firewalld rich rule (plan vps-external-security-hardening)
@@ -282,6 +285,10 @@ location /downloads/ {               # optional: client downloads over HTTPS
   *manual* first install over plain HTTP is MITM-able. With the location above, hand out
   `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json` must return the same bytes as
   `http://<host>:8789/downloads/manifest.json`.
+  The admin UI's Downloads tab also offers per-artifact **Download** buttons linking to
+  `{origin}/downloads/{version}/{file}` on the same origin without any credential; those links work
+  only where that origin actually proxies `/downloads/` — i.e., with this location in place — and will 404
+  behind a plain `ssh -L` loopback tunnel (`http://localhost:8787`).
 - **Pin the NPM image** (`image: jc21/nginx-proxy-manager:<release tag>`, never `:latest`), then
   `docker compose pull && docker compose up -d` in the compose dir. Upgrade deliberately: re-check `curl -sI` for the
   headers after every bump (the headers-more module is what this snippet relies on).

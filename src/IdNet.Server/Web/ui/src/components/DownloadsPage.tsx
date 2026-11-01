@@ -259,7 +259,17 @@ export default function DownloadsPage() {
                                                     </td>
                                                 )}
                                                 <td role="cell" data-label="platform">{a.platform}</td> {/* app.js:743 */}
-                                                <td role="cell" data-label="file" className="mono dim">{a.file}</td>
+                                                <td role="cell" data-label="file" className="mono dim">
+                                                    {a.file}{" "}
+                                                    {/* plan #27 — public /downloads/ link for this artifact; no query string or credential ever */}
+                                                    <a
+                                                        className="ghost" // same ghost styling as this table's copy/delete buttons
+                                                        href={`${window.location.origin}/downloads/${encodeURIComponent(v.version)}/${encodeURIComponent(a.file)}`}
+                                                        download={a.file}
+                                                    >
+                                                        download
+                                                    </a>
+                                                </td>
                                                 <td role="cell" data-label="size" className="dim">{formatBytes(a.size)}</td>
                                                 <td role="cell" data-label="sha-256">
                                                     {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
