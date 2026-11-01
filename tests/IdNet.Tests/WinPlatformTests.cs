@@ -158,7 +158,7 @@ public class WinPlatformTests
     }
 
     /// <summary>A profile that passes every credential check, so a refusal can only come from the platform.</summary>
-    private static Profile ValidProfile(DesktopApp app) => app.UpsertProfile(new Profile
+    private static Profile ValidProfile(DesktopApp app) => app.AddProfile(new Profile
     {
         Name = "win",
         Host = "192.0.2.10", // TEST-NET-1: never resolved here — the platform refusal comes first

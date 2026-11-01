@@ -7,14 +7,14 @@
     "profiles": [
       {
         "id": "@id@",
-        "name": "default",
-        "host": "",
-        "tcpPort": 7443,
-        "udpPort": 7443,
-        "pskHex": "",
-        "nodeKeyHex": "",
+        "name": "golden-profile",
+        "host": "127.0.0.1",
+        "tcpPort": 1,
+        "udpPort": 1,
+        "pskHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
         "clientId": "",
-        "network": "",
+        "network": "default",
         "deviceName": ""
       }
     ],

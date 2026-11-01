@@ -333,33 +333,39 @@ public sealed class DesktopApp
         }
     }
 
-    /// <summary>Create or update a profile (by <see cref="Profile.Id"/>). Identity fields (node key, client id,
-    /// network, device name) are import-only — a hand edit keeps the stored identity. Returns the stored profile.</summary>
-    public Profile UpsertProfile(Profile p)
+    /// <summary>Rename a stored profile — the only hand edit left (plan #20 import-only profiles): the server address, ports, PSK
+    /// and identity all come from an import. The name is trimmed and made unique among the OTHER profiles, so keeping its own name
+    /// is a no-op. Returns the stored profile, or null for an unknown id; an empty/whitespace name throws
+    /// <see cref="ArgumentException"/> (the API rejects it with a 400 before calling).</summary>
+    public Profile? RenameProfile(string id, string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("'name' is required", nameof(name));
+        }
+
+        lock (_gate)
+        {
+            var existing = _profiles.FirstOrDefault(x => x.Id == id);
+            if (existing is null)
+            {
+                return null;
+            }
+
+            var renamed = existing with { Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != id), name.Trim()) };
+            _profiles[_profiles.IndexOf(existing)] = renamed;
+            ProfileStore.Save(_profiles, _activeId, _profilesPath);
+            return renamed;
+        }
+    }
+
+    /// <summary>Add a NEW profile (test fixtures — the public way in is <see cref="ImportConfig"/>). The name is made
+    /// unique; the profile becomes active only when no valid active profile exists. Returns the stored profile.</summary>
+    internal Profile AddProfile(Profile p)
     {
         lock (_gate)
         {
-            var existing = _profiles.FirstOrDefault(x => x.Id == p.Id);
-            Profile result;
-            if (existing is null)
-            {
-                p = p with { Name = ProfileStore.UniqueName(_profiles, p.Name) };
-                _profiles.Add(p);
-                result = p;
-            }
-            else
-            {
-                p = p with
-                {
-                    Name = ProfileStore.UniqueName(_profiles.Where(x => x.Id != p.Id), p.Name),
-                    NodeKeyHex = existing.NodeKeyHex,
-                    ClientId = existing.ClientId,
-                    Network = existing.Network,
-                    DeviceName = existing.DeviceName,
-                };
-                _profiles[_profiles.IndexOf(existing)] = p;
-                result = p;
-            }
+            var result = AddProfileLocked(p);
             if (_activeId is null || !_profiles.Any(x => x.Id == _activeId))
             {
                 _activeId = result.Id;
@@ -368,6 +374,14 @@ public sealed class DesktopApp
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
             return result;
         }
+    }
+
+    /// <summary>Appends <paramref name="p"/> with a unique name. Caller holds <c>_gate</c> and saves the store.</summary>
+    private Profile AddProfileLocked(Profile p)
+    {
+        p = p with { Name = ProfileStore.UniqueName(_profiles, p.Name) };
+        _profiles.Add(p);
+        return p;
     }
 
     public bool DeleteProfile(string id)
@@ -388,14 +402,9 @@ public sealed class DesktopApp
 
             var name = _profiles[i].Name;
             _profiles.RemoveAt(i);
-            if (_profiles.Count == 0)
-            {
-                _profiles.Add(new Profile());
-            }
-
             if (_activeId == id)
             {
-                _activeId = _profiles[0].Id;
+                _activeId = _profiles.FirstOrDefault()?.Id; // no re-seed: deleting the last profile leaves an empty list and no selection
             }
 
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
@@ -443,9 +452,7 @@ public sealed class DesktopApp
             }
             else
             {
-                imported = imported with { Name = ProfileStore.UniqueName(_profiles, imported.Name) };
-                _profiles.Add(imported);
-                result = imported;
+                result = AddProfileLocked(imported);
             }
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
@@ -464,6 +471,10 @@ public sealed class DesktopApp
         return ImportConfig(cfg.ToJson());
     }
 
+    /// <summary>The connect refusal when the store has no profiles to connect with (profiles come only from an import);
+    /// <c>POST /api/connect</c> maps it to 400.</summary>
+    public const string NoProfileError = "no profile — import a config first";
+
     /// <summary>Connect using the active (or given) profile. Connections are full tunnel (all traffic routes
     /// through the mesh's advertised exit node) unless the machine-wide mesh-only mode is on — plan mesh-only-mode:
     /// then the session joins the mesh with zero host footprint and peers are reachable by overlay IP only.
@@ -478,7 +489,7 @@ public sealed class DesktopApp
 
         if (target is null || target.Length == 0)
         {
-            return "no profile available";
+            return NoProfileError; // the selection is null only when the store has no profiles
         }
 
         Profile? p;

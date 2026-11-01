@@ -20,7 +20,13 @@ internal static class TunnelApi
         new("POST", "/api/connect", async (req, app) =>
         {
             var err = app.RequestConnect(req.Bind<ConnectBody>()?.ProfileId);
-            return err is null ? ApiResponse.Ok(new { ok = true }, ApiStatus.Accepted) : ApiResponse.Err(err, ApiStatus.Conflict);
+            if (err is null)
+            {
+                return ApiResponse.Ok(new { ok = true }, ApiStatus.Accepted);
+            }
+
+            // Nothing to connect with (no profile imported yet) is a bad request, not a conflict with the tunnel's state.
+            return ApiResponse.Err(err, err == App.DesktopApp.NoProfileError ? ApiStatus.BadRequest : ApiStatus.Conflict);
         })
         { ConsumesJson = true },
 

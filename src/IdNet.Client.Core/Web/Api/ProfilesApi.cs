@@ -1,17 +1,17 @@
-using IdNet.Client.Storage;
+using System.Text.Json;
 
 namespace IdNet.Client.Web.Api;
 
-/// <summary>The OS-neutral profiles area (plan android-web-ui-parity task 03): CRUD + the UI's selection (which profile to connect
-/// with next), moved verbatim out of <c>ProfilesEndpoints</c>' lambdas — validation wording, statuses and wire shapes are the contract.
-/// Wire shapes mirror the server admin API.</summary>
+/// <summary>The OS-neutral profiles area (plan android-web-ui-parity task 03): list, rename, delete + the UI's selection (which
+/// profile to connect with next) — validation wording, statuses and wire shapes are the contract. Profiles are import-only (plan #20):
+/// there is no create route (<c>POST /api/profiles</c> gets the host's unknown-route answer), and <c>PUT /api/profiles/{id}</c> changes
+/// the display name only — the server address, ports, PSK and identity come from an imported config.</summary>
 internal static class ProfilesApi
 {
     private sealed record SelectionBody(string? ProfileId);
 
-    // The profile shape is server configuration only: the DNS egress choice (plan client-dns-modes) and the LAN bypass are
-    // machine-local state in GET/PUT /api/routing, and control-channel sealing is unconditional. Unknown fields are ignored.
-    private sealed record ProfileBody(string? Name, string? Host, int? TcpPort, int? UdpPort, string? PskHex);
+    private const string OnlyNameError = "only 'name' can be changed — import a new config to change the server";
+    private const string NameRequiredError = "'name' is required";
 
     /// <summary>This area's routes in their original registration order.</summary>
     public static IReadOnlyList<ApiClientRoute> Routes { get; } =
@@ -28,35 +28,19 @@ internal static class ProfilesApi
         })
         { ConsumesJson = true },
 
-        new("POST", "/api/profiles", (req, app) =>
-        {
-            var b = req.Bind<ProfileBody>();
-            if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
-            {
-                return Task.FromResult(ApiResponse.Err("'name' and 'host' are required", ApiStatus.BadRequest));
-            }
-
-            try { return Task.FromResult(ApiResponse.Ok(new { profile = app.UpsertProfile(FromBody(null, b!)) }, ApiStatus.Created)); }
-            catch (Exception e) { return Task.FromResult(ApiResponse.Err(e.Message, ApiStatus.BadRequest)); }
-        })
-        { ConsumesJson = true },
-
+        // Rename — the only hand edit (plan #20): the body must be a JSON object whose sole key is `name` (matched
+        // case-insensitively, like the binder). The body is validated BEFORE the id is resolved, so a malformed request is a
+        // 400 whatever the target; only a valid rename of an unknown id is a 404.
         new("PUT", "/api/profiles/{id}", (req, app) =>
         {
             var id = req.IdPath!;
-            var b = req.Bind<ProfileBody>();
-            if (b is null || string.IsNullOrWhiteSpace(b.Name) || string.IsNullOrWhiteSpace(b.Host))
+            var error = ReadName(req.Body, out var name);
+            if (error is not null)
             {
-                return Task.FromResult(ApiResponse.Err("'name' and 'host' are required", ApiStatus.BadRequest));
+                return Task.FromResult(ApiResponse.Err(error, ApiStatus.BadRequest));
             }
 
-            try
-            {
-                // Identity fields (node key / client id / network / device name) are import-only — a hand edit
-                // must not change WHO the device is.
-                return Task.FromResult(app.UpsertProfile(FromBody(id, b)) is { } up ? ApiResponse.Ok(new { profile = up }) : ApiResponse.Err($"unknown profile '{id}'", ApiStatus.NotFound));
-            }
-            catch (Exception e) { return Task.FromResult(ApiResponse.Err(e.Message, ApiStatus.BadRequest)); }
+            return Task.FromResult(app.RenameProfile(id, name!) is { } renamed ? ApiResponse.Ok(new { profile = renamed }) : ApiResponse.Err($"unknown profile '{id}'", ApiStatus.NotFound));
         })
         { ConsumesJson = true },
 
@@ -64,13 +48,34 @@ internal static class ProfilesApi
             Task.FromResult(app.DeleteProfile(req.IdPath!) ? new ApiResponse(ApiStatus.NoContent, null) : ApiResponse.Err($"unknown profile '{req.IdPath!}'", ApiStatus.NotFound))),
     ];
 
-    static Profile FromBody(string? id, ProfileBody b) => new()
+    /// <summary>Validates a rename body: a JSON object (else "a JSON object body is required"), no key but <c>name</c> (else
+    /// <see cref="OnlyNameError"/>), and <c>name</c> a non-blank string (else <see cref="NameRequiredError"/>). Returns the error
+    /// text, or null with <paramref name="name"/> set.</summary>
+    private static string? ReadName(string? body, out string? name)
     {
-        Id = id ?? Guid.NewGuid().ToString("N"),
-        Name = b.Name!.Trim(),
-        Host = b.Host!.Trim(),
-        TcpPort = b.TcpPort is > 0 and < 65536 ? b.TcpPort.Value : 7443,
-        UdpPort = b.UdpPort is > 0 and < 65536 ? b.UdpPort.Value : 7443,
-        PskHex = (b.PskHex ?? "").Trim(),
-    };
+        name = null;
+        JsonDocument doc;
+        try { doc = JsonDocument.Parse(body ?? ""); }
+        catch (JsonException) { return "a JSON object body is required"; }
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return "a JSON object body is required";
+            }
+
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (!string.Equals(prop.Name, "name", StringComparison.OrdinalIgnoreCase))
+                {
+                    return OnlyNameError;
+                }
+
+                name = prop.Value.ValueKind == JsonValueKind.String ? prop.Value.GetString() : null;
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(name) ? NameRequiredError : null;
+    }
 }

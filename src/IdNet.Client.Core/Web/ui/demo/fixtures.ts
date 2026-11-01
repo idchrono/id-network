@@ -265,7 +265,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       subnet: "10.77.0.0/16",
     },
     profiles: [
-      { id: "p-home", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, network: "corp", nodeKeyHex: hex(32), pskHex: hex(32) },
+      { id: "p-home", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, network: "corp", nodeKeyHex: hex(32), pskHex: hex(32), clientId: "c-4f2a9e1b", deviceName: "work-laptop" },
       { id: "p-lab", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 41641 },
       { id: "p-travel", name: "travel-backup-amsterdam", host: "203.0.113.77", tcpPort: 443, udpPort: 443, network: "travel" },
     ],

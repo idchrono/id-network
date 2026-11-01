@@ -203,6 +203,9 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 .badge.key { color: var(--accent); }
 .badge.err-badge { color: var(--err); } /* a blocked access rule — the real problem it signals is why this keeps --err */
 .row-actions { text-align: right; }
+/* the zero-profiles empty state in place of the Connection card's profile table (plan import-only-profiles #20): the line + its import button */
+.profiles-empty { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; margin: var(--s3) 0; }
+.profiles-empty p { margin: 0; }
 /* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
 .icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
 .row-actions button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; gap: var(--s1); }
@@ -311,7 +314,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
 .card p { margin: 6px 0; font-size: 13px; }
 .card .field { margin: 12px 0 0; }
-.card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+.card .field label, .card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
 .card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .card .check { margin: 12px 0 0; }
 .card .field-row { display: flex; gap: 10px; }

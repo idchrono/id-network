@@ -6,6 +6,18 @@ tags: [linux, desktop, client]
 status: stable
 generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
+  - id: plan-import-only-profiles
+    resource: https://github.com/idchrono/id-network/issues/20
+    title: 'Clients: import-only profiles'
+  - id: profile-store
+    resource: src/IdNet.Client.Core/Storage/ProfileStore.cs
+    title: Load seeds nothing — missing/corrupt/empty file → empty list + null selection; legacy blank seed (no node key and no host) dropped
+  - id: profiles-api
+    resource: src/IdNet.Client.Core/Web/Api/ProfilesApi.cs
+    title: profiles area — list, name-only PUT rename, delete, selection; no create route
+  - id: tunnel-api
+    resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
+    title: POST /api/connect — 400 for DesktopApp.NoProfileError, 409 for every other refusal
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -192,13 +204,16 @@ is supported.
 
 Named profiles persist as one JSON object at **`~/.config/idnet/profiles.json`**
 (`{"profiles":[…],"active":"<id>"}`) created **0600** — a profile is credential material (it carries the device's
-private key + network PSK). Missing or corrupt file → reseeded with one empty profile, so the UI always has
-something to select. Unknown keys are ignored on load and dropped on the next save; there is no per-profile connect
+private key + network PSK). **Profiles are import-only** (plan #20): a profile comes only from importing a
+server-generated config, so the store seeds nothing — a missing, corrupt or empty file loads as an empty list with no
+selection, and the UI points at "import config" (see [the empty state](#spa-architecture-webuisrc)). A stored
+profile with neither a node key nor a host — the blank profile older builds seeded into an empty store — is dropped
+on load. Deleting the last profile likewise leaves an empty list and no selection. Unknown keys are ignored on load and dropped on the next save; there is no per-profile connect
 mode (the connect mode is the machine-wide [route mode](../features/exit-routing/route-modes.md) in `routing.json`).
 
 The store also keeps the **last UI selection**: `active` is the profile id to connect with next. A reopened web UI
 restores it, so the user picks nothing twice. A dangling selection (its profile deleted) falls back to the first
-profile on load. The selected exit-node gateway is **not** a profile field: the Full-tunnel target lives in `routing.json`'s `ExitNodes.Default` (missing = auto-pick on every start)
+profile on load, or to none when no profile is left. The selected exit-node gateway is **not** a profile field: the Full-tunnel target lives in `routing.json`'s `ExitNodes.Default` (missing = auto-pick on every start)
 (Android behaves identically since plan android-web-ui-parity).
 
 Machine-local routing settings live in a separate file, **`~/.config/idnet/routing.json`** (`{"LocalSubnets":[…]}`,
@@ -232,10 +247,13 @@ Routing → Traffic rules):
   And no local-subnet field: LAN bypass is a machine-local routing setting (`routing.json`, above). Like any unknown
   key, such fields in a body or file are ignored on load and dropped on the next save.
 - **Identity (import-only)**: `NodeKeyHex` (the server-minted private key), `ClientId` (revocation target in the
-  server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A hand edit — profile `PUT`
-  or the web form — **cannot change these**: `UpsertProfile` overwrites them with the stored values, so editing a
-  profile can never change *who* the device is. A profile missing a node key or network cannot connect — Connect
-  refuses it with a hint to re-import a fresh config.
+  server's `clients.json`), `Network` (hosted network id), `DeviceName` (the DNS label). A profile missing a node key
+  or network cannot connect — Connect refuses it with a hint to re-import a fresh config.
+
+The **only hand edit is the display name**: `DesktopApp.RenameProfile(id, name)` trims the name and makes it unique
+among the other profiles; it touches nothing else. The server address, ports, PSK and identity all come from an
+import — to change the server, import a new config. There is no way to create a profile by hand (no create route,
+no "+ new profile" button); `DesktopApp.AddProfile` is internal, for test fixtures.
 
 **Import** comes in two shapes and both end in the same path: `POST /api/import` (raw body = a config JSON
 verbatim) or `POST /api/import-link { "url": "http://…/join/…" }` (the one-time link — the server's web UI is the
@@ -256,18 +274,22 @@ contract style as the server UI: Bearer token on `Authorization`, with a **`?tok
 android-web-ui-parity the handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,
 `ClientApiRegistry`) and this section is served through `AspNetApiAdapter` — the same registry the Android WebView
 dispatcher resolves intercepted requests against, pinned byte-for-byte by golden contract tests
-(`tests/IdNet.Tests/goldens`).
+(`tests/IdNet.Tests/goldens`). The profile goldens pin the import-only contract: `profiles-empty` (no profile),
+`profiles-idle` (one fixture profile), `profile-rename-ok`, `profile-update-forbidden-field`, `profile-update-empty-name`,
+`profile-update-unknown` (404), `profile-create-gone` (the desktop 405 for `POST /api/profiles`) and `connect-no-profile`
+(the 400); the old `profile-create-ok` / `profile-create-missing-fields` are gone with the create route.
 
 | endpoint | what it does |
 |---|---|
  | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
  | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` means "not an exit node", so a mesh-only session reports both true),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
-  | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, as resolved by `DesktopApp.ConnectRouteMode`); **409** + `error` for bad/missing profile, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
+  | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, as resolved by `DesktopApp.ConnectRouteMode`); **400** `no profile — import a config first` (`DesktopApp.NoProfileError`) when the store has no profile at all; **409** + `error` for every other refusal — unknown profile id, empty or non-hex PSK, no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
 | `POST /api/disconnect` | 202; teardown is async, the UI follows state via SSE |
- | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above) |
+ | `GET /api/profiles` | `{profiles:[…], activeId}` — `activeId` is the persisted selection (see above); with no profile the answer is `{profiles:[]}` (`activeId` null, so omitted) |
  | `POST /api/selection` | `{profileId?}` — persist which profile to connect with next; the UI calls it on every dropdown change so a reopened window restores it → 200 `{ok}`; **400** unknown target. Other body fields are ignored |
-| `POST /api/profiles` | create (name+host required; 201); `PUT /api/profiles/{id}` update (identity fields preserved; 404 unknown); `DELETE /api/profiles/{id}` (204; 404; 500-refusal when the tunnel is on it). Profiles carry no mode; unknown body fields are ignored |
+| `PUT /api/profiles/{id}` | rename — the only hand edit: the body must be a JSON object whose only key is `name` → 200 `{profile}`; **400** `only 'name' can be changed — import a new config to change the server` for any other key, `'name' is required` for a blank/non-string name, `a JSON object body is required` for anything but an object. The body is checked before the id, so only a valid rename of an unknown id is a **404**. There is no create route: profiles come only from `POST /api/import` / `/api/import-link`, and `POST /api/profiles` gets the host's unknown-route answer (desktop: 405 with an empty body; Android: 404 `no route POST /api/profiles`) |
+| `DELETE /api/profiles/{id}` | 204; 404 unknown; 500-refusal when the tunnel is on it. Deleting the last profile leaves the list empty (no re-created placeholder) |
  | `GET /api/gateways` | `{gateways:[{nodeIdHex,name,overlayIp,version}], activeGateway}` — the exit-nodes currently advertised in the mesh (live snapshot; empty when disconnected or none present) and which one is routing traffic now |
  | `POST /api/gateway/select` | `{nodeIdHex?}` → 200 `{ok}` — switch the preferred exit-node **at runtime, no reconnect**: null/absent clears it back to auto-pick; the node id must be in the current gateway list, or `local` (this device) in a Full-tunnel session (**400** otherwise). Triggers immediate re-routing of traffic (see [Exit-node selection](#exit-node-selection)). On a platform without per-destination routing (Android) a pick that crosses the connect-time local/non-local target answers 200 `{ok, appliesAtNextConnect: true, message}` and switches nothing |
 | `POST /api/diag/run` | runs the layered diagnostics suite synchronously (≤ ~20 s) against the live app → `{runId,startedUtc,durationMs,layers:[{layer,checks:[{id,title,status(pass\|warn\|fail\|skip),detail,hint?,durationMs}]}]}`; concurrent second run → **409**; completed checks stream as SSE `diag-progress {checkId,status}` frames — [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md) |
@@ -323,11 +345,16 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   (`ServerChip` `#chip-server` · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
   line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head (import / new profile) plus three
+  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile) plus three
   stacked `.conn-settings` lines (the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
-   `ProfileModal`, `ImportModal`); the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
+   `ProfileModal` — "Edit profile": one `#f-name` input plus read-only rows for server host, tcp/udp port, device name and
+   client id (`#f-host`, `#f-tcp`, `#f-udp`, `#f-device`, `#f-client`), no PSK shown; save sends `PUT /api/profiles/{id}`
+   with exactly `{name}`; `ImportModal`). **Zero-profile state** (plan #20): `#profile-select` holds only the placeholder
+   "no profile — import a config", `#toggle` is disabled ("import a config first") unless a session is up — a live
+   session can still be disconnected — and `ProfilesTable` gives way to `#profiles-empty`, a "no profiles yet" line with an
+   `#profiles-empty-import` button that opens the same `ImportModal`. The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
    and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
   `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
   `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one

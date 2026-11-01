@@ -3,6 +3,7 @@
 //   npm run dev:demo                                 → open http://localhost:5173/?token=demo
 //   npm run dev:demo -- --port 5199 --strictPort     (any vite CLI args pass through)
 //   IDNET_UI_DEMO_PLATFORM=android9 npm run dev:demo  (the host to pretend to be — fixtures.ts DEMO_PLATFORMS; default linux)
+//   IDNET_UI_DEMO_PROFILES=none npm run dev:demo      (a fresh install: no profile imported yet, idle — plan import-only-profiles #20)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -163,16 +164,16 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "POST /api/stats/:id": // /api/stats/clear
       return [200, {}];
     case "GET /api/profiles":
-      return [200, { profiles: s.profiles, activeId: s.activeId }];
-    case "POST /api/profiles": {
-      const profile = { ...(b as unknown as Profile), id: mint("p-") };
-      s.profiles.push(profile);
-      return [200, { profile }];
-    }
+      return [200, { profiles: s.profiles, ...(s.activeId && { activeId: s.activeId }) }]; // a null activeId is omitted, like the host's serializer
+    // plan import-only-profiles (#20): no POST /api/profiles (profiles come only from an import — it falls to the 404 below); a PUT is a
+    // rename like ProfilesApi: the body's only key is a non-blank name, checked before the id lookup
     case "PUT /api/profiles/:id": {
+      if (Object.keys(b).some((k) => k !== "name")) return [400, { error: "only 'name' can be changed — import a new config to change the server" }];
+      const name = typeof b.name === "string" ? b.name.trim() : "";
+      if (!name) return [400, { error: "'name' is required" }];
       const i = s.profiles.findIndex((p) => p.id === id);
-      if (i < 0) return [404, { error: "no such profile" }];
-      s.profiles[i] = { ...s.profiles[i], ...(b as Partial<Profile>), id };
+      if (i < 0) return [404, { error: `unknown profile '${id}'` }];
+      s.profiles[i] = { ...s.profiles[i], name };
       return [200, { profile: s.profiles[i] }];
     }
     case "DELETE /api/profiles/:id":
@@ -189,6 +190,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       return [200, {}];
     case "POST /api/connect":
     case "POST /api/disconnect":
+      if (res === "connect" && s.profiles.length === 0) return [400, { error: "no profile — import a config first" }]; // TunnelApi's answer
       s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle", routeMode: res === "connect" ? ((s.routing.routeMode as RouteMode | undefined) ?? "full") : null }; // the live mode: what was stored at connect, none while idle
       broadcastState();
       return [200, {}];
@@ -266,6 +268,12 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
 
 export default function demoPlugin(): Plugin {
   const s = createDemoState(process.env.IDNET_UI_DEMO_PLATFORM || "linux");
+  if (process.env.IDNET_UI_DEMO_PROFILES === "none") {
+    // the zero-profiles empty state: nothing imported yet, so nothing to be connected with either
+    s.profiles = [];
+    s.activeId = null;
+    s.st = { ...s.st, state: "idle", status: "idle", routeMode: null, overlayIp: null, activeGateway: null };
+  }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   const broadcastState = () => streams.forEach((r) => frame(r, "state", s.st));
