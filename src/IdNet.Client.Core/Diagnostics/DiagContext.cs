@@ -64,9 +64,9 @@ public sealed class DiagContext
     /// <see cref="Settings"/> when that is a <c>Storage/RoutingSettings</c> (no degradation info), else the check Skips.</summary>
     public Func<DiagDnsEgress?>? DnsEgressProvider { get; init; }
 
-    /// <summary>Data-plane rows for <c>peer-path</c>: one per directory peer — liveness from the state projection joined with
-    /// the engine's endpoint path state (<c>Engine.PeerPaths</c>: candidates / confirmed direct / relay-pinned last rx). The
-    /// wiring joins both each call; tests fabricate rows directly. Null → the check reports Skip.</summary>
+    /// <summary>Data-plane rows for <c>peer-path</c>: one per directory peer — online flag and last-seen stamp from the state
+    /// projection (<c>Engine.Peers</c>). The wiring projects it each call; tests fabricate rows directly. Null → the check
+    /// reports Skip.</summary>
     public Func<IReadOnlyList<DiagPeerPath>?>? PeerPathsProvider { get; init; }
 
     /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name,

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
@@ -759,8 +759,8 @@ reassignment (a server restart resets its allocator) still uses the interface-re
 ## Data-plane transport (UDP / TCP)
 
 Plan tcp-data-transport: a machine-wide, manual choice of how this device's mesh traffic travels — `udp` (default:
-direct peer-to-peer where possible, server relay as fallback) or `tcp` (every frame over ONE TCP data-link to the
-coordination server, relay-only — for networks where UDP is lossy, policed or blocked). Mechanics:
+UDP to the coordination server, which relays every frame) or `tcp` (every frame over ONE TCP data-link to the
+coordination server — for networks where UDP is lossy, policed or blocked). Either way the data plane is relay-only. Mechanics:
 [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link); when to use it and the TCP-over-TCP caveat:
 [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
 
@@ -776,7 +776,7 @@ coordination server, relay-only — for networks where UDP is lossy, policed or 
 - **Escape routes.** The data-link dials the same server address as the control channel, so Linux full tunnel marks it
   (`SO_MARK`) and the macOS (`route add -host <server>`) / Windows (`<server>/32`) escape host routes — destination-only,
   no protocol selector — cover it exactly like control TCP and UDP (real-host verification remains a deployment item).
-- An exit node may run with tcp; its clients' exit traffic then always transits the server.
+- An exit node may run with tcp; its clients' exit traffic transits the server either way (relay-only data plane).
 
 ## Service mode (headless)
 

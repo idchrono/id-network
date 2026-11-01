@@ -57,7 +57,7 @@ public class MeshStatsTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
 
         // three packets, 10/20/30 payload bytes -> 30/40/50 IP bytes each
         obsA.Write(FakeIpv4(b.OverlayIp!, "0123456789", src: a.OverlayIp));
@@ -163,7 +163,7 @@ public class MeshStatsTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
 
         // One real packet establishes the A->B session; afterwards the link sits idle and only sweeps run.
         obsA.Write(FakeIpv4(b.OverlayIp!, "idle", src: a.OverlayIp));

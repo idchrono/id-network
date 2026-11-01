@@ -4,8 +4,11 @@ title: Security model & limitations
 description: Trust model, what the data plane protects, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
+  - id: plan-relay-only
+    resource: https://github.com/idchrono/id-network/issues/15
+    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -29,7 +32,7 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 - **The network PSK** is the root authorization + stealth secret of the (single) hosted network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them).
 - **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join on the shared PSK alone.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
-- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Peer-to-peer traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. It can, however, always see *who talks to whom* and control directory/endpoint data (see below).
+- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Member-to-member traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. Since the data plane is relay-only, every member-to-member frame transits the server: it always sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below).
 
 ## What the data plane does protect
 
@@ -46,18 +49,16 @@ Between two nodes that completed a handshake:
 - **The network PSK is still the root secret.** Anyone holding a network's PSK can MAC a join for a keypair they know — but that keypair must also have an unrevoked record, and a determined PSK-holder cannot mint one (that needs the web admin token). Impersonating a *recorded* device id is blocked (the pubkey must match the minted key), and a *new* keypair is refused on every network (`default` included). The PSK remains the authorization + stealth root, so its compromise still exposes the network's stealth keys and enables offline analysis — it just no longer admits unrecorded devices. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
 - **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 
-### Endpoint discovery can be poisoned
-A node's public endpoint is whatever UDP source address the server observed (`WhoAmI` or a relayed frame). An attacker on-path could try to spoof it and steer traffic (downgrade direct→relay, or DoS a peer by poisoning its recorded address). *Not implemented mitigations:* signed echo verification of endpoints, or pinning endpoints through the authenticated control channel.
+### Relay target can be hijacked (spoofed `ObservedUdp`)
+The data plane is relay-only, so the server delivers every frame addressed to a UDP member to that member's `ObservedUdp` — the source address of the last `WhoAmI` or relayed frame carrying its node id (`CoordinationServer.RecordObserved`). The envelope's `srcId` is not authenticated, and the server accepts plain (unsealed) envelopes from any source (kept for the embedded exit's plain loopback link), so anyone who knows a member's 16-byte node id can send one datagram claiming it and become that member's relay target. Frames stay AEAD-protected end to end — the attacker gets ciphertext and traffic volume/timing, never plaintext, and cannot inject (it lacks the session keys) — but the victim is blackholed until its next `WhoAmI` (≤ 10 s) or relayed frame moves the target back; repeated spoofing is a sustained DoS. Members on the tcp transport are immune (frames go to their bound data-link, which needs the registration's `DataToken`). *Not implemented mitigations:* bind the relay target to an authenticated source (a per-client key MAC over `WhoAmI` / every relayed frame — the planned per-client keys work), or stop accepting plain envelopes from non-loopback sources.
 
 ### Handshake hardening gaps
 - **Handshake→transport binding is implicit.** The stored transcript hash isn't mixed into transport keys nor used as AAD on the first frame — a cheap splice-resistance improvement that's still TODO (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **No key rotation / ratchet** within a long-lived session; no PSK in the handshake. Re-handshakes reset counters but don't continuously rotate.
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 
-### NAT traversal is best-effort
-`PunchRequest`/`PunchHint` provide simultaneous-open signaling and relay covers failures, but there's no full ICE / port-prediction — symmetric-NAT pairs typically fall back to relay (slower, server sees traffic volume). `Ping`/`Pong` keepalive and direct-path confirmation are now dispatched in the agent: idle session-ready peers get an encrypted empty-`Data` probe (proves path *and* keys), a handshake-in-flight peer gets plaintext Pings; stale sessions (no authenticated reply for 3× the keepalive interval while sending) are torn down and re-handshaked.
-
 ### Server is a single point of failure & metadata sink
+- **It is the only data path.** The data plane is relay-only (every member-to-member byte crosses the server twice — in and out), so a server outage stops all mesh traffic, not just new joins, and the server's bandwidth bounds the mesh's.
 - Network definitions (the single `default` network's PSK) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
 - The server (and anyone watching it) sees connection timing and which members exchange traffic — the standard metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and (in the default `system` mode) the tunneled DNS queries of its exit users.
 
@@ -137,7 +138,7 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 ### Single network
 
 - The server hosts exactly one network (`default`, `100.64.0.0/16`): network creation/renaming/deletion are removed, so there is no per-network partitioning left to reason about — one directory, one relay set, one stealth box. What was "per-network isolation" is now simply "the server's boundary": a node keypair joins THE network or is refused.
-- The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership. Two nodes could still complete a direct handshake if they learned each other's public keys and endpoints out of band. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
+- The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership, and the relay forwards any member's frame to any other member by node id. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
-Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · endpoint verification via control channel · bind handshake transcript into transport keys / first-frame AAD · full ICE hole-punching with port prediction · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · authenticated relay target (per-client key over `WhoAmI` / relayed frames) · bind handshake transcript into transport keys / first-frame AAD · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

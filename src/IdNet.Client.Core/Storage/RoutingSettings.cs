@@ -272,7 +272,7 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>The data-plane transport for the next connect (plan tcp-data-transport): <see cref="DataTransport.Udp"/>
-    /// (direct P2P where possible, server relay otherwise) or <see cref="DataTransport.Tcp"/> (every frame over one TCP
+    /// (every frame as a UDP datagram to the server relay) or <see cref="DataTransport.Tcp"/> (every frame over one TCP
     /// data-link to the coordination server). One machine-wide choice, applied at CONNECT time only — a live session keeps
     /// the transport it connected with. A missing key (pre-feature files) or an unrecognized hand edit reads as udp.</summary>
     public DataTransport Transport { get { lock (_gate) { return ParseTransport(_transport) ?? DataTransport.Udp; } } }

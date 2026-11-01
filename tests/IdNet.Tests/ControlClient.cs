@@ -168,7 +168,7 @@ internal sealed class MeshServerFixture : IAsyncDisposable
 
     /// <summary>Mint a record and build a MeshNode ready for StartAsync on <paramref name="tun"/>, dialing the
     /// server's ephemeral ports. <paramref name="with"/> tweaks the Options via a record with-expression
-    /// (ForceRelay, AdvertiseGateway, DnsServers, KeepaliveInterval, ...).</summary>
+    /// (AdvertiseGateway, DnsServers, KeepaliveInterval, ...).</summary>
     public MeshNode Node(ITun tun, string? name = null,
         Func<MeshNode.Options, MeshNode.Options>? with = null)
     {
@@ -180,6 +180,31 @@ internal sealed class MeshServerFixture : IAsyncDisposable
             Name: cfg.Name);
         var opts = with?.Invoke(baseOpts) ?? baseOpts;
         return new MeshNode(kp, Convert.FromHexString(cfg.PskHex), tun, opts);
+    }
+
+    /// <summary>Relay-ready: the server has observed every node's UDP source (its relay send target — <c>ObservedUdp</c>
+    /// is learned from the first WhoAmI probe) and every node holds every other one in its peer directory (overlay IP
+    /// known). Use it as the "peers can exchange traffic" wait instead of anything endpoint-based.</summary>
+    public bool RelayReady(params MeshNode[] nodes) => RelayReady(Server, nodes);
+
+    /// <inheritdoc cref="RelayReady(MeshNode[])"/>
+    public static bool RelayReady(CoordinationServer server, params MeshNode[] nodes)
+    {
+        var members = server.SnapshotMembers();
+        foreach (var n in nodes)
+        {
+            if (!members.Any(m => m.NodeIdHex == n.NodeIdHex && m.ObservedUdp is not null))
+            {
+                return false;
+            }
+
+            var known = n.GetPeers();
+            if (!nodes.All(o => o == n || known.Any(p => p.NodeIdHex == o.NodeIdHex && p.OverlayIp is not null)))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     public ValueTask DisposeAsync() => Server.DisposeAsync();

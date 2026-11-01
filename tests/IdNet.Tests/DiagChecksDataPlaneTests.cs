@@ -9,7 +9,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The DataPlane/Egress doctor checks (plan diagnostics-doctor-page task 05): peer-path across fabricated directory
-/// joins (pass / offline-warn / no-path-warn / drop-growth detection with scripted two-sample counters), and gateway-egress
+/// joins (pass / offline-warn / drop-growth detection with scripted two-sample counters), and gateway-egress
 /// against stubbed ip-echo handlers — every network touch goes through context hooks, so nothing dials out and the sample
 /// spacing is a completed task: no test sleeps.</summary>
 public class DiagChecksDataPlaneTests
@@ -18,11 +18,9 @@ public class DiagChecksDataPlaneTests
 
     private static readonly DateTime BaseStart = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    /// <summary>A diag peer row: online by default, path knobs per test (direct endpoint / relay pin / candidate list).</summary>
-    private static DiagPeerPath Peer(
-        string name, bool online = true, DateTime? lastSeenUtc = null,
-        string? direct = null, IReadOnlyList<string>? candidates = null, bool relay = false)
-        => new($"node-{name}", name, online, lastSeenUtc, candidates ?? [], direct, relay);
+    /// <summary>A diag peer row: online by default, liveness knobs per test (online flag / last-seen stamp).</summary>
+    private static DiagPeerPath Peer(string name, bool online = true, DateTime? lastSeenUtc = null)
+        => new($"node-{name}", name, online, lastSeenUtc);
 
     /// <summary>A live-session stats frame carrying only the drops under observation (counters otherwise flat).</summary>
     private static StatsSnapshot SnapWithDrops(StatsDrops drops)
@@ -58,20 +56,23 @@ public class DiagChecksDataPlaneTests
         var result = await new PeerPathCheck().RunAsync(PeerCtx([]), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Skip, result.Status); // connected but nobody else in the mesh — nothing to trace
-        Assert.Contains("empty mesh directory", result.Detail);
+        Assert.Contains("empty mesh peer list", result.Detail);
     }
 
     [Fact]
-    public async Task PeerPath_Pass_AllOnlineWithPaths_CountersStable()
+    public async Task PeerPath_Pass_AllOnline_CountersStable()
     {
         var drops = new StatsDrops(5, 0, 0, 0, 0, 0, 0); // nonzero but FLAT across both samples → no growth signal
-        var peers = new[] { Peer("alice", direct: "1.2.3.4:7001"), Peer("bob", relay: true) };
+        var peers = new[] { Peer("alice"), Peer("bob") };
         var result = await new PeerPathCheck().RunAsync(PeerCtx(peers, SnapWithDrops(drops)), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Contains("alice: online, direct 1.2.3.4:7001", result.Detail);
-        Assert.Contains("bob: online, relay", result.Detail);
+        Assert.Contains("alice: online", result.Detail);
+        Assert.Contains("bob: online", result.Detail);
         Assert.Contains("stable", result.Detail);
+        Assert.DoesNotContain("direct", result.Detail); // relay-only data plane: no per-peer path wording left
+        Assert.DoesNotContain("relay", result.Detail);
+        Assert.DoesNotContain("candidate", result.Detail);
         Assert.Null(result.Hint);
     }
 
@@ -80,8 +81,8 @@ public class DiagChecksDataPlaneTests
     {
         var peers = new[]
         {
-            Peer("alice", direct: "1.2.3.4:7001"),
-            Peer("carol", online: false, lastSeenUtc: DateTime.UtcNow - TimeSpan.FromSeconds(90), candidates: ["5.6.7.8:9"]),
+            Peer("alice"),
+            Peer("carol", online: false, lastSeenUtc: DateTime.UtcNow - TimeSpan.FromSeconds(90)),
         };
         var result = await new PeerPathCheck().RunAsync(PeerCtx(peers), CancellationToken.None);
 
@@ -92,38 +93,28 @@ public class DiagChecksDataPlaneTests
     }
 
     [Fact]
-    public async Task PeerPath_Warn_OnOnlinePeerWithoutPath_HintsFm5()
-    {
-        var peers = new[] { Peer("dave") }; // online but no endpoint learned and never heard from — nothing routes to it
-        var result = await new PeerPathCheck().RunAsync(PeerCtx(peers), CancellationToken.None);
-
-        Assert.Equal(DiagStatus.Warn, result.Status);
-        Assert.Contains("no-path", result.Detail);
-        Assert.Contains("FM5", result.Hint); // stale-endpoint / handshake-loop signature
-    }
-
-    [Fact]
     public async Task PeerPath_Warn_OnGrowingDropCountersWithCounts()
     {
-        var peers = new[] { Peer("alice", direct: "1.2.3.4:7001"), Peer("bob", relay: true) };
+        var peers = new[] { Peer("alice"), Peer("bob") };
         var first = SnapWithDrops(new StatsDrops(NoPeer: 2, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 0, StaleSessions: 0, AccessBlocked: 0));
         var second = SnapWithDrops(new StatsDrops(NoPeer: 5, NoExit: 0, Unroutable: 0, QueueOverflow: 0, RxAuthFailed: 1, StaleSessions: 0, AccessBlocked: 0));
         var result = await new PeerPathCheck(sampleSpacing: TimeSpan.FromSeconds(2)).RunAsync(PeerCtx(peers, first, second), CancellationToken.None);
 
-        Assert.Equal(DiagStatus.Warn, result.Status); // paths look fine but frames are dying locally — growth is the tell
+        Assert.Equal(DiagStatus.Warn, result.Status); // peers look online but frames are dying locally — growth is the tell
         Assert.Contains("no-peer +3", result.Detail);
         Assert.Contains("auth-failed +1", result.Detail);
         Assert.DoesNotContain("no-exit", result.Detail); // flat reasons stay out of the report
-        Assert.Contains("FM5", result.Hint);
+        Assert.Contains("handshake", result.Hint); // stale-session / handshake-loop signature
+        Assert.DoesNotContain("direct", result.Hint); // relay-only data plane: the hint names no per-peer path
     }
 
     [Fact]
-    public async Task PeerPath_Pass_EvaluatesPathsOnly_WithoutStatsSource()
+    public async Task PeerPath_Pass_EvaluatesOnlineStateOnly_WithoutStatsSource()
     {
-        var peers = new[] { Peer("alice", direct: "1.2.3.4:7001") };
+        var peers = new[] { Peer("alice") };
         var result = await new PeerPathCheck().RunAsync(PeerCtx(peers), CancellationToken.None); // no stats snapshots → no StatsSnapshotProvider
 
-        Assert.Equal(DiagStatus.Pass, result.Status); // no counters to compare is not a verdict against the paths
+        Assert.Equal(DiagStatus.Pass, result.Status); // no counters to compare is not a verdict against the peers
         Assert.Contains("not observed", result.Detail);
     }
 

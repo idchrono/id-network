@@ -60,7 +60,7 @@ describe("Dashboard tab", () => {
         expect(root.querySelector("#traffic-empty")).not.toBeNull(); // and the empty traffic table gets its hint line
     });
 
-    it("per-device rows show both months with the exit subset only where non-zero, plus the footnote", async () => {
+    it("per-device rows show both months with the exit subset only where non-zero, and no relay-only footnote", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
         const root = view.container;
         const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
@@ -72,7 +72,9 @@ describe("Dashboard tab", () => {
         expect(rows[0].cells[1].querySelector(".dash-exit-sub")?.textContent).toContain("exit ↑400 B ↓500 B"); // exit sub-line where non-zero
         expect(rows[0].cells[2].querySelector(".dash-exit-sub")).toBeNull(); // previous month had no exit traffic
         expect(rows[1].cells[0].textContent).toContain("bb02cc03…"); // unknown id falls back to its short nodeIdHex
-        expect(root.textContent).toContain("only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here.");
+        // the data plane is relay-only, so the ledger sees all traffic — the old "only relayed traffic is counted" caveat is gone
+        expect(root.textContent).not.toContain("only traffic relayed through this server is counted");
+        expect(root.textContent).not.toMatch(/direct peer.to.peer/);
     });
 
     it("renders the selected range's slice of the cached history, with a 1h/4h/12h selector defaulting to 1h", async () => {

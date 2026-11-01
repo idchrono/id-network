@@ -14,7 +14,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>End-to-end: two mesh agents + a coordination server, all in-process over real localhost UDP/TCP,
-/// exchanging an encrypted IP packet through loopback TUN devices. Covers both the direct path and forced relay.
+/// exchanging an encrypted IP packet through loopback TUN devices, always via the server relay (the data plane is relay-only).
 /// Every node is a per-client device (web-UI-minted record + node key).</summary>
 public class IntegrationTests
 {
@@ -68,7 +68,8 @@ public class IntegrationTests
         }
     }
 
-    private static async Task RunDeliveryScenarioAsync(bool forceRelay)
+    [Fact]
+    public async Task Delivers_Packet_Via_Relay()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var fx = MeshServerFixture.Create(Psk);
@@ -78,7 +79,7 @@ public class IntegrationTests
         var (tunB, obsB) = LoopbackTun.CreatePair();
 
         await using var a = fx.Node(tunA);
-        await using var b = fx.Node(tunB, with: o => o with { ForceRelay = forceRelay });
+        await using var b = fx.Node(tunB);
 
         // B listens for whatever arrives on its TUN (i.e. the decrypted packet A sent).
         var gotB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -87,15 +88,15 @@ public class IntegrationTests
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
 
-        // Wait until each side has learned the other's reachable UDP endpoint (server broadcast it after WhoAmI).
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 8_000);
+        // Wait until the relay can reach both sides (server observed each UDP source via WhoAmI) and each knows the other.
+        await WaitUntilAsync(() => fx.RelayReady(a, b), 8_000);
 
         // Inject an IP packet into A's TUN destined for B's overlay address.
         var payload = "ping-over-mesh";
         obsA.Write(FakeIpv4(b.OverlayIp!, payload, src: a.OverlayIp));
 
         var arrived = await gotB.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
-        Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..])); // same bytes survived encrypt->relay/direct->decrypt
+        Assert.Equal(payload, System.Text.Encoding.UTF8.GetString(arrived[20..])); // same bytes survived encrypt->relay->decrypt
     }
 
     /// <summary>Split mode with Options.DnsServers: packets to the configured resolver must reach the gateway, packets
@@ -116,7 +117,7 @@ public class IntegrationTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.HasGateway && a.GetEndpointsFor(b.NodeIdHex).Count > 0, 8_000);
+        await WaitUntilAsync(() => a.HasGateway && fx.RelayReady(a, b), 8_000);
 
         obsA.Write(FakeIpv4(IPAddress.Parse("9.9.9.9"), "not-dns-must-be-dropped", src: a.OverlayIp)); // external but NOT on the dns list
         using var quiet = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -128,9 +129,6 @@ public class IntegrationTests
         var got = await arrived.Reader.ReadAsync();
         Assert.Equal("dns-query-over-tunnel", System.Text.Encoding.UTF8.GetString(got[20..])); // the resolver query rode the mesh to the exit node
     }
-
-    [Fact] public Task Delivers_Packet_Direct() => RunDeliveryScenarioAsync(forceRelay: false);
-    [Fact] public Task Delivers_Packet_Via_Relay() => RunDeliveryScenarioAsync(forceRelay: true);
 
     /// <summary>A join/leave is announced once on the server and to every already-connected peer — and endpoint-only
     /// refreshes (server rebroadcasts PeerJoined as addresses are learned) must NOT be mistaken for extra joins.</summary>
@@ -165,7 +163,7 @@ public class IntegrationTests
             // The observer's directory lists the joiner by device name (hostname), i.e. GetPeers() is populated for display.
             await WaitUntilAsync(() => observer.GetPeers().Any(p => p.NodeIdHex == joiner.NodeIdHex && !string.IsNullOrEmpty(p.Name)));
 
-            // Let endpoint refreshes settle, then assert each id was announced as a join exactly once.
+            // Let any late directory traffic settle, then assert each id was announced as a join exactly once.
             await Task.Delay(300, cts.Token);
             Assert.Equal(1, Count(serverEvents, e => e.id == joiner.NodeIdHex && e.joined));
             Assert.Equal(1, Count(obsEvents, e => e.id == joiner.NodeIdHex && e.joined));
@@ -415,7 +413,7 @@ public class IntegrationTests
         await node.StartAsync(cts.Token); // would throw if the sniffing server failed to open our sealed register
 
         var box = new StealthBox(StealthBox.DeriveKey(Psk, "idnet-stealth-udp-v1")); // same derivation the node uses for its own datagrams
-        Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.Ping, Identity.FromDisplay(node.NodeIdHex), Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
+        Assert.True(box.TryOpen(box.Seal(Wire.Encode(UdpType.WhoAmI, Identity.FromDisplay(node.NodeIdHex), Identity.FromDisplay(node.NodeIdHex), []), 32), out _));
 
         // A plain client on the same server still works (mixed mode) — explicit Stealth = false escape hatch.
         await using var plain = fx.Node(LoopbackTun.CreatePair().A, with: o => o with { Stealth = false });
@@ -657,7 +655,7 @@ public class IntegrationTests
         Assert.True(client.HasGateway);
 
         // A non-mesh destination must be encrypted toward the advertised gateway and surface on its TUN for NAT egress —
-        // even though every endpoint here is loopback (direct sends are skipped in favor of relay).
+        // the frames go through the server relay like every other data-plane frame.
         obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "egress-via-exit", src: client.OverlayIp));
 
         var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);

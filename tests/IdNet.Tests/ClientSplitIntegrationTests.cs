@@ -96,9 +96,9 @@ public class ClientSplitIntegrationTests
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
 
-        // Both admitted via the per-client path (overlay IPs assigned) and each learned the other's endpoint.
+        // Both admitted via the per-client path (overlay IPs assigned), observed by the server and known to each other.
         await WaitUntilAsync(() => a.OverlayIp is not null && b.OverlayIp is not null
-            && a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0, 12_000);
+            && MeshServerFixture.RelayReady(server, a, b), 12_000);
 
         // The server lists both as live members of the default network.
         var devices = server.GetDevices();

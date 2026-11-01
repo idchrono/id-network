@@ -15,8 +15,6 @@ using Crypto = IdNet.Core.Crypto.Crypto; // the class — from within IdNet.Core
 [JsonDerivedType(typeof(Registered), "registered")]
 [JsonDerivedType(typeof(PeerJoined), "peer-joined")]
 [JsonDerivedType(typeof(PeerLeft), "peer-left")]
-[JsonDerivedType(typeof(PunchRequest), "punch-req")]
-[JsonDerivedType(typeof(PunchHint), "punch-hint")]
 [JsonDerivedType(typeof(ControlPing), "ping")]
 [JsonDerivedType(typeof(ControlPong), "pong")]
 [JsonDerivedType(typeof(RegisterRejected), "rejected")]
@@ -126,7 +124,6 @@ public sealed record PeerEntry
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
-    public List<string> Endpoints { get; init; } = new();  // "ip:port" candidates (public + punched)
 }
 
 /// <summary>In-process view-model for a presence transition, delivered by the server's and agent's events. NOT a wire message.</summary>
@@ -147,19 +144,6 @@ public sealed record ControlUnknown(string Type) : ControlMessage;
 
 /// <summary>In-process view of a refused control connection (bad MAC or malformed frame), delivered by the server's event. NOT a wire message.</summary>
 public sealed record RegistrationRefused(string RemoteAddress, string NodeIdHex, string Hostname, string Reason, string NetworkId = "");
-
-/// <summary>Node -> server: please tell peer X I want to reach it (kick off hole punching).</summary>
-public sealed record PunchRequest : ControlMessage
-{
-    public required string ToNodeIdHex { get; init; }
-}
-
-/// <summary>Server -> node: peer Y wants a direct path with you — try these endpoints.</summary>
-public sealed record PunchHint : ControlMessage
-{
-    public required string FromNodeIdHex { get; init; }
-    public List<string> Endpoints { get; init; } = new();
-}
 
 /// <summary>Membership gate: the network PSK is a shared secret that authorises joining. A node proves it by
 /// MAC-ing its registration (network id + node id + pubkey) with the PSK, so only key-holders can enter, each
@@ -222,7 +206,7 @@ public static class ControlFraming
 
     private static readonly HashSet<string> KnownTypes = new()
     {
-        "register", "registered", "peer-joined", "peer-left", "punch-req", "punch-hint",
+        "register", "registered", "peer-joined", "peer-left",
         "ping", "pong", "rejected", "select-gateway", "data-link", "data-link-ok", "update-notify",
     };
 

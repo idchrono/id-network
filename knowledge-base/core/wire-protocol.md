@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types, fields and membership MAC.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
 sources:
+  - id: plan-relay-only
+    resource: https://github.com/idchrono/id-network/issues/15
+    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -22,7 +25,7 @@ sources:
 
 # Wire protocol
 
-Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory/punch). Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
+Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory). The data plane is relay-only: every peer-directed datagram goes node → server → node. Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
 
 > **Identity vs. authorization:** a node's identity is a server-minted node key (web-UI "Add device"); registration
 > checks the `clients.json` record (revoked / pubkey match) and then verifies the MAC against the **network's** PSK (the
@@ -53,21 +56,19 @@ offset  size  field
 | 1 | `HsInit` | initiator → responder | Noise message **m1** (80 bytes) | yes — runs the handshake as responder; an unanswered attempt is re-initiated after ~8 s |
 | 2 | `HsReply` | responder → initiator | Noise message **m2** (48 bytes) | yes — completes the pending initiator |
 | 3 | `Data` | either way | a transport frame `[counter u64 BE][ct‖tag]` (`CipherState`) | yes — decrypt, write to TUN; an **empty payload** is a keepalive probe: it refreshes session liveness but is **not answered** (an echo is itself a probe — two answering nodes would bounce empty frames at line rate forever), and never written to the TUN |
-| 4 | `Ping` | node → peer (idle probe) | empty | yes — replies Pong when srcId is a known member; unknown senders are dropped (no reflector for strangers) |
-| 5 | `Pong` | reply to Ping | empty | yes — arriving *directly* confirms the UDP path (`DirectEp`); being plaintext it deliberately does not count as session liveness |
+| 4, 5 | — | reserved | — | the retired plaintext peer-to-peer `Ping`/`Pong` (plan #15); **never reuse** — an old peer may still send them, and receivers keep dropping them as unknown types |
 | 6 | `WhoAmI` | node → server | empty | handled by the *server* only |
-| 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | received; currently informational on the node |
+| 7 | `WhoAmIResp` | server → node | observed endpoint (`EncodeEndpoint`) | ignored by the node (informational) |
 
 ### Keepalive & stale-session recovery
 
-A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle links warm and heals dead sessions:
+A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idle sessions (and the node's NAT binding toward the server) warm and heals dead sessions:
 
 - **Session-ready peer, link idle** → an *encrypted* empty-payload `Data` probe. The receiver does **not** answer in kind — a probe is itself an empty-payload frame, so mutual echoing would bounce at line rate forever (regression-tested). Each node probes on its own sweep instead: on a live link both sides' sweeps keep both liveness clocks fresh; on a broken one, the sender's clock simply goes stale and the 3×-interval teardown below does its job.
-- **Handshake in flight** → plaintext `Ping`s ride along to keep NAT bindings and hole punches warm.
-- **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + `DirectEp`), and the next packet re-handshakes over current directory endpoints. Buffered traffic is queued drop-oldest (256 packets) meanwhile; endpoint candidates are tried newest-first since a restarted peer's fresh address arrives last.
+- **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + any pending handshake), and the next packet re-handshakes through the relay — which already delivers to the restarted peer's fresh observed endpoint. Buffered traffic is queued drop-oldest (256 packets) meanwhile.
 
 ### Relay semantics
-The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: it looks up `dstId`'s member and forwards the **entire original datagram verbatim** — over that member's TCP data-link when one is bound, else to its observed UDP endpoint. The receiver parses an identical envelope whether it arrived directly, through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md).
+Nodes send every peer-directed datagram (`HsInit`, `HsReply`, `Data`) to the server — never to a peer's address. The server treats *any* peer-directed type (everything except `WhoAmI`) uniformly: for a UDP datagram it records the sender's source as the sender's observed endpoint, then it looks up `dstId`'s member and forwards the **entire original datagram verbatim** — over that member's TCP data-link when one is bound, else to its observed UDP endpoint. The receiver parses an identical envelope whether it arrived through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md).
 
 ### TCP data-link (optional data-plane carrier)
 
@@ -80,13 +81,11 @@ With the machine-wide **tcp** transport (plan tcp-data-transport) a node sends t
 Server side, a link speaks only for its bound node (a frame with another `srcId` is dropped), `WhoAmI` is ignored, cross-network frames are dropped as on UDP, and the per-link send queue is bounded (1024, drop-oldest). A tcp node is relay-only — it sends no UDP at all. Normative details and golden vectors: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport); behaviour: [node-agent.md](node-agent.md#data-plane-transport-udp--tcp-data-link) and [server.md](../server/server.md#tcp-data-links).
 
 ### Endpoint encoding
-Used in `WhoAmIResp` bodies and control-plane punch hints:
+Used in `WhoAmIResp` bodies:
 
 ```
 [ family : u8 (0 = IPv4, 1 = IPv6) ][ address (4 or 16 bytes) ][ port : u16 big-endian ]
 ```
-
-A list of endpoints is `[ count : u8 ][ endpoint … ]` (`EncodeEndpoints`, max 255).
 
 ---
 
@@ -101,10 +100,8 @@ Node ↔ server only. Framing: **4-byte big-endian length** followed by a UTF-8 
 | `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused), `AuthMac` (hex HMAC — see below). Unknown fields are ignored |
 | `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. The per-platform SHA-256 map travels only here while files come from the unauthenticated `BaseUrl` — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier). Unknown fields are ignored |
 | `rejected` | `RegisterRejected` | server → node | `Reason` — bad MAC, unknown network, or the keypair already lives in another network; the server then closes the connection |
-| `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — also re-broadcast when a member's observed endpoint is first learned, so peers can go direct |
+| `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — sent to the other members when a node (re-)registers |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
-| `punch-req` | `PunchRequest` | node → server | `ToNodeIdHex` — "I want to reach this peer" |
-| `punch-hint` | `PunchHint` | server → target node | `FromNodeIdHex`, `Endpoints[]` (requester's observed addresses) |
 | `select-gateway` | `SelectGateway` | node → server | `NodeIdHex?` — this client's preferred exit-node gateway (`null`/absent = clear, auto-pick). The server stores it on the member; no reply is sent and no DNS follows the selection (each client's DNS mode is its own choice) |
 | `data-link` | `DataLinkHello` | node → server | `NodeIdHex`, `Token` (the current `Registered.DataToken`) — valid ONLY as the first frame of a separate TCP connection to the control port; turns that connection into the node's data-link. Any other position → the server closes the connection |
 | `data-link-ok` | `DataLinkAccepted` | server → node | no fields — hello accepted; the next bytes in both directions are binary `[u16 len][datagram]` frames (a refusal is a plain close, no message) |
@@ -120,13 +117,13 @@ serialized (it has no wire discriminator).
 
 ### `PeerEntry` (directory record)
 ```jsonc
-{ "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "endpoints": ["ip:port", ...],
+{ "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "hostname": "office-pc",
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
   "lanSubnets": ["192.168.50.0/24"],   // physical LANs behind this gateway — subnet-aware pick + into-tunnel rules; absent = none (plan lan-subnet-access); server strips it from non-gateways, drops malformed entries
   "clientVersion": "2026.09.18.120000" }
 ```
 
-Unknown fields (e.g. a `dns` key) are ignored by the reader.
+No peer addresses: the data plane is relay-only, so the directory carries none. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
 
 ### Membership authentication (`Membership`)
 Joining is gated by a shared network **PSK** AND a **per-client record**. A node proves its network membership by MAC-ing

@@ -84,6 +84,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     /// so an operator can diff it against a client's config).</summary>
     public string PskHex => Convert.ToHexString(_net.Psk).ToLowerInvariant();
 
+    /// <summary>Frames relayed over UDP since start — the heartbeat's <c>relayed=</c> counter (tests).</summary>
+    internal long UdpRelayedCount => Interlocked.Read(ref _udpRelayed);
+
     /// <summary>Flat snapshot of every member for the management plane (web UI, tests).
     /// Names may be empty when a client registered without one.</summary>
     public IReadOnlyList<MemberSnapshot> SnapshotMembers()
@@ -249,6 +252,13 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
 
         _tcp = new TcpListener(IPAddress.Any, tcpPort);
         _udp = new UdpClient(udpPort); // binds immediately (ephemeral when 0)
+        // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive, which would end
+        // UdpLoopAsync — and with it the relay for every member — the first time a frame is relayed to a client's old port
+        // (a restart on a new port, before its next WhoAmI). SIO_UDP_CONNRESET off makes it behave like Linux/macOS (as MeshNode does).
+        if (OperatingSystem.IsWindows())
+        {
+            _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
+        }
     }
 
     public void Start()
@@ -367,9 +377,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                         }
 
                         self = member; nodeIdHex = member.NodeIdHex;
-                        break;
-                    case PunchRequest pr when nodeIdHex is not null:
-                        OnPunchRequest(nodeIdHex!, pr);
                         break;
                     case ControlPing when self is not null: // heartbeat reply keeps the node's own liveness clock fresh too
                         await SendOnGateAsync(self, stream, new ControlPong(), ct).ConfigureAwait(false);
@@ -574,26 +581,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         return DateTime.UtcNow - lease.Utc <= LeaseTtl ? lease.Ip : null;
     }
 
-    private void OnPunchRequest(string fromNodeId, PunchRequest req)
-    {
-        // Forward a hint to the target so it can start punching toward us too. Include our observed endpoint.
-        // The target must live in the SAME network: punch hints are directory traffic between members only.
-        Member? from, to;
-        lock (_gate) { _net.Members.TryGetValue(fromNodeId, out from); _net.Members.TryGetValue(req.ToNodeIdHex, out to); }
-        if (from?.ControlConn is null || to?.ControlConn is null)
-        {
-            return;
-        }
-
-        var eps = new List<string>();
-        if (from.ObservedUdp is not null)
-        {
-            eps.Add(FromEp(from.ObservedUdp));
-        }
-
-        _ = SafeSendAsync(to, new PunchHint { FromNodeIdHex = fromNodeId, Endpoints = eps });
-    }
-
     /// <summary>A client selected a preferred exit-node gateway. Store the preference — exit routing consults it.</summary>
     private void OnSelectGateway(Member member, SelectGateway sg)
     {
@@ -737,7 +724,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     {
         var raw = client.GetStream();
         var link = new DataLink(client, raw, () => Interlocked.Increment(ref _linkDropped));
-        DataLink? old = null; bool bound = false; bool hadUdp = false;
+        DataLink? old = null; bool bound = false;
         lock (_gate)
         {
             if (_net.Members.TryGetValue(member.NodeIdHex, out var cur) && ReferenceEquals(cur, member))
@@ -745,8 +732,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
                 bound = true;
                 old = member.DataLink;
                 member.DataLink = link;
-                hadUdp = member.ObservedUdp is not null;
-                member.ObservedUdp = null; // a tcp node is reached over its link — never advertise a stale UDP endpoint for it
+                member.ObservedUdp = null; // a tcp node is reached over its link — never report a stale UDP endpoint for it
             }
         }
         old?.Close();
@@ -757,11 +743,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
 
         _diag?.Invoke($"data-link: {remote} bound to node={member.NodeIdHex[..Math.Min(8, member.NodeIdHex.Length)]}{(old is not null ? " (replaced previous link)" : "")}");
-        if (hadUdp)
-        {
-            Broadcast(new PeerJoined { Peer = ToEntry(member) }, except: member.NodeIdHex); // directory refresh without the dropped UDP endpoint
-        }
-
         try
         {
             while (!ct.IsCancellationRequested)
@@ -844,38 +825,15 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         }
     }
 
-    /// <summary>Record a node's observed public UDP endpoint; when newly learned or CHANGED, rebroadcast the directory entry
-    /// so peers can reach it directly instead of relying on relay. When the endpoint changed from a previously KNOWN one, also
-    /// fan out one PunchHint carrying it (plan stale-endpoint-handshake-deadlock: after a peer restarts with a new NAT
-    /// binding, peers append it and handshake toward the live port instead of blackholing to the stale candidate forever). A
-    /// first observation rides only the PeerJoined entry — no hint kick at join time.</summary>
+    /// <summary>Record a node's observed public UDP endpoint — where the relay delivers frames addressed to it (and what the
+    /// dashboard shows). Peers never learn it: the data plane is relay-only, so nothing is re-broadcast.</summary>
     private void RecordObserved(byte[] nodeId, IPEndPoint ep)
     {
-        Member? found = null;
-        bool firstObservation = false; // true when the endpoint was merely LEARNED now: it rides the PeerJoined entry below — a PunchHint here would only kick join-time handshakes peers don't need yet
         lock (_gate)
         {
             if (_net.Members.TryGetValue(Identity.Display(nodeId), out var mm))
             {
-                if (mm.ObservedUdp is null || !mm.ObservedUdp.Equals(ep))
-                {
-                    firstObservation = mm.ObservedUdp is null; // the in-lock comparison IS the dedupe: unchanged probes never reach here at all
-                    mm.ObservedUdp = ep; found = mm;
-                }
-            }
-        }
-
-        // never to the node itself — a self-directed directory entry makes it create a self-peer and
-        // handshake with itself forever (the "session to <self> went stale" log loop)
-        if (found is not null)
-        {
-            Broadcast(new PeerJoined { Peer = ToEntry(found) }, except: Identity.Display(nodeId));
-
-            // plan stale-endpoint-handshake-deadlock: the endpoint genuinely CHANGED from a previously KNOWN one — after a peer restarts with a fresh NAT binding this is what
-            // un-sticks peers blackholing to the stale candidate. One PunchHint per change (the comparison above dedupes), never self-directed; mirrors OnPunchRequest's emission.
-            if (!firstObservation)
-            {
-                Broadcast(new PunchHint { FromNodeIdHex = found.NodeIdHex, Endpoints = [FromEp(ep)] }, except: Identity.Display(nodeId));
+                mm.ObservedUdp = ep;
             }
         }
     }
@@ -902,7 +860,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Gateway = m.IsGateway,
         LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty
         ClientVersion = m.ClientVersion,
-        Endpoints = m.ObservedUdp is null ? [] : [FromEp(m.ObservedUdp)],
     };
 
     /// <summary>Plan exit-node-lan-access: sanitize a LAN advertisement before it is stored and broadcast — accepted only while the
@@ -931,7 +888,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
     private static string RefusedAddr(TcpClient c) => c.Client.RemoteEndPoint is IPEndPoint ep ? $"{ep.Address}:{ep.Port}" : "unknown";
 
     private static string FromEp(IPEndPoint ep) => $"{ep.Address}:{ep.Port}";
-    public static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
     /// <summary>Broadcast one directory message to every connected member (optionally skipping one).</summary>
     private void Broadcast(ControlMessage msg, string? except)
@@ -1093,7 +1049,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         m.NodeIdHex, m.DirectoryName.Length > 0 ? m.DirectoryName : m.Hostname ?? "", m.OverlayIp,
         Online: DateTime.UtcNow - m.LastSeenUtc <= _presenceTimeout,
         LastSeenUtc: m.LastSeenUtc,
-        PublicEndpoint: m.ObservedUdp is null ? null : FromEp(m.ObservedUdp),
         Gateway: m.IsGateway,
         ClientVersion: m.ClientVersion ?? "",
         Transport: m.DataLink is null ? "udp" : "tcp");

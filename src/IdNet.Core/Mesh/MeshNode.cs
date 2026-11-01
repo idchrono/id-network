@@ -30,7 +30,7 @@ public sealed record ControlLinkRestored(DateTime At, TimeSpan Downtime);
 public sealed record ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc);
 
 /// <summary>The mesh agent. Wires a TUN device to an encrypted UDP data plane, discovering peers through the
-/// coordination server and falling back to server relay when a direct path cannot be established.</summary>
+/// coordination server and relaying every data-plane frame through it.</summary>
 public sealed class MeshNode : IAsyncDisposable
 {
     /// <summary>Socket firewall mark stamped on this node's own sockets in full-tunnel mode, so the kernel can route
@@ -78,17 +78,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
     /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
-    public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp, bool ForceRelay = false,
+    public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null, bool Stealth = true,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
-        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null)
-    {
-        /// <summary>Test seam: which path <see cref="SendFrameAsync"/> took for each non-Data frame (handshakes, pings…) — the
-        /// structured replacement for the per-frame route diag lines, which are no longer logged. Null in production.</summary>
-        internal Action<UdpType, string, SendRoute, IPEndPoint?>? SendRouteTrace { get; init; }
-    }
+        TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -96,36 +91,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// macos-app-groups).</summary>
     public const string LocalGatewayId = "local";
 
-    /// <summary>The path a frame left by (<see cref="Options.SendRouteTrace"/>).</summary>
-    internal enum SendRoute
-    {
-        ConfirmedEndpoint, // raw UDP to the peer's confirmed direct endpoint
-        CandidateEndpoint, // raw UDP to the newest known candidate endpoint
-        DataLink,          // tcp transport: over the data-link, relayed by the server
-        ServerRelay,       // UDP to the server's relay port
-    }
-
     private readonly KeyPair _kp;
     private readonly byte[] _psk;
     private readonly ITun _tun;
     private readonly Options _opt;
     private volatile IReadOnlyList<IPAddress>? _dnsServers;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
-
-    /// <summary>Full-tunnel loop-avoidance for raw P2P sends: true when this socket's traffic provably bypasses our own
-    /// tunnel — Linux SO_MARK applied, or Android VpnService.protect. Otherwise (macOS full tunnel has no per-socket routing
-    /// exclusion) a "direct" datagram to an internet endpoint matches the /1 default routes and re-enters utun: it gets
-    /// encapsulated by whatever gateway is active at that moment, so switching the preferred gateway to that very peer
-    /// blackholes all traffic to it (self-referential encapsulation). When false, SendFrameAsync relays every P2P frame.</summary>
-    private readonly bool _directSendsBypassTunnel;
-
-    /// <summary>Whether raw "direct" sends from the data socket bypass our own tunnel (see field above). Test hook — also
-    /// what makes full-tunnel nodes on unmarked platforms relay-only instead of self-encapsulating.</summary>
-    public bool DirectSendsBypassTunnel => _directSendsBypassTunnel;
-
-    /// <summary>Whether a frame may go out raw to a peer endpoint (confirmed or candidate) instead of via the server:
-    /// the socket exemption holds, relay is not forced, and the data plane runs on UDP — tcp transport is relay-only.</summary>
-    private bool DirectSendsAllowed => _directSendsBypassTunnel && !_opt.ForceRelay && ActiveTransport == DataTransport.Udp;
 
     // ---- TCP data-link state (plan tcp-data-transport) ----
     private volatile int _activeTransport;           // (int)DataTransport — Tcp once registered with Options.Transport = Tcp
@@ -270,12 +241,8 @@ public sealed class MeshNode : IAsyncDisposable
     private TimeSpan _handshakeRetryAfter = TimeSpan.FromSeconds(8);
 
     /// <summary>Test hook — this node's handshake retry window (default: the 8 s above). Shrinking it lets a test drive
-    /// re-initiations and the dual-copy fallback without waiting real seconds; set before StartAsync.</summary>
+    /// re-initiations without waiting real seconds; set before StartAsync.</summary>
     internal TimeSpan HandshakeRetryWindow { get => _handshakeRetryAfter; set => _handshakeRetryAfter = value; }
-
-    /// <summary>Consecutive unanswered handshake attempts after which a re-initiated HsInit goes out twice — raw as usual
-    /// plus an explicit relay copy to the server (stale-endpoint recovery, plan stale-endpoint-handshake-deadlock).</summary>
-    private const int HandshakeDualCopyAfterFailures = 2;
 
     /// <summary>IP packets buffered per peer while its handshake is in flight; oldest are dropped when full.</summary>
     private const int MaxQueuedPackets = 256;
@@ -306,7 +273,7 @@ public sealed class MeshNode : IAsyncDisposable
     public string? ServerVersion { get; private set; }
 
     /// <summary>Raised when a peer's presence changes as seen through the directory: first sight = joined(true);
-    /// PeerLeft from the server = left(false). Endpoint-only refreshes do NOT fire this. Carries the device hostname for display.</summary>
+    /// PeerLeft from the server = left(false). A known peer's re-registration does NOT fire this. Carries the device hostname for display.</summary>
     public event Action<MeshPresence>? PeerPresenceChanged;
 
     /// <summary>The client-artifact announcement published by the coordination server (plan client-auto-update): seeded from
@@ -349,7 +316,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// sorted by prefix length DESCENDING so the first match in <see cref="PickExitPeer"/> is the longest one; exact ties break on node id for determinism. Rebuilt on directory changes and swapped atomically behind a volatile reference — readers never lock.</summary>
     private volatile IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> _subnetRoutes = [];
 
-    /// <summary>Raised from the control thread when the set of advertised LAN subnets actually CHANGED (a gateway joined/left/was demoted or its list moved). Endpoint-only refreshes are silent. Subscribers must marshal — the client layer uses it to re-apply LOCAL-default into-tunnel rules.</summary>
+    /// <summary>Raised from the control thread when the set of advertised LAN subnets actually CHANGED (a gateway joined/left/was demoted or its list moved). Re-registrations that leave the list as it was are silent. Subscribers must marshal — the client layer uses it to re-apply LOCAL-default into-tunnel rules.</summary>
     public event Action? AdvertisedSubnetRoutesChanged;
 
     /// <summary>The currently advertised LAN subnet routes: (CIDR, advertising node id) in longest-prefix order — for UI/CLI display and the local-exit router. A snapshot copy, safe to iterate off-thread.</summary>
@@ -443,16 +410,16 @@ public sealed class MeshNode : IAsyncDisposable
             _udp.Client.IOControl(unchecked((int)0x9800000C) /* SIO_UDP_CONNRESET */, [0, 0, 0, 0], null);
         }
 
-        var marked = _opt.FullTunnel && OperatingSystem.IsLinux() && TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
-        var protectedFromTun = _opt.ProtectSocket?.Invoke(_udp.Client) ?? false;           // Android: VpnService.protect keeps our traffic out of the TUN
-        _directSendsBypassTunnel = !_opt.FullTunnel || marked || protectedFromTun;
-        if (_opt.FullTunnel && !_directSendsBypassTunnel)
+        // Socket exemption: every data-plane frame goes to the server from this socket, so under a full tunnel it must bypass our own TUN.
+        if (_opt.FullTunnel && OperatingSystem.IsLinux())
         {
-            Diag?.Invoke("full tunnel without socket exemption (no SO_MARK/protect on this platform): P2P frames relay via the server — direct sends would re-enter our own tunnel");
+            TryMark(_udp.Client); // SO_MARK loop-avoidance (needs CAP_NET_ADMIN)
         }
+
+        _opt.ProtectSocket?.Invoke(_udp.Client); // Android: VpnService.protect keeps our traffic out of the TUN
     }
 
-    /// <summary>Per-peer link state: identity, reachable endpoints, and the established session (if any).</summary>
+    /// <summary>Per-peer link state: identity, directory attributes, and the established session (if any).</summary>
     private sealed class Peer(byte[] pubKey)
     {
         public required string NodeIdHex { get; init; }
@@ -463,59 +430,18 @@ public sealed class MeshNode : IAsyncDisposable
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
         public DateTime LastSpoofDiagUtc;                 // last inbound source-policy drop logged for this peer (Diag throttle)
 
-        // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): same copy-on-write pattern as Endpoints —
+        // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): copy-on-write behind a volatile reference —
         // written whole on a directory update, read off-thread by GetPeers and the subnet-route rebuild. Empty for non-gateways.
         private volatile IReadOnlyList<string> _lanSubnets = [];
         public IReadOnlyList<string> LanSubnets { get => _lanSubnets; set => _lanSubnets = value ?? []; } // whole-snapshot swap — readers never see a torn list
-
-        // Endpoints are read on the TUN/UDP hot paths while the control loop adds to them: copy-on-write behind a
-        // volatile reference, so readers always see an immutable snapshot and concurrent writers never tear the list.
-        private volatile IReadOnlyList<IPEndPoint> _endpoints = [];
-        public IReadOnlyList<IPEndPoint> Endpoints => _endpoints;
-        public void AddEndpoint(IPEndPoint ep)
-        {
-            lock (this)
-            {
-                var current = _endpoints;
-                if (Contains(current, ep))
-                {
-                    return;
-                }
-
-                var next = new List<IPEndPoint>(current.Count + 1);
-                foreach (var e in current)
-                {
-                    next.Add(e);
-                }
-
-                next.Add(ep);
-                _endpoints = next;
-                HandshakeRetryFailures = 0; // fresh endpoint knowledge supersedes stale-retry accounting — the dual-copy fallback counts from zero again (plan stale-endpoint-handshake-deadlock)
-            }
-        }
-        private static bool Contains(IReadOnlyList<IPEndPoint> list, IPEndPoint ep)
-        {
-            for (int i = 0; i < list.Count; i++)
-            {
-                if (list[i].Equals(ep))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
 
         // Session (populated once the handshake completes on either side).
         public CipherState? Send, Recv;
         public Handshake.PendingInitiator? Pending;   // set while we wait for HsReply
         public readonly Queue<byte[]> OutQueue = new();  // IP packets buffered until the session is ready (bounded: drop-oldest)
 
-        public IPEndPoint? DirectEp;                  // endpoint confirmed directly reachable (via Pong/Data)
-        public volatile bool LastRxViaRelay;          // the last frame FROM this peer arrived via server relay — until a direct frame is seen, our replies must ride the relay too (the peer's NAT pinhole, if any, points at the relay server, not at us)
         public bool? LastRxSealed;                    // null = never heard from this peer; true/false = how its last frame arrived. Replies mirror the peer's mode: a stealth-off peer holds no box and could never open a sealed frame
         public DateTime LastHandshakeAttemptUtc;      // gates re-initiation of a stalled handshake
-        public int HandshakeRetryFailures;            // consecutive unanswered re-initiations (StartHandshakeAsync); at MeshNode.HandshakeDualCopyAfterFailures the retry dual-sends candidate+relay. Reset on any authenticated frame from this peer, when DirectEp moves to a working endpoint, or when Endpoints grows
         public DateTime LastEncryptedRxUtc = DateTime.UtcNow;  // last frame that AUTHENTICATED from this peer — the staleness clock
         public DateTime LastDataTxUtc;                // last Data frame we sent it ("we're talking, they answer nothing" detector)
         public DateTime LastKeepaliveTxUtc;           // last keepalive probe we sent (throttle replies to avoid ping-pong)
@@ -588,7 +514,7 @@ public sealed class MeshNode : IAsyncDisposable
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Endpoints, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
         }
     }
 
@@ -599,7 +525,7 @@ public sealed class MeshNode : IAsyncDisposable
         _activeTransport = (int)_opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, IReadOnlyList<string> endpoints, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
@@ -644,11 +570,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
-        foreach (var e in endpoints)
-        {
-            peer.AddEndpoint(ParseEp(e)); // dedup + snapshot swap inside AddEndpoint
-        }
-
         RebuildSubnetRoutes(); // the advertisement set may have moved — cheap no-op when nothing changed
     }
 
@@ -1159,11 +1080,6 @@ public sealed class MeshNode : IAsyncDisposable
             // Either no attempt yet or the previous one went unanswered (lost datagram / dead path): replace it and retry.
             (pending, m1) = Handshake.Initiate(_kp.Private, peer.PubKey);
             retrying = peer.Pending is not null;
-            if (retrying)
-            {
-                peer.HandshakeRetryFailures++; // this attempt replaces an expired one — the candidate we keep hitting may be stale
-            }
-
             peer.Pending = pending;
             peer.LastHandshakeAttemptUtc = DateTime.UtcNow;
         }
@@ -1172,64 +1088,25 @@ public sealed class MeshNode : IAsyncDisposable
             Diag?.Invoke($"udp: handshake to {peer.NodeIdHex} went unanswered — re-initiating");
         }
 
-        var eps = peer.Endpoints;
-        if (eps is not null && eps.Count > 0)
-        {
-            Diag?.Invoke($"udp: endpoints for {peer.NodeIdHex}: [{string.Join(", ", eps.Select(e => e.ToString()))}] direct={(object?)peer.DirectEp ?? "none"} viaRelayLastRx={peer.LastRxViaRelay}");
-        }
-
-        // Stale-endpoint recovery (plan stale-endpoint-handshake-deadlock): after enough consecutive unanswered attempts, the candidate we keep hitting may be a dead one — peer restarted with a new port while our directory copy stayed append-only. Send this re-initiation twice: raw as usual PLUS an explicit relay copy to the server, which forwards from its fresh view of the peer's socket (WhoAmI probes / any packet it sees). FM4 rule holds via RawSendTarget == null below — no raw send exists in that mode, so there is nothing to dual-copy and no duplicate second copy when the primary already goes through the server.
-        var failures = peer.HandshakeRetryFailures;
-        if (failures >= HandshakeDualCopyAfterFailures && RawSendTarget(peer) is { } rawEp)
-        {
-            var datagram = SealDatagram(UdpType.HsInit, peer.NodeIdHex, m1, peer); // one encode/seal — both copies byte-identical to what SendFrameAsync would have sent
-            Diag?.Invoke($"udp: HsInit -> {peer.NodeIdHex}: dual-send (candidate + relay) after {failures} failures");
-            await _udp.SendAsync(datagram, rawEp, ct).ConfigureAwait(false); // the normal candidate/confirmed send ...
-            _stats.UdpFrameSent(datagram.Length);
-            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false); // ... plus the relay copy that survives a stale endpoint
-            _stats.UdpFrameSent(datagram.Length);
-            return;
-        }
-
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
     }
 
-    /// <summary>Send a data-plane frame to a peer: directly if we have a confirmed endpoint (and not forced relay),
-    /// otherwise via the server which forwards it verbatim. Loopback endpoints are never direct targets — they belong
-    /// to members living on the server host itself (e.g. an embedded exit gateway) and would blackhole remote senders;
-    /// relaying through the server reaches them fine.
-    /// Reply-path rule: when the peer last reached us VIA RELAY (LastRxViaRelay) and we hold no confirmed direct
-    /// endpoint, the candidate-send is skipped — the peer's NAT pinhole (symmetric NAT) points at the relay server,
-    /// not at us, so a direct send would be silently dropped and e.g. an HsReply could never arrive. The relay copy
-    /// comes back from the server socket the peer already talks to, so it gets through; once any frame arrives
-    /// directly from the peer (Pong/Data) the path upgrades to direct/candidate as before.</summary>
+    /// <summary>Send a data-plane frame (handshake, Data, keepalive) to a peer — always through the server, which forwards
+    /// it verbatim: over the data-link when the tcp transport is active, else as UDP to the server's relay port. A frame never
+    /// goes straight to a peer's own address.</summary>
     private async Task SendFrameAsync(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer, CancellationToken ct)
     {
-        var datagram = SealDatagram(type, dstNodeIdHex, body, peer); // build+seal shared with the dual-copy HsInit retry path
+        var datagram = SealDatagram(type, dstNodeIdHex, body, peer);
 
         if (type == UdpType.Data && peer is not null && body.Length > 0)
         {
             peer.LastDataTxUtc = DateTime.UtcNow; // feeds the stale-session detector (keepalive probes excluded — they don't expect a reply)
         }
 
-        // _directSendsBypassTunnel: on full-tunnel platforms without socket exemption (macOS), a raw send to an internet
-        // endpoint would be routed back into our own utun and re-encapsulated by the active gateway — relay instead.
-        // DirectSendsAllowed also folds in ForceRelay and the tcp transport (relay-only over the data-link).
-        if (DirectSendsAllowed && peer?.DirectEp is not null)
-        {
-            TraceRoute(type, dstNodeIdHex, SendRoute.ConfirmedEndpoint, peer.DirectEp);
-            await _udp.SendAsync(datagram, peer.DirectEp, ct).ConfigureAwait(false);
-        }
-        else if (DirectSendsAllowed && peer is not null && !peer.LastRxViaRelay && FirstRoutableEndpoint(peer) is { } ep)
-        {
-            TraceRoute(type, dstNodeIdHex, SendRoute.CandidateEndpoint, ep);
-            await _udp.SendAsync(datagram, ep, ct).ConfigureAwait(false);
-        }
-        else if (ActiveTransport == DataTransport.Tcp)
+        if (ActiveTransport == DataTransport.Tcp)
         {
             // Tcp transport (plan tcp-data-transport): the same datagram rides the data-link; the server relays it as
             // if it had arrived on UDP. A down link drops it (counted) — handshake retries and keepalives heal that.
-            TraceRoute(type, dstNodeIdHex, SendRoute.DataLink, null);
             if (_link is { } link && link.TryEnqueue(datagram))
             {
                 _stats.LinkFrameSent(datagram.Length);
@@ -1241,46 +1118,12 @@ public sealed class MeshNode : IAsyncDisposable
 
             return;
         }
-        else
-        {
-            TraceRoute(type, dstNodeIdHex, SendRoute.ServerRelay, _opt.ServerUdp);
-            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
-        }
+
+        await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
         _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
     }
 
-    /// <summary>Reports a non-Data frame's route to the <see cref="Options.SendRouteTrace"/> test seam (never logged: per-frame).</summary>
-    private void TraceRoute(UdpType type, string dstNodeIdHex, SendRoute route, IPEndPoint? ep)
-    {
-        if (type != UdpType.Data)
-        {
-            _opt.SendRouteTrace?.Invoke(type, dstNodeIdHex, route, ep);
-        }
-    }
-
-    /// <summary>Candidate endpoint for a direct send: the MOST RECENTLY learned non-loopback address. Endpoints are only
-    /// appended, so after a peer restarts its fresh address (last) wins over stale entries that would blackhole frames.</summary>
-    private static IPEndPoint? FirstRoutableEndpoint(Peer? peer)
-    {
-        var eps = peer?.Endpoints; // volatile snapshot: safe to walk without locking
-        if (eps is null)
-        {
-            return null;
-        }
-
-        for (int i = eps.Count - 1; i >= 0; i--)
-        {
-            if (!IPAddress.IsLoopback(eps[i].Address))
-            {
-                return eps[i];
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>Encode a data-plane frame into its wire datagram and apply the stealth envelope when required. Shared by
-    /// SendFrameAsync and the dual-copy HsInit retry so both copies are byte-identical.</summary>
+    /// <summary>Encode a data-plane frame into its wire datagram and apply the stealth envelope when required.</summary>
     private byte[] SealDatagram(UdpType type, string dstNodeIdHex, byte[] body, Peer? peer)
     {
         var datagram = Wire.Encode(type, _kp.Id, Identity.FromDisplay(dstNodeIdHex), body);
@@ -1294,15 +1137,6 @@ public sealed class MeshNode : IAsyncDisposable
 
         return datagram;
     }
-
-    /// <summary>The endpoint a raw (non-relayed) send to this peer would target — mirrors SendFrameAsync's direct branches
-    /// exactly: FM4 gate (<c>_directSendsBypassTunnel == false</c> or ForceRelay => relay only, null), then the confirmed
-    /// DirectEp, else the most-recently-learned non-loopback candidate while our replies are not pinned to the reply path
-    /// (LastRxViaRelay). Null = must go via server (always so on the tcp transport). Keep in sync with SendFrameAsync.</summary>
-    private IPEndPoint? RawSendTarget(Peer? peer) =>
-        DirectSendsAllowed
-            ? peer?.DirectEp ?? (peer is not null && !peer.LastRxViaRelay ? FirstRoutableEndpoint(peer) : null)
-            : null;
 
     // ---- UDP receive -> TUN ------------------------------------------------------------
 
@@ -1325,7 +1159,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                await HandleDatagramAsync(r.Buffer, r.RemoteEndPoint).ConfigureAwait(false);
+                await HandleDatagramAsync(r.Buffer).ConfigureAwait(false);
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
@@ -1335,11 +1169,10 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Parses one received data-plane datagram and dispatches it — shared by the UDP receive loop and the TCP
-    /// data-link reader (plan tcp-data-transport). The link reader passes <see cref="Options.ServerUdp"/> as
-    /// <paramref name="from"/>, so every relay rule (LastRxViaRelay, no DirectEp learning from relayed frames,
-    /// LastRxSealed) applies to link frames unchanged; <paramref name="viaLink"/> only picks the traffic counter.
+    /// data-link reader (plan tcp-data-transport). Every frame arrives via the server relay, so link frames follow the
+    /// same rules as UDP ones; <paramref name="viaLink"/> only picks the traffic counter.
     /// Throws on handler faults — the caller's loop logs and continues.</summary>
-    private async Task HandleDatagramAsync(byte[] buffer, IPEndPoint from, bool viaLink = false)
+    private async Task HandleDatagramAsync(byte[] buffer, bool viaLink = false)
     {
         if (!Wire.TryParseAny(buffer, _udpBox, out var env))
         {
@@ -1355,25 +1188,21 @@ public sealed class MeshNode : IAsyncDisposable
             _stats.UdpFrameReceived(buffer.Length);
         }
 
-        // Reply-path hint: remember how this peer reached us (relay vs direct) so our next frame to it follows
-        // the same path until a direct one is confirmed — see SendFrameAsync.
+        // Reply-mode hint: remember whether this peer's last frame was sealed so our replies mirror it.
         if (env.SrcId.Length == 16 && _peers.TryGetValue(Identity.Display(env.SrcId), out var known))
         {
-            known.LastRxViaRelay = from.Equals(_opt.ServerUdp);
             known.LastRxSealed = env.Sealed;
         }
 
         switch (env.Type)
         {
-            case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), from, env.Sealed).ConfigureAwait(false); break;
+            case UdpType.HsInit: await OnHandshakeInit(env.SrcId, env.Body.ToArray(), env.Sealed).ConfigureAwait(false); break;
             case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
-            case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray(), from).ConfigureAwait(false); break;
-            case UdpType.Ping: await OnPing(env.SrcId, from).ConfigureAwait(false); break;
-            case UdpType.Pong: OnPong(env.SrcId, from); break;
+            case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
         }
     }
 
-    private async Task OnHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from, bool sealedRx)
+    private async Task OnHandshakeInit(byte[] srcId, byte[] m1, bool sealedRx)
     {
         if (srcId.AsSpan().SequenceEqual(_kp.Id))
         {
@@ -1399,11 +1228,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Recv = new CipherState(done.RecvKey!);
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // a fresh handshake is proof of life — restarts the staleness clock
             peer.LastRxSealed = sealedRx; // mirror the initiator's mode in our HsReply (a stealth-off initiator can't open a sealed one)
-            if (!from.Equals(_opt.ServerUdp))
-            {
-                peer.DirectEp = from; // came directly -> that endpoint works
-                peer.HandshakeRetryFailures = 0; // a frame arriving DIRECTLY proves the path — stale-retry accounting restarts (plan stale-endpoint-handshake-deadlock)
-            }
         }
 
         await SendFrameAsync(UdpType.HsReply, Identity.Display(srcId), msg2, peer, CancellationToken.None).ConfigureAwait(false);
@@ -1427,13 +1251,12 @@ public sealed class MeshNode : IAsyncDisposable
             peer.Recv = new CipherState(done.RecvKey!);
             peer.Pending = null;
             peer.LastEncryptedRxUtc = DateTime.UtcNow; // authenticated reply -> the link is alive, reset the staleness clock
-            peer.HandshakeRetryFailures = 0; // the handshake answered — unanswered-retry (dual-copy) accounting is over
         }
         Diag?.Invoke($"udp: secure channel to {nodeIdHex} established");
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
-    private async Task OnData(byte[] srcId, byte[] frame, IPEndPoint from)
+    private async Task OnData(byte[] srcId, byte[] frame)
     {
         var nodeIdHex = Identity.Display(srcId);
         if (!_peers.TryGetValue(nodeIdHex, out var peer))
@@ -1454,14 +1277,6 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
-        peer.HandshakeRetryFailures = 0; // any authenticated frame from this peer clears its unanswered-retry count (plan stale-endpoint-handshake-deadlock)
-        if (!from.Equals(_opt.ServerUdp))
-        {
-            var wasRelayOnly = peer.DirectEp is null; peer.DirectEp ??= from; if (wasRelayOnly)
-            {
-                Diag?.Invoke($"udp: direct path to {nodeIdHex} via {from} (hole punched — no more relay)");
-            }
-        }
 
         if (ipPacket.Length == 0)
         {
@@ -1498,43 +1313,9 @@ public sealed class MeshNode : IAsyncDisposable
         _tun.Write(ipPacket);
     }
 
-    /// <summary>Plaintext liveness probe from a known member: answer with Pong so it can confirm this path (and keep NAT
-    /// bindings warm) without any IP traffic. Unknown senders are ignored — an unauthenticated stranger must not be able
-    /// to use us as a ping-pong reflector.</summary>
-    private async Task OnPing(byte[] srcId, IPEndPoint from)
-    {
-        var nodeIdHex = Identity.Display(srcId);
-        if (!_peers.TryGetValue(nodeIdHex, out var peer))
-        {
-            return; // not in our directory -> drop (no reflection for non-members)
-        }
-
-        await SendFrameAsync(UdpType.Pong, nodeIdHex, [], peer, CancellationToken.None).ConfigureAwait(false);
-    }
-
-    /// <summary>A Pong that arrived directly proves a working UDP path to the sender even without IP traffic flowing;
-    /// it says nothing about session keys (plaintext), so it deliberately does NOT touch the staleness clock.</summary>
-    private void OnPong(byte[] srcId, IPEndPoint from)
-    {
-        if (!_peers.TryGetValue(Identity.Display(srcId), out var peer))
-        {
-            return;
-        }
-
-        if (!from.Equals(_opt.ServerUdp))
-        {
-            var wasUnconfirmed = peer.DirectEp is null;
-            peer.DirectEp ??= from; // direct Pong -> hole punched / path confirmed
-            if (wasUnconfirmed)
-            {
-                peer.HandshakeRetryFailures = 0; // DirectEp just moved to a working endpoint — stale-retry accounting restarts
-            }
-        }
-    }
-
     /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer
     /// restarted — its counters/keys reset, so our traffic now fails AEAD silently forever) and probe idle peers.
-    /// Session-ready peers get an encrypted empty-Data keepalive; not-yet-sessioned ones a plaintext Ping.</summary>
+    /// Session-ready peers get an encrypted empty-Data keepalive; not-yet-sessioned ones are left to the handshake.</summary>
     private async Task KeepaliveSweepAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -1545,13 +1326,11 @@ public sealed class MeshNode : IAsyncDisposable
             {
                 if (peer.SessionLooksStale(_staleSessionAfter))
                 {
-                    // Drop only the dead session and its confirmed-direct shortcut — the directory's endpoint list stays:
-                    // a restarted peer usually re-appears there with a fresh address, and relay covers us meanwhile.
+                    // Drop only the dead session: the relay follows the restarted peer's fresh ObservedUdp on its own.
                     lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
-                    peer.DirectEp = null;
                     _stats.NoteStaleSession();
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
-                    continue; // let the directory repopulate endpoints before probing
+                    continue; // re-handshake on the next packet before probing
                 }
 
                 if (!peer.SessionReady && peer.PubKey.Length != Crypto.KeyLen)
@@ -1570,11 +1349,6 @@ public sealed class MeshNode : IAsyncDisposable
                             await SendFrameAsync(UdpType.Data, peer.NodeIdHex, send.Seal(KeepaliveProbe), peer, ct).ConfigureAwait(false);
                             peer.LastKeepaliveTxUtc = DateTime.UtcNow;
                         }
-                    }
-                    else if (peer.Pending is not null && DateTime.UtcNow - peer.LastHandshakeAttemptUtc < _handshakeRetryAfter * 2)
-                    {
-                        // A handshake is in flight: keep the path warm so its packets hole-punch alongside it.
-                        await SendFrameAsync(UdpType.Ping, peer.NodeIdHex, [], peer, ct).ConfigureAwait(false);
                     }
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { /* transient socket error; next sweep retries */ }
@@ -1733,10 +1507,10 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Endpoints, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
                                 if (isNew)
                                 {
-                                    PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are endpoint refreshes
+                                    PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations
                                 }
 
                                 if (j.Peer.Gateway)
@@ -1779,15 +1553,6 @@ public sealed class MeshNode : IAsyncDisposable
 
                             case ControlUnknown uk:
                                 Diag?.Invoke($"control: skipping unknown message type '{uk.Type}' (newer server?)");
-                                break;
-
-                            case PunchHint h when _peers.TryGetValue(h.FromNodeIdHex, out var peer):
-                                foreach (var e in h.Endpoints)
-                                {
-                                    peer.AddEndpoint(ParseEp(e));
-                                }
-
-                                await StartHandshakeAsync(peer, ct).ConfigureAwait(false); // opportunistically open a direct path
                                 break;
 
                             case ControlPong: // liveness clock already refreshed above — heartbeat RTT observation, purely additive
@@ -1842,7 +1607,7 @@ public sealed class MeshNode : IAsyncDisposable
         }
     }
 
-    /// <summary>Periodically ask the server for our observed public endpoint so peers can reach us directly. On the tcp
+    /// <summary>Periodically ask the server for our observed public endpoint, keeping its relay target and our NAT binding fresh. On the tcp
     /// transport no probe is sent (the node has no UDP presence) — the loop only keeps the stats heartbeat; it resumes
     /// probing if a later registration falls back to UDP.</summary>
     private async Task WhoAmILoopAsync(CancellationToken ct)
@@ -2099,7 +1864,7 @@ public sealed class MeshNode : IAsyncDisposable
                     break;
                 }
 
-                try { await HandleDatagramAsync(frame, _opt.ServerUdp, viaLink: true).ConfigureAwait(false); }
+                try { await HandleDatagramAsync(frame, viaLink: true).ConfigureAwait(false); }
                 catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (ObjectDisposedException) when (ct.IsCancellationRequested) { break; }
@@ -2134,36 +1899,12 @@ public sealed class MeshNode : IAsyncDisposable
         finally { _sendGate.Release(); }
     }
 
-    /// <summary>Reachable UDP endpoints learned for a peer (empty until the server broadcasts them). Test hook.</summary>
-    public IReadOnlyList<IPEndPoint> GetEndpointsFor(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.Endpoints : [];
-
-    /// <summary>One peer's UDP data-plane path state as a read-only snapshot: candidate endpoints from the directory, the
-    /// confirmed-direct endpoint (null = none), and whether the last frame arrived via relay — exactly the fields behind the
-    /// debug line <c>udp: endpoints for &lt;peer&gt;: [...] direct=… viaRelayLastRx=…</c> (plan diagnostics-doctor-page #6).</summary>
-    public sealed record PeerPath(string NodeIdHex, IReadOnlyList<IPEndPoint> Endpoints, IPEndPoint? DirectEp, bool LastRxViaRelay);
-
-    /// <summary>Read-only per-peer path snapshot for every known peer (doctor's peer-path check): volatile copy-on-write reads
-    /// only, never mutates link state — safe to call while the TUN/UDP loops run. Best-effort: concurrent updates may or may not
-    /// be included.</summary>
-    public IReadOnlyList<PeerPath> GetPeerPaths() =>
-        _peers.Select(kv => new PeerPath(kv.Key, kv.Value.Endpoints, kv.Value.DirectEp, kv.Value.LastRxViaRelay)).ToList();
-
-    /// <summary>Test hook — appends an arbitrary candidate endpoint to a known peer's list as if the directory had learned it
-    /// (no-op for unknown peers): lets tests stage stale/blackhole candidates and exercise the dual-copy fallback.</summary>
-    internal void AddTestEndpoint(string nodeIdHex, IPEndPoint ep)
-    {
-        if (_peers.TryGetValue(nodeIdHex, out var p))
-        {
-            p.AddEndpoint(ep);
-        }
-    }
     private Peer GetOrCreatePeer(byte[] srcId, byte[] pubKey) => _peers.GetOrAdd(Identity.Display(srcId), id => new Peer(pubKey) { NodeIdHex = id });
 
     /// <summary>Stamps SO_MARK on a socket so an ip rule can route idnet's own traffic around the TUN (full-tunnel
     /// loop avoidance). Needs CAP_NET_ADMIN — best-effort, ignored otherwise (see <see cref="SocketMarking"/>).</summary>
     private static bool TryMark(Socket s) => SocketMarking.TryMark(s, SocketMark);
 
-    private static IPEndPoint ParseEp(string s) { var p = s.Split(':'); return new IPEndPoint(IPAddress.Parse(p[0]), int.Parse(p[1])); }
 
     public async ValueTask DisposeAsync()
     {

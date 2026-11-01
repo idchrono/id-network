@@ -208,7 +208,7 @@ public class MeshAccessControlTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
         // Baseline: no rules — the packet arrives.
         obsA.Write(FakeIpv4(b.OverlayIp!, "baseline", src: a.OverlayIp));
@@ -257,7 +257,7 @@ public class MeshAccessControlTests
 
         await a.StartAsync(cts.Token);
         await b.StartAsync(cts.Token);
-        await WaitUntilAsync(() => a.GetEndpointsFor(b.NodeIdHex).Count > 0 && b.GetEndpointsFor(a.NodeIdHex).Count > 0);
+        await WaitUntilAsync(() => fx.RelayReady(a, b));
 
         // Block everything to B except TCP/443 — the "allow one service" shape.
         policy.SetRules([
