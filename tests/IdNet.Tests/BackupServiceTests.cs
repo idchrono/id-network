@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using IdNet.Core.Coordination;
 using IdNet.Core.Logging;
 using IdNet.Server.Backup;
 using Xunit;
@@ -25,7 +26,7 @@ public class BackupServiceTests
 
     private static void SeedDataDir(string dir)
     {
-        File.WriteAllText(Path.Combine(dir, "networks.json"), """{"networks":[{"id":"default","name":"Default","pskHex":"aa","subnet":"100.64.0.0/16"}]}""");
+        File.WriteAllText(Path.Combine(dir, "networks.json"), """{"networks":[{"id":"default","name":"Default","subnet":"100.64.0.0/16"}]}""");
         File.WriteAllText(Path.Combine(dir, "clients.json"), """{"clients":[]}""");
         Directory.CreateDirectory(Path.Combine(dir, "updates"));
         File.WriteAllText(Path.Combine(dir, "updates", "u-1a2b3c_idnet-desktop"), "artifact-bytes");
@@ -88,7 +89,7 @@ public class BackupServiceTests
 
         // the archive is a valid tar with the data dir's content (updates/ included, recursively)
         var files = ExtractTar(ReadArchive(svc, info));
-        Assert.Equal("""{"networks":[{"id":"default","name":"Default","pskHex":"aa","subnet":"100.64.0.0/16"}]}""", Encoding.UTF8.GetString(files["networks.json"]));
+        Assert.Equal("""{"networks":[{"id":"default","name":"Default","subnet":"100.64.0.0/16"}]}""", Encoding.UTF8.GetString(files["networks.json"]));
         Assert.Equal("""{"clients":[]}""", Encoding.UTF8.GetString(files["clients.json"]));
         Assert.Equal("artifact-bytes", Encoding.UTF8.GetString(files["updates/u-1a2b3c_idnet-desktop"]));
         Assert.True(files.ContainsKey("backups.json"), "the manifest itself is part of the snapshot");
@@ -173,6 +174,36 @@ public class BackupServiceTests
 
         // only the exact data-dir-root entries are skipped; a nested same-named file is not ours and stays in
         Assert.Equal("unrelated nested file of that name", Encoding.UTF8.GetString(files["sub/idnet.db"]));
+    }
+
+    [Fact]
+    public async Task Server_Key_Is_Archived_And_A_Restore_Brings_Back_The_Same_Key()
+    {
+        // plan per-client-keys #17: <data>/server-key.json is the session handshake's server static — every issued
+        // config pins its public half, so a backup that lost it would force reissuing every config on restore.
+        using var td = new TempDataDir();
+        SeedDataDir(td.Path);
+        var original = ServerKeyStore.LoadOrMint(Path.Combine(td.Path, ServerKeyStore.FileName), out _);
+        var onDisk = File.ReadAllBytes(Path.Combine(td.Path, ServerKeyStore.FileName));
+        var svc = new BackupService(td.Path);
+
+        var info = await svc.CreateAsync();
+        var files = ExtractTar(ReadArchive(svc, info));
+        Assert.True(files.ContainsKey(ServerKeyStore.FileName), $"server-key.json missing from the archive: {string.Join(", ", files.Keys)}");
+        Assert.Equal(onDisk, files[ServerKeyStore.FileName]);
+
+        // restore = unpack the archive into an empty data dir; the next boot must LOAD the same key, not mint one
+        using var restored = new TempDataDir();
+        foreach (var (name, data) in files)
+        {
+            var target = Path.Combine(restored.Path, name);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, data);
+        }
+        var reloaded = ServerKeyStore.LoadOrMint(Path.Combine(restored.Path, ServerKeyStore.FileName), out var minted);
+        Assert.False(minted, "a restored data dir must reuse the backed-up server key");
+        Assert.Equal(original.Private, reloaded.Private);
+        Assert.Equal(original.Public, reloaded.Public);
     }
 
     [Fact]

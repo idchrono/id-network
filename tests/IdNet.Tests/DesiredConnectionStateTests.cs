@@ -52,7 +52,7 @@ public sealed class DesiredConnectionStateTests
             Host = host,
             TcpPort = 1, // a deliberately dead control port: deterministic "never really connects" without a server fixture
             UdpPort = 1,
-            PskHex = new string('a', 64),
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
             NodeKeyHex = new string('b', 64),
             Network = "default",
         });

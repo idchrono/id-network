@@ -16,7 +16,6 @@ namespace IdNet.Tests;
 /// slots). The very same packets run once without the hook and must follow today's order.</summary>
 public sealed class AppFlowGatewayPickTests
 {
-    private static readonly byte[] Psk = Encoding.UTF8.GetBytes("app-flow-psk-0123456789abcdef");
 
     private const string DeadId = "0000000000000000deadbeef00000000"; // an app gateway that never registers — must fall through
     private const int AppPort = 41001;   // the hook pins this source port's app to gwApp
@@ -53,7 +52,7 @@ public sealed class AppFlowGatewayPickTests
     public async Task App_Gateway_Comes_First_And_Without_A_Hook_The_Pick_Order_Is_Unchanged(bool withHook)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for full-suite starvation; every wait below is condition-bounded
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var collectors = new Dictionary<Gw, EgressCollector> { [Gw.Selection] = new(), [Gw.RuleAndLan] = new(), [Gw.App] = new() };
         await using var gwSel = await StartGatewayAsync(fx, [], collectors[Gw.Selection], cts.Token);

@@ -16,7 +16,7 @@ namespace IdNet.Tests;
 
 /// <summary>The desktop client's embedded web control plane over real HTTP (the same pattern the server's admin UI
 /// is tested with): auth, camelCase, the profile CRUD + one-time config import, and the /api/state shape.
-/// No TUN is created in these tests — connect validation is exercised up to (and including) the PSK check.</summary>
+/// No TUN is created in these tests — connect validation is exercised up to (and including) the server-key check.</summary>
 public class DesktopWebApiTests : IAsyncLifetime
 {
     private const string Token = "test-client-token";
@@ -29,7 +29,6 @@ public class DesktopWebApiTests : IAsyncLifetime
     private ClientWebServer _web = null!;
     private HttpClient _http = null!;
 
-    private static readonly string PskHex = Convert.ToHexString(new byte[32]).ToLowerInvariant();
     private static readonly string NodeKeyHex = Convert.ToHexString(new byte[32]).ToLowerInvariant();
 
     public DesktopWebApiTests()
@@ -307,8 +306,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     // ---- old DNS fields (plan server-controlled-dns) -------------------------------------
 
     /// <summary>A profile straight into the store — the API has no create route (plan #20: profiles are import-only).</summary>
-    private string AddProfile(string name, string pskHex) =>
-        _app.AddProfile(new Profile { Name = name, Host = "192.0.2.10", PskHex = pskHex }).Id;
+    private string AddProfile(string name, string? serverPubHex = null) =>
+        _app.AddProfile(new Profile { Name = name, Host = "192.0.2.10", ServerPubHex = serverPubHex ?? new string('e', 64), NodeKeyHex = NodeKeyHex }).Id;
 
     [Fact]
     public async Task Profile_Old_Dns_And_Doh_Fields_Are_Refused_And_Never_Echoed()
@@ -316,7 +315,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         // Old UIs still send dns + doh.* (and, from the 24f9267 era, dnsMode/dohProvider) — the server is the DNS authority and
         // the egress choice lives in /api/routing. Since plan #20 a profile edit is a rename only, so such a body is a 400, and
         // the profile shape never reports a per-profile DNS choice.
-        var id = AddProfile("office", PskHex);
+        var id = AddProfile("office");
         var refused = await SendAsync(HttpMethod.Put, "/api/profiles/" + id,
             new { name = "office", dns = new[] { "9.9.9.9" }, dohEnabled = true, dohUrl = "https://dns.adguard-dns.com/dns-query", dohRoute = "tunnel", dnsMode = "gateway", dohProvider = "google" });
         Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
@@ -362,8 +361,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Selection_Persists_The_Target()
     {
-        AddProfile("home", PskHex); // the first stored profile becomes the selection — the target below is a different one
-        var id = AddProfile("office", PskHex);
+        AddProfile("home"); // the first stored profile becomes the selection — the target below is a different one
+        var id = AddProfile("office");
 
         var res = await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id });
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
@@ -376,7 +375,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Selection_Without_A_Target_Keeps_The_Current_One()
     {
-        var id = AddProfile("office", PskHex);
+        var id = AddProfile("office");
 
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Post, "/api/selection", new { profileId = id })).StatusCode);
 
@@ -397,8 +396,8 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Rename_Delete_Profile_Roundtrip()
     {
-        var id = AddProfile("office", PskHex);
-        var otherId = AddProfile("home", PskHex);
+        var id = AddProfile("office");
+        var otherId = AddProfile("home");
 
         // a rename onto another profile's display name gets a unique suffix; the server fields stay as stored
         var renamed = await SendAsync(HttpMethod.Put, "/api/profiles/" + otherId, new { name = "office" });
@@ -408,7 +407,9 @@ public class DesktopWebApiTests : IAsyncLifetime
             var p = doc.RootElement.GetProperty("profile");
             Assert.Equal("office-2", p.GetProperty("name").GetString());
             Assert.Equal("192.0.2.10", p.GetProperty("host").GetString());
-            Assert.Equal(PskHex, p.GetProperty("pskHex").GetString());
+            Assert.Equal(new string('e', 64), p.GetProperty("serverPubHex").GetString());
+            Assert.False(p.TryGetProperty("nodeKeyHex", out _)); // the rename echo carries no secret either (plan per-client-keys)
+            Assert.False(p.TryGetProperty("pskHex", out _));
             // sealing is unconditional and the connect mode is machine-wide (/api/routing routeMode) — neither is a profile field
             Assert.False(p.TryGetProperty("stealth", out _));
             Assert.False(p.TryGetProperty("fullTunnel", out _));
@@ -432,7 +433,7 @@ public class DesktopWebApiTests : IAsyncLifetime
     [InlineData("\"office\"")]
     public async Task Rename_Without_A_Json_Object_Body_Is_400(string rawBody)
     {
-        var id = AddProfile("office", PskHex);
+        var id = AddProfile("office");
         var res = await SendAsync(HttpMethod.Put, "/api/profiles/" + id, rawBody: rawBody);
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
@@ -460,7 +461,7 @@ public class DesktopWebApiTests : IAsyncLifetime
             server = "192.0.2.50",
             tcpPort = 7443,
             udpPort = 7443,
-            pskHex = PskHex,
+            serverPubHex = new string('e', 64),
             stealth = true,
             name,
             dns = new[] { "9.9.9.9" },
@@ -488,6 +489,25 @@ public class DesktopWebApiTests : IAsyncLifetime
         var list = await SendAsync(HttpMethod.Get, "/api/profiles");
         using var ldoc = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
         Assert.Equal(id, ldoc.RootElement.GetProperty("activeId").GetString());
+    }
+
+    [Fact]
+    public async Task Get_Profiles_Returns_No_Secrets()
+    {
+        // Plan per-client-keys: an imported profile holds the device's private node key, but GET /api/profiles never hands it
+        // (or any PSK) back — only the public server key and the non-secret fields.
+        Assert.Equal(HttpStatusCode.Created, (await SendAsync(HttpMethod.Post, "/api/import", rawBody: ConfigJson("office-pc", "client-1"))).StatusCode);
+
+        var list = await SendAsync(HttpMethod.Get, "/api/profiles");
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        var json = await list.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("nodeKeyHex", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("psk", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(NodeKeyHex, json, StringComparison.OrdinalIgnoreCase); // not under any other name either
+        using var doc = JsonDocument.Parse(json);
+        var p = Assert.Single(doc.RootElement.GetProperty("profiles").EnumerateArray().ToList());
+        Assert.Equal(new string('e', 64), p.GetProperty("serverPubHex").GetString()); // public — the UI may show it
+        Assert.Equal("client-1", p.GetProperty("clientId").GetString());
     }
 
     [Fact]
@@ -604,13 +624,13 @@ public class DesktopWebApiTests : IAsyncLifetime
     // ---- connect validation (no TUN needed for these paths) --------------------------------
 
     [Fact]
-    public async Task Connect_With_Bad_Psk_Is_409_Before_Touching_The_Kernel()
+    public async Task Connect_With_Bad_Server_Key_Is_409_Before_Touching_The_Kernel()
     {
-        var id = AddProfile("nopsk", "");
+        var id = AddProfile("nokey", "not-hex");
 
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
-        Assert.Contains("PSK", await res.Content.ReadAsStringAsync());
+        Assert.Contains("missing or malformed server key", await res.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -623,11 +643,11 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Connect_With_Proxy_Mode_Is_Accepted_And_Validates_Before_The_Kernel()
     {
-        var id = AddProfile("proxynopsk", "");
+        var id = AddProfile("proxynokey", "");
 
         var res = await SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
-        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // rejected on the PSK check, never touching a TUN
-        Assert.Contains("PSK", await res.Content.ReadAsStringAsync());
+        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode); // rejected on the server-key check, never touching a TUN
+        Assert.Contains("missing or malformed server key", await res.Content.ReadAsStringAsync());
     }
 
     // ---- mesh peers + access rules (plan mesh-inter-device-access) ----------------------------

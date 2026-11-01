@@ -16,7 +16,7 @@ internal sealed class TrafficCounters
     private long _tunTxBytes, _tunRxBytes;             // IP packets at the TUN boundary — the user-visible traffic
     private long _tunTxPackets, _tunRxPackets;
     private long _udpFramesSent, _udpFramesReceived;   // tun-facing UDP frames sent/received (since start)
-    private long _udpTxBytes, _udpRxBytes;             // wire datagram bytes incl. envelope/stealth padding (overhead visible)
+    private long _udpTxBytes, _udpRxBytes;             // wire datagram bytes incl. session envelope + padding (overhead visible)
     private long _dropNoPeer, _dropNoExit;             // packets with nowhere to go (stale overlay IP / no exit node)
     private long _dropUnroutable, _dropQueueOverflow;  // split-mode foreign destination / OutQueue full (drop-oldest)
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale

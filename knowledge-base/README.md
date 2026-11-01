@@ -19,8 +19,9 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 ```
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
-  Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs
-  Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs Obfuscation.cs
+  Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs ServerKeyStore.cs   # ServerKeyStore: <data>/server-key.json
+  Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs NoiseIK.cs Elligator2.cs
+                 SessionKeys.cs SessionCipher.cs DatagramPlane.cs ReplayWindow.cs Tai64N.cs   # client ↔ server session layer (core/PROTOCOL.md)
   Dns/           DnsServer.cs DohClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + DoH stack + the Android in-tunnel responder
   Mesh/          MeshNode.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
@@ -28,7 +29,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
                  PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
-  Protocol/      Wire.cs Control.cs ControlCryptoStream.cs DataLinkFraming.cs IpPacket.cs LanCidr.cs
+  Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs LanCidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
   Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
@@ -77,7 +78,7 @@ scripts/
 ```bash
 dotnet build -c Release && dotnet test -c Release   # unit + in-process end-to-end tests
 
-# server on a VPS (standalone binary under systemd; no PSK needed — clients are added in the web UI):
+# server on a VPS (standalone binary under systemd; no shared secret — it mints its own key, clients are added in the web UI):
 ./scripts/build.sh && ./scripts/deploy-server.sh vps     # or locally: sudo scripts/install-service-linux.sh server
 # the server IS the mesh's internet exit out of the box (embedded exit-node device; no exit host needed); DNS is per-client
 # add a device in http://127.0.0.1:8787/  ->  open/scan the one-time join link on the device

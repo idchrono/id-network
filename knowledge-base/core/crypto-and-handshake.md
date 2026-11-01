@@ -1,11 +1,20 @@
 ---
 type: Reference
 title: Cryptography & handshake
-description: Primitives and XK-like authenticated key exchange, transport frames, replay protection.
+description: Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
 tags: [crypto, handshake, security]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T05:37:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
+  - id: control-session
+    resource: ../../src/IdNet.Core/Protocol/ControlSession.cs
+    title: ControlSession — IK handshake driver over the control TCP, sealed transport stream, rekey
+  - id: session-cipher
+    resource: ../../src/IdNet.Core/Crypto/SessionCipher.cs
+    title: SessionCipher, SessionKeys, DatagramPlane, ReplayWindow, Tai64N
   - id: plan-noise-ik-elligator2
     resource: https://github.com/idchrono/id-network/issues/16
     title: "Crypto core: Noise IK (Noise_IK_25519_ChaChaPoly_SHA256) with Elligator2-encoded ephemerals, vector-tested"
@@ -19,7 +28,7 @@ sources:
 
 # Cryptography & handshake
 
-All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet. `NoiseIK.cs` and `Elligator2.cs` add a standard Noise IK handshake and Elligator2 key hiding for future client ↔ server sessions; they are tested but not used by any code path yet (see [Noise IK](#noise-ik-client--server) and [Elligator2](#elligator2-encoding) below).
+All protocol crypto lives in `src/IdNet.Core/Crypto/Crypto.cs` (primitives), `Noise.cs` (handshake) and `CipherState.cs` (transport framing). The primitives are vetted libraries; the *protocol* around them is purpose-built for idnet. `NoiseIK.cs` and `Elligator2.cs` add a standard Noise IK handshake and Elligator2 key hiding; together with `SessionKeys.cs`, `SessionCipher.cs`, `DatagramPlane.cs`, `ReplayWindow.cs`, `Tai64N.cs` and `Protocol/ControlSession.cs` they form the **client ↔ server session** that seals everything a node exchanges with the server (see [Noise IK](#noise-ik-client--server), [Session layer](#session-layer-built-on-noise-ik) and [Elligator2](#elligator2-encoding) below).
 
 > ⚠️ This handshake was designed from first principles for this project. It has unit tests (`tests/IdNet.Tests/HandshakeTests.cs`) covering mutual authentication, tamper rejection and replay — but it has **not** had an external security audit. See [security-and-limitations.md](security-and-limitations.md).
 
@@ -88,7 +97,7 @@ One `CipherState` per direction. A frame is:
 
 ## Noise IK (client ↔ server)
 
-> **Status: primitives ready, not yet wired (see #17).** `src/IdNet.Core/Crypto/NoiseIK.cs` is complete and vector-tested, but nothing in `MeshNode`, `CoordinationServer` or `ControlCryptoStream` calls it yet; the control channel and UDP still use the network-wide PSK. It is meant for per-client client ↔ server sessions (client static = its server-minted X25519 node key, server static = a new X25519 key pair). The peer ↔ peer XK-like handshake above is unrelated and unchanged. Like the rest of this file, it has **not had an external security audit**.
+> **Status: in use (#17).** `src/IdNet.Core/Crypto/NoiseIK.cs` drives every client ↔ server session: `ControlSession` runs it with prologue `idnet-session-v1` and the `Elligator2Codec` (client static = its server-minted X25519 node key, server static = `<data>/server-key.json`). The byte layouts are normative in [PROTOCOL.md](PROTOCOL.md#session-layer-client--server); how the session keys are used is summarised in [Session layer](#session-layer-built-on-noise-ik) below. The peer ↔ peer XK-like handshake above is unrelated and unchanged — it still runs end to end inside the relayed datagrams. Like the rest of this file, it has **not had an external security audit**.
 
 **Pattern** `Noise_IK_25519_ChaChaPoly_SHA256` (`NoiseIK.ProtocolName`), Noise spec rev 34, implemented on the project's own primitives (no external Noise library):
 
@@ -147,7 +156,7 @@ Messages are capped at 65535 bytes as in the spec; an oversized outgoing payload
 
 ## Elligator2 encoding
 
-> **Status: primitives ready, not yet wired (see #17).** `src/IdNet.Core/Crypto/Elligator2.cs` is used only by `Elligator2Codec` in `NoiseIK.cs`, which nothing calls yet. Not externally audited.
+> **Status: in use (#17).** `src/IdNet.Core/Crypto/Elligator2.cs` is used by `Elligator2Codec` in `NoiseIK.cs`, which every client ↔ server handshake and rekey uses, so the ephemerals in m1 / m2 look like random bytes on the wire. Not externally audited.
 
 Purpose: make ephemeral keys on the wire indistinguishable from uniform random bytes. A raw Curve25519 public key is a DPI fingerprint (top bit always clear, low bits that reveal the subgroup). Elligator2 maps between Montgomery u-coordinates and 32-byte **representatives**.
 
@@ -172,8 +181,20 @@ One deliberate difference from Monocypher's C code: `TryEncode` **rejects u = �
 - inverse map: 77 (u, tweak, status, representative) vectors, 9 of them "no representative" — `tests/gen/vectors/elligator_inv` plus `tests/gen/elligator-inverse.py` (seed 12345);
 - dirty keys: 36 vectors from `tests/gen/elligator_scalarmult.py` (Monocypher ships none for `crypto_x25519_dirty_fast` / `crypto_elligator_key_pair`; its `test.c` checks them only by properties).
 
+## Session layer built on Noise IK
+
+What the client ↔ server session adds on top of `NoiseIK` (normative layouts: [PROTOCOL.md](PROTOCOL.md#session-layer-client--server)):
+
+- **Handshake payloads** (`ControlSession`): m1 = `TAI64N ‖ padLen ‖ Register JSON ‖ pad 0..64`, m2 = `padLen ‖ Registered JSON ‖ pad 0..64`. The TAI64N stamp (`Tai64N`, WireGuard's encoding: `2^62 + 10 + unix seconds` BE, then nanoseconds BE; `Now()` is strictly increasing in-process) lets the server reject a replayed m1: it must be strictly newer than the last stamp accepted for that node.
+- **Key schedule** (`SessionKeys.Derive` / `FromHandshake`): `HKDF-SHA256(ikm = k1‖k2, salt = handshake hash, info = label)` for `idnet-{tcp,udp,link}-{c2s,s2c}`; `FromHandshake` swaps the responder's `Split()` pair back to the canonical order so both sides derive identical keys. `ForInitiator()` / `ForResponder()` give each side its send/receive view.
+- **`SessionCipher`** (one direction of one plane): `[random nonce 12][ChaCha20-Poly1305(seq u64 BE ‖ padLen ‖ payload ‖ pad)]`, AAD empty, overhead 37 + pad. `ForControl` = pad 0..64 + **strict** sequence (first 0, then exactly +1); `ForDatagrams` = pad 0..32 + a **64-entry replay window** (`ReplayWindow`, the same algorithm as `CipherState`'s guard). Thread-safe: the send seq is reserved atomically, the one `ChaCha20Poly1305` runs behind a lock (the OpenSSL-backed instance is not safe for concurrent use — racing it once corrupted the cipher state, a SIGSEGV in `EVP_EncryptUpdate`), and the replay check-and-mark is atomic, so a datagram opened concurrently is accepted at most once. A failed open never burns a sequence number.
+- **`DatagramPlane`** (UDP or data-link, rekeyable in place): the send cipher is swapped atomically; the receive side keeps (current, previous, deadline) and opens under the previous key until its grace ends (10 s) — one previous generation only.
+- **Rekey** (`BeginRekey` / `AcceptRekey`, `WriteThenSwitchSendKeyAsync`, `ArmReceiveKey`): every 5 minutes a fresh IK exchange with the same statics rides inside the sealed control channel (`rekey-init` / `rekey-ok`), giving every plane fresh keys with forward secrecy for the old ones once both sides have dropped them.
+
 ## Known gaps / hardening TODOs (be honest)
 
+These concern the **peer ↔ peer** XK-like session; the client ↔ server session binds its keys to the Noise handshake hash and rekeys every 5 minutes.
+
 1. **Handshake→transport binding is implicit.** The session key commits to both ephemerals and statics, but the stored `TranscriptHash` is *not* mixed into transport keys nor used as AAD on the first data frame. Binding it explicitly would prevent certain cross-session splice attacks — a cheap hardening step not yet done.
-2. **No PSK / post-compromise ratchet.** Re-handshakes reset counters but there's no continuous key rotation; long-lived sessions keep one set of keys until torn down.
+2. **No pre-shared key / post-compromise ratchet.** Re-handshakes reset counters but there's no continuous key rotation; long-lived peer sessions keep one set of keys until torn down.
 3. **Not audited.** Treat as experimental crypto-adjacent code, reviewed only by unit tests.

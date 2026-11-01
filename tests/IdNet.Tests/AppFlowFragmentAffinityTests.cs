@@ -16,7 +16,6 @@ namespace IdNet.Tests;
 /// and the header parser on their own.</summary>
 public sealed class AppFlowFragmentAffinityTests
 {
-    private static readonly byte[] Psk = Encoding.UTF8.GetBytes("app-frag-psk-0123456789abcdefgh");
 
     private const int AppPort = 41001;   // the hook pins this source port's app to gwApp
     private const int OtherPort = 41003; // …and has no opinion about this one
@@ -29,7 +28,7 @@ public sealed class AppFlowFragmentAffinityTests
     public async Task Every_Fragment_Of_A_Hooked_Datagram_Leaves_Through_The_Apps_Node(bool withHook)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var selection = new EgressCollector();
         var appNode = new EgressCollector();
@@ -95,7 +94,7 @@ public sealed class AppFlowFragmentAffinityTests
     public async Task The_Nodes_Affinity_Table_Stays_Bounded()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
         await using var gwApp = await StartGatewayAsync(fx, new EgressCollector(), cts.Token);
 
         var (tunC, obsC) = LoopbackTun.CreatePair();

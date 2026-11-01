@@ -25,8 +25,8 @@ public sealed record BackupResult(bool Completed, string? FileName, string? Erro
 /// list, download, delete. One implementation serves the binary and the container deploy alike (same
 /// binary, same data dir); there is no target-side backup timer or script.
 ///
-/// A backup is a tar.gz of the whole data dir (networks.json with every network's PSK, clients.json,
-/// the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
+/// A backup is a tar.gz of the whole data dir (networks.json, clients.json, the server static key
+/// server-key.json, the gateway key, dns.json, backups.json) minus the backup directory itself, stray *.tmp files, the
 /// root-level security.json (its base32 TOTP secret must not ride in downloadable archives — audit
 /// finding #4), and the root-level idnet.db* SQLite store (a hot WAL database cannot be archived
 /// consistently; logs/metrics are not credentials). Consequence: restoring an archive brings the web

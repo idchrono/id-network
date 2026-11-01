@@ -10,6 +10,7 @@ namespace IdNet.Tests;
 public class ClientConfigTests
 {
     private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"; // 32 bytes hex
+    private const string ServerPub = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"; // the server's 32-byte static public key, hex
 
     [Fact]
     public void Round_Trip_Preserves_All_Fields()
@@ -19,7 +20,7 @@ public class ClientConfigTests
             Server = "vps.example",
             TcpPort = 7443,
             UdpPort = 7444,
-            PskHex = "00ff10ab",
+            ServerPubHex = ServerPub,
             Name = "home",
             Network = "default",
             ClientId = "c-abc123",
@@ -28,7 +29,7 @@ public class ClientConfigTests
         var back = ClientConfig.Parse(cfg.ToJson());
         Assert.Equal("vps.example", back.Server);
         Assert.Equal((7443, 7444), (back.TcpPort, back.UdpPort));
-        Assert.Equal("00ff10ab", back.PskHex);
+        Assert.Equal(ServerPub, back.ServerPubHex);
         Assert.Equal("home", back.Name);
         Assert.Equal("default", back.Network);
         Assert.Equal("c-abc123", back.ClientId);
@@ -44,7 +45,7 @@ public class ClientConfigTests
         var cfg = new ClientConfig
         {
             Server = "vps.example",
-            PskHex = Convert.ToHexString(new byte[] { 1, 2, 3 }).ToLowerInvariant(),
+            ServerPubHex = ServerPub,
             Name = "alice-phone",
             Network = "work",
             ClientId = "c-abc123",
@@ -54,7 +55,7 @@ public class ClientConfigTests
         Assert.Equal(Convert.ToHexString(kp.Private).ToLowerInvariant(), back.NodeKeyHex);
         var rebuilt = KeyPair.FromPrivate(Convert.FromHexString(back.NodeKeyHex));
         Assert.Equal(Identity.Display(kp.Id), Identity.Display(rebuilt.Id));      // same node id -> record lookup matches
-        Assert.Equal(kp.Public.ToHex(), rebuilt.Public.ToHex());                 // same pubkey -> register MAC verifies
+        Assert.Equal(kp.Public.ToHex(), rebuilt.Public.ToHex());                 // same pubkey -> the session handshake proves the record's key
     }
 
     [Fact]
@@ -81,8 +82,19 @@ public class ClientConfigTests
     [Fact]
     public void Defaults_Applied_When_Omitted_And_Unknown_Fields_Ignored() // older clients must read newer server output
     {
-        var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");
+        var back = ClientConfig.Parse("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","futureField":42}""");
         Assert.Equal((7443, 7443), (back.TcpPort, back.UdpPort));
+    }
+
+    [Fact]
+    public void A_Legacy_PskHex_Is_Ignored_On_Parse_And_Never_Emitted()
+    {
+        // Plan per-client-keys #17: the network PSK is gone. A pre-#17 config still carrying "pskHex" parses (the field is
+        // ignored like any unknown one) but cannot connect without serverPubHex; a valid one never re-emits the field.
+        var back = ClientConfig.Parse($$"""{"server":"h","pskHex":"aa","serverPubHex":"{{ServerPub}}","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""");
+        Assert.Equal(ServerPub, back.ServerPubHex);
+        Assert.DoesNotContain("psk", back.ToJson(), StringComparison.OrdinalIgnoreCase);
+        Assert.ThrowsAny<Exception>(() => ClientConfig.Parse($$"""{"server":"h","pskHex":"aa","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}"""));
     }
 
     [Fact]
@@ -91,22 +103,51 @@ public class ClientConfigTests
         // Plan server-controlled-dns: the config carries no DNS settings anymore. Old configs that still carry
         // "dns" (and old UIs that still send it) must parse cleanly — unknown fields are ignored — and new output
         // never emits the field, so a config round-trips through an old client without breakage either way.
-        var back = ClientConfig.Parse("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","dns":["100.64.0.1","1.1.1.1"]}""");
+        var back = ClientConfig.Parse("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1","network":"default","dns":["100.64.0.1","1.1.1.1"]}""");
         Assert.Equal("c-1", back.ClientId);
         Assert.DoesNotContain("dns", back.ToJson());
     }
 
     [Theory]
     [InlineData("{}")]                    // no server
-    [InlineData("""{"server":"h","pskHex":"zz"}""")] // garbage hex must fail at parse time, not connect time
-    [InlineData("""{"server":"h","pskHex":"aa","clientId":"c-1","network":"default"}""")] // no nodeKeyHex
-    [InlineData("""{"server":"h","pskHex":"aa","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1"}""")] // no network
-    [InlineData("""{"server":"h","pskHex":"aa","nodeKeyHex":"ab","clientId":"c-1","network":"default"}""")] // nodeKeyHex not 32 bytes
+    [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"zz","clientId":"c-1","network":"default"}""")] // garbage hex must fail at parse time, not connect time
+    [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","clientId":"c-1","network":"default"}""")] // no nodeKeyHex
+    [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","clientId":"c-1"}""")] // no network
+    [InlineData("""{"server":"h","serverPubHex":"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210","nodeKeyHex":"ab","clientId":"c-1","network":"default"}""")] // nodeKeyHex not 32 bytes
     public void Invalid_Input_Throws(string json) => Assert.ThrowsAny<Exception>(() => ClientConfig.Parse(json));
+
+    // Plan per-client-keys #17: serverPubHex is the remote static of the session handshake — a config without a valid
+    // 32-byte key could never connect, so it is refused at import time with a readable reason.
+    [Theory]
+    [InlineData(null)]                                                                   // missing
+    [InlineData("")]                                                                     // empty
+    [InlineData("zz")]                                                                   // not hex
+    [InlineData("fedcba9876543210")]                                                     // hex, but 8 bytes
+    [InlineData("fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321")]      // 63 chars (odd)
+    [InlineData("fedcba9876543210fedcba9876543210fedcba9876543210fedcba987654321000")]   // 33 bytes
+    [InlineData("gedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")]     // 64 chars, one non-hex
+    public void Missing_Or_Malformed_ServerPubHex_Is_Rejected(string? serverPubHex)
+    {
+        var field = serverPubHex is null ? "" : $",\"serverPubHex\":\"{serverPubHex}\"";
+        var json = $$"""{"server":"h"{{field}},"nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""";
+        var ex = Assert.ThrowsAny<Exception>(() => ClientConfig.Parse(json));
+        if (serverPubHex is not null)
+        {
+            Assert.Contains("serverPubHex", ex.Message); // present-but-bad: the reason names the field
+        }
+    }
+
+    [Fact]
+    public void Valid_ServerPubHex_Round_Trips_On_The_Wire()
+    {
+        var json = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson();
+        Assert.Contains($"\"serverPubHex\":\"{ServerPub}\"", json); // the wire name the server UI and every client agree on
+        Assert.Equal(ServerPub, ClientConfig.Parse(json).ServerPubHex);
+    }
 
     [Fact]
     public void Compact_Output_Is_Single_Line() // pasted into the Android dialog / QR codes — no newlines allowed
-        => Assert.DoesNotContain('\n', new ClientConfig { Server = "h", PskHex = "aa", Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson());
+        => Assert.DoesNotContain('\n', new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson());
 
     // ---- FetchAsync (plan join-links): URL normalization + error mapping over a local HttpListener ----
 
@@ -115,7 +156,7 @@ public class ClientConfigTests
     private static string JoinCfgJson() => new ClientConfig
     {
         Server = "203.0.113.7",
-        PskHex = "ab",
+        ServerPubHex = ServerPub,
         Name = "phone",
         Network = "default",
         ClientId = "c-abc123",

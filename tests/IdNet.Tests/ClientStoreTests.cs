@@ -6,21 +6,21 @@ namespace IdNet.Tests;
 
 /// <summary>ClientStore (plan SPLIT T1, revised): clients.json persistence, node-keypair allocation on "Add device",
 /// name uniqueness, revocation, and the server-only read (FindByNodeId) the registration path builds on. There is NO
-/// per-client secret — a client's identity is its node key and its authorization is the shared network PSK (stamped
-/// into the config). File-backed cases use a temp file; the store is the single writer of it.</summary>
+/// per-client secret — a client's identity is its node key, proven by the session handshake against the server's
+/// public key (stamped into the config). File-backed cases use a temp file; the store is the single writer of it.</summary>
 public class ClientStoreTests
 {
-    private static readonly byte[] PskDefault = Convert.FromHexString(new string('1', 64)); // 32 bytes
+    private static readonly KeyPair ServerKey = KeyPair.Generate(); // the server static key (production: server-key.json)
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), $"idnet-clients-{Guid.NewGuid():N}.json");
 
-    private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) => new(path, PskDefault, tcpPort, udpPort);
+    private static ClientStore NewStore(string? path, int tcpPort = 7443, int udpPort = 7443) => new(path, ServerKey.Public, tcpPort, udpPort);
 
     private static ClientConfig CreateIn(ClientStore store, string name = "phone") =>
         store.CreateClient(name, serverHost: "vps.example.com");
 
     [Fact]
-    public void CreateClient_Generates_NodeKey_Stamped_With_Network_Psk_And_Parsable_Config()
+    public void CreateClient_Generates_NodeKey_Stamped_With_Server_Key_And_Parsable_Config()
     {
         var store = NewStore(null);
         var cfg = CreateIn(store);
@@ -30,10 +30,11 @@ public class ClientStoreTests
         Assert.NotNull(cfg.NodeKeyHex);
         var key = Convert.FromHexString(cfg.NodeKeyHex);
         Assert.Equal(32, key.Length);
-        Assert.Equal(PskDefault.ToHex(), cfg.PskHex); // the config carries the NETWORK's PSK, not a per-client one
+        Assert.Equal(ServerKey.Public.ToHex(), cfg.ServerPubHex); // the handshake target, not a shared network secret
+        Assert.DoesNotContain("pskHex", cfg.ToJson()); // per-client keys (#17): a minted config carries no network-wide secret
 
         // The config round-trips through the client-side parser (this is what `up --config` and Android import do),
-        // and the identity it implies matches the stored record: the server will verify the MAC against exactly this
+        // and the identity it implies matches the stored record: the session handshake proves exactly this
         // keypair, so a mismatch here means the client would be refused at registration.
         var reparsed = ClientConfig.Parse(cfg.ToJson());
         Assert.Equal(cfg.NodeKeyHex, reparsed.NodeKeyHex);
@@ -43,6 +44,33 @@ public class ClientStoreTests
         Assert.Equal(kp.Public.ToHex(), record!.PubKeyHex);
         Assert.Equal(cfg.ClientId, record.ClientId);
     }
+
+    [Fact]
+    public void Minted_Configs_Carry_The_Server_Public_Key_And_PubKey_Lookup_Finds_The_Record()
+    {
+        // Plan per-client-keys #17: every minted config names the server's static public key (the client's session
+        // handshake target), and the admission path finds the record by the static key the handshake authenticated.
+        var store = NewStore(null);
+        var a = CreateIn(store, "phone");
+        var b = CreateIn(store, "laptop");
+        Assert.Equal(ServerKey.Public.ToHex(), a.ServerPubHex);
+        Assert.Equal(ServerKey.Public.ToHex(), b.ServerPubHex); // one server key for every client — only the node key is per-client
+        Assert.Equal(a.ServerPubHex, ClientConfig.Parse(a.ToJson()).ServerPubHex); // survives the client-side parser
+
+        var kpA = KeyPair.FromPrivate(Convert.FromHexString(a.NodeKeyHex));
+        var byPub = store.FindByPubKey(kpA.Public);
+        Assert.NotNull(byPub);
+        Assert.Equal(a.ClientId, byPub!.ClientId);
+        Assert.Equal(store.FindByNodeId(Identity.Display(kpA.Id)), byPub); // same record as the node-id lookup
+        Assert.Null(store.FindByPubKey(KeyPair.Generate().Public)); // an unknown key has no record
+
+        Assert.True(store.RevokeClient(a.ClientId));
+        Assert.True(store.FindByPubKey(kpA.Public)!.Revoked); // a revoked record is still found — admission refuses it
+    }
+
+    [Fact]
+    public void Constructor_Rejects_A_Server_Public_Key_That_Is_Not_32_Bytes()
+        => Assert.Throws<ArgumentException>(() => new ClientStore(null, new byte[31]));
 
     [Fact]
     public void Minted_Config_Carries_No_Stealth_Field()
@@ -174,8 +202,8 @@ public class ClientStoreTests
             var cfg = NewStore(path).CreateClient("phone", "vps.example.com");
             var raw = File.ReadAllText(path);
 
-            // The file is the spec's flat shape: no computed/nested "entry" object, and NO per-client PSK (the
-            // network PSK is shared and lives in networks.json, so it is not repeated here). Rows carry no network
+            // The file is the spec's flat shape: no computed/nested "entry" object, and NO secret beyond the
+            // public key (the private node key leaves the server once, inside the config). Rows carry no network
             // field anymore — the server hosts exactly one network.
             Assert.DoesNotContain("\"entry\"", raw);
             Assert.DoesNotContain("\"pskHex\"", raw);

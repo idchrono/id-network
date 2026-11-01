@@ -44,10 +44,15 @@ Android.
 
 - **Identity.** Each device has a long-term X25519 keypair minted by the server ("Add device") and handed over exactly
   once through a single-use, 10-minute join link. Its node id is the first 16 bytes of SHA-256(pubkey).
-- **Control plane** (device ↔ server): length-prefixed JSON over TCP — registration, the peer directory, hole-punch
-  hints. Joining requires the network's PSK *and* an unrevoked device record on the server.
+- **Client ↔ server sessions.** Every connection to the server starts with a Noise IK handshake
+  (`Noise_IK_25519_ChaChaPoly_SHA256`, Elligator2-hidden ephemerals) that proves the device's key to the server's own
+  key (`serverPubHex` in the config). Joining requires an unrevoked device record on the server — there is no shared
+  network secret. Control, UDP and data-link traffic are sealed under that device's own session keys, rekeyed every
+  5 minutes; anything unauthenticated is dropped without a reply. Spec: [PROTOCOL.md](knowledge-base/core/PROTOCOL.md).
+- **Control plane** (device ↔ server): length-prefixed JSON inside the session — registration and the peer directory.
 - **Data plane** (device ↔ device): UDP datagrams with a fixed envelope `[magic|type|srcId16|dstId16|body]`; one socket
-  multiplexes every peer, and the server relays any frame verbatim by destination id.
+  multiplexes every peer, and the server opens each frame with the sender's session and re-seals it for the
+  destination by its id.
 - **Sessions.** An XK-like authenticated key exchange with forward secrecy; transport frames carry an explicit counter
   bound into the AEAD plus a sliding-window replay guard.
 - **Exit.** The server runs one embedded member, `exit-node`, that NATs full-tunnel internet traffic out the host.
@@ -142,7 +147,10 @@ idnet-client-linux peers        # every member's name, IP and status
 
 ## Security notes
 
-- Every device has its own server-minted key and can be revoked; the network PSK alone does not admit a device.
+- Every device has its own server-minted key and can be revoked; there is no shared network secret, so a leaked or
+  revoked config exposes only that one device. The server's own key (`server-key.json`) is in every backup — treat
+  backups as secret, and serve join links over TLS. Details and residual risks:
+  [security and limitations](knowledge-base/core/security-and-limitations.md).
 - There are no server-enforced ACLs between members yet — every member can reach every other (per-peer rules are the
   sender's own policy).
 - An exit node sees the plaintext of the internet traffic it NATs — use exits you control.

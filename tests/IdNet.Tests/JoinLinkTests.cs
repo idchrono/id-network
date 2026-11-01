@@ -9,11 +9,12 @@ namespace IdNet.Tests;
 public class JoinLinkTests
 {
     private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    private const string ServerPub = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
 
     private static ClientConfig Cfg(string clientId = "c-abc123", string network = "default") => new()
     {
         Server = "203.0.113.7",
-        PskHex = "ab",
+        ServerPubHex = ServerPub,
         Network = network,
         ClientId = clientId,
         NodeKeyHex = Key32,
@@ -34,6 +35,7 @@ public class JoinLinkTests
         Assert.NotNull(cfg);
         Assert.Equal("c-abc123", cfg!.ClientId);
         Assert.Equal(Key32, cfg.NodeKeyHex);
+        Assert.Equal(ServerPub, cfg.ServerPubHex); // the redeemed config carries the server's static public key verbatim
 
         var (again, againError) = store.Redeem(token, AlwaysUsable); // single-use: second redemption is dead
         Assert.Null(again);

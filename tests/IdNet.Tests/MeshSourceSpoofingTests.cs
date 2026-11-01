@@ -1,18 +1,22 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Threading.Channels;
+using IdNet.Core.Crypto;
 using IdNet.Core.Mesh;
+using IdNet.Core.Protocol;
 using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Inbound source-IP anti-spoofing end to end (plan server-socks5-proxy, step 1): real in-process nodes over
-/// the coordination fixture. A member can encrypt any packet it likes toward a peer — AEAD only proves who sent the
-/// frame — so the RECEIVER must refuse inner sources the sender may not use, before anything reaches its TUN.</summary>
+/// <summary>Anti-spoofing end to end, at both layers. The relay (plan per-client-keys): a datagram opens only under its
+/// sender's session, and the server drops it when the envelope's srcId names any node but that session's own — so no
+/// member can speak for another. The receiver (plan server-socks5-proxy, step 1): a member can encrypt any packet it
+/// likes toward a peer — AEAD only proves who sent the frame — so the RECEIVER must refuse inner sources the sender may
+/// not use, before anything reaches its TUN.</summary>
 public class MeshSourceSpoofingTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-spoofing-psk-0123456789");
 
     /// <summary>A minimal IPv4 header from <paramref name="src"/> to <paramref name="dst"/> carrying a text payload.</summary>
     private static byte[] Ipv4(IPAddress src, IPAddress dst, string payload)
@@ -66,10 +70,45 @@ public class MeshSourceSpoofingTests
     }
 
     [Fact]
+    public async Task The_Relay_Drops_A_Datagram_Whose_SrcId_Is_Not_Its_Sessions_Node_And_Reseals_The_Genuine_One()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var fx = MeshServerFixture.Create();
+        var (a, aReg, _, aKp) = await ControlClient.RegisterAsync(fx, "spoofer", cts.Token);
+        var (b, bReg, _, bKp) = await ControlClient.RegisterAsync(fx, "victim", cts.Token);
+        var (c, cReg, _, cKp) = await ControlClient.RegisterAsync(fx, "impersonated", cts.Token);
+        using var _a = a;
+        using var _b = b;
+        using var _c = c;
+        Assert.NotNull(aReg);
+        Assert.NotNull(bReg);
+        Assert.NotNull(cReg);
+        var serverEp = new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort);
+        using var sockA = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var sockB = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await sockB.SendAsync(b.SealDatagram(UdpType.WhoAmI, bKp.Id, [], []), serverEp, cts.Token);
+        await sockB.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), cts.Token); // B's relay target is known
+
+        // A seals under its OWN session (the server opens it) but names C as the source — then a genuine datagram behind it.
+        var relayed = fx.Server.UdpRelayedCount;
+        await sockA.SendAsync(a.SealDatagram(UdpType.Data, cKp.Id, bKp.Id, "spoofed"u8), serverEp, cts.Token);
+        await sockA.SendAsync(a.SealDatagram(UdpType.Data, aKp.Id, bKp.Id, "genuine"u8), serverEp, cts.Token);
+
+        // The UDP loop is processed in order: had the spoof been relayed, it would arrive first.
+        var got = (await sockB.ReceiveAsync(cts.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(5), cts.Token)).Buffer;
+        Assert.False(Wire.TryParse(got, out _)); // never the sender's bytes verbatim: re-sealed for B
+        Assert.True(b.TryOpenDatagram(got, out var env), "the relayed datagram opens under B's session");
+        Assert.Equal(aKp.Id, env.SrcId);
+        Assert.Equal("genuine", System.Text.Encoding.UTF8.GetString(env.Body.Span));
+        Assert.Equal(relayed + 1, fx.Server.UdpRelayedCount); // the spoof was never relayed
+        Assert.False(a.TryOpenDatagram(got, out _)); // and A's keys cannot read what the server sends B
+    }
+
+    [Fact]
     public async Task A_Packet_Claiming_A_Third_Nodes_Overlay_Ip_Is_Dropped_And_Counted()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var diagB = new ConcurrentQueue<string>();
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -106,7 +145,7 @@ public class MeshSourceSpoofingTests
     public async Task A_Regular_Peer_Cannot_Inject_Foreign_Sources_And_Drops_Log_Once_Per_Window()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var diagB = new ConcurrentQueue<string>();
         var (tunA, obsA) = LoopbackTun.CreatePair();
@@ -136,7 +175,7 @@ public class MeshSourceSpoofingTests
     public async Task A_Gateway_Delivers_Internet_Replies_But_Cannot_Claim_An_Overlay_Address()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         await using var gateway = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });

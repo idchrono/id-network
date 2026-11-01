@@ -1,6 +1,7 @@
 using System.Net;
 using System.Threading.Channels;
 using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
 using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 using Xunit;
@@ -8,13 +9,12 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan tcp-data-transport, task 03 — the NODE side of TCP data-links: full <see cref="MeshNode"/>s over loopback
-/// TUNs against an in-process server. Covers tcp↔tcp and tcp↔udp traffic (no UDP datagram from a tcp node), stealth and
-/// mixed stealth/plain, the silent fallback to UDP against a server without data-links, link re-establishment after a
+/// TUNs against an in-process server. Covers tcp↔tcp and tcp↔udp traffic (no UDP datagram from a tcp node),
+/// the silent fallback to UDP against a server without data-links, link re-establishment after a
 /// server restart / control reconnect, and full-tunnel exit through a tcp gateway. Server-only checks live in
 /// <see cref="TcpTransportTests"/>.</summary>
 public class TcpTransportNodeTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("tcp-transport-psk-0123456789abcd");
 
     private static MeshNode.Options Tcp(MeshNode.Options o) => o with { Transport = DataTransport.Tcp };
 
@@ -124,7 +124,7 @@ public class TcpTransportNodeTests
     public async Task Tcp_To_Tcp_Traffic_Flows_And_Neither_Node_Sends_A_Udp_Datagram()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         await RunPairAsync(fx, Tcp, Tcp, bInitiates: false, cts.Token, verify: (a, b) =>
         {
@@ -147,7 +147,7 @@ public class TcpTransportNodeTests
     public async Task Tcp_And_Udp_Nodes_Interoperate_In_Both_Directions(bool udpInitiates)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         await RunPairAsync(fx, Tcp, o => o, bInitiates: udpInitiates, cts.Token, verify: (a, b) =>
         {
@@ -161,21 +161,19 @@ public class TcpTransportNodeTests
     }
 
     [Theory]
-    [InlineData(true, true, true)]    // stealth tcp <-> stealth tcp
-    [InlineData(true, false, false)]  // stealth tcp <-> plain udp
-    [InlineData(false, true, false)]  // plain tcp <-> stealth udp
-    [InlineData(true, false, true)]   // stealth tcp <-> plain tcp
-    public async Task Stealth_And_Mixed_Stealth_Plain_Work_Over_The_Data_Link(bool stealthA, bool stealthB, bool bTcp)
+    [InlineData(true)]   // tcp <-> tcp
+    [InlineData(false)]  // tcp <-> udp: the server re-seals each frame under the other member's session across transports
+    public async Task Session_Sealed_Datagrams_Work_Over_The_Data_Link(bool bTcp)
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60)); // headroom for the widened directory-propagation wait under full-suite load (condition waits return early — assertions unchanged)
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         await RunPairAsync(fx,
-            o => o with { Transport = DataTransport.Tcp, Stealth = stealthA },
-            o => o with { Transport = bTcp ? DataTransport.Tcp : DataTransport.Udp, Stealth = stealthB },
+            o => o with { Transport = DataTransport.Tcp },
+            o => o with { Transport = bTcp ? DataTransport.Tcp : DataTransport.Udp },
             bInitiates: false, cts.Token, verify: (a, b) =>
             {
-                Assert.Equal("tcp", TransportOf(fx, a)); // the (sealed, when stealth) hello was accepted
+                Assert.Equal("tcp", TransportOf(fx, a)); // the sealed hello was accepted
                 Assert.Equal(0, a.UdpFramesSent);
             });
     }
@@ -184,9 +182,10 @@ public class TcpTransportNodeTests
     public async Task Data_Link_Is_Reestablished_After_A_Server_Restart()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-        var networks = new NetworkStore(null, Psk);
-        var clients = new ClientStore(null, networks.Snapshot().Psk);
-        var fx1 = MeshServerFixture.Create(networks, clients);
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
+        var clients = new ClientStore(null, serverKey.Public);
+        var fx1 = MeshServerFixture.Create(networks, clients, serverKey);
         int tcpPort = fx1.Server.TcpPort, udpPort = fx1.Server.UdpPort;
 
         var wa = new Wire(cts.Token);
@@ -200,7 +199,7 @@ public class TcpTransportNodeTests
         await DeliverAsync(wa, b, wb, "before-restart");
 
         await fx1.DisposeAsync(); // control AND data-links drop
-        await using var fx2 = MeshServerFixture.Create(networks, clients, tcpPort: tcpPort, udpPort: udpPort);
+        await using var fx2 = MeshServerFixture.Create(networks, clients, serverKey, tcpPort: tcpPort, udpPort: udpPort);
 
         // Re-registration hands out new tokens; both nodes must re-open their links with them, with no user action.
         await ControlClient.WaitUntilAsync(() => TransportOf(fx2, a) == "tcp" && TransportOf(fx2, b) == "tcp" && a.DataLinkUp && b.DataLinkUp, cts.Token, 20_000);
@@ -214,7 +213,7 @@ public class TcpTransportNodeTests
     public async Task Control_Reconnect_Reopens_The_Data_Link_And_Traffic_Resumes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
         var ups = 0;
         var wa = new Wire(cts.Token);
         var wb = new Wire(cts.Token);
@@ -240,7 +239,7 @@ public class TcpTransportNodeTests
     public async Task Full_Tunnel_Exit_Through_A_Tcp_Gateway_With_A_Tcp_Client()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var wg = new Wire(cts.Token);
         await using var gateway = fx.Node(wg.NodeSide, with: o => o with { AdvertiseGateway = true, Transport = DataTransport.Tcp });

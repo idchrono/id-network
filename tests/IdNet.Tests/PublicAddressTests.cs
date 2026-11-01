@@ -142,10 +142,11 @@ public class PublicAddressTests
     {
         // The Core side of the feature: every datagram on the server's UDP port reveals a client's public source —
         // even one that is not idnet traffic (the callback fires before parsing, dedupe lives in the detector).
-        var networks = new NetworkStore(null, ControlClient.PskDefault);
+        var networks = new NetworkStore(null);
         var seen = new List<IPEndPoint>();
         var first = new SemaphoreSlim(0);
-        var server = new CoordinationServer(networks.Snapshot(), tcpPort: 0, udpPort: 0,
+        var server = new CoordinationServer(networks.Snapshot(), IdNet.Core.Crypto.KeyPair.Generate(), tcpPort: 0, udpPort: 0,
+
             clientLookup: _ => null,
             endpointObserved: ep => { lock (seen) { seen.Add(ep); } first.Release(); });
         try

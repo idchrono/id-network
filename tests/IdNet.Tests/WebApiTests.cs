@@ -283,6 +283,7 @@ public class WebApiTests : IAsyncLifetime
         Assert.Equal("qr-phone", cfg.Name);
         Assert.Equal(NetworkInfo.DefaultNetworkId, cfg.Network); // the single hosted network, still on the wire
         Assert.Equal(32, Convert.FromHexString(cfg.NodeKeyHex).Length); // the private key travels only here
+        Assert.Equal(StubClientAdmin.ServerPubHex, cfg.ServerPubHex); // plan per-client-keys #17: the join link serves the minted config's server key verbatim
 
         var second = await SendAsync(HttpMethod.Get, $"/join/{token}/config"); // single-use: burned by the first fetch
         Assert.Equal(HttpStatusCode.NotFound, second.StatusCode);
@@ -294,7 +295,7 @@ public class WebApiTests : IAsyncLifetime
         var (token, _) = _joinLinks.Create(new ClientConfig
         {
             Server = "127.0.0.1",
-            PskHex = "ab",
+            ServerPubHex = StubClientAdmin.ServerPubHex,
             Network = NetworkInfo.DefaultNetworkId,
             ClientId = "c-expired",
             NodeKeyHex = Key32,
@@ -356,7 +357,7 @@ public class WebApiTests : IAsyncLifetime
         var (token, _) = _joinLinks.Create(new ClientConfig
         {
             Server = "127.0.0.1",
-            PskHex = "ab",
+            ServerPubHex = StubClientAdmin.ServerPubHex,
             Network = NetworkInfo.DefaultNetworkId,
             ClientId = "c-page-expired",
             NodeKeyHex = Key32,
@@ -637,6 +638,9 @@ public class WebApiTests : IAsyncLifetime
     /// server will expect matches what the web layer joins presence on.</summary>
     private sealed class StubClientAdmin : IClientAdmin
     {
+        /// <summary>The server static public key every minted config carries (ClientStore stamps the real one).</summary>
+        public static readonly string ServerPubHex = KeyPair.Generate().Public.ToHex();
+
         private readonly object _gate = new();
         private readonly List<ClientRecord> _records = new();
         private int _n;
@@ -658,7 +662,7 @@ public class WebApiTests : IAsyncLifetime
                     Server = serverHost,
                     TcpPort = 7443,
                     UdpPort = 7443,
-                    PskHex = "ab",
+                    ServerPubHex = ServerPubHex,
                     Name = name,
                     Network = NetworkInfo.DefaultNetworkId,
                     ClientId = id,

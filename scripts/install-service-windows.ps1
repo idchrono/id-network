@@ -1,5 +1,5 @@
 ﻿# Install idnet-client-win as a LocalSystem Windows service (the idnet-client-linux / -macos service-mode analogue).
-# The config is the whole setup (node key + network PSK inside) — nothing else to configure; --Config takes
+# The config is the whole setup (node key + server public key inside) — nothing else to configure; --Config takes
 # a saved config FILE or a one-time join link URL from the server's web UI (the link burns on first fetch).
 #
 #   powershell -ExecutionPolicy Bypass -File scripts\install-service-windows.ps1 --config <FILE|URL> [options]
@@ -27,7 +27,7 @@ function Usage {
     @"
 Options:
   -Config FILE|URL   REQUIRED on install: the server web UI's one-time join link, or a saved client config file
-                     (either carries the device key + network PSK)
+                     (either carries the device key + the server's public key)
   -Bin PATH          built idnet-client-win.exe (default ./artifacts/idnet-client-win.exe; runs scripts/build.ps1 if absent)
   -WebPort PORT      embedded web UI port (default 8788); pass -1 to disable it
   -WebHost HOST      web UI bind address (default 127.0.0.1)
@@ -78,7 +78,7 @@ if ($Remove) {
     exit 0
 }
 
-if (-not $Config) { Usage ; Write-Error "-Config FILE|URL is required (the join link / client config carries the key + PSK)." }
+if (-not $Config) { Usage ; Write-Error "-Config FILE|URL is required (the join link / client config carries the keys)." }
 
 # the service's CWD is C:\Windows\System32 — a relative config path would break there; embed it as absolute (URLs pass through)
 if ($Config -notmatch '^https?://') {

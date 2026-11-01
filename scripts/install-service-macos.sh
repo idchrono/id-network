@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Install idnet-client-mac as a root launchd LaunchDaemon on macOS (the idnet-client-linux service-mode analogue).
-# The config is the whole setup (node key + network PSK inside) — nothing else to configure; --config takes
+# The config is the whole setup (node key + server public key inside) — nothing else to configure; --config takes
 # a saved config FILE or a one-time join link URL from the server's web UI (the link burns on first fetch).
 #
 #   scripts/install-service-macos.sh --config FILE [options]     install + start the LaunchDaemon
@@ -14,7 +14,7 @@ UNIT="network.idnet.mac"
 BIN="${IDNET_MAC_BIN:-}"                 # explicit binary override; default ./artifacts/idnet-client-mac (osx-arm64; built if missing)
 PREFIX="/usr/local/bin"
 PLIST="/Library/LaunchDaemons/${UNIT}.plist"
-CONFIG=""                                 # REQUIRED: web-UI-generated client config (carries node key + network PSK)
+CONFIG=""                                 # REQUIRED: web-UI-generated client config (carries node key + server public key)
 WEB_PORT=""                               # web UI port; empty = default 8788; "off" = disabled
 WEB_HOST=""                               # web UI bind address (default 127.0.0.1)
 WEB_TOKEN=""                              # UI token; empty = generated + printed to the console log on start
@@ -26,7 +26,7 @@ PURGE_DATA=false
 usage() { cat <<'USAGE'
 Options:
   --config FILE|URL REQUIRED: the server web UI's one-time join link, or a saved client config file
-                    (either carries the device key + network PSK)
+                    (either carries the device key + the server's public key)
   --bin PATH        built idnet-client-mac binary (default ./artifacts/idnet-client-mac, osx-arm64; runs scripts/build.sh if absent)
   --prefix DIR      install dir for the binary (default /usr/local/bin)
   --web [PORT]      embedded web UI (default on, 127.0.0.1:8788); --web off disables it
@@ -90,7 +90,7 @@ if $REMOVE; then
   exit 0
 fi
 
-[[ -n "$CONFIG" ]] || { echo "error: --config FILE|URL is required (the join link / client config carries the key + PSK)." >&2; usage; exit 2; }
+[[ -n "$CONFIG" ]] || { echo "error: --config FILE|URL is required (the join link / client config carries the keys)." >&2; usage; exit 2; }
 
 # ---- resolve the binary (osx-arm64 only) ------------------------------------------------
 ARCH="$(uname -m)"

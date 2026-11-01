@@ -40,7 +40,7 @@ public class AdminTokenLogTests
     {
         const string token = "short1"; // operator-supplied, < 16 chars: warns once; masked display is "shor…".
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--psk-hex", "0123456789abcdef", "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
@@ -70,7 +70,7 @@ public class AdminTokenLogTests
     public async Task Server_Start_With_Generated_Token_Emits_No_Weak_Code_Warn()
     {
         var data = TempDir();
-        var run = await ServerRun.Start(["--data", data, "--psk-hex", "0123456789abcdef", "--tcp", "0", "--udp", "0", "--web", "0"]); // no --web-token, IDNET_WEB_TOKEN scrubbed from the child env ⇒ generated 128-bit hex.
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"]); // no --web-token, IDNET_WEB_TOKEN scrubbed from the child env ⇒ generated 128-bit hex.
         try
         {
             Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
@@ -154,7 +154,7 @@ public class AdminTokenLogTests
                 psi.ArgumentList.Add(a);
             }
 
-            foreach (var name in new[] { "IDNET_LOG_LEVEL", "IDNET_WEB_TOKEN", "IDNET_PSK_HEX", "IDNET_PSK_FILE" })
+            foreach (var name in new[] { "IDNET_LOG_LEVEL", "IDNET_WEB_TOKEN" })
             {
                 psi.Environment.Remove(name); // e.g. a developer's own token or level must not decide these outcomes.
             }

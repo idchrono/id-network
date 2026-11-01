@@ -1,11 +1,23 @@
 ---
 type: Reference
 title: Security model & limitations
-description: Trust model, what the data plane protects, known limitations, and roadmap.
+description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
+  - id: control-session
+    resource: src/IdNet.Core/Protocol/ControlSession.cs
+    title: client ↔ server Noise IK session (handshake, sealed control transport, rekey)
+  - id: server-key-store
+    resource: src/IdNet.Core/Coordination/ServerKeyStore.cs
+    title: <data>/server-key.json — the server static key (minted once, 0600, never re-minted)
+  - id: coordination-server
+    resource: src/IdNet.Core/Coordination/CoordinationServer.cs
+    title: silent admission, replay table, UDP session lookup (endpoint + trial), relay re-seal + anti-spoof
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
     title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
@@ -29,8 +41,9 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 
 ## Trust model (as implemented)
 
-- **The network PSK** is the root authorization + stealth secret of the (single) hosted network. Anyone who knows it can MAC a join into that network; anyone without it cannot register (`Membership.VerifyMac` rejects them).
-- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the server admits a join only if the record for `(network, nodeId)` exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join on the shared PSK alone.
+- **No shared network secret.** Since [#17](https://github.com/idchrono/id-network/issues/17) there is no network-wide key: a config holds only its own device's private node key plus the **server's public key** (`serverPubHex`). The former network PSK (membership MAC + shared stealth key) is removed.
+- **The server static key** (`<data>/server-key.json`, minted on first boot, 0600, never silently re-minted) is the server's identity: every client authenticates the server by it in the session handshake, so whoever holds its private half can impersonate the server to every client (see [residual risks](#residual-risks-of-the-session-layer)).
+- **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the session handshake proves the key, and the server admits the client only if the record for that key exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
 - **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Member-to-member traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. Since the data plane is relay-only, every member-to-member frame transits the server: it always sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below).
 
@@ -42,37 +55,59 @@ Between two nodes that completed a handshake:
 - **Forward secrecy per handshake** from ephemeral X25519 (`ee`, `es`).
 - **Replay protection**: counter bound into each frame's AEAD + 64-frame sliding window.
 
+## What the client ↔ server session layer protects (per-client keys)
+
+Every byte between a node and the server — control TCP, UDP datagrams, the TCP data-link — rides that node's own Noise IK session ([PROTOCOL.md](PROTOCOL.md#session-layer-client--server)):
+
+- **Per-client keys.** Each client's traffic to the server is sealed under keys only that client and the server hold; the relay opens a frame with the sender's session and re-seals it with the recipient's. A leaked or revoked config therefore exposes only that one client: it gives no key to open, fingerprint or inject other clients' traffic, and a revoked key is refused at the next handshake.
+- **No answers to probes.** Anything that is not an authenticated m1 from a recorded, unrevoked key with a fresh timestamp — wrong server key, garbage, a plain JSON `register`, a replayed m1, an unknown or revoked key — is answered with **nothing**: the server closes the TCP connection without writing a byte (the reason goes only to its log). UDP datagrams that open under no live session (garbage, plain envelopes, replays, foreign or retired keys) are dropped without a reply; there is no plain `WhoAmI` / `WhoAmIResp` any more. m1 / m2 carry Elligator2-encoded ephemerals and random padding, and every later frame has a random nonce and an encrypted sequence number, so the wire shows no constant bytes or counters.
+- **Forward secrecy of the outer layer.** Session keys come from ephemeral X25519 and are replaced on every reconnect and every 5 minutes (rekey); stealing a node key or the server key later does not decrypt recorded sessions.
+- **Replay protection.** m1 carries a TAI64N stamp that must be newer than the last accepted one for that node; control frames have a strict sequence; UDP / data-link datagrams have a 64-entry window per session and direction.
+- **Anti-spoof at the relay.** A datagram is relayed only if its inner `srcId` is the node whose session opened it, and a member's relay target (`ObservedUdp`) moves only on datagrams that open under its **current** session.
+- **Unchanged inner layer.** Member-to-member payloads keep their own end-to-end XK-like session inside; the server cannot read them (except the exit traffic it serves itself, see the trust model).
+
+### Residual risks of the session layer
+
+- **Custom protocol, no external audit.** The handshake is the standard `Noise_IK_25519_ChaChaPoly_SHA256` pattern with test vectors (#16), but the session framing, key schedule, rekey and relay re-seal are our own design, reviewed only by tests (vectors, a 2000-handshake bit-frequency test, admission / replay / rekey / soak tests) — not by an external audit.
+- **Replay after a server restart.** The per-node "last accepted timestamp" table lives in memory. After a restart, one m1 recorded before it can get one m2 answer (the same limitation as WireGuard). The attacker cannot complete that session (it lacks the client's private key); the genuine client's next handshake replaces it.
+- **UDP trial-decryption cost.** A datagram from an endpoint with no known session costs up to N AEAD opens (N = active sessions, newest first — microseconds each, tens of sessions in a home lab). A flood of garbage from fresh source addresses therefore costs N× the CPU of a plain drop. There is no rate limiting of failed trials.
+- **Join link over plain HTTP — `serverPubHex` can be swapped.** The join link delivers the config (the device's private key and the server public key) over plain HTTP unless the web UI sits behind TLS. An on-path attacker can read the key, or swap `serverPubHex` for its own key and act as the server for that device (trust on first fetch). Pre-existing, not made worse by #17; use a TLS reverse proxy ([web-admin-public-exposure](../guides/web-admin-public-exposure.md), [deploy-run](../guides/deploy-run.md#per-client-session-keys-server-key-file-and-reissuing-configs)).
+- **Server key loss or compromise.** Losing `server-key.json` means every config must be reissued (a new key is minted; old configs fail their handshake silently). A stolen server key lets the thief impersonate the server to clients and decrypt **future** handshakes it can intercept; past sessions stay safe (forward secrecy).
+- **Backups are secret.** A backup archive contains `server-key.json` and `clients.json`: treat every archive as a credential dump.
+- **Refusal timing is not padded.** A refusal closes immediately (only a connection that sends nothing waits for the 30 s first-frame bound). The close carries no reason, but its timing is not made uniform.
+- **Metadata stays visible.** An observer still sees a TCP connection and UDP datagrams to the server's port, their sizes (padded by at most 64 / 32 B) and timing; the server sees who talks to whom.
+
 ## Known limitations & attack surface (MVP)
 
 ### Membership / access control
-- **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and refuses further (re)registration — the leaked/lost config stops working **without** touching any other device or rotating the network PSK. The node key's private half leaves only through the device's one-time join link (the config behind it), and the record stores only the fingerprint.
-- **The network PSK is still the root secret.** Anyone holding a network's PSK can MAC a join for a keypair they know — but that keypair must also have an unrevoked record, and a determined PSK-holder cannot mint one (that needs the web admin token). Impersonating a *recorded* device id is blocked (the pubkey must match the minted key), and a *new* keypair is refused on every network (`default` included). The PSK remains the authorization + stealth root, so its compromise still exposes the network's stealth keys and enables offline analysis — it just no longer admits unrecorded devices. *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
+- **Web-UI clients: per-device identity + revocation.** Each device added in the UI is bound to a server-minted node key; "Revoke" marks the record revoked, evicts the live session, and makes every later handshake of that key fail silently — the leaked/lost config stops working **without** touching any other device (there is no shared secret to rotate). The node key's private half leaves only through the device's one-time join link (the config behind it), and the record stores only the fingerprint.
+- **Admission = a recorded key.** Joining needs the private half of a recorded, unrevoked node key — minting one needs the web admin token. Impersonating a recorded device needs that device's private key (the handshake proves it). *Path forward:* Ed25519 device certs signed by a network CA + per-peer access rules in the directory.
 - **No ACLs between members.** Every member of a network can reach every other member of that network; revocation removes a device, it does not scope what the remaining devices may talk to.
 
-### Relay target can be hijacked (spoofed `ObservedUdp`)
-The data plane is relay-only, so the server delivers every frame addressed to a UDP member to that member's `ObservedUdp` — the source address of the last `WhoAmI` or relayed frame carrying its node id (`CoordinationServer.RecordObserved`). The envelope's `srcId` is not authenticated, and the server accepts plain (unsealed) envelopes from any source (kept for the embedded exit's plain loopback link), so anyone who knows a member's 16-byte node id can send one datagram claiming it and become that member's relay target. Frames stay AEAD-protected end to end — the attacker gets ciphertext and traffic volume/timing, never plaintext, and cannot inject (it lacks the session keys) — but the victim is blackholed until its next `WhoAmI` (≤ 10 s) or relayed frame moves the target back; repeated spoofing is a sustained DoS. Members on the tcp transport are immune (frames go to their bound data-link, which needs the registration's `DataToken`). *Not implemented mitigations:* bind the relay target to an authenticated source (a per-client key MAC over `WhoAmI` / every relayed frame — the planned per-client keys work), or stop accepting plain envelopes from non-loopback sources.
+### Relay target is bound to the session
+The data plane is relay-only, so the server delivers every frame addressed to a UDP member to that member's `ObservedUdp` — the source address of the last `WhoAmI` or relayed frame that **opened under the member's current session** (`CoordinationServer.RecordObserved`). Knowing a node id is no longer enough to move it: a datagram must be sealed under that member's session keys, its inner `srcId` must match, and a replay fails the window. (Before #17 anyone could spoof a plain envelope and blackhole a member.) Residual: an on-path attacker who can rewrite source addresses of the member's genuine datagrams (or capture one and deliver it from elsewhere before the original arrives) can move the relay target until the next genuine datagram moves it back — the same roaming trade-off as WireGuard; it still gets only ciphertext. Members on the tcp transport are unaffected (frames go to their bound data-link, which needs the session's link keys and the registration's `DataToken`).
 
-### Handshake hardening gaps
+### Handshake hardening gaps (peer ↔ peer session)
 - **Handshake→transport binding is implicit.** The stored transcript hash isn't mixed into transport keys nor used as AAD on the first frame — a cheap splice-resistance improvement that's still TODO (see [crypto-and-handshake.md](crypto-and-handshake.md)).
-- **No key rotation / ratchet** within a long-lived session; no PSK in the handshake. Re-handshakes reset counters but don't continuously rotate.
+- **No key rotation / ratchet** within a long-lived peer ↔ peer session. Re-handshakes reset counters but don't continuously rotate. (The outer client ↔ server session does rekey every 5 minutes.)
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 
 ### Server is a single point of failure & metadata sink
 - **It is the only data path.** The data plane is relay-only (every member-to-member byte crosses the server twice — in and out), so a server outage stops all mesh traffic, not just new joins, and the server's bandwidth bounds the mesh's.
-- Network definitions (the single `default` network's PSK) persist in `networks.json` and client records (node key fingerprints, revocation) in `clients.json`; **live membership is still in-memory** — a restart forces every node to re-register and re-handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
+- The network definition (id / name / subnet only) persists in `networks.json`, the server static key in `server-key.json`, and client records (node key fingerprints, revocation) in `clients.json`; **live membership, sessions and the handshake replay table are in-memory** — a restart forces every node to re-register with a fresh handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
 - The server (and anyone watching it) sees connection timing and which members exchange traffic — the standard metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and (in the default `system` mode) the tunneled DNS queries of its exit users.
 
 ### Data-plane DoS surface
-Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate limiting or proof-of-work on `WhoAmI`/relay requests, so a spammer can burn server send bandwidth toward recorded endpoints (bounded amplification — frames aren't enlarged). Registration has no throttling either. The clients' local DNS resolvers have a small per-connection buffer bound but no rate limiting, and the web API has none outside its login route (failed logins cost a uniform 1 s delay; 5 failures in 60 s lock a source out for 60 s — see [Web management UI](#web-management-ui); mitigation: don't expose it beyond localhost).
+Inbound UDP is filtered by AEAD: a datagram must open under a live session (one open for a known source endpoint, up to N opens — one per active session — for an unknown one; see [residual risks](#residual-risks-of-the-session-layer)). Nothing unauthenticated is answered or relayed, so an outsider can no longer make the server send toward recorded endpoints; a recorded client can still make it relay its own traffic (no rate limiting or proof-of-work). Handshakes have no throttling either: each m1 costs the server the IK DH operations before it can refuse. The clients' local DNS resolvers have a small per-connection buffer bound but no rate limiting, and the web API has none outside its login route (failed logins cost a uniform 1 s delay; 5 failures in 60 s lock a source out for 60 s — see [Web management UI](#web-management-ui); mitigation: don't expose it beyond localhost).
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; the overlay is `100.64.0.0/16`).
-- Advertised LAN subnets ([lan-subnet-access](../features/exit-routing/lan-subnet-access.md)) are **self-declared by the gateway and not covered by the membership MAC** — same trust level as the `Gateway` flag itself: a compromised or misconfigured gateway can advertise any CIDR, and clients will route matching traffic into its tunnel. The LanCidr policy bounds this to explicit /8-or-narrower non-overlay CIDRs; it is an operator-trust feature, not a verified one.
+- Advertised LAN subnets ([lan-subnet-access](../features/exit-routing/lan-subnet-access.md)) are **self-declared by the gateway** — the handshake authenticates who registers, not what it advertises; same trust level as the `Gateway` flag itself: a compromised or misconfigured gateway can advertise any CIDR, and clients will route matching traffic into its tunnel. The LanCidr policy bounds this to explicit /8-or-narrower non-overlay CIDRs; it is an operator-trust feature, not a verified one.
 - Linux and macOS nodes for the real TUN path (Windows not implemented); tests use in-memory loopback TUNs.
 
 ### Web management UI
 
-- The UI/API is plain HTTP guarded by a **single bearer token** — upgradeable to two-factor (the next three bullets), but with 2FA off everything below is the whole story — and its bind address is fixed: 127.0.0.1 loopback only (admin access from outside goes through `ssh -L`) — there is no option to bind it to a public or mesh interface. Anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the network PSK, i.e. full join capability for as many devices as the attacker mints. There is no audit log. Publishing the endpoint through a TLS reverse proxy is supported but strictly opt-in: point Nginx Proxy Manager at the loopback port and pass `--web-trust-proxy <proxy IP|CIDR>` so X-Forwarded-For / X-Forwarded-Proto are believed only from that peer (unset ⇒ forwarded headers never trusted); see [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
+- The UI/API is plain HTTP guarded by a **single bearer token** — upgradeable to two-factor (the next three bullets), but with 2FA off everything below is the whole story — and its bind address is fixed: 127.0.0.1 loopback only (admin access from outside goes through `ssh -L`) — there is no option to bind it to a public or mesh interface. Anyone who obtains the token can read device names + overlay IPs, revoke devices, and mint new client configs — each of which carries a **fresh private node key** plus the server's public key, i.e. full join capability for as many devices as the attacker mints. There is no audit log. Publishing the endpoint through a TLS reverse proxy is supported but strictly opt-in: point Nginx Proxy Manager at the loopback port and pass `--web-trust-proxy <proxy IP|CIDR>` so X-Forwarded-For / X-Forwarded-Proto are believed only from that peer (unset ⇒ forwarded headers never trusted); see [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 - **Optional TOTP two-factor authentication (plan server-web-2fa-totp).** Turned on from the SPA's Security tab: `POST /api/security/totp/setup` mints a secret (QR via the otpauth URI), confirming one current authenticator code enables 2FA and persists flag + secret to `<data>/security.json` (created 0600). While enabled, a central session gate installed before all routing guards every `/api/` route except `GET /api/auth/status` and `POST /api/auth/login`: the raw admin token alone authenticates **only login**, and a successful login (token + current 6-digit code) returns a short-lived **session** token — 30-min *sliding* TTL (activity extends it), RAM-only (stored as SHA-256 hashes, so a heap dump yields nothing usable), capped at 1000, dropped on disable and on every server restart by design. The session rides `Authorization: Bearer` or the SSE-friendly `?session=` query; the static UI catch-all and `/join/…` stay public regardless of 2FA state. Failed logins cost a uniform 1 s delay (wrong-token and wrong-code are indistinguishable), and 5 failures within 60 s lock that source address out for 60 s (a success clears its history). With 2FA off nothing changes — today's bare-token behavior stays intact.
 - **What TOTP over plain HTTP does and does not buy.** It defends the *static* credential: a stolen admin token is no longer sufficient by itself — the attacker also needs a current code from the device. But transport is still plain HTTP, so an **on-path attacker who observes one live login sees both halves** (the typed token and the fresh code) and can mint their own session; the second factor adds nothing confidential in flight. Until the roadmap's HTTPS lands, treat a login like typing a password on an open network: log in over `ssh -L`, and if the token was exposed while an attacker could watch logins, rotate it (`--web-token`) and re-enroll.
 - **Recovery without backup codes — by design.** There are no one-time/backup codes. Lost authenticator ⇒ host access + `--web-totp-reset`: before anything starts the server erases the stored secret, disables 2FA, logs one line and serves normally. Root on the host therefore remains the ultimate authentication factor for the admin UI.
@@ -80,8 +115,8 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 
 ### One-time join links (`/join/<token>`)
 
-- The join link is a **bearer credential**: it delivers the device's private node key + the network PSK to whoever
-  redeems it. Mitigations: ≥128 bits of entropy (16 random bytes), **single-use** (atomic redemption — the first
+- The join link is a **bearer credential**: it delivers the device's private node key (and the server's public key,
+  `serverPubHex`) to whoever redeems it. Mitigations: ≥128 bits of entropy (16 random bytes), **single-use** (atomic redemption — the first
   import burns it, even within the window), **10-minute TTL**, revocation check at redeem (revoking the device kills
   its unspent link), in-memory only (never persisted, dropped on server restart), never logged,
   `Cache-Control: no-store`, pending-link cap (1000). Brute force is infeasible at 128 bits; there is no rate limiting
@@ -89,7 +124,8 @@ Inbound UDP is filtered only by the 4-byte magic before parsing; there's no rate
 - **Transport caveat (the big one)**: like the admin UI, the join endpoints are **plain HTTP by default**. On an
   exposed server the key hand-over is readable by an on-path attacker unless the web UI sits behind TLS (a reverse
   proxy). The admin UI no longer displaying the key does **not** change the in-flight exposure of
-  `GET /join/{token}/config`. Until the roadmap's optional HTTPS lands, treat a join link like a password in
+  `GET /join/{token}/config`. An on-path attacker can also **swap `serverPubHex`** for its own key and pose as the
+  server to that device. Until the roadmap's optional HTTPS lands, treat a join link like a password in
   transit: scan the QR over a trusted connection, or tunnel the web UI.
 - The key is held in server RAM for at most 10 minutes per pending link (freed on redeem/sweep/expiry) — vs. leaving
   the server immediately in the old copy-the-file flow; accepted for the link UX.
@@ -137,8 +173,8 @@ gateway mid-session) is safe: the verdict re-evaluates per packet against the cu
 
 ### Single network
 
-- The server hosts exactly one network (`default`, `100.64.0.0/16`): network creation/renaming/deletion are removed, so there is no per-network partitioning left to reason about — one directory, one relay set, one stealth box. What was "per-network isolation" is now simply "the server's boundary": a node keypair joins THE network or is refused.
+- The server hosts exactly one network (`default`, `100.64.0.0/16`): network creation/renaming/deletion are removed, so there is no per-network partitioning left to reason about — one directory, one relay set, one server key. What was "per-network isolation" is now simply "the server's boundary": a node keypair joins THE network or is refused.
 - The **data plane itself is not partitioned by anything** — it authenticates by static key, not by membership, and the relay forwards any member's frame to any other member by node id. Isolation between groups that distrust each other therefore requires separate servers (unchanged semantics, just no multi-network layer pretending otherwise).
 
 ## Roadmap to close these gaps
-Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · authenticated relay target (per-client key over `WhoAmI` / relayed frames) · bind handshake transcript into transport keys / first-frame AAD · periodic rekey of healthy sessions (stale-session teardown exists, scheduled rotation doesn't) · IPv6 · rate limiting on the server's UDP surface · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.
+Per-device **certs** + ACLs (per-device node keys + revocation already exist for all clients, and an unrecorded keypair is refused — the remaining gap is signed certs and member-to-member ACLs) · bind the peer handshake transcript into transport keys / first-frame AAD · periodic rekey of healthy peer ↔ peer sessions (the client ↔ server session already rekeys every 5 minutes) · persist the handshake replay table across restarts · IPv6 · rate limiting on the server's UDP surface (incl. failed trial decryption) and on handshakes · an external audit of the session layer · web UI hardening (optional TOTP 2FA has shipped; still to do: HTTPS, per-device tokens, audit log) · multi-relay failover (DERP-style) and HA coordination.

@@ -10,7 +10,7 @@
       "host": "192.0.2.50",
       "tcpPort": 7443,
       "udpPort": 7443,
-      "pskHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "serverPubHex": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "clientId": "c-1",
       "network": "work",

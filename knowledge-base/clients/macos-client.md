@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:18:04Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-import-only-profiles
     resource: https://github.com/idchrono/id-network/issues/20
     title: 'Clients: import-only profiles'
@@ -247,12 +250,12 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
 ## Configuration storage
 
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
-credential material: the device's private key + the network PSK), plus `stats.json`, `access-rules.json`,
+credential material: the device's private key, next to the server's public key `ServerPubHex`), plus `stats.json`, `access-rules.json`,
 `domain-rules.json` and `routing.json` (the machine-local LAN-bypass subnets) next to it. On a root launchd run that
 is `/var/root/.config/idnet`. Profiles are import-only (plan #20): a missing, corrupt or empty profile file loads as
 no profile at all — the web UI then offers only "import config" and `POST /api/connect` answers 400 `no profile —
 import a config first` — and a blank profile left by an older build (no node key, no host) is dropped on load. The
-only hand edit is the display name (`PUT /api/profiles/{id}` with `{name}`); the server address, ports, PSK and
+only hand edit is the display name (`PUT /api/profiles/{id}` with `{name}`); the server address, ports, server key and
 identity (`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) change only by importing a new config. Details:
 [Linux desktop client](desktop-client.md#configuration-storage-profilestore).
 
@@ -280,7 +283,7 @@ idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-ti
 `--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full
 tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
 [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out). On a failed
-initial connect it **stays up** — the web UI can fix the profile (bad PSK/host) and retry without restarting.
+initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
 (restart-on-exit, like systemd `Restart=always`), `ProgramArguments = [idnet-client-mac, --config, FILE, …]`,

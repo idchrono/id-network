@@ -132,6 +132,29 @@ public class LogLevelConfigTests
         Assert.Contains("self-hosted Home Lab Network, server side", stderr);
     }
 
+    // Plan per-client-keys #17: the network PSK is gone, so its flags are unknown options (exit 2 + usage) and --help no longer
+    // documents them or their env vars.
+    [Theory]
+    [InlineData("--psk-hex", "0123456789abcdef")]
+    [InlineData("--psk-file", "psk.hex")]
+    public async Task Server_Rejects_The_Removed_Psk_Flags_With_Exit_2_And_Usage(string flag, string value)
+    {
+        var (exit, _, stderr) = await RunToExit("idnet-server.dll", [flag, value, "--data", TempDir()]);
+
+        Assert.Equal(2, exit);
+        Assert.Contains($"unknown option '{flag}'", stderr);
+        Assert.Contains("self-hosted Home Lab Network, server side", stderr);
+    }
+
+    [Fact]
+    public async Task Server_Help_Documents_No_Psk()
+    {
+        var (exit, stdout, _) = await RunToExit("idnet-server.dll", ["--help"]);
+
+        Assert.Equal(0, exit);
+        Assert.DoesNotContain("psk", stdout, StringComparison.OrdinalIgnoreCase);
+    }
+
     private static async Task<(int Exit, string Stdout, string Stderr)> RunToExit(string dll, string[] args, (string Name, string Value)? env = null)
     {
         var path = Path.Combine(AppContext.BaseDirectory, dll);

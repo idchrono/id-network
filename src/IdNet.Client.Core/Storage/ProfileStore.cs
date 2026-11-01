@@ -14,12 +14,13 @@ public sealed record Profile
     public string Host { get; init; } = "";
     public int TcpPort { get; init; } = 7443;
     public int UdpPort { get; init; } = 7443;
-    public string PskHex { get; init; } = "";
+    /// <summary>The server's static X25519 public key (hex) from the imported config — the session handshake's remote static.</summary>
+    public string ServerPubHex { get; init; } = "";
 
-    // No Stealth field: control-channel sealing is unconditional — a profile cannot opt out of it.
+    // No sealing switch: every plane rides the per-client session keys — a profile cannot opt out of it.
 
     // Per-client identity: set ONLY by importing a server-generated config — never hand-editable.
-    // The imported node key IS the device's identity and the PSK is its own.
+    // The imported node key IS the device's identity; the server public key authenticates the server to it.
 
     /// <summary>The client's private X25519 key (hex) from the imported config.</summary>
     public string NodeKeyHex { get; init; } = "";
@@ -38,6 +39,14 @@ public sealed record Profile
 
     // No DNS fields: where foreign-name lookups go (plan client-dns-modes) is machine-local routing state too — one
     // choice for every connection this device makes, in RoutingSettings (DnsMode/DohProvider).
+}
+
+/// <summary>A profile as the web API shows it (plan per-client-keys): everything but the device's private node key — the API
+/// never hands a stored secret back. The server's public key is public and stays.</summary>
+public sealed record ProfileView(string Id, string Name, string Host, int TcpPort, int UdpPort, string ServerPubHex,
+    string ClientId, string Network, string DeviceName)
+{
+    public static ProfileView From(Profile p) => new(p.Id, p.Name, p.Host, p.TcpPort, p.UdpPort, p.ServerPubHex, p.ClientId, p.Network, p.DeviceName);
 }
 
 /// <summary>Named profiles persisted as one JSON file at <c>~/.config/idnet/profiles.json</c> (same shape the
@@ -84,14 +93,14 @@ public static class ProfileStore
     }
 
     /// <summary>Build a profile from a server-generated one-time config (the "Add device" JSON): the config IS the
-    /// credential — node key + network PSK — so everything is copied verbatim and the name comes from it.</summary>
+    /// credential — node key + server public key — so everything is copied verbatim and the name comes from it.</summary>
     public static Profile FromClientConfig(ClientConfig cfg) => new()
     {
         Name = !string.IsNullOrWhiteSpace(cfg.Name) ? cfg.Name! : cfg.Server,
         Host = cfg.Server,
         TcpPort = cfg.TcpPort,
         UdpPort = cfg.UdpPort,
-        PskHex = cfg.PskHex,
+        ServerPubHex = cfg.ServerPubHex,
         NodeKeyHex = cfg.NodeKeyHex,
         ClientId = cfg.ClientId,
         Network = cfg.Network,

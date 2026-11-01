@@ -14,7 +14,6 @@ namespace IdNet.Tests;
 /// advertiser (longest prefix wins) while unmapped traffic keeps today's order.</summary>
 public class LanSubnetAccessTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("lan-access-psk-0123456789abcdef");
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
@@ -113,7 +112,7 @@ public class LanSubnetAccessTests
     [Fact]
     public void Null_LanSubnets_Serializes_Without_A_Key_And_A_List_Round_Trips()
     {
-        var reg = new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default", AuthMac = "cc" };
+        var reg = new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default" };
         var json = System.Text.Json.JsonSerializer.Serialize(reg);
         Assert.DoesNotContain("LanSubnets", json); // a non-gateway's register: the key is absent, not null
 
@@ -121,7 +120,7 @@ public class LanSubnetAccessTests
         var fresh = System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(withKey)!;
         Assert.Equal(new[] { "192.168.50.0/24" }, fresh.LanSubnets); // the directory entry carries the advertised LANs
 
-        var regJson = System.Text.Json.JsonSerializer.Serialize(new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default", AuthMac = "cc", LanSubnets = ["10.10.0.0/16"] });
+        var regJson = System.Text.Json.JsonSerializer.Serialize(new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default", LanSubnets = ["10.10.0.0/16"] });
         Assert.Contains("\"LanSubnets\":[\"10.10.0.0/16\"]", regJson); // present when advertised — the server and new peers read it back
     }
 
@@ -131,12 +130,12 @@ public class LanSubnetAccessTests
     public async Task A_Non_Gateway_Cannot_Advertise_Even_With_A_List()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         // Raw register with a MINTED identity (the server admits per-client records only): gateway=false but a LAN list attached — the server must strip it (the same server-side authority rule that gates gateway advertisement). The connection stays open until AFTER the directory assertion: closing it evicts the member.
         var (cfg, kp) = fx.Mint();
         var nodeId = Identity.Display(kp.Id);
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "plain-device", cts.Token, gateway: false, lanSubnets: ["192.168.50.0/24"]);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "plain-device", cts.Token, gateway: false, lanSubnets: ["192.168.50.0/24"]);
         Assert.NotNull(reg); // the registration itself succeeds — a stripped list is not an error
 
         try
@@ -157,12 +156,12 @@ public class LanSubnetAccessTests
     public async Task Malformed_Advertisement_Entries_Are_Dropped_Not_Fatal()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (cfg, kp) = fx.Mint();
         var nodeId = Identity.Display(kp.Id);
         // One good entry (with host bits), one garbage, one claiming overlay space — the registration must survive and keep only the canonical good one. The connection stays open until AFTER the directory assertion: closing it evicts the member.
-        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, nodeId, kp.Public.ToHex(), Convert.FromHexString(cfg.PskHex), cfg.Network, "gw-mixed", cts.Token, gateway: true, lanSubnets: ["192.168.50.7/24", "not-a-cidr", "100.64.0.0/10"]);
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, "gw-mixed", cts.Token, gateway: true, lanSubnets: ["192.168.50.7/24", "not-a-cidr", "100.64.0.0/10"]);
         Assert.NotNull(reg); // never fatal to the registration
 
         try
@@ -183,7 +182,7 @@ public class LanSubnetAccessTests
     public async Task Full_Tunnel_Client_Routes_An_Advertised_Lan_To_Its_Gateway()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         // The exit node sits on a home LAN it declares: 192.168.50.0/24 (the NAS, the printer...).
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
@@ -222,7 +221,7 @@ public class LanSubnetAccessTests
     public async Task Two_Gateways_Each_Subnet_Follows_Its_Advertiser_And_Unmapped_Follows_Selection()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, string name, IReadOnlyList<string> lans, CancellationToken ct)
         {
@@ -267,7 +266,7 @@ public class LanSubnetAccessTests
     public async Task A_Dead_Advertiser_Falls_Through_To_Selection()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         static async Task<(MeshNode Node, EgressCollector Col)> StartGatewayAsync(MeshServerFixture f, string name, IReadOnlyList<string> lans, CancellationToken ct)
         {

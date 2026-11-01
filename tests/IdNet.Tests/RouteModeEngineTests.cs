@@ -719,7 +719,7 @@ public sealed class RouteModeEngineTests
     private static string? Connect(Engine engine, MeshServerFixture fx, RouteMode mode, ClientDnsMode dns, bool meshOnly = false, bool appMode = false)
     {
         var (cfg, _) = fx.Mint();
-        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), cfg.NodeKeyHex, cfg.Network, null,
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null,
             DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode, MeshOnly: meshOnly, AppMode: appMode));
     }
 
@@ -791,7 +791,7 @@ public sealed class RouteModeEngineTests
                 Host = "127.0.0.1",
                 TcpPort = fx.Server.TcpPort,
                 UdpPort = fx.Server.UdpPort,
-                PskHex = cfg.PskHex,
+                ServerPubHex = cfg.ServerPubHex,
                 NodeKeyHex = cfg.NodeKeyHex,
                 Network = cfg.Network,
             });

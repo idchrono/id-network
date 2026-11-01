@@ -281,10 +281,12 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     }
 
     /// <summary>Launches the embedded exit node and returns immediately (bootstrap + registration run in background):
-    /// load-or-create the identity through <see cref="ExitNodeIdentity.TryLoadOrCreate"/>, take the hosted network's
-    /// PSK from the networks store, join our own server over loopback with <see cref="DataTransport.Tcp"/>, then apply
+    /// load-or-create the identity through <see cref="ExitNodeIdentity.TryLoadOrCreate"/>, join our own server over loopback with <see cref="DataTransport.Tcp"/> — through the same
+    /// Noise IK control session as every client (its own record + <paramref name="serverPub"/>, plan per-client-keys), then apply
     /// host shape and NAT once the overlay IP is up. Never throws: expected failures land as Disabled + a
     /// logged reason.</summary>
+    /// <param name="serverPub">The server's static public key (server-key.json): the handshake key the node dials, exactly like a
+    /// client config's <c>serverPubHex</c>.</param>
     /// <param name="log">Leveled lifecycle lines ([exit-node]) — always on in production: up/nat on/IP reassigned Info, degradations Warn,
     /// NAT setup failure Error. The identity bootstrap's diag lines ride it at <see cref="LogLevel.Debug"/>.</param>
     /// <param name="nodeDiag">MeshNode's own event diag — the caller routes it to the debug level, like every other diag sink.</param>
@@ -294,7 +296,7 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
     /// is up; null = the real setup when host shape applies (never under a tun override). Lets tests probe the NAT step.</param>
     /// <param name="registrationTimeout">Test seam: shrinks the 15 s overlay-IP budget so refused/timeout cases settle
     /// fast; null = the engine's budget.</param>
-    public static EmbeddedExitNode Launch(ClientStore clients, string dataDir, NetworkStore networks, int serverTcpPort, int serverUdpPort,
+    public static EmbeddedExitNode Launch(ClientStore clients, string dataDir, byte[] serverPub, int serverTcpPort, int serverUdpPort,
         Action<LogLevel, string>? log = null, Action<string>? nodeDiag = null,
         Func<ITun>? tunFactoryOverride = null, Action? natSetupOverride = null, TimeSpan? registrationTimeout = null)
     {
@@ -302,16 +304,16 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
         var runner = new EmbeddedExitNode(log, nodeDiag, tunFactoryOverride ?? DefaultTun, applyHostShape,
             natSetupOverride ?? (applyHostShape ? ExitNode.SetupNat : null),
             registrationTimeout ?? DefaultRegistrationTimeout);
-        runner._startup = Task.Run(() => runner.RunAsync(clients, dataDir, networks, serverTcpPort, serverUdpPort)); // RunAsync catches everything — no unobserved fault path
+        runner._startup = Task.Run(() => runner.RunAsync(clients, dataDir, serverPub, serverTcpPort, serverUdpPort)); // RunAsync catches everything — no unobserved fault path
         return runner;
     }
 
     private static ITun DefaultTun() => new LinuxTun(TunPattern); // throws TunException without /dev/net/tun or CAP_NET_ADMIN → the disabled path below (AC: graceful degradation)
 
-    /// <summary>The whole startup sequence — identity, PSK, tun, registration, host shape, NAT, mesh DNS, then the
+    /// <summary>The whole startup sequence — identity, tun, registration, host shape, NAT, mesh DNS, then the
     /// overlay-IP watch. Any failure before "up" ends in <see cref="Disable"/>; this method never propagates anything
     /// to <see cref="_startup"/>.</summary>
-    private async Task RunAsync(ClientStore clients, string dataDir, NetworkStore networks, int tcpPort, int udpPort)
+    private async Task RunAsync(ClientStore clients, string dataDir, byte[] serverPub, int tcpPort, int udpPort)
     {
         State.SetStarting(); // observable while bootstrap + registration are in flight; a failure flips it back to Disabled with the reason
         try
@@ -325,23 +327,15 @@ public sealed class EmbeddedExitNode : IAsyncDisposable
 
             _nodeIdHex = identity.NodeIdHex; // published before any registration: presence lookups and tests key on it
 
-            var psk = networks.Snapshot().Psk; // the one hosted network's PSK — the MAC + stealth key this node proves itself with
-            if (psk.Length == 0)
-            {
-                Disable("the networks store holds no PSK");
-                return;
-            }
-
             var tun = _createTun(); // production: LinuxTun — a TunException here (no /dev/net/tun, no CAP_NET_ADMIN) is THE degradation case: logged disabled state below, server keeps serving
             _tun = tun;             // owned from creation on: MeshNode never disposes the ITun it was handed
 
-            var node = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(identity.NodeKeyHex)), psk, tun, new MeshNode.Options(
-                ServerControlTcp: new IPEndPoint(IPAddress.Loopback, tcpPort), // our own CoordinationServer over plain loopback (stealth off — fine on-host)
+            var node = new MeshNode(KeyPair.FromPrivate(Convert.FromHexString(identity.NodeKeyHex)), serverPub, tun, new MeshNode.Options(
+                ServerControlTcp: new IPEndPoint(IPAddress.Loopback, tcpPort), // our own CoordinationServer over loopback — the same sealed IK control session as every client (there is no plain control mode)
                 ServerUdp: new IPEndPoint(IPAddress.Loopback, udpPort),        // unused while the tcp data-link holds; WhoAmI probing stays silent on this transport (MeshNode.WhoAmILoopAsync skips it under Tcp)
                 Transport: DataTransport.Tcp,                                  // frames ride the data-link to our own server, which relays them like every other member's (the data plane is relay-only) — no UDP presence on loopback
                 AdvertiseGateway: true,                                        // THE exit role: the directory advertises us as the mesh's internet gateway
                 FullTunnel: false,                                             // never a default route from here — the blackholing guard: this node FORWARDS, it does not route itself
-                Stealth: false,                                                // PINNED (plan's implementation-time check): PLAIN. The node only ever speaks to our own server over loopback (control + tcp data-link; the data plane is relay-only), so there is no public wire of its own to obfuscate. The PSK box every MeshNode holds and dual-parses (MeshNode: "parse always; sealing is gated by Options.Stealth") is what keeps a stealth member interoperating with a plain gateway: its sealed HsInit/data frames are relayed VERBATIM and opened here, and this node's plain replies are opened by the member (the control channel likewise sniffs per connection — ControlCryptoStream.ForServer). Pinned by EmbeddedExitNodeTests.
                 NetworkId: NetworkInfo.DefaultNetworkId, Name: identity.Name, Diag: _nodeDiag));
             _node = node;
 

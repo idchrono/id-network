@@ -1,11 +1,13 @@
 using System.Text.Json;
+using IdNet.Client.Storage;
 
 namespace IdNet.Client.Web.Api;
 
 /// <summary>The OS-neutral profiles area (plan android-web-ui-parity task 03): list, rename, delete + the UI's selection (which
 /// profile to connect with next) — validation wording, statuses and wire shapes are the contract. Profiles are import-only (plan #20):
 /// there is no create route (<c>POST /api/profiles</c> gets the host's unknown-route answer), and <c>PUT /api/profiles/{id}</c> changes
-/// the display name only — the server address, ports, PSK and identity come from an imported config.</summary>
+/// the display name only — the server address, ports, server key and identity come from an imported config. Neither route hands
+/// the stored node key back: profiles go out as <see cref="ProfileView"/> (plan per-client-keys).</summary>
 internal static class ProfilesApi
 {
     private sealed record SelectionBody(string? ProfileId);
@@ -40,7 +42,7 @@ internal static class ProfilesApi
                 return Task.FromResult(ApiResponse.Err(error, ApiStatus.BadRequest));
             }
 
-            return Task.FromResult(app.RenameProfile(id, name!) is { } renamed ? ApiResponse.Ok(new { profile = renamed }) : ApiResponse.Err($"unknown profile '{id}'", ApiStatus.NotFound));
+            return Task.FromResult(app.RenameProfile(id, name!) is { } renamed ? ApiResponse.Ok(new { profile = ProfileView.From(renamed) }) : ApiResponse.Err($"unknown profile '{id}'", ApiStatus.NotFound));
         })
         { ConsumesJson = true },
 

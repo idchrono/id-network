@@ -2,9 +2,9 @@ using System.Text.Json;
 
 namespace IdNet.Core.Coordination;
 
-/// <summary>The one hosted network as the server holds it in memory: identity, PSK and overlay subnet.
-/// Pairs with the persisted row in <see cref="NetworkStore"/> (which additionally stores the PSK as hex).</summary>
-public sealed record HostedNetwork(string Id, string Name, byte[] Psk, string Subnet);
+/// <summary>The one hosted network as the server holds it in memory: identity and overlay subnet.
+/// Pairs with the persisted row in <see cref="NetworkStore"/>.</summary>
+public sealed record HostedNetwork(string Id, string Name, string Subnet);
 
 /// <summary>Overlay subnet bookkeeping: a CIDR block and the sequential host allocation inside it.
 /// Allocation is simple and stable — first address is base+1, counter never wraps (exhaustion throws); freed
@@ -64,8 +64,9 @@ public readonly record struct OverlaySubnet(uint Base, int Prefix, string Cidr)
 }
 
 /// <summary>Persisted configuration of the one hosted network (the networks.json file): the <see cref="NetworkInfo.DefaultNetworkId"/>
-/// row's PSK and the fixed overlay subnet. Only the default row's PSK is read back; name and subnet are fixed. Thread-safe (one
-/// lock); the row is persisted atomically when a path was given (null path = in-memory only, for tests).</summary>
+/// row with id / name / subnet only. Name and subnet are fixed, so nothing is read back; a legacy per-network secret field in
+/// an existing file is ignored and dropped by the next write. Thread-safe (one lock); the row is persisted atomically when a
+/// path was given (null path = in-memory only, for tests).</summary>
 public sealed class NetworkStore
 {
     public const string DefaultSubnet = "100.64.0.0/16"; // the default network's overlay range
@@ -75,7 +76,6 @@ public sealed class NetworkStore
     {
         public string Id { get; set; } = "";
         public string Name { get; set; } = "";
-        public string PskHex { get; set; } = "";
         public string Subnet { get; set; } = "";
     }
 
@@ -86,30 +86,24 @@ public sealed class NetworkStore
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
 
     /// <param name="path">Where to persist (networks.json); null keeps everything in memory (tests).</param>
-    /// <param name="defaultPsk">PSK of the implicit default network (its authorization + stealth key). An existing
-    /// file's default row wins over this argument for that network only.</param>
-    public NetworkStore(string? path, byte[] defaultPsk)
+    public NetworkStore(string? path)
     {
         _path = path;
         lock (_gate)
         {
-            var psk = defaultPsk;
-            var minted = true;
+            _network = new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", DefaultSubnet);
             if (path is not null && File.Exists(path))
             {
-                var file = JsonSerializer.Deserialize<StoredFile>(File.ReadAllText(path), Json) ?? throw new InvalidDataException("networks file is empty");
-                var stored = file.Networks.FirstOrDefault(r => r.Id == NetworkInfo.DefaultNetworkId);
-                if (stored is not null)
+                var text = File.ReadAllText(path);
+                _ = JsonSerializer.Deserialize<StoredFile>(text, Json) ?? throw new InvalidDataException("networks file is empty"); // a corrupt file fails loud, never silently overwritten
+                if (text == SerializeLocked())
                 {
-                    psk = Convert.FromHexString(stored.PskHex); // throws on garbage — a corrupt default PSK must fail loud, not silently regenerate
-                    minted = false;
+                    return; // already in the current shape: no rewrite
                 }
             }
-            _network = new HostedNetwork(NetworkInfo.DefaultNetworkId, "Default", psk, DefaultSubnet);
-            if (minted)
-            {
-                PersistLocked(); // the minted default PSK must reach disk at first boot (plan container-deploy, backups)
-            }
+            // First boot, or a file in an older shape (e.g. a row from before per-client keys, plan #17, that still carries the
+            // retired network-secret field — ignored on read): write the current id / name / subnet row, so nothing else stays on disk.
+            PersistLocked();
         }
     }
 
@@ -126,6 +120,9 @@ public sealed class NetworkStore
 
     private sealed class StoredFile { public List<Row> Networks { get; set; } = []; }
 
+    private string SerializeLocked() =>
+        JsonSerializer.Serialize(new StoredFile { Networks = [new Row { Id = _network.Id, Name = _network.Name, Subnet = _network.Subnet }] }, Json) + "\n";
+
     private void PersistLocked()
     {
         if (_path is null)
@@ -134,7 +131,7 @@ public sealed class NetworkStore
         }
 
         var tmp = _path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(new StoredFile { Networks = [new Row { Id = _network.Id, Name = _network.Name, PskHex = Convert.ToHexString(_network.Psk).ToLowerInvariant(), Subnet = _network.Subnet }] }, Json) + "\n");
+        File.WriteAllText(tmp, SerializeLocked());
         File.Move(tmp, _path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
     }
 }

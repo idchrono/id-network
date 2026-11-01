@@ -59,10 +59,10 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("connect-unknown-profile", HttpMethod.Post, "/api/connect", fx => fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = "does-not-exist" }));
 
     [Fact]
-    public async Task Connect_Empty_Psk_Golden()
-        => await CaptureAsync("connect-empty-psk", HttpMethod.Post, "/api/connect", async fx =>
+    public async Task Connect_Missing_Server_Key_Golden()
+        => await CaptureAsync("connect-missing-server-key", HttpMethod.Post, "/api/connect", async fx =>
         {
-            var id = fx.AddProfile("golden-nopsk", pskHex: ""); // refused inside RequestConnect before anything starts — message names only the fixed profile name
+            var id = fx.AddProfile("golden-nokey", serverPubHex: ""); // refused inside RequestConnect before anything starts — message names only the fixed profile name
             return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         });
 
@@ -214,7 +214,7 @@ public sealed class ApiContractGoldenTests
 
     // ---- import ------------------------------------------------------------------------------------------
 
-    private const string ImportCfg = """{"server":"192.0.2.50","tcpPort":7443,"udpPort":7443,"pskHex":"0000000000000000000000000000000000000000000000000000000000000000","name":"office-pc","dns":["9.9.9.9"],"network":"work","clientId":"c-1","nodeKeyHex":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
+    private const string ImportCfg = """{"server":"192.0.2.50","tcpPort":7443,"udpPort":7443,"serverPubHex":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","name":"office-pc","dns":["9.9.9.9"],"network":"work","clientId":"c-1","nodeKeyHex":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}""";
 
     [Fact]
     public async Task Import_Config_Ok_Golden()
@@ -544,8 +544,8 @@ public sealed class ApiContractGoldenTests
         }
 
         /// <summary>A profile straight into the store (the same object the endpoints drive); returns its id for connect bodies.
-        /// A non-null pskHex is stored verbatim ("" = the refused empty-PSK case), null gets the valid one.</summary>
-        public string AddProfile(string name, string? pskHex = null)
+        /// A non-null serverPubHex is stored verbatim ("" = the refused missing-server-key case), null gets a valid one.</summary>
+        public string AddProfile(string name, string? serverPubHex = null)
         {
             var p = App.AddProfile(new Profile
             {
@@ -553,7 +553,7 @@ public sealed class ApiContractGoldenTests
                 Host = "127.0.0.1",
                 TcpPort = 1, // a deliberately dead control port: deterministic "never really connects" without a server fixture
                 UdpPort = 1,
-                PskHex = pskHex ?? new string('a', 64),
+                ServerPubHex = serverPubHex ?? new string('e', 64),
                 NodeKeyHex = new string('b', 64),
                 Network = "default",
             });

@@ -158,12 +158,12 @@ public static class ClientHost
             try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
             catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
 
-            var profile = app.ImportConfig(cfg.ToJson()); // the imported config decides nothing about sealing — every current-build session seals (plan control-channel-stealth-always-on)
+            var profile = app.ImportConfig(cfg.ToJson());
 
             var err = app.RequestConnect(profile);
             if (err is not null)
             {
-                // Stay up: the web UI can fix the profile (bad PSK/host) and retry without restarting the service.
+                // Stay up: the web UI can fix the profile (re-import a config with a bad host or server key) and retry without restarting the service.
                 AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
                 Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
             }

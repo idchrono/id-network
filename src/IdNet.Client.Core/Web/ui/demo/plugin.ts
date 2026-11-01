@@ -181,7 +181,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       return [200, {}];
     case "POST /api/import":
     case "POST /api/import-link": {
-      const profile: Profile = { id: mint("p-"), name: "imported-device-from-one-time-join-link-" + seq, host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820 };
+      const profile: Profile = { id: mint("p-"), name: "imported-device-from-one-time-join-link-" + seq, host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 51820, serverPubHex: "5e".repeat(32) };
       s.profiles.push(profile);
       return [200, { profile }];
     }

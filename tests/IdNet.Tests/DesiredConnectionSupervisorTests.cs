@@ -6,6 +6,7 @@ using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -32,11 +33,12 @@ public sealed class DesiredConnectionSupervisorTests
         int udpPort = FreeLoopbackPort();
 
         using var fx = new Fixture(n => TimeSpan.FromMilliseconds(2)); // constant ~ms schedule — production's curve caps at 30 s per attempt; this test must not wait for it. Several attempts are near-certain to land before the in-process server binds, which is what "repeated" asserts below
-        var networks = new NetworkStore(null, ControlClient.PskDefault); // minted BEFORE any server exists — the record outlives it (the production case: clients.json on disk)
-        var clients = new ClientStore(null, networks.Snapshot().Psk);
+        var networks = new NetworkStore(null); // minted BEFORE any server exists — the record outlives it (the production case: clients.json on disk)
+        var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
+        var clients = new ClientStore(null, serverKey.Public);
         var cfg = clients.CreateClient("self-heal", serverHost: "127.0.0.1");
 
-        var p = fx.App.AddProfile(new Profile { Name = "tunnel", Host = "127.0.0.1", TcpPort = tcpPort, UdpPort = udpPort, PskHex = cfg.PskHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
+        var p = fx.App.AddProfile(new Profile { Name = "tunnel", Host = "127.0.0.1", TcpPort = tcpPort, UdpPort = udpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
 
         int transientFailures = 0;
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
@@ -50,7 +52,7 @@ public sealed class DesiredConnectionSupervisorTests
         var retryLinesBefore = RetryLineCount();
         await Task.Delay(50); // let several backoff retries land against the still-dead port FIRST (constant 2 ms schedule ⇒ many fit in this window) — "repeated" below is then a deterministic lower bound, not a race with server bind time
 
-        var server = MeshServerFixture.Create(networks, clients, tcpPort, udpPort); // THE environment change: the coordination server comes back on exactly those ports (the 2026-10-20 incident's "server returns" moment)
+        var server = MeshServerFixture.Create(networks, clients, serverKey, tcpPort, udpPort); // THE environment change: the coordination server comes back on exactly those ports (the 2026-10-20 incident's "server returns" moment)
         try
         {
             await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000); // a supervisor retry registered against it — no human in between
@@ -72,13 +74,13 @@ public sealed class DesiredConnectionSupervisorTests
         using var fx = new Fixture(n => TimeSpan.FromMilliseconds(5));
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } else { Interlocked.Increment(ref fatalFailures); } };
 
-        var (cfg, _) = server.Mint(); // a REAL record exists — the identity below is deliberately NOT one of them (the lookup misses before any MAC check, so this refuses as unknown client regardless of its PSK)
-        var p = fx.App.AddProfile(new Profile { Name = "unknown", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfg.PskHex, NodeKeyHex = new string('a', 64), Network = cfg.Network });
+        var (cfg, _) = server.Mint(); // a REAL record exists — the identity below is deliberately NOT one of them (the server finds no record for this static key, so it drops the handshake silently — an unknown client)
+        var p = fx.App.AddProfile(new Profile { Name = "unknown", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = new string('a', 64), Network = cfg.Network });
 
         Assert.Null(fx.App.RequestConnect(p)); // a NON-restore entry point: the request passes validation and is handed to the engine — the rejection arrives asynchronously
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref fatalFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
 
-        Assert.Equal("error: registration rejected by server: unknown client — add it via the web ui", fx.App.Engine.Status); // today's exact wording stays on the status line (byte-compatible)
+        Assert.Equal($"error: {IdNet.Core.Mesh.MeshNode.HandshakeRefusedMessage}", fx.App.Engine.Status); // the server drops an unknown key's handshake silently (plan per-client-keys) — the status line carries MeshNode's refusal text verbatim
         var stopLines = () => AppLog.Snapshot().Split('\n').Count(l => l.Contains("desired connect will not retry (fatal):"));
         await ControlClient.WaitUntilAsync(() => stopLines() >= 1, CancellationToken.None, 20_000); // the supervisor's evaluation runs on its own task after this wake-up — wait for it before counting (AC "reason visible in log")
         Assert.Equal(1, stopLines()); // logged ONCE for this generation — the reason rides along verbatim
@@ -169,14 +171,15 @@ public sealed class DesiredConnectionSupervisorTests
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
 
         // B's identity is minted BEFORE any server exists (the record outlives it, like clients.json on disk). A and B sit on different dead ports — the engine's connect log lines name their port, so each attempt stays attributable to its profile
-        var networks = new NetworkStore(null, ControlClient.PskDefault);
-        var clients = new ClientStore(null, networks.Snapshot().Psk);
+        var networks = new NetworkStore(null);
+        var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
+        var clients = new ClientStore(null, serverKey.Public);
         var cfgB = clients.CreateClient("retarget-b", serverHost: "127.0.0.1");
 
         int aPort = FreeLoopbackPort();
         int bTcp = FreeLoopbackPort(), bUdp = FreeLoopbackPort(); // reserved now (dead), re-bound by the in-process server later — B's profile already points at them
-        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = new string('a', 64), NodeKeyHex = new string('b', 64), Network = NetworkInfo.DefaultNetworkId });
-        var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = bTcp, UdpPort = bUdp, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
+        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, ServerPubHex = ControlClient.ServerPubHexPlaceholder, NodeKeyHex = new string('b', 64), Network = NetworkInfo.DefaultNetworkId });
+        var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = bTcp, UdpPort = bUdp, ServerPubHex = cfgB.ServerPubHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
 
         Assert.Null(fx.App.RequestConnect(a)); // desire names A; its registration dies on the refused dial
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
@@ -184,7 +187,7 @@ public sealed class DesiredConnectionSupervisorTests
         Assert.Null(fx.App.RequestConnect(b)); // user re-targets mid-backoff: generation bump kills A's pending retry; desire now names B — no other wiring (AC "replacing … re-targets naturally because it reads current state each wake-up"). B dials its still-dead port and fails transiently too…
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 2 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000);
 
-        var server = MeshServerFixture.Create(networks, clients, bTcp, bUdp); // …and then the environment changes: B's home comes up. From here on NOTHING in this test touches the app — only a supervisor retry for desire=B can reach Connected
+        var server = MeshServerFixture.Create(networks, clients, serverKey, bTcp, bUdp); // …and then the environment changes: B's home comes up. From here on NOTHING in this test touches the app — only a supervisor retry for desire=B can reach Connected
         try
         {
             await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000);
@@ -204,22 +207,23 @@ public sealed class DesiredConnectionSupervisorTests
         int transientFailures = 0;
         fx.App.Engine.ConnectFailed += i => { if (!i.Fatal) { Interlocked.Increment(ref transientFailures); } };
 
-        var networks = new NetworkStore(null, ControlClient.PskDefault); // B's identity is minted BEFORE the server exists (same pattern as the self-heal test)
-        var clients = new ClientStore(null, networks.Snapshot().Psk);
+        var networks = new NetworkStore(null); // B's identity is minted BEFORE the server exists (same pattern as the self-heal test)
+        var serverKey = KeyPair.Generate(); // the server static key whose public half the store stamps into configs (production: server-key.json)
+        var clients = new ClientStore(null, serverKey.Public);
         var cfgB = clients.CreateClient("guard-b", serverHost: "127.0.0.1");
 
         // A points at a dead port (transient class — its credentials never matter because registration is never reached)
         int aPort = FreeLoopbackPort();
-        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, PskHex = Convert.ToHexString(ControlClient.PskDefault), NodeKeyHex = new string('a', 64), Network = NetworkInfo.DefaultNetworkId });
+        var a = fx.App.AddProfile(new Profile { Name = "alpha", Host = "127.0.0.1", TcpPort = aPort, UdpPort = aPort, ServerPubHex = ControlClient.ServerPubHexPlaceholder, NodeKeyHex = new string('a', 64), Network = NetworkInfo.DefaultNetworkId });
 
         Assert.Null(fx.App.RequestConnect(a));
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // A's retry is now pending at +1 s
 
-        var server = MeshServerFixture.Create(networks, clients, FreeLoopbackPort(), FreeLoopbackPort()); // B's live home — ephemeral ports are fine here: the profile reads them from the fixture
+        var server = MeshServerFixture.Create(networks, clients, serverKey, FreeLoopbackPort(), FreeLoopbackPort()); // B's live home — ephemeral ports are fine here: the profile reads them from the fixture
         try
         {
             int retriesBefore = RetryLineCount(); // AppLog is process-wide and earlier tests in this class left retry lines in its ring — assert on what THIS test adds, not an absolute zero
-            var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, PskHex = cfgB.PskHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
+            var b = fx.App.AddProfile(new Profile { Name = "beta", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfgB.ServerPubHex, NodeKeyHex = cfgB.NodeKeyHex, Network = cfgB.Network });
             Assert.Null(fx.App.RequestConnect(b)); // the user's own connect lands inside A's backoff window: generation bump kills A's pending retry; state goes Connecting…
 
             await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected, CancellationToken.None, 30_000); // …and settles Connected. Every StateChanged frame in between was a wake-up for the supervisor — all of them no-ops on the State gate (AC "zero actions while State ∈ {Connecting, Connected}")
@@ -260,7 +264,7 @@ public sealed class DesiredConnectionSupervisorTests
             Host = "127.0.0.1",
             TcpPort = tcpPort, // a deliberately dead control port: the dial is refused before any registration could happen
             UdpPort = tcpPort,
-            PskHex = new string('a', 64),
+            ServerPubHex = ControlClient.ServerPubHexPlaceholder,
             NodeKeyHex = new string('b', 64),
             Network = "default",
         });

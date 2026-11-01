@@ -148,7 +148,8 @@ public class TrafficLedgerTests
 }
 
 /// <summary>Task-07 wiring proof through the REAL relay loops: two clients + one gateway register over the control
-/// plane, raw Wire datagrams traverse <c>UdpLoopAsync</c>, and the ledger's deltas match the exact on-wire byte counts
+/// plane, raw session-sealed datagrams traverse <c>UdpLoopAsync</c>, and the ledger's deltas match the exact on-wire byte counts
+/// of the SENDER's sealed datagrams (the server re-seals per recipient; the taps count what it received)
 /// AND reconcile with the untouched <c>_exitTraffic</c> Devices-column accounting (GetExitTrafficForClient) — exit_tx /
 /// exit_rx attributed identically by construction because both taps ride the same successful-relay branch.</summary>
 public class TrafficRelayWiringTests
@@ -174,26 +175,26 @@ public class TrafficRelayWiringTests
         // Learn every member's observed UDP endpoint WITHOUT relaying anything (WhoAmI is answered, never counted).
         foreach (var (sock, node) in new[] { (sockA, a), (sockB, b), (sockG, g) })
         {
-            await DrainWhoAmiAsync(sock, node.Id, serverEp);
+            await DrainWhoAmiAsync(sock, node, serverEp);
         }
 
         Assert.Empty(ledger.TakeDelta()); // registration + whoami must not have tapped a single byte
 
-        var fAb = Wire.Encode(UdpType.Data, a.Id, b.Id, NewBody(7));   // plain peer-to-peer relay
-        var fAg = Wire.Encode(UdpType.Data, a.Id, g.Id, NewBody(100)); // client → exit
-        var fGa = Wire.Encode(UdpType.Data, g.Id, a.Id, NewBody(50));  // exit → client
+        var fAb = a.Conn.SealDatagram(UdpType.Data, a.Id, b.Id, NewBody(7));   // peer-to-peer relay
+        var fAg = a.Conn.SealDatagram(UdpType.Data, a.Id, g.Id, NewBody(100)); // client → exit
+        var fGa = g.Conn.SealDatagram(UdpType.Data, g.Id, a.Id, NewBody(50));  // exit → client
 
         await sockA.SendAsync(fAb, serverEp);
-        Assert.Equal(fAb, await ReceiveAsync(sockB));
+        AssertRelayed(b, await ReceiveAsync(sockB), a, 7);
         await sockA.SendAsync(fAg, serverEp);
-        Assert.Equal(fAg, await ReceiveAsync(sockG));
+        AssertRelayed(g, await ReceiveAsync(sockG), a, 100);
         await sockG.SendAsync(fGa, serverEp);
-        Assert.Equal(fGa, await ReceiveAsync(sockA));
+        AssertRelayed(a, await ReceiveAsync(sockA), g, 50);
 
         // Sync barrier: UdpLoopAsync handles datagrams strictly one at a time, so a WhoAmI round-trip issued AFTER the
         // last data frame proves every preceding relay iteration — including its post-delivery tap line (the UDP send
         // happens BEFORE accounting) — has fully run. Receipt alone would race that gap.
-        await DrainWhoAmiAsync(sockA, a.Id, serverEp);
+        await DrainWhoAmiAsync(sockA, a, serverEp);
 
         var d = ledger.TakeDelta();
         Assert.Equal(fAb.Length + fAg.Length, d[a.Hex].Tx);
@@ -216,7 +217,7 @@ public class TrafficRelayWiringTests
         g.Conn.Dispose();
     }
 
-    private readonly record struct Node(TcpClient Conn, byte[] Id, string Hex);
+    private readonly record struct Node(RawControlConn Conn, byte[] Id, string Hex);
 
     private static async Task<Node> RegisterNodeAsync(MeshServerFixture fx, bool gateway)
     {
@@ -225,16 +226,26 @@ public class TrafficRelayWiringTests
         var kp = KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex));
         var hex = Identity.Display(kp.Id);
         using var cts = new CancellationTokenSource(Timeout);
-        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, hex, kp.Public.ToHex(),
-            Convert.FromHexString(cfg.PskHex), cfg.Network, name, cts.Token, gateway: gateway);
+        var (conn, reg, _) = await ControlClient.RawRegisterAsync(fx.Server, kp,
+            Convert.FromHexString(cfg.ServerPubHex), cfg.Network, name, cts.Token, gateway: gateway);
         Assert.NotNull(reg); // admitted — otherwise every later assertion is meaningless
         return new Node(conn, kp.Id, hex);
     }
 
-    private static async Task DrainWhoAmiAsync(UdpClient sock, byte[] nodeId, IPEndPoint serverEp)
+    private static async Task DrainWhoAmiAsync(UdpClient sock, Node node, IPEndPoint serverEp)
     {
-        await sock.SendAsync(Wire.Encode(UdpType.WhoAmI, nodeId, new byte[16], []), serverEp);
+        await sock.SendAsync(node.Conn.SealDatagram(UdpType.WhoAmI, node.Id, new byte[16], []), serverEp);
         _ = await ReceiveAsync(sock); // the WhoAmIResp — drained so later receives are pure relay
+    }
+
+    /// <summary>The datagram the recipient got is the sender's envelope, re-sealed under the RECIPIENT's session.</summary>
+    private static void AssertRelayed(Node to, byte[] datagram, Node from, int bodyLen)
+    {
+        Assert.True(to.Conn.TryOpenDatagram(datagram, out var env), "the relayed datagram must open under the recipient's session");
+        Assert.Equal(UdpType.Data, env.Type);
+        Assert.Equal(from.Id, env.SrcId);
+        Assert.Equal(to.Id, env.DstId);
+        Assert.Equal(bodyLen, env.Body.Length);
     }
 
     private static byte[] NewBody(int len) => new byte[len]; // zeros ride the wire verbatim; relay never inspects bodies

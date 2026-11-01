@@ -4,8 +4,14 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
+  - id: deploy-server
+    resource: scripts/deploy-server.sh
+    title: deploy-server.sh — no key flags; the server mints <data>/server-key.json on first start
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -40,8 +46,8 @@ and join nodes. Both binaries come from [`scripts/build.sh`](../../scripts/build
 no dependencies installed. Clients are added through the server's **web UI** rather than by distributing a shared
 secret.
 
-> **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no PSK
-> needed) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
+> **TL;DR flow:** build → deploy the server (`deploy-server.sh vps`, or locally `install-service-linux.sh server`; no
+> secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
 > IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
@@ -68,8 +74,9 @@ scp artifacts/idnet-client-linux user@client:~/bin/    # then chmod +x there
 
 Open **both** TCP and UDP for the control/data ports in your firewall (defaults `7443`) — `--firewall` does it on the
 host as part of a default-deny setup, see [Host hardening](#host-hardening-server-vps). The server needs **no
-shared secret** to admit clients (they are minted in the admin UI); a PSK for the implicit `default` network is
-minted if none is supplied (that network's clients use it; it persists in `networks.json`, so restarts keep it).
+shared secret** to admit clients (they are minted in the admin UI): on first start it mints its own X25519 key
+(`<data>/server-key.json`) and every client authenticates it in a per-client session handshake — see
+[Per-client session keys](#per-client-session-keys-server-key-file-and-reissuing-configs).
 
 From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](../../scripts/deploy-server.sh) takes a
 `user@host` and does the whole trip: builds the standalone binary locally for the target's architecture
@@ -103,7 +110,7 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
 place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
-(non-root, no PSK file — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
+(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
 server's one mesh member). Internet
 exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
 out this host. No exit flags exist; an external exit-role client on another
@@ -142,7 +149,7 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 - **Update** = re-run the script: binary and unit are replaced in place; without `--web-token` the token already in
   `/etc/idnet/web.env` on the target is kept (`--web-token` replaces it). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
-  reproducible stamps; rollback is a re-run built from the older source state (data, PSK and web token survive).
+  reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is pushed
   live over the control channel (`update-notify`) and seeded at each new registration from the hot-reloaded catalog,
   so connected clients pick it up without reconnecting via
@@ -171,8 +178,8 @@ device and add it again.
 ## 4. Join a node (on each device, Linux)
 
 Needs **root or CAP_NET_ADMIN** — the agent creates the TUN interface and edits routes itself (`ip addr/link/route`).
-`--config` takes the one-time **join link** (or a saved config FILE); the link carries the key + PSK, so nothing else
-is needed:
+`--config` takes the one-time **join link** (or a saved config FILE); the link carries the device key + the server's
+public key, so nothing else is needed:
 
 ```bash
 sudo idnet-client-linux --config 'https://admin.example.com/join/AbC…' --web off
@@ -196,8 +203,9 @@ ip addr show idnetN    # this host's mesh IP
 
 ## Revoke a client
 
-In the web UI, **Revoke** on a client row: the server marks the record revoked, drops the live session, and refuses the
-device's next (re)registration (`client revoked`). Any **unspent join link** of the device dies with it (revocation is
+In the web UI, **Revoke** on a client row: the server marks the record revoked, drops the live session, and silently
+drops the device's next handshake (server log `refused silently — client revoked (c-…)`; the device shows "the server
+did not accept the connection — … import a new config"). Any **unspent join link** of the device dies with it (revocation is
 checked when the link is redeemed); the record stays for the audit trail (and its name can be re-minted).
 
 ## One network, web UI and DNS
@@ -206,15 +214,12 @@ checked when the link is redeemed); the record stays for the audit trail (and it
 
 The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0/16`); there is no network management
 (create/rename/delete are gone from the API and the web UI) and no per-network anything. Every client joins
-`default`; its PSK is the supplied one (or a minted one), persisted in `<data>/networks.json`:
+`default`; `<data>/networks.json` holds only its id / name / subnet:
 
-- Client configs carry `network: "default"` (the wire field stays); an old default-network client reconnects with no
-  re-import.
-- **Upgrading a deployment that created networks**: a created network's clients stop connecting — their MACs verify
-  against a PSK the single-network server no longer hosts. Re-import a config for each such device from the server
-  web UI (the refusal reason says so). The upgrade itself is lossless for the data dir: an old `networks.json` with
-  created rows loads fine — the `default` row's PSK is used and the created rows are ignored with a logged warning;
-  old `clients.json` rows (extra `network` field) deserialize-tolerated. See
+- Client configs carry `network: "default"` (the wire field stays); a `Register` naming another network is refused
+  silently.
+- An older `networks.json` (created network rows, or the removed network-secret field) loads and is rewritten at boot
+  to the single current row; old `clients.json` rows (extra `network` field) deserialize-tolerated. See
   [security-and-limitations.md](../core/security-and-limitations.md) for what the single network changes in the trust model.
 
 ### DNS (client-side; plan dns-two-mode-unification)
@@ -233,6 +238,36 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
 - Device name = config `name` (web "Add device"), sanitized to a DNS label (lowercase, non-alnum → `-`, ≤ 63 chars); a
   collision resolves to `<name>-<nodeId[:6]>` for the later joiner, so both names stay resolvable. The
   plain name is stable per device across restarts (re-claim, like IP leases).
+
+## Per-client session keys: server key file and reissuing configs
+
+Since [#17](https://github.com/idchrono/id-network/issues/17) every client talks to the server through its own Noise
+IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); there is no network-wide secret.
+
+- **The server key file.** On first start the server mints an X25519 keypair into **`<data>/server-key.json`**
+  (`/var/lib/idnet/server-key.json` on a deployed host; mode 0600, written atomically) and loads it on every later
+  start. The startup log prints its public half: `server key : <64 hex>   (minted now|loaded — server-key.json; …)`.
+  Every minted config / join link carries that public key as `serverPubHex`. A corrupt file is a startup error (exit 2)
+  — the server never re-mints silently, because a new key invalidates every issued config. Backups include the file,
+  so restoring a backup keeps every config working.
+- **Losing the key** (data dir lost without a backup) = every device needs a new config. **A stolen key** lets the
+  thief pose as the server to clients: restore from a trusted state or delete the file (a new key is minted), then
+  reissue every config. Treat backups as secret — they contain this key
+  ([residual risks](../core/security-and-limitations.md#residual-risks-of-the-session-layer)).
+- **No key flags.** `--psk-file` / `--psk-hex` and the old network-secret file are removed: as the first argument
+  the server rejects them as unknown options (exit 2); later on a command line the server does not validate flags, so
+  an old unit line would start and ignore them — re-run the current installer / `deploy-server.sh` to rewrite the
+  unit. The scripts no longer take or write them (`deploy-server.sh --psk-file` is an unknown argument), and an old
+  `/etc/idnet/psk.hex` on a deployed host is simply unused (`--remove --purge-data` deletes `/etc/idnet`).
+- **One-time step when upgrading to this release: reissue every device's config.** Configs issued before #17 carry no
+  `serverPubHex`, so they cannot connect (the client refuses them with `profile '<name>': missing or malformed server key — import a
+  fresh config from the server's web ui`; there is no compatibility mode). For **every** device: in the web UI **Revoke** it and **Add device**
+  again (or create a new join link for it), then import the new link / config on the device. Plan a maintenance
+  window: all devices must be reissued at once. The embedded exit node re-registers by itself. The same step applies
+  whenever the server key changes.
+- **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
+  HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
+  tunnel or publish the web UI behind a TLS reverse proxy ([web-admin-public-exposure](web-admin-public-exposure.md)).
 
 ## One-time steps when upgrading to the 2026-10-31 release
 
@@ -297,14 +332,18 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   work (control plane is TCP) but no traffic ever flows (`ip -s link show <tun>` RX stays 0 on the gateway; overlay
   pings fail). Verify with `sudo tcpdump -ni any udp port 7443` while a client sends something. (Nodes on the
   [tcp transport](#tcp-data-plane-transport) need only the TCP port — their whole data plane rides it.)
-- **Secret mismatch / revoked** → a node registers but is rejected (bad MAC, or `client revoked`) and never gets an
-  overlay IP; the server logs the refusal reason (`[mesh] ! refused … : <reason>`). For a revoked device, re-add it.
+- **Revoked device / outdated config / changed server key** → the server drops the handshake silently and the node never
+  gets an overlay IP; the client shows "the server did not accept the connection — the device may be revoked, or the
+  config is outdated / the server key changed; import a new config" and stops retrying. The server logs the reason
+  (`tcp: … refused silently — <reason>` and `[mesh] ! refused … : <reason>`; a wrong server key logs `handshake failed (…)
+  — closing silently`). Revoke + re-add the device and import the new config.
 - **NAT type does not matter**: the data plane is relay-only — every frame goes client → server → client — so a client
   needs only outbound UDP to the server's port (or the [tcp transport](#tcp-data-plane-transport)). The server's
   per-minute `udp: rx=… relayed=… dropped=…` debug line shows relaying; `dropped=` growth means it has no known
   endpoint/link for the destination yet.
-- **Server restart**: live membership is in-memory; all nodes re-register and re-handshake automatically on their next
-  activity. `clients.json`/`networks.json` persist under `/var/lib/idnet`, so records survive. tcp-transport nodes
+- **Server restart**: live membership and sessions are in-memory; all nodes re-register with a fresh handshake
+  automatically on their next activity. `server-key.json`/`clients.json`/`networks.json` persist under
+  `/var/lib/idnet`, so the key and the records survive and configs keep working. tcp-transport nodes
   re-open their data-link with the new registration's token on their own.
 
 ### TCP data-plane transport
@@ -522,7 +561,7 @@ sudo ./scripts/install-service-linux.sh desktop --config /var/lib/idnet/office-p
 Notes:
 - The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
   drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
-  node key + network PSK — the config is the whole credential. Without `--config` it starts web-UI driven (import a
+  node key + the server's public key — the config is the whole credential. Without `--config` it starts web-UI driven (import a
   link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 

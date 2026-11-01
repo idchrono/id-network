@@ -19,8 +19,7 @@ RUN_AS=""                            # service user; server default 'idnet', des
 # Server options
 TCP_PORT=7443
 UDP_PORT=7443
-PSK_FILE=""                          # optional: the default network's PSK file; absent = the server mints a private one
-DATA_DIR="/var/lib/idnet"            # server data dir for networks.json + clients.json
+DATA_DIR="/var/lib/idnet"            # server data dir for networks.json + clients.json + server-key.json
 WEB_PORT=""                          # web UI port; empty = enabled on the role default (server 8787, desktop 8788); "off" = disabled
 WEB_HOST=""                          # web UI bind address (default 127.0.0.1; honored by server + desktop roles)
 WEB_TOKEN=""                         # admin/UI code; a passed value goes into /etc/idnet/web.env below; empty = generated at start (SERVER logs it MASKED only, DESKTOP prints its own token)
@@ -33,7 +32,7 @@ DL_DIR="/var/lib/idnet-downloads"    # dir holding published client artifacts + 
 DL_EXPLICIT=false                    # --dl/--dl-dir were passed (client roles: noted as ignored)
 
 # Desktop options
-CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + network PSK)
+CLIENT_CONFIG=""                     # web-UI-generated client config (carries the device key + the server's public key)
 EXIT_NODE=false                      # desktop role: run this device as an ADDITIONAL external internet exit gateway for the mesh
 AUTO_UPDATE=""                       # 'on'/'off': unattended self-update flag for the client binary; empty = unset (env/file decides)
 
@@ -64,16 +63,13 @@ Server options:
                     only — other roles print a note and ignore it. The unit gets IDNET_DL=1 + the port.
   --dl-dir DIR      dir holding published client artifacts + manifest.json (default /var/lib/idnet-downloads);
                     created here and owned by the service account. Server role only, like --dl.
-  --psk-file PATH   the default network's PSK file (optional — a fresh server without one mints a
-                    private PSK and persists it in networks.json; an existing server keeps the PSK
-                    already in its networks.json; generated at PATH if the file is absent)
   --trust-proxy IP|CIDR
                     behind a reverse proxy: read the real client address/scheme from X-Forwarded-*
                     headers when the request comes from this proxy IP or CIDR network (repeatable).
                     Server role only — other roles print a note and ignore it.
 Desktop options:
    --config FILE|URL the web-UI's one-time join link (URL; fetched + burned at service start) or a
-                     client config FILE (carries the device key + network PSK). Without it the client
+                     client config FILE (carries the device key + the server's public key). Without it the client
                      starts config-less (web-UI driven). Every desktop connection routes ALL of this host's traffic
                      through the mesh's advertised exit node (full tunnel)
    --exit-node       run this device as an additional external internet exit gateway for the mesh (enables IP
@@ -83,10 +79,9 @@ Desktop options:
                      asking (desktop role only — ignored with a note on 'server'). Overrides env
                      IDNET_AUTO_UPDATE and ~/.config/idnet/update-settings.json for this service.
 
-PSK: 'server' takes no PSK by default — a fresh server mints a private one for the default network
-(persisted in networks.json) and clients join with configs minted in the web UI. Pass --psk-file to
-supply the default network's PSK explicitly (it authorizes that network).
-'desktop' needs no PSK file — its --config carries the node key + network PSK.
+Keys: 'server' needs no key flag — it mints its static key into <data>/server-key.json on first start
+(kept on re-installs, public key logged at startup) and clients join with configs minted in the web UI.
+'desktop' needs no key file — its --config carries the node key + the server's public key.
 
 Examples:
   sudo scripts/install-service-linux.sh server
@@ -114,7 +109,6 @@ while [[ $# -gt 0 ]]; do
     --purge-data) PURGE_DATA=true; shift ;;
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
-    --psk-file)   PSK_FILE="$2"; shift 2 ;;
     --web)        if [[ "${2:-}" == off ]]; then WEB_PORT=off; shift 2; elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then WEB_PORT="$2"; shift 2; else shift; fi ;;
     --web-host)   WEB_HOST="$2"; shift 2 ;;
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; usage; exit 2; }
@@ -215,20 +209,7 @@ if ! $DRY_RUN; then install -m 0755 "$BIN" "$INSTALLED_BIN"; else echo "+ instal
 
 ensure_user
 
-# Server PSK file (optional): passed through as --psk-file when given. Without it a fresh server
-# mints a private PSK for the default network (persisted in networks.json); an existing server keeps
-# the PSK already in its networks.json — either way the clients' configs keep working.
-SERVER_PSK_FLAG=""
-if [[ "$ROLE" == server && -n "$PSK_FILE" ]]; then
-  if [[ ! -e "$PSK_FILE" ]]; then
-    echo "no PSK at $PSK_FILE — generating a new one (keep it secret; it authorizes the default network + its exit node)" >&2
-    run mkdir -p "$(dirname "$PSK_FILE")"
-    if $DRY_RUN; then echo "+ openssl rand -hex 32 > '$PSK_FILE'"; else umask 077; openssl rand -hex 32 > "$PSK_FILE"; fi
-  fi
-  SERVER_PSK_FLAG=" --psk-file ${PSK_FILE}"
-fi
-
-# Server data dir (networks.json + clients.json), owned by the service account. Also holds the .NET
+# Server data dir (networks.json + clients.json + the self-minted server-key.json), owned by the service account. Also holds the .NET
 # single-file extraction cache: the binary embeds its native deps (libe_sqlite3.so) and unpacks them
 # under DOTNET_BUNDLE_EXTRACT_BASE_DIR before any app code runs. The default ($HOME/.net) cannot work
 # for this service — the unit sets ProtectHome=true AND 'idnet' is created --no-create-home — so the
@@ -257,12 +238,8 @@ if [[ "$ROLE" == server ]] || $EXIT_NODE; then
   if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
 fi
 
-# Ownership: the service account reads its secret and owns its data.
+# Ownership: the service account owns its data (incl. its server key).
 if [[ "$(id -u)" == "0" && "$DRY_RUN" != true ]]; then
-  if [[ -n "$PSK_FILE" && -f "$PSK_FILE" ]]; then
-    chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$PSK_FILE" 2>/dev/null || chmod 644 "$PSK_FILE"
-    chmod 600 "$PSK_FILE"
-  fi
   [[ "$ROLE" == server ]] && chown -R "$RUN_AS":"$(id -gn "$RUN_AS")" "$DATA_DIR" 2>/dev/null || true
   [[ "$ROLE" == desktop && -n "$CLIENT_CONFIG" && -f "$CLIENT_CONFIG" ]] && chown "$RUN_AS":"$(id -gn "$RUN_AS")" "$CLIENT_CONFIG" 2>/dev/null || true
 fi
@@ -295,7 +272,7 @@ fi
 FT_POST=""   # every desktop connection is full tunnel: remove policy-routing rules on stop/crash (belt-and-suspenders with the client's own teardown)
 [[ "$ROLE" == desktop ]] && FT_POST="ExecStopPost=${INSTALLED_BIN} cleanup-routing"
 
-# Desktop role flags: the config file is the whole setup (key + PSK inside), plus the local web UI.
+# Desktop role flags: the config file is the whole setup (node key + server public key inside), plus the local web UI.
 DESKTOP_FLAGS=""
 if [[ "$ROLE" == desktop ]]; then
   [[ -n "$CLIENT_CONFIG" ]] && DESKTOP_FLAGS="--config ${CLIENT_CONFIG}"
@@ -317,7 +294,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${INSTALLED_BIN} --tcp ${TCP_PORT} --udp ${UDP_PORT}${SERVER_PSK_FLAG} --data ${DATA_DIR}${SERVER_WEB_FLAGS}
+ExecStart=${INSTALLED_BIN} --tcp ${TCP_PORT} --udp ${UDP_PORT} --data ${DATA_DIR}${SERVER_WEB_FLAGS}
 Restart=always
 RestartSec=2
 User=${RUN_AS}

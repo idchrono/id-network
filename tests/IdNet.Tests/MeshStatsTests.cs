@@ -13,7 +13,6 @@ namespace IdNet.Tests;
 /// (driven through the server-side eviction -> EOF -> auto-reconnect path).</summary>
 public class MeshStatsTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("test-mesh-stats-psk-0123456789ab");
 
     /// <summary>A minimal IPv4 header (enough for MeshNode to read the destination) carrying a payload.</summary>
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
@@ -44,7 +43,7 @@ public class MeshStatsTests
     public async Task Tun_Counters_Track_Traffic_In_Both_Directions()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -80,7 +79,7 @@ public class MeshStatsTests
     public async Task Dropped_Packets_Are_Counted_By_Reason()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -111,7 +110,7 @@ public class MeshStatsTests
     public async Task A_Drop_Burst_Logs_No_Per_Packet_Line_And_Shows_In_The_Stats_Heartbeat()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var diagA = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var diagB = new System.Collections.Concurrent.ConcurrentQueue<string>();
@@ -150,7 +149,7 @@ public class MeshStatsTests
     public async Task Idle_Peers_Do_Not_Echo_Keepalive_Probes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         var (tunB, obsB) = LoopbackTun.CreatePair();
@@ -186,7 +185,7 @@ public class MeshStatsTests
     public async Task Control_Link_Lost_And_Restored_Fire_Around_A_Server_Eviction()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tun, _) = LoopbackTun.CreatePair();
         await using var a = fx.Node(tun);

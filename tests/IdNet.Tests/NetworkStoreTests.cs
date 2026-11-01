@@ -1,81 +1,90 @@
+using System.Text.Json;
 using IdNet.Core.Coordination;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>NetworkStore (single-network): the networks.json persistence — the default row's PSK plus the fixed
-/// subnet. File-backed cases use a temp file; the store is the single writer of it.</summary>
+/// <summary>NetworkStore (single-network): the networks.json persistence — the default row's id / name / fixed subnet,
+/// and nothing else (plan per-client-keys #17: no network-wide secret). File-backed cases use a temp file; the store is
+/// the single writer of it.</summary>
 public class NetworkStoreTests
 {
-    private static readonly byte[] DefaultPsk = Convert.FromHexString("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff");
-
     private static string TempPath()
     {
         var path = Path.Combine(Path.GetTempPath(), $"idnet-networks-{Guid.NewGuid():N}.json");
         return path;
     }
 
-    [Fact]
-    public void Snapshot_Yields_The_Default_Network_With_The_Given_Psk()
+    /// <summary>The property names of every row in the file — the persisted shape.</summary>
+    private static string[][] RowKeys(string path)
     {
-        var store = new NetworkStore(null, DefaultPsk);
-        var def = store.Snapshot();
-        Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
-        Assert.Equal(DefaultPsk, def.Psk);
+        using var doc = JsonDocument.Parse(File.ReadAllText(path));
+        return [.. doc.RootElement.GetProperty("networks").EnumerateArray().Select(r => r.EnumerateObject().Select(p => p.Name).ToArray())];
     }
 
     [Fact]
-    public void Persistence_Survives_Reload_And_File_Default_Psk_Wins()
+    public void Snapshot_Yields_The_Default_Network()
     {
+        var def = new NetworkStore(null).Snapshot();
+        Assert.Equal((NetworkInfo.DefaultNetworkId, "Default", NetworkStore.DefaultSubnet), (def.Id, def.Name, def.Subnet));
+    }
+
+    [Fact]
+    public void Ctor_Persists_The_Default_Row_At_First_Boot_With_Id_Name_Subnet_Only()
+    {
+        // Plan container-deploy (backups prerequisite): a fresh server must have its networks.json on disk at first boot —
+        // before any web-UI mutation — or a backup captures nothing.
         var path = TempPath();
         try
         {
-            var first = new NetworkStore(path, DefaultPsk);
-            Assert.True(File.Exists(path));
+            _ = new NetworkStore(path);
+            Assert.True(File.Exists(path), "networks.json must appear at first boot");
+            var row = Assert.Single(RowKeys(path));
+            Assert.Equal(["id", "name", "subnet"], row);
+            Assert.DoesNotContain("pskHex", File.ReadAllText(path));
 
-            // Reload with a DIFFERENT default PSK: the file's persisted "default" row wins over the argument.
-            var second = new NetworkStore(path, new byte[32]);
-            var loaded = second.Snapshot();
-            Assert.Equal(DefaultPsk, loaded.Psk);
+            var def = new NetworkStore(path).Snapshot(); // reload
+            Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
         }
         finally { File.Delete(path); }
     }
 
     [Fact]
-    public void Ctor_Persists_Minted_Default_Row_When_File_Absent()
+    public void Ctor_Leaves_A_Current_File_Untouched()
     {
-        // Plan container-deploy (backups prerequisite): a fresh single-network server must have its minted
-        // default PSK on disk at first boot — before any web-UI mutation — or a backup captures nothing.
         var path = TempPath();
         try
         {
-            new NetworkStore(path, DefaultPsk);
-            Assert.True(File.Exists(path), "networks.json must appear at first boot when the ctor minted the default row");
+            _ = new NetworkStore(path);
+            var before = File.GetLastWriteTimeUtc(path);
+            var bytes = File.ReadAllBytes(path);
+            File.SetLastWriteTimeUtc(path, before.AddMinutes(-5)); // a rewrite would move the stamp forward again
 
-            var reloaded = new NetworkStore(path, new byte[32]); // a different PSK argument — the file's row wins
-            var def = reloaded.Snapshot();
-            Assert.Equal(DefaultPsk, def.Psk);
-            Assert.Equal(NetworkStore.DefaultSubnet, def.Subnet);
+            _ = new NetworkStore(path);
+
+            Assert.Equal(bytes, File.ReadAllBytes(path));
+            Assert.Equal(before.AddMinutes(-5), File.GetLastWriteTimeUtc(path));
         }
         finally { File.Delete(path); }
     }
 
     [Fact]
-    public void Ctor_Leaves_Existing_Default_Row_Untouched()
+    public void A_Legacy_PskHex_Is_Ignored_On_Read_And_Not_Written_Back()
     {
+        // A networks.json from before per-client keys (#17) still carries the retired network PSK. It is ignored on read and
+        // the file is rewritten in the current shape at boot, so the old secret leaves the disk (and later backups).
         var path = TempPath();
         try
         {
-            // a persisted default PSK different from the constructor's argument
             File.WriteAllText(path,
                 """{"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.64.0.0/16"}]}""");
-            var store = new NetworkStore(path, DefaultPsk);
-            var def = store.Snapshot();
-            Assert.Equal(Convert.FromHexString("ff11"), def.Psk); // the file's row wins
-            // the ctor rewrote nothing: the on-disk bytes are exactly what was there
+            var def = new NetworkStore(path).Snapshot();
+            Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
+
             var text = File.ReadAllText(path);
-            Assert.Contains("\"ff11\"", text);
-            Assert.DoesNotContain(Convert.ToHexString(DefaultPsk).ToLowerInvariant(), text);
+            Assert.DoesNotContain("pskHex", text);
+            Assert.DoesNotContain("ff11", text);
+            Assert.Equal(["id", "name", "subnet"], Assert.Single(RowKeys(path)));
         }
         finally { File.Delete(path); }
     }
@@ -83,30 +92,27 @@ public class NetworkStoreTests
     [Fact]
     public void Extra_Content_In_File_Does_Not_Crash_Load()
     {
-        // Rows other than "default" and unknown keys are simply not used: the default row's PSK wins, the subnet is fixed.
+        // Rows other than "default" and unknown keys are simply not used: the subnet is fixed.
         var path = TempPath();
         try
         {
             File.WriteAllText(path,
                 """{"version":2,"networks":[{"id":"default","name":"Default","pskHex":"ff11","subnet":"100.65.0.0/24","extra":1},{"id":"office","name":"Office","pskHex":"aa22","subnet":"100.65.1.0/24"}]}""");
-            var def = new NetworkStore(path, DefaultPsk).Snapshot();
-            Assert.Equal(Convert.FromHexString("ff11"), def.Psk);
+            var def = new NetworkStore(path).Snapshot();
             Assert.Equal((NetworkInfo.DefaultNetworkId, NetworkStore.DefaultSubnet), (def.Id, def.Subnet));
         }
         finally { File.Delete(path); }
     }
 
     [Fact]
-    public void Ctor_Rejects_Corrupt_Files_And_Garbage_Default_Psk()
+    public void Ctor_Rejects_A_Corrupt_File_Without_Overwriting_It()
     {
         var path = TempPath();
         try
         {
             File.WriteAllText(path, "{ not json");
-            Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk));
-
-            File.WriteAllText(path, """{"networks":[{"id":"default","name":"Default","pskHex":"zz","subnet":"100.64.0.0/16"}]}""");
-            Assert.ThrowsAny<Exception>(() => new NetworkStore(path, DefaultPsk)); // garbage default PSK hex fails loud
+            Assert.ThrowsAny<Exception>(() => new NetworkStore(path));
+            Assert.Equal("{ not json", File.ReadAllText(path)); // fails loud, never silently regenerated
         }
         finally { File.Delete(path); }
     }

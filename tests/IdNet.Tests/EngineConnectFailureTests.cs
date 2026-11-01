@@ -4,6 +4,8 @@ using IdNet.Client;
 using IdNet.Client.Platform;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Mesh;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -11,10 +13,11 @@ namespace IdNet.Tests;
 
 /// <summary>Plan startup-connect-self-heal, the Engine half (task 01): every connect attempt that fails before reaching Connected
 /// emits ConnectFailed exactly once with a typed Fatal flag — transient for register silence past its timeout and socket/DNS errors
-/// around dial/write/read (and any other unexpected fault), fatal ONLY for an explicit server-side rejection ("registration rejected
-/// by server: …"). The status line wording is byte-identical to the pre-feature behavior (FailAsync untouched); classification rides
+/// around dial/write/read (and any other unexpected fault), fatal ONLY for a server-side rejection (the server dropping our handshake
+/// right after m1 — <see cref="HandshakeRejectedException"/>, plan per-client-keys). The status line wording is byte-identical to the pre-feature behavior (FailAsync untouched); classification rides
 /// along as additive metadata only. Driven end-to-end through a real Engine on a recording platform — dead control port (socket error),
-/// silent listener that accepts but never answers (register timeout) and a live CoordinationServer with an unregistered keypair (rejection).</summary>
+/// silent listener that accepts but never answers (register timeout) and a live CoordinationServer dropping the handshake of an unknown key,
+/// a revoked device or a config with the wrong server key (rejection).</summary>
 [Collection("engine-session")] // runs a real Engine that logs to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts lines there
 public sealed class EngineConnectFailureTests
 {
@@ -29,13 +32,14 @@ public sealed class EngineConnectFailureTests
         try
         {
             // A deliberately dead control port on loopback: deterministic "never really connects" without a server fixture (the DesiredConnectionStateTests pattern)
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", 1, 1, KeyPair.Generate().Public, new string('a', 64)
+, NetworkInfo.DefaultNetworkId, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
 
             Assert.False(info!.Fatal); // a refused dial may be a transient blip — worth retrying while desire stands
             Assert.NotNull(info.Reason);
-            Assert.False(info.Reason.StartsWith("registration rejected by server:", StringComparison.Ordinal));
+            Assert.NotEqual(HandshakeRejectedText, info.Reason); // a dead port is not a refused handshake
             Assert.Equal($"error: {info.Reason}", engine.Status); // the status line keeps today's exact wording, built from the SAME text the event carries
             Assert.Contains($"connect failed: {info.Reason}", AppLog.Snapshot()); // FailAsync's log line — unchanged by this feature
             Assert.Contains(AppLog.Entries(), e => e.Message == $"connect failed: {info.Reason}" && e.Level == IdNet.Core.Logging.LogLevel.Error); // a failed connect is an error, not info
@@ -62,7 +66,8 @@ public sealed class EngineConnectFailureTests
         engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
         try
         {
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, ControlClient.PskDefault, new string('a', 64), NetworkInfo.DefaultNetworkId, null)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", port, port, KeyPair.Generate().Public, new string('a', 64)
+, NetworkInfo.DefaultNetworkId, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle); // > MeshNode's hard-coded 10 s register timeout — the slowest path in this class by design
 
@@ -78,26 +83,63 @@ public sealed class EngineConnectFailureTests
         }
     }
 
-    /// <summary>An explicit server-side rejection is fatal: unknown client → "registration rejected by server:" + the server's reason, verbatim. Retrying can never heal it — only a fixed profile can.</summary>
+    /// <summary>The one user-facing text of a dropped handshake (plan per-client-keys task 09) — spelled out here, not read back from
+    /// <see cref="MeshNode.HandshakeRefusedMessage"/>, so a wording drift fails a test instead of silently propagating.</summary>
+    private const string HandshakeRejectedText = "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config";
+
+    /// <summary>A server-side refusal is fatal: an unknown client's handshake is dropped silently after m1 (plan per-client-keys), which
+    /// MeshNode surfaces as <see cref="HandshakeRejectedException"/>. Retrying can never heal it — only a new config can.</summary>
     [Fact]
-    public async Task Server_Rejection_Fires_Fatal_With_Server_Reason_Intact()
+    public async Task Unknown_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
     {
         await using var fx = MeshServerFixture.Create(); // real CoordinationServer + client store, ephemeral ports
         var (cfg, _) = fx.Mint();                        // a REAL record exists — the identity below is deliberately NOT one of them
-        var engine = NewEngine();
 
+        // A valid handshake with an unregistered keypair: the server's lookup misses and it closes without answering (CoordinationServer.OnRegister)
+        await AssertHandshakeRejectedAsync(fx, cfg, nodeKeyHex: new string('a', 64), serverPubHex: cfg.ServerPubHex);
+    }
+
+    /// <summary>A revoked device: its record still exists but is revoked, so the server drops the handshake — same message, same fatal class.</summary>
+    [Fact]
+    public async Task Revoked_Client_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
+    {
+        await using var fx = MeshServerFixture.Create();
+        var (cfg, _) = fx.Mint();
+        Assert.True(fx.Clients.RevokeClient(cfg.ClientId)); // the admin revoked this device before it ever connected
+
+        await AssertHandshakeRejectedAsync(fx, cfg, nodeKeyHex: cfg.NodeKeyHex, serverPubHex: cfg.ServerPubHex);
+    }
+
+    /// <summary>An outdated config (the server's key changed since it was minted): the m1 is sealed to a key the server does not hold, it
+    /// cannot authenticate it and closes silently — indistinguishable on the wire from a revocation, so the same message.</summary>
+    [Fact]
+    public async Task Wrong_Server_Key_Handshake_Drop_Fires_Fatal_With_The_Import_A_New_Config_Message()
+    {
+        await using var fx = MeshServerFixture.Create();
+        var (cfg, _) = fx.Mint(); // a valid, unrevoked device — only the server key in its config is wrong
+
+        await AssertHandshakeRejectedAsync(fx, cfg, nodeKeyHex: cfg.NodeKeyHex, serverPubHex: KeyPair.Generate().Public.ToHex());
+    }
+
+    /// <summary>Connects through a real Engine and asserts the dropped handshake surfaces as exactly <see cref="HandshakeRejectedText"/>:
+    /// in the typed event (fatal, fired once) and in the status line the web UI shows — never as the register timeout.</summary>
+    private static async Task AssertHandshakeRejectedAsync(MeshServerFixture fx, ClientConfig cfg, string nodeKeyHex, string serverPubHex)
+    {
+        var engine = NewEngine();
         Engine.ConnectFailureInfo? info = null; int fired = 0;
         engine.ConnectFailed += i => { Interlocked.Increment(ref fired); info = i; };
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            // A well-formed register with an unregistered keypair: the server's lookup misses before any MAC check and refuses it as unknown client (CoordinationServer.OnRegister)
-            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.PskHex), new string('a', 64), cfg.Network, null)));
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(serverPubHex), nodeKeyHex, cfg.Network, null)));
 
             await WaitUntilAsync(() => info is not null && engine.State == TunnelState.Idle);
 
+            Assert.Equal(HandshakeRejectedText, MeshNode.HandshakeRefusedMessage); // one wording everywhere
             Assert.True(info!.Fatal); // config/credential class — retrying while desire stands can never succeed
-            Assert.Equal("registration rejected by server: unknown client — add it via the web ui", info.Reason!); // MeshNode's exception text with the SERVER'S reason intact
-            Assert.Equal($"error: {info.Reason}", engine.Status);
+            Assert.Equal(HandshakeRejectedText, info.Reason!); // the server names no reason on the wire — only that it refused
+            Assert.Equal($"error: {HandshakeRejectedText}", engine.Status); // what /api/state's "status" carries to the web UI
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(8), $"the refusal must surface on the server's close, not after MeshNode's 10 s register timeout (took {sw.Elapsed})");
             Assert.Equal(1, fired);
         }
         finally { engine.Shutdown(); }

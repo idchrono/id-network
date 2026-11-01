@@ -9,7 +9,6 @@ namespace IdNet.Tests;
 /// so recovery rests on the server relay following the peer's fresh <c>ObservedUdp</c>. MeshConnectivityTests style: in-proc fixture, LoopbackTun pairs, bounded WaitUntilAsync only (no flaky sleeps).</summary>
 public class StaleEndpointRecoveryTests
 {
-    private static readonly byte[] Psk = System.Text.Encoding.UTF8.GetBytes("stale-endpoint-recovery-psk-01234");
 
     private static byte[] FakeIpv4(IPAddress dst, string payload, IPAddress? src = null)
     {
@@ -41,7 +40,7 @@ public class StaleEndpointRecoveryTests
         // B restarts (full node recreation from the SAME minted config/keypair — new UDP socket ⇒ new ephemeral port) and A
         // recovers with no manual intervention: the server re-learns B's observed endpoint and relays A's frames to it.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        await using var fx = MeshServerFixture.Create(Psk);
+        await using var fx = MeshServerFixture.Create();
 
         var (tunA, obsA) = LoopbackTun.CreatePair();
         await using var a = fx.Node(tunA, name: "restart-watcher");
@@ -51,7 +50,7 @@ public class StaleEndpointRecoveryTests
         MeshNode.Options BOpts() => new(new IPEndPoint(IPAddress.Loopback, fx.Server.TcpPort), new IPEndPoint(IPAddress.Loopback, fx.Server.UdpPort), NetworkId: cfgB.Network, Name: cfgB.Name);
 
         var (tunB1, obsB1) = LoopbackTun.CreatePair();
-        var b1 = new MeshNode(kpB, Convert.FromHexString(cfgB.PskHex), tunB1, BOpts());
+        var b1 = new MeshNode(kpB, Convert.FromHexString(cfgB.ServerPubHex), tunB1, BOpts());
 
         var firstAtB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsB1.RunAsync((pkt, len, _) => { firstAtB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
@@ -76,7 +75,7 @@ public class StaleEndpointRecoveryTests
         await WaitUntilAsync(() => !a.GetPeers().Any(p => p.NodeIdHex == nodeId), cts.Token);
 
         var (tunB2, obsB2) = LoopbackTun.CreatePair();
-        await using var b2 = new MeshNode(kpB, Convert.FromHexString(cfgB.PskHex), tunB2, BOpts()); // same identity: the server admits it and re-assigns its overlay IP
+        await using var b2 = new MeshNode(kpB, Convert.FromHexString(cfgB.ServerPubHex), tunB2, BOpts()); // same identity: the server admits it and re-assigns its overlay IP
 
         var recoveredAtB = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
         _ = obsB2.RunAsync((pkt, len, _) => { recoveredAtB.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);

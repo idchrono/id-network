@@ -10,10 +10,10 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 * [System architecture](core/architecture.md) — High-level system overview: server and client binaries, components, two-plane design (UDP or TCP data-link data plane), threading model, overlay addressing.
 * [Node agent (MeshNode)](core/node-agent.md) — Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
-* [Cryptography & handshake](core/crypto-and-handshake.md) — Primitives and XK-like authenticated key exchange, transport frames, replay protection.
-* [Wire protocol](core/wire-protocol.md) — UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types, fields and membership MAC.
-* [Wire protocol (v1) normative spec](core/PROTOCOL.md) — Byte-level wire protocol specification for second implementations, pinned by golden test vectors.
-* [Security model & limitations](core/security-and-limitations.md) — Trust model, what the data plane protects, known limitations, and roadmap.
+* [Cryptography & handshake](core/crypto-and-handshake.md) — Primitives, the peer ↔ peer XK-like key exchange, the client ↔ server Noise IK session (Elligator2, session ciphers, rekey), transport frames, replay protection.
+* [Wire protocol](core/wire-protocol.md) — UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
+* [Wire protocol (v1) normative spec](core/PROTOCOL.md) — Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
+* [Security model & limitations](core/security-and-limitations.md) — Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 
 ## Server (`server/`)
 

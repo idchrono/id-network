@@ -4,8 +4,11 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs page, open its ±50-line window, paste its time slice into the server admin Logs tab; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
 sources:
+  - id: plan-per-client-keys
+    resource: https://github.com/idchrono/id-network/issues/17
+    title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -86,5 +89,5 @@ sqlite3 -readonly ~/.config/idnet/idnet.db \
 ## Caveats worth knowing
 
 - A `[warn] log writer: dropped N line(s)…` row means the async writer overflowed or hit store failure — treat it as "the gap is real, check disk", not an application event. (The old `daily size cap … reached` marker is gone together with the day files.)
-- The server's stored lines include its startup banner **including** `psk in use` and the admin-code line — masked since plan admin-public-exposure-hardening task 01 (only the first 4 chars + `…` ever reach storage; builds before that fix wrote the full code into their day files, so pre-fix day files are secret material) (accepted trade-off: loopback-only admin host; post-mortems see exactly what was printed live). `<data>`/`<config>` are already operator-owned; remember a backup archive deliberately carries **no** `idnet.db*`, so restoring starts logs/metrics empty.
+- The server's stored lines include its startup banner: the `server key :` line carries only the server's **public** key (not secret; plan #17 replaced the old network-secret banner line), and the admin-code line is masked since plan admin-public-exposure-hardening task 01 (only the first 4 chars + `…` ever reach storage; builds before that fix wrote the full code into their day files, so pre-fix day files are secret material) (accepted trade-off: loopback-only admin host; post-mortems see exactly what was printed live). `<data>`/`<config>` are already operator-owned; remember a backup archive deliberately carries **no** `idnet.db*`, so restoring starts logs/metrics empty.
 - The client stderr / server stdout mirrors carry info+ only. Android writes nothing to disk: its in-app log panel marks each line `D`/`I`/`W`/`E`, and logcat carries the same lines with priorities `d/i/w/e` under tag `idnet` (`adb logcat -s idnet`; `adb logcat idnet:I *:S` hides debug). Its `/api/logs*` routes answer from the ring alone.
