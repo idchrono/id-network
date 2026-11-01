@@ -375,7 +375,7 @@ publish_clients() { # upload the staged release into <dl-dir>/<version>/, prune 
     ensure_dl_dir
     rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "${files[@]}" "$TARGET:$dest/"
     echo "-- pruning old releases on $TARGET:$DL_DIR (keep the newest 3, never v$VERSION)"
-    rsh "bash -s -- '$DL_DIR' '$VERSION'" <<<"$(prune_sh)"
+    rsh "$SUDO bash -s -- '$DL_DIR' '$VERSION'" <<<"$(prune_sh)"   # sudo: retained dirs may belong to the service user (UI publishes), and rm -rf into them needs its write bit
     old_json="$(rsh "cat '$DL_DIR/manifest.json' 2>/dev/null || true")"
     retained="$(rsh "cd '$DL_DIR' && ls -1d */ 2>/dev/null | sed 's|/\$||'")"
   fi
@@ -392,6 +392,21 @@ publish_clients() { # upload the staged release into <dl-dir>/<version>/, prune 
 
   if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then cp "$tmp" "$PUBLISH_CLIENTS_DIR/manifest.json"
   else rsync -az -e "$RSYNC_SSH" "$tmp" "$TARGET:$DL_DIR/manifest.json"; fi
+
+  # Ownership invariant: EVERYTHING under $DL_DIR belongs to the service user (the installer creates it that way). The
+  # uploads above ran as the ssh user and ensure_dl_dir may have had to chown the root once for write access — without
+  # this restore the server process could no longer roll back or prune these dirs itself, and DELETE /api/downloads/<v>
+  # died in a recursive delete over foreign-owned trees (raw 500 in the web UI). Also repairs pre-existing damage.
+  if [[ -z "$PUBLISH_CLIENTS_DIR" ]]; then
+    local svc; svc="$(rsh "systemctl cat '$UNIT.service' 2>/dev/null | sed -n 's/^User=//p' | tail -n1")"
+    [[ -z "$svc" ]] && svc="idnet"   # the installer's server-role default when the unit file cannot be read
+    if rsh "id '$svc' >/dev/null 2>&1"; then
+      echo "-- restoring ownership of $DL_DIR to the service user '$svc'"
+      rsh "$SUDO chown -R '$svc' '$DL_DIR'"
+    else
+      echo "note: remote user '$svc' not found — leaving $DL_DIR owned by whoever published it; the web UI's publish/rollback needs it owned by the unit's User= instead." >&2
+    fi
+  fi
 }
 
 # ---- deploy --------------------------------------------------------------------------

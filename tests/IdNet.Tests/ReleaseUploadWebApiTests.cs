@@ -371,6 +371,31 @@ public class ReleaseUploadWebApiTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task Delete_When_Manifest_Rewrite_Fails_Answers_500_JSON_Naming_The_Reason()
+    {
+        await StageAndPublishAsync(OldVersion, ("idnet-client-linux-x64", Content("old bytes")));
+        await StageAndPublishAsync(NewVersion, ("idnet-client-linux-x64", Content("new bytes")));
+
+        // Sabotage the manifest rewrite deterministically on every platform: a DIRECTORY named manifest.json makes the
+        // atomic temp move throw — standing in for a real storage failure (the live shape was an rsync-published tree
+        // owned by another user than the service account; that must answer 500 WITH the OS reason, never a bare 500).
+        var manifest = Path.Combine(_dlDir, "manifest.json");
+        File.Delete(manifest);
+        Directory.CreateDirectory(manifest);
+        try
+        {
+            using var del = await _http.SendAsync(Req(HttpMethod.Delete, $"/api/downloads/{NewVersion}"));
+            Assert.Equal(HttpStatusCode.InternalServerError, del.StatusCode);
+            using var doc = JsonDocument.Parse(await del.Content.ReadAsStringAsync());
+            Assert.Contains("could not rewrite manifest.json", doc.RootElement.GetProperty("error").GetString());
+        }
+        finally
+        {
+            Directory.Delete(manifest); // so the fixture teardown can reclaim the dir
+        }
+    }
+
     // ---- SSE downloads event (plan task 03) ---------------------------------------------------
 
     [Fact]

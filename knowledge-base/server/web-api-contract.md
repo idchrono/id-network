@@ -492,7 +492,11 @@ Drops `<dl-dir>/<version>/` and its manifest entry; `latest` is left untouched s
 fallback re-announces the next-newest version to new registrations **and** live members (an `update-notify` push on
 the control channel — plan update-push-on-publish) (the UI confirm dialog names it). Response `204`
 empty. Bad stamp → `400`; version not published → `404`; the delete would remove the ONLY published release → `409`
-(≥1 must survive, or none when the catalog is already empty).
+(≥1 must survive, or none when the catalog is already empty). A failing DISK operation on any of the three write
+routes (recursive delete over a tree owned by another user, unwritable dl dir, manifest rewrite failure) answers `500`
+with `{ "error": "<what failed>: <OS reason>" }` (`PublishStorageException`) — never a bare bodyless 500; the live shape
+was an rsync-published tree from deploy-server.sh owned by the ssh user instead of the unit's service user (fixed: the
+script now chowns `<dl-dir>` back to `User=` after publishing).
 
 ### GET /api/logs — server log query
 
