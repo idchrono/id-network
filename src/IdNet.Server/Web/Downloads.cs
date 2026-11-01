@@ -104,7 +104,7 @@ public sealed class DownloadsServer : IAsyncDisposable
             return Results.NotFound(); // unreadable → 404 rather than a crash on the public surface
         }
 
-        return Results.File(full, contentType); // PhysicalFile under the hood — streams with an exact Content-Length
+        return Results.File(full, contentType, segments[^1]); // PhysicalFile under the hood — streams with an exact Content-Length; the explicit download name makes ASP.NET emit Content-Disposition: attachment, so browsers save extensionless artifacts under their real names instead of guessing .txt (issue #27)
     }
 
     /// <summary>A usable path segment: one name, no separators, not "." or "..". The decoded route value is untrusted input (cf. DownloadsCatalog.IsSafeName).</summary>

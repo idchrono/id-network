@@ -135,6 +135,7 @@ public class DownloadEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         // Exact bytes — served straight from disk, not re-serialized.
         Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(_dlDir, "manifest.json")), await res.Content.ReadAsByteArrayAsync());
+        Assert.Equal("manifest.json", res.Content.Headers.ContentDisposition?.FileName); // the same disposition rule applies uniformly (the page fetches this via JS, which ignores Content-Disposition)
     }
 
     [Fact]
@@ -145,6 +146,11 @@ public class DownloadEndpointTests : IAsyncLifetime
         var body = await res.Content.ReadAsByteArrayAsync();
         Assert.Equal(_newArtifact, body); // exact bytes
         Assert.Equal((long)_newArtifact.Length, res.Content.Headers.ContentLength); // Content-Length set and correct
+
+        // issue #27: an explicit download name makes ASP.NET emit Content-Disposition — without it browsers save extensionless artifacts as <name>.txt.
+        Assert.True(res.Content.Headers.TryGetValues("Content-Disposition", out var cd));
+        Assert.Single(cd!);
+        Assert.Equal("attachment; filename=idnet-client-linux-x64; filename*=UTF-8''idnet-client-linux-x64", cd.First()); // attachment (not inline), named after the artifact — plain-token filename plus its RFC 5987 filename* twin, both as ASP.NET emits them
 
         using var old = await _http.GetAsync($"/downloads/{VOld}/idnet-client-linux-x64");
         Assert.Equal(HttpStatusCode.OK, old.StatusCode);
