@@ -4,8 +4,11 @@ title: Client DNS modes (direct-doh / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `direct-doh` (DoH out the machine''s own connection, provider pinned, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:18:04Z }
 sources:
+  - id: plan-import-only-profiles
+    resource: https://github.com/idchrono/id-network/issues/20
+    title: 'Clients: import-only profiles'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -99,7 +102,8 @@ removed name reads as `system` (the tolerant parse) and is rewritten on the next
   anything else is null), `ParseOrDefault` (tolerant, stored files — removed names read as the default), `ToWire()`.
 - **API** — `GET/PUT /api/routing` carry the `dnsMode` + `dohProvider` slots: present sets, absent keeps. A removed or
   unknown mode is a 400 (`unknown DNS mode '<name>' — use direct-doh or system`); an unresolvable provider is a 400 too
-  (validated before anything is written). `POST/PUT /api/profiles` do not accept them.
+  (validated before anything is written). Profiles never carry them: `PUT /api/profiles/{id}` accepts only `name`
+  (plan #20 — any other key is a 400) and there is no create route.
 - **Engine input** — `ConnectParams.DnsMode` / `DohProvider`. `ConnectParams.DnsMode` defaults to `System` — callers
   that never choose keep the system's DNS untouched; `DesktopApp.RequestConnect` passes
   `Routing.DnsMode`/`Routing.DohProvider`.

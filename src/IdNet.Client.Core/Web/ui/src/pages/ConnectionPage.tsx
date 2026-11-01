@@ -15,7 +15,7 @@ import ProfilesTable from "./connection/ProfilesTable";
 import StatusHero from "./connection/StatusHero";
 
 export default function ConnectionPage({ hidden }: { hidden: boolean }) {
-  const [modal, setModal] = useState<null | { kind: "profile"; profile?: Profile } | { kind: "import" }>(null);
+  const [modal, setModal] = useState<null | { kind: "profile"; profile: Profile } | { kind: "import" }>(null); // "profile" = rename an existing one (plan import-only-profiles: no create)
 
   return (
     <div id="page-connection" className={"single page" + (hidden ? " hidden" : "")}>
@@ -24,11 +24,11 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
       <ConnectBar />
 
       <section className="card-block">
-        <ConnectionCard onImport={() => setModal({ kind: "import" })} onNewProfile={() => setModal({ kind: "profile" })} />
-        <ProfilesTable onEdit={(profile) => setModal({ kind: "profile", profile })} />
+        <ConnectionCard onImport={() => setModal({ kind: "import" })} />
+        <ProfilesTable onEdit={(profile) => setModal({ kind: "profile", profile })} onImport={() => setModal({ kind: "import" })} />
       </section>
 
-      {modal?.kind === "profile" && <ProfileModal existing={modal.profile} onClose={() => setModal(null)} />}
+      {modal?.kind === "profile" && <ProfileModal profile={modal.profile} onClose={() => setModal(null)} />}
       {modal?.kind === "import" && <ImportModal onClose={() => setModal(null)} />}
     </div>
   );

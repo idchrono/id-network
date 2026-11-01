@@ -44,7 +44,7 @@ public sealed class ApiContractGoldenTests
     public async Task State_Unauthorized_Golden()
         => await CaptureAsync("state-unauthorized", HttpMethod.Get, "/api/state", fx => fx.Http.GetAsync("/api/state"));
 
-    // ---- connect (success 202 + both error shapes: validation refusal 409, auth 401) --------------
+    // ---- connect (success 202 + the error shapes: validation refusal 409, no profile 400, auth 401) --
 
     [Fact]
     public async Task Connect_Accepted_Golden()
@@ -65,6 +65,10 @@ public sealed class ApiContractGoldenTests
             var id = fx.AddProfile("golden-nopsk", pskHex: ""); // refused inside RequestConnect before anything starts — message names only the fixed profile name
             return await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
         });
+
+    [Fact]
+    public async Task Connect_No_Profile_Golden()
+        => await CaptureAsync("connect-no-profile", HttpMethod.Post, "/api/connect", fx => fx.SendAsync(HttpMethod.Post, "/api/connect", new { })); // fresh store: nothing imported, no selection → 400 asking for an import
 
     [Fact]
     public async Task Connect_Unauthorized_Golden()
@@ -93,25 +97,55 @@ public sealed class ApiContractGoldenTests
     // ---- profiles + selection -----------------------------------------------------------------------
 
     [Fact]
+    public async Task Profiles_Empty_Golden()
+        => await CaptureAsync("profiles-empty", HttpMethod.Get, "/api/profiles", fx => fx.SendAsync(HttpMethod.Get, "/api/profiles")); // fresh store: no seeded profile, null activeId
+
+    [Fact]
     public async Task Profiles_Idle_Golden()
-        => await CaptureAsync("profiles-idle", HttpMethod.Get, "/api/profiles", fx => fx.SendAsync(HttpMethod.Get, "/api/profiles"));
+        => await CaptureAsync("profiles-idle", HttpMethod.Get, "/api/profiles", async fx =>
+        {
+            fx.AddProfile("golden-profile"); // one stored profile pins the per-profile wire shape (profiles-empty pins the empty store)
+            return await fx.SendAsync(HttpMethod.Get, "/api/profiles");
+        });
 
     [Fact]
     public async Task Selection_Unknown_Profile_Golden()
         => await CaptureAsync("selection-unknown-profile", HttpMethod.Post, "/api/selection", fx => fx.SendAsync(HttpMethod.Post, "/api/selection", new { profileId = "nope" }));
 
+    // Plan #20 (import-only profiles): no create route — POST /api/profiles falls through to the host's unknown-route answer, pinned
+    // as text because that answer need not be JSON (desktop: ASP.NET's 405 for a known path under an unregistered method).
     [Fact]
-    public async Task ProfileCreate_Missing_Fields_Golden()
-        => await CaptureAsync("profile-create-missing-fields", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles", new { name = "  " }));
-
-    [Fact]
-    public async Task ProfileCreate_Ok_Golden()
-        => await CaptureAsync("profile-create-ok", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles",
+    public async Task ProfileCreate_Gone_Golden()
+        => await CaptureTextAsync("profile-create-gone", HttpMethod.Post, "/api/profiles", fx => fx.SendAsync(HttpMethod.Post, "/api/profiles",
             new { name = "golden", host = "h.example", tcpPort = 7000, udpPort = 7001, pskHex = new string('a', 64) }));
 
     [Fact]
+    public async Task ProfileRename_Ok_Golden()
+        => await CaptureAsync("profile-rename-ok", HttpMethod.Put, "/api/profiles/{id}", async fx =>
+        {
+            var id = fx.AddProfile("golden-profile");
+            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  golden-renamed  " }); // trimmed; every other field kept
+        });
+
+    [Fact]
+    public async Task ProfileUpdate_Forbidden_Field_Golden()
+        => await CaptureAsync("profile-update-forbidden-field", HttpMethod.Put, "/api/profiles/{id}", async fx =>
+        {
+            var id = fx.AddProfile("golden-profile");
+            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "x", host = "h.example" });
+        });
+
+    [Fact]
+    public async Task ProfileUpdate_Empty_Name_Golden()
+        => await CaptureAsync("profile-update-empty-name", HttpMethod.Put, "/api/profiles/{id}", async fx =>
+        {
+            var id = fx.AddProfile("golden-profile");
+            return await fx.SendAsync(HttpMethod.Put, "/api/profiles/" + id, new { name = "  " });
+        });
+
+    [Fact]
     public async Task ProfileUpdate_Unknown_Golden()
-        => await CaptureAsync("profile-update-unknown", HttpMethod.Put, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x", host = "y" }));
+        => await CaptureAsync("profile-update-unknown", HttpMethod.Put, "/api/profiles/no-such-id", fx => fx.SendAsync(HttpMethod.Put, "/api/profiles/no-such-id", new { name = "x" }));
 
     [Fact]
     public async Task ProfileDelete_Unknown_Golden()
@@ -361,7 +395,7 @@ public sealed class ApiContractGoldenTests
 
 
     // ---- diagnostics ("doctor") -------------------------------------------------------------------
-    // Idle-state fixture: server-tcp Skips (the default profile has no host), control-session Fails its gate ("not connected (state:
+    // Idle-state fixture: server-tcp Skips (the fresh store has no profile, so no host), control-session Fails its gate ("not connected (state:
     // idle)") so every higher layer reports Skip naming the blocker — all detail strings are static. Only run identity and durations
     // vary per execution; Normalize pins startedUtc to @iso@ and every durationMs to a numeric placeholder (runId collapses via @id@).
 
@@ -513,7 +547,7 @@ public sealed class ApiContractGoldenTests
         /// A non-null pskHex is stored verbatim ("" = the refused empty-PSK case), null gets the valid one.</summary>
         public string AddProfile(string name, string? pskHex = null)
         {
-            var p = App.UpsertProfile(new Profile
+            var p = App.AddProfile(new Profile
             {
                 Name = name,
                 Host = "127.0.0.1",

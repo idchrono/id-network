@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:18:04Z }
 sources:
+  - id: plan-import-only-profiles
+    resource: https://github.com/idchrono/id-network/issues/20
+    title: 'Clients: import-only profiles'
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -246,8 +249,12 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
 Identical to the Linux client (the code is the same): `~/.config/idnet/profiles.json` (`0600` — a profile is
 credential material: the device's private key + the network PSK), plus `stats.json`, `access-rules.json`,
 `domain-rules.json` and `routing.json` (the machine-local LAN-bypass subnets) next to it. On a root launchd run that
-is `/var/root/.config/idnet`. Missing/corrupt profile file → reseeded with one empty profile. Identity fields
-(`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) are import-only — a hand edit cannot change *who* the device is.
+is `/var/root/.config/idnet`. Profiles are import-only (plan #20): a missing, corrupt or empty profile file loads as
+no profile at all — the web UI then offers only "import config" and `POST /api/connect` answers 400 `no profile —
+import a config first` — and a blank profile left by an older build (no node key, no host) is dropped on load. The
+only hand edit is the display name (`PUT /api/profiles/{id}` with `{name}`); the server address, ports, PSK and
+identity (`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) change only by importing a new config. Details:
+[Linux desktop client](desktop-client.md#configuration-storage-profilestore).
 
 ## The local web API
 

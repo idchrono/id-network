@@ -1,0 +1,20 @@
+{
+  "method": "PUT",
+  "path": "/api/profiles/{id}",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "profile": {
+      "id": "@id@",
+      "name": "golden-renamed",
+      "host": "127.0.0.1",
+      "tcpPort": 1,
+      "udpPort": 1,
+      "pskHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "nodeKeyHex": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "clientId": "",
+      "network": "default",
+      "deviceName": ""
+    }
+  }
+}

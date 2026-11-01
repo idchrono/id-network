@@ -12,6 +12,8 @@ export interface Profile {
   pskHex?: string | null; // present on imported profiles (device key + PSK from the server's join flow)
   nodeKeyHex?: string | null;
   network?: string | null;
+  clientId?: string | null; // the server's id for this device (revocation target) — from the imported config, read-only
+  deviceName?: string | null; // the device's DNS label from the config; empty = the OS hostname
 }
 
 export interface ProfileListResponse {
