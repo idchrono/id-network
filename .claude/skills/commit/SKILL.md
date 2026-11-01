@@ -88,9 +88,12 @@ Work is tracked as issues on Project #1; every constant and MCP call (tool + arg
   GitHub when the PR carrying the commit is merged into `master`; the agent does not close it by hand, and the card
   stays `In review` until then. After the merge the project workflow `Item closed` moves the card to `Done`; if the
   user asks to check afterwards and it is not `Done`, set `Status` = `Done` with `update_project_item`.
-- **Comment:** after committing, post on each such issue `Committed in <full commit SHA> on \`<branch>\` —
+- **Comment:** after committing, show the comment(s) you will post on each such issue — `Committed in <full commit SHA> on \`<branch>\` —
   <subject>; closes when the PR into master is merged.`, plus any remaining manual checks as deployment-time
-  verification (`add_issue_comment`).
+  verification — and post them with `add_issue_comment` only after the user's OK
+  ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate). The `Closes #N` lines themselves are
+  local — the issue closes on the PR merge, not on the commit — but state them in the commit summary so the user
+  sees what is about to close.
 
 ## 3. Message
 
@@ -175,5 +178,5 @@ pushed.
 A new commit exists on a work branch — never on `master` — whose message is in English, follows the `type(scope):`
 convention with a prose body, carries no `Co-Authored-By:` or other attribution trailer, and contains only intended
 files; docs affected by the change are updated in the same commit. Every completed issue has a `Closes #N` line and a
-comment citing the commit SHA; issues with a partial result carry no `Closes` and the user was told why. When a PR
-was requested, it was opened through the to-pull-request skill.
+comment citing the commit SHA, posted only after the user's OK on what it says; issues with a partial result carry no
+`Closes` and the user was told why. When a PR was requested, it was opened through the to-pull-request skill.

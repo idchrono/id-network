@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 Turn one plan — a **GitHub issue** in `idchrono/id-network` on Project #1 (the issue body is the plan) — into a sequence of tasks, run each task in its own subagent, and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, dispatch, verify and keep the books — subagents write the code.
 
-Constants, Status meanings, the `blocked` label and every MCP call (tool + arguments) live in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes, don't improvise argument shapes.
+Constants, Status meanings, the `blocked` label and every MCP call (tool + arguments) live in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes, don't improvise argument shapes. Every write to GitHub also goes through its **Approval gate**: show the package (comment, label, `Status`, body ticks), ask once, write on the OK.
 
 ## Files
 
@@ -62,7 +62,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
-   Write the task files and `PROGRESS.md`. Then mark the start on GitHub: move the card to `In progress` (`update_project_item`) and post a short issue comment `Implementation started on <branch> — N tasks` with the numbered task list. Show the user the task list with the `PROGRESS.md` path.
+   Write the task files and `PROGRESS.md`. Then mark the start on GitHub as one package ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate): show the short issue comment `Implementation started on <branch> — N tasks` with the numbered task list together with the `Status` → `In progress` move (`update_project_item`), and apply both on the user's OK. Show the user the task list with the `PROGRESS.md` path.
 
 4. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
 
@@ -77,14 +77,14 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - **Silent deaths** (empty result and zero/partial work attributable — infra death, not task design) do NOT count as ordinary failures for re-dispatch purposes: they say nothing about the task. After TWO consecutive silent deaths on one task, stop blind re-dispatching it; instead inspect what survived in the tree + checkpoint log and either implement the remainder yourself (the orchestrator-direct exception — keep it small, verifiable, and record "orchestrator-implemented after N agent deaths" in Result) or ask the user which they prefer.
    - Set the status to `failed` and fill the task file's Result with the reason and what was attempted.
    - Mark every task that depends on it `blocked`.
-   - Record it on the issue immediately: add the label `blocked` (read the current labels first — `labels` replaces the set) and post a comment `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria — enough for a later run to resume without the task folder.
+   - Record it on the issue: show one package (Approval gate) — the label `blocked` (read the current labels first — `labels` replaces the set) and a comment `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria (enough for a later run to resume without the task folder) — and post it on the user's OK.
    - Tell the user in one or two lines, then continue with tasks that don't depend on it.
 
-7. **Write the result to the issue** once every task is `done`, `failed` or `blocked`:
-   - Post the `## Implementation Result` comment (template below).
-   - Tick the *Acceptance Criteria* boxes in the issue body that the run demonstrated (`issue_read` the current body, change `- [ ]` → `- [x]` for those lines only, `issue_write` `update` with the new body); leave the rest unticked.
-   - Card: every task done → move to `In review`, and remove the `blocked` label if an earlier run left it; remaining manual checks do not block — list them in the result as deployment-time verification. Any task failed or blocked → the card stays `In progress` with label `blocked`.
-   - Leave committing to the user and the [commit](../commit/SKILL.md) skill, and the PR into `master` to the [to-pull-request](../to-pull-request/SKILL.md) skill — both happen after they review the work; the issue closes when that PR is merged.
+7. **Write the result to the issue** once every task is `done`, `failed` or `blocked`. Show one package first ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate) and apply it on the user's OK:
+   - the `## Implementation Result` comment (template below);
+   - the *Acceptance Criteria* boxes the run demonstrated, ticked in the issue body (`issue_read` the current body, change `- [ ]` → `- [x]` for those lines only, `issue_write` `update` with the new body; leave the rest unticked);
+   - the card: every task done → `In review`, and remove the `blocked` label if an earlier run left it (`labels` replaces the set — read the current labels first); remaining manual checks do not block — list them in the result as deployment-time verification. Any task failed or blocked → the card stays `In progress` with label `blocked`.
+   - Committing stays with the user and the [commit](../commit/SKILL.md) skill, and the PR into `master` with the [to-pull-request](../to-pull-request/SKILL.md) skill — both happen after they review the work; the issue closes when that PR is merged.
 
 8. **Clean up.** Delete the task folder `.tmp/implement/<N>-<slug>/`. Report to the user: outcome, issue URL, tasks done/failed/blocked, manual checks left, the card's Status, the branch, and that the changes are uncommitted.
 
@@ -186,4 +186,4 @@ Reason, what was attempted, what remains, plus the task's description and accept
 
 ## Completion criterion
 
-The work is on the plan's branch (or the one the user chose in step 2), never on `master`, and that branch is named in `PROGRESS.md`, the start comment and the result. Every task ended `done`, `failed` or `blocked`, each `done` task's criteria re-verified by you; the issue carries a final `## Implementation Result` comment that accounts for every task and explains every failure with enough detail to resume; the demonstrated acceptance-criteria boxes are ticked in the issue body; the card is `In review` (all done) or `In progress` with label `blocked` (partial), and `blocked` is gone after a fully green run; the task folder `.tmp/implement/<N>-<slug>/` is deleted; the user has the summary, and the changes are uncommitted.
+The work is on the plan's branch (or the one the user chose in step 2), never on `master`, and that branch is named in `PROGRESS.md`, the start comment and the result. Every task ended `done`, `failed` or `blocked`, each `done` task's criteria re-verified by you; the issue carries a final `## Implementation Result` comment that accounts for every task and explains every failure with enough detail to resume; the demonstrated acceptance-criteria boxes are ticked in the issue body; the card is `In review` (all done) or `In progress` with label `blocked` (partial), and `blocked` is gone after a fully green run; the task folder `.tmp/implement/<N>-<slug>/` is deleted; the user has the summary, and the changes are uncommitted. Every GitHub write of the run — the start, failure and result packages — was applied only after the user's OK on the package shown.
