@@ -36,9 +36,9 @@ for the message.
     `master` *into* a work branch is fine.
   - If the current branch is `master` (or a detached HEAD), do not commit. Create a work branch from the current
     `master` (`git checkout -b <branch>`; uncommitted changes travel with it), commit there, and tell the user the
-    branch name: `feature/<name>`, `fix/<name>`, `refactor/<name>`, `docs/<name>`, `chore/<name>` (kebab-case, after
-    what the change does). A branch the session already sits on (e.g. a T3 worktree's `t3/<id>`) is a work branch —
-    commit there.
+    branch name — named by [`github-tracker.md`](../to-plan/github-tracker.md) → Branch naming: `<prefix>/<N>-<slug>`
+    when the commit finishes an issue, otherwise `<prefix>/<slug>`, kebab-case after what the change does. A branch
+    the session already sits on (e.g. a T3 worktree's `t3/<id>`) is a work branch — commit there.
   - If a commit already sits on local `master` ahead of `origin/master`, do not push it. Tell the user and offer to
     move it to a work branch; the reset that removes it from `master` needs their yes.
 - **Author.** If `user.name`/`user.email` are empty, stop and ask the user — do not invent an identity and do not

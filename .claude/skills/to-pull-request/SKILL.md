@@ -90,6 +90,10 @@ not 0) — see [Merge master in](#merge-master-in). Only then go on to the draft
 `origin/<branch>`: list the commits that are not on `origin` yet (including a merge commit from
 [Merge master in](#merge-master-in)). They are pushed as part of "create" ([section 5](#5-create), step 1).
 
+**Carry into the summary** any deviation of the branch name from [`github-tracker.md`](../to-plan/github-tracker.md)
+→ Branch naming (`feat/…` instead of `feature/…`, an issue number missing, no prefix at all). A deviation is
+reported, never a reason to stop.
+
 ### Merge master in
 
 When `origin/master` has commits the branch lacks, the branch takes them before any PR is drafted. This is a local
@@ -190,7 +194,8 @@ Fill the `PR summary` of [`github-tracker.md`](../to-plan/github-tracker.md) →
 ([section 1](#1-gather-the-facts), [section 2](#2-find-the-issues), [section 3](#3-draft-the-pr)) and show it to the
 user, in their language — every line of it:
 
-- **PR:** `<branch> → master`; **Title** and the **Description** verbatim.
+- **PR:** `<branch> → master` — add one parenthesis when the name deviates from Branch naming (`<how>`); **Title**
+  and the **Description** verbatim.
 - **Commits (<n>):** one `hash subject` per line.
 - **Changes:** from `git diff --stat` — files changed, insertions, deletions; the largest files if there are many.
 - **Issues:** `Closes #N <title> · Refs #M <title> (<why open>) · …`, or none.
