@@ -1,5 +1,6 @@
 using Android.Content;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Web.Api;
 
 namespace IdNet.Client.Droid;
@@ -27,6 +28,13 @@ public sealed class ApkUpdateHost : IClientUpdateHost
             url = s.Offer?.Url,
             error = s.Error,                               // includes install-session failures reported through ReportInstall
             autoUpdate = app.IsAutoUpdateEnabled,          // the file/CLI/env precedence is shared; on Android "auto" means pre-download + persistent prompt
+            sources = app.UpdateSettings.Sources.Select(e => new // the shared update-source list (plan #38) — same fields as desktop's UpdatesApi.Snapshot
+            {
+                url = e.Url,
+                kind = e.Kind == UpdateSourceKind.Server ? "server" : "manual",
+                insecure = e.Url.StartsWith("http://", StringComparison.Ordinal),
+            }),
+            selectedSource = app.UpdateSettings.SelectedSource,
         };
     }
 

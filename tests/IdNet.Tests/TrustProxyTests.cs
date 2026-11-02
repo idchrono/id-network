@@ -231,41 +231,19 @@ public sealed class TrustProxyTests : IAsyncLifetime
         Assert.Equal("http://admin.example.com/join/" + token, link);
     }
 
-    // ---- downloadsUrl stamping in minted configs (plan off-mesh-updates #28 task 02) -------------------
-
-    private const string Key32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    // ---- no downloadsUrl in minted configs (plan #38: the update origin is the client's source list) -------------
 
     [Fact]
-    public async Task Minted_Config_Carries_DownloadsUrl_At_The_Public_Https_Origin()
+    public async Task Minted_Config_Carries_No_DownloadsUrl()
     {
-        // /api/clients stamps downloadsUrl from the same request origin as linkUrl (#13), and the redeemed
-        // /join/<token>/config serves it verbatim — an off-mesh client learns its update base without a session.
+        // The redeemed /join/<token>/config of a device minted through POST /api/clients behind the public https origin:
+        // the update origin no longer rides the config — the client learns its source from the server's announcement.
         var (_, http) = StartServer(["127.0.0.1"], joinLinks: new JoinLinkStore());
         var link = await CreateClientBehindProxyAsync(http, "phone", host: "id.example.com");
         using var res = await http.GetAsync($"/join/{link[(link.Length - 22)..]}/config");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         var body = await res.Content.ReadAsStringAsync();
-        using (var doc = JsonDocument.Parse(body))
-        {
-            Assert.Equal("https://id.example.com/downloads/", doc.RootElement.GetProperty("downloadsUrl").GetString());
-        }
-
-        Assert.Equal("https://id.example.com/downloads/", ClientConfig.Parse(body).DownloadsUrl); // through the production entry point too
-    }
-
-    [Fact]
-    public async Task Config_Minted_Without_A_Stamped_Origin_Serves_No_DownloadsUrl()
-    {
-        // A link whose config came straight from CreateClient (no web mint ⇒ no stamping, e.g. minted before #28):
-        // redemption serves an old-shape document — no downloadsUrl key on the wire, parses back to null.
-        var links = new JoinLinkStore();
-        var clients = new ClientStore(null, new byte[32]);
-        var (_, http) = StartServer(["127.0.0.1"], links, clients);
-        var (token, _) = links.Create(clients.CreateClient("legacy", "127.0.0.1"), TimeSpan.FromMinutes(5));
-        using var res = await http.GetAsync($"/join/{token}/config");
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-        var body = await res.Content.ReadAsStringAsync();
         Assert.DoesNotContain("downloadsUrl", body);
-        Assert.Null(ClientConfig.Parse(body).DownloadsUrl);
+        Assert.Equal("phone", ClientConfig.Parse(body).Name); // still a complete, importable config
     }
 }

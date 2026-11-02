@@ -13,7 +13,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The unattended auto-update path (plan client-auto-update, task 12): with autoUpdate ON and a live offer, the full
-/// pipeline runs by itself — download → verify against the ANNOUNCEMENT hash → install through the platform seam — logging every
+/// pipeline runs by itself — download → verify against the offer's hash (from the selected source's manifest) → install through the platform seam — logging every
 /// step to AppLog; with it OFF nothing moves. A hash mismatch under auto mode lands in Error state + log without touching the
 /// tunnel or exiting. The update path writes no reconnect flag at all (plan client-desired-state-reconnect): restart restoration
 /// is desired state's job, asserted here on the persisted settings file. Same fixture style as UpdateWebApiTests: seamed
@@ -56,12 +56,16 @@ public class AutoUpdatePathTests
             App.Updates.TempDirectory = Dir;             // staging + cleanup assertions land in this fixture's dir
         }
 
-        public void SeedOffer(string baseUrl, string sha256) => App.Updates.OnAnnouncement(new UpdateAnnouncement
+        /// <summary>Lands an offer the production way (plan #38): <paramref name="baseUrl"/> becomes the selected source (its manifest,
+        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the selection change wakes the
+        /// app's own check, which lands the offer. Returns once it stands.</summary>
+        public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
-            Version = Newer,
-            BaseUrl = baseUrl,
-            Artifacts = new Dictionary<string, string> { ["linux-x64"] = sha256 },
-        });
+            App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
+                ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
+            App.UpdateSettings.Add(baseUrl);
+            await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
+        }
 
         public void Dispose()
         {
@@ -138,7 +142,7 @@ public class AutoUpdatePathTests
         fx.App.UpdateSettings.SetAutoUpdate(true); // the persisted opt-in — DesktopApp's hook feeds it to UpdateService with no other wiring
 
         var baseline = LogBaseline();
-        fx.SeedOffer(server.BaseUrl, Sha(payload)); // …and NOTHING else happens here: no button press, no HTTP call of ours…
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // …and NOTHING else happens here: no button press, no HTTP call of ours…
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await ControlClient.WaitUntilAsync(() => fx.Restarts.Count > 0 || fx.App.Updates.State == UpdateService.Status.Error, cts.Token); // …the run drives itself to the seam (or errors visibly)
@@ -166,7 +170,7 @@ public class AutoUpdatePathTests
         using var fx = new Fixture(); // autoUpdate never touched → default OFF everywhere
 
         var baseline = LogBaseline();
-        fx.SeedOffer(server.BaseUrl, Sha(payload)); // the SAME offer that applied by itself above…
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload)); // the SAME offer that applied by itself above…
         await Task.Delay(500); // …gets a generous quiet window: an unattended run would have started immediately
 
         Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // state stays UpdateAvailable — waiting for the manual button
@@ -183,9 +187,9 @@ public class AutoUpdatePathTests
         using var fx = new Fixture();
         fx.App.UpdateSettings.SetAutoUpdate(true); // auto mode ON — the mismatch must still be a quiet Error, never an exit
 
-        const string bogus = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // the announcement promises a different hash (MITM swap / corrupt upload)
+        const string bogus = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // the manifest promises a different hash (MITM swap / corrupt upload)
         var baseline = LogBaseline();
-        fx.SeedOffer(server.BaseUrl, bogus);
+        await fx.SeedOfferAsync(server.BaseUrl, bogus);
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await ControlClient.WaitUntilAsync(() => fx.App.Updates.State == UpdateService.Status.Error, cts.Token); // the unattended run noticed and settled into Error…
@@ -215,16 +219,16 @@ public class AutoUpdatePathTests
         using var fx = new Fixture(); // restart recorded with null = ok → the process "would have restarted" here
         fx.App.UpdateSettings.SetAutoUpdate(true);
 
-        fx.SeedOffer(server.BaseUrl, Sha(payload));
+        await fx.SeedOfferAsync(server.BaseUrl, Sha(payload));
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await ControlClient.WaitUntilAsync(() => fx.Restarts.Count > 0 || fx.App.Updates.State == UpdateService.Status.Error, cts.Token);
         Assert.Single(fx.Restarts); // the update applied and triggered its restart — the exit path ran
 
         // The update path must not write ANY reconnect flag (plan client-desired-state-reconnect: restart restoration is
-        // connection-state.json's job): the persisted update-settings.json carries ONLY the autoUpdate toggle's own key.
+        // connection-state.json's job): the persisted update-settings.json carries ONLY the toggle and the update sources (plan #38).
         using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fx.SettingsPath)))
         {
-            Assert.Equal(["autoUpdate"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.Equal(["autoUpdate", "selectedSource", "sources"], doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList());
             Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
 
@@ -244,12 +248,14 @@ public class AutoUpdatePathTests
         svc.AutoUpdateEnabled = () => autoOn;
         svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
 
-        svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha(payload) } });
+        svc.SourceProvider = () => server.BaseUrl;
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+        await svc.CheckAsync();
         await Task.Delay(300); // OFF: the offer just stands — no unattended run started behind anyone's back
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
         Assert.Empty(installs);
 
-        autoOn = true;          // …and flipping it ON (the web toggle) applies the live offer without waiting for a fresh announcement.
+        autoOn = true;          // …and flipping it ON (the web toggle) applies the live offer without waiting for a fresh check.
         svc.TryStartAutoApply();
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await ControlClient.WaitUntilAsync(() => installs.Count > 0, cts.Token);

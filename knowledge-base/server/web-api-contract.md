@@ -1,11 +1,17 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
 sources:
+  - id: plan-client-update-sources
+    resource: https://github.com/idchrono/id-network/issues/38
+    title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
+  - id: downloads-source-api
+    resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
+    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned)
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -199,12 +205,12 @@ origin the admin UI was opened on (`Host` as sent, port included only when the b
 the admin's browser reached the server (plan #13). Behind `--web-trust-proxy` the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
-still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. The same origin derivation also stamps the config's optional `downloadsUrl` = `{request-scheme}://{request-host}/downloads/` at mint (plan #28): clients persist it in their profiles and use it as the base for [off-mesh update checks](../features/client-updates/client-self-update.md#off-mesh-update-checks-plan-28), so behind `--web-trust-proxy` it is automatically the public https downloads origin; configs minted before #28 simply lack the key (null on parse).
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source).
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **server's public key**
 `serverPubHex` (64 hex chars — the static key the client's session handshake authenticates; `ClientConfig.Parse`
-rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports, plus the optional request-origin-stamped `downloadsUrl` (above) — no shared secret, no `stealth`
+rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports — no shared secret, no `stealth`, no `downloadsUrl`
 field) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client
@@ -501,6 +507,30 @@ with `{ "error": "<what failed>: <OS reason>" }` (`PublishStorageException`) —
 was an rsync-published tree from deploy-server.sh owned by the ssh user instead of the unit's service user (fixed: the
 script now chowns `<dl-dir>` back to `User=` after publishing).
 
+### GET / PUT /api/downloads/source — public update source
+
+The root announced to clients as `BaseUrl` (plan #38; [server → Public update source](server.md#public-update-source)). Both
+routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloads are disabled on this server"` when
+`--dl` is off (no source is wired; the admin card hides the section then).
+
+`GET` →
+
+```json
+{ "publicUrl": "https://vpn.example.com/downloads/", "effectiveBaseUrl": "https://vpn.example.com/downloads/", "pinned": false }
+```
+
+`publicUrl` is the value stored in `<data>/settings.json` (key `publicDownloadsUrl`), omitted when unset; it is still
+reported while pinned so the UI can show what the pin overrides. `effectiveBaseUrl` is what clients are announced —
+pin > stored > `http://{publicAddress}:{dl}/downloads/` — omitted until one resolves. `pinned` is true when
+`--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` is set.
+
+`PUT { "publicUrl": "https://vpn.example.com/downloads/" }` stores the value normalized (lower-cased scheme + host,
+default port dropped, trailing `/`); `{ "publicUrl": null }` or a blank string clears it (back to the http default).
+Success answers `200` with the GET body; the write raises the store's change event, which pushes `update-notify` with
+the new `BaseUrl` to every live member. Errors, nothing written: `409` while pinned (message names the flag and env);
+`400` for an invalid JSON body, a non-object, a missing `publicUrl` key, a non-string/non-null value, or a value that is
+not an absolute http(s) URL without user info, query or fragment.
+
 ### GET /api/logs — server log query
 
 The retained rows in `<data>/idnet.db` (`SqliteLogStore`, table `logs`) plus `ServerLog`'s live ring, queried in UTC for the admin UI's Logs console (plan file-logging-incident-analysis, extended additively by plan log-search-console; storage moved onto SQLite by plan sqlite-storage-and-server-dashboard without changing this contract; feature doc: [logging](../features/observability/file-logging.md)). Every success answers one shape — there is no unfiltered legacy payload like on the client side:
@@ -665,7 +695,9 @@ a toast meanwhile).
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
-| PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} | `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
+| GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
+| PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
+ `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |

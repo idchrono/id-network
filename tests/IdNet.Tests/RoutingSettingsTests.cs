@@ -60,7 +60,7 @@ public class RoutingSettingsTests
             File.WriteAllText(profiles, """{"Profiles":[{"Id":"p1","Name":"a","LocalSubnets":["10.20.30.0/24"]}],"Active":"p1"}""");
 
             var app = new DesktopApp(profilesPath: profiles, statsPath: TempPath("stats"),
-                accessRulesPath: TempPath("access"), routingPath: routing);
+                accessRulesPath: TempPath("access"), routingPath: routing, updateSettingsPath: TempPath("updates"));
             try
             {
                 Assert.Equal(new[] { RoutingSettings.DefaultLan }, app.Routing.LocalSubnets); // the old per-profile key is not read: the default LAN
@@ -92,7 +92,7 @@ public class RoutingSettingsTests
             // and a rule without a group.
             File.WriteAllText(routing, """{"LocalSubnets":["10.9.8.0/24"],"FullTunnel":true,"AllowedApps":["com.a"],"ExitRulesEnabled":false,"RouteMode":"apps","ExitNodes":{"Default":"gw-1","Rules":[{"Id":"r1","Pattern":"old\\.example$","Gateway":"gw-2"}]}}""");
 
-            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing);
+            var app = new DesktopApp(profilesPath: profiles, statsPath: stats, accessRulesPath: access, routingPath: routing, updateSettingsPath: TempPath("updates"));
             try
             {
                 var p = Assert.IsType<Profile>(app.ActiveProfile);           // the profile itself loads…

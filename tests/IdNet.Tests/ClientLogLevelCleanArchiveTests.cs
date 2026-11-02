@@ -45,7 +45,8 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
             profilesPath: Path.Combine(_tmp, "profiles.json"),
             accessRulesPath: Path.Combine(_tmp, "rules.json"),
             portForwardsPath: Path.Combine(_tmp, "forwards.json"),
-            routingPath: Path.Combine(_tmp, "routing.json"));
+            routingPath: Path.Combine(_tmp, "routing.json"),
+            updateSettingsPath: Path.Combine(_tmp, "update-settings.json"));
         // The machine settings document exactly where ClientHost opens it (ConfigPaths.File("settings.json")) — here under a temp dir.
         _app.Settings = SettingsStore.Open(ClientSettingsFilePathIn(_configDir));
         AppLog.MinimumLevel = IdNetLogging.DefaultLevel;
@@ -454,7 +455,7 @@ public class ClientLogLevelCleanArchiveTests : IAsyncLifetime
     public async Task Handlers_Answer_Gracefully_With_No_Store_And_A_Bare_App_Like_ApiDispatcher()
     {
         AppLog.DetachStore(); // the ring-only posture; nothing below may touch storage or throw.
-        var bareApp = new DesktopApp(profilesPath: Path.Combine(_tmp, "bare-profiles.json")); // no Settings wired — Android's shape.
+        var bareApp = new DesktopApp(profilesPath: Path.Combine(_tmp, "bare-profiles.json"), updateSettingsPath: Path.Combine(_tmp, "bare-update-settings.json")); // no Settings wired — Android's shape.
         try
         {
             foreach (var (method, path) in new[]

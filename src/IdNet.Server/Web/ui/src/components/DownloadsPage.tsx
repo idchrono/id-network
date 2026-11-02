@@ -3,9 +3,104 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import type { DownloadVersion, StagedArtifactResult } from "../types";
+import { getDownloadsSource, putDownloadsSource } from "../api";
+import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp, formatBytes } from "../utils";
 import { useAdmin } from "../store";
+
+const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.test((url ?? "").trim());
+
+// Plan #38 — the downloads root this server announces to clients as their update source (GET/PUT /api/downloads/source).
+// Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
+// seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-downloads-url pins
+// the source the field shows the pin read-only and the server would 409 any write, so the buttons are off too.
+function UpdateSourceSection() {
+    const { api, toast } = useAdmin();
+    const [data, setData] = useState<DownloadsSource | null>(null);
+    const [url, setUrl] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [errText, setErr] = useState("");
+
+    useEffect(() => {
+        void getDownloadsSource(api).then(
+            (d) => {
+                setData(d);
+                setUrl(d.publicUrl || "");
+            },
+            (e: Error) => setErr(e.message),
+        );
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const put = (publicUrl: string | null, done: string) => {
+        setErr("");
+        setSaving(true);
+        void putDownloadsSource(api, publicUrl)
+            .then(
+                (d) => {
+                    setData(d);
+                    setUrl(d.publicUrl || ""); // the server's normalized form (trailing /, lower-case scheme/host)
+                    toast(done);
+                },
+                (e: Error) => setErr(e.message), // 400 invalid URL / 409 pinned — the server's own wording
+            )
+            .finally(() => setSaving(false));
+    };
+
+    const pinned = data?.pinned === true;
+    const effective = data?.effectiveBaseUrl || "";
+    const shown = pinned ? effective : url; // the pin is what clients get — the stored value is ignored meanwhile
+    const off = !data || pinned || saving;
+
+    return (
+        <div id="dl-source">
+            <p>
+                The downloads root this server announces to clients as their update source — they read its manifest.json for
+                new releases. Behind a reverse proxy use its public https address (e.g. https://vpn.example.com/downloads/);
+                clear the field to fall back to this server's plain download port.
+            </p>
+            <p>
+                {"clients get: "}
+                <span className="mono" id="dl-source-effective">{effective || "— (no address known yet)"}</span>
+            </p>
+            <div className="field">
+                <label>public downloads url</label>
+                <input
+                    id="dl-source-url"
+                    autoComplete="off"
+                    placeholder="https://vpn.example.com/downloads/"
+                    value={shown}
+                    disabled={pinned}
+                    readOnly={pinned}
+                    onChange={(e) => setUrl(e.target.value)}
+                />
+            </div>
+            {pinned && (
+                <p className="dim" id="dl-source-pinned">
+                    {"pinned by the server option --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL — change it there and restart the server"}
+                    {data?.publicUrl ? ` (the stored ${data.publicUrl} is ignored meanwhile)` : ""}
+                </p>
+            )}
+            {(isCleartext(shown) || (!shown.trim() && isCleartext(effective))) && (
+                <p className="warn" id="dl-source-http-warning">
+                    plain http: the manifest and the artifacts travel unencrypted and can be read or altered on the way — prefer an
+                    https address.
+                </p>
+            )}
+            <div className="btns">
+                <button className="ghost" disabled={off} onClick={() => setUrl(`${window.location.origin}/downloads/`)}>
+                    use this page's address
+                </button>
+                <button className="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
+                    save
+                </button>
+                <button className="ghost" disabled={off} onClick={() => put(null, "update source cleared")}>
+                    clear
+                </button>
+                <p className="error" id="dl-source-error">{errText}</p>
+            </div>
+        </div>
+    );
+}
 
 // app.js:591-607 putArtifact — PUT one raw artifact. XMLHttpRequest is the only browser API with upload.onprogress
 // (fetch has none); the Authorization header is the same Bearer token api() sends (XHR can set it, EventSource could not).
@@ -289,6 +384,8 @@ export default function DownloadsPage() {
                             </table>
                         </div>
                     )}
+                    <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on */}
+                    <UpdateSourceSection />
                     <h3>upload release</h3> {/* app.js:760 */}
                     <UploadSection />
                 </>

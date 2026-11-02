@@ -21,7 +21,7 @@ const string Usage = """
       idnet-server [--tcp PORT] [--udp PORT]
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
-                    [--dl [PORT]] [--dl-dir DIR]
+                    [--dl [PORT]] [--dl-dir DIR] [--public-downloads-url URL]
 
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
@@ -44,6 +44,10 @@ const string Usage = """
                                 integrity comes from the hashes on the authenticated control channel, not TLS. Off unless --dl or IDNET_DL=1.
         --dl-dir DIR           downloads directory holding <version>/<artifact> + root manifest.json (env IDNET_DL_DIR). Default is the
                                sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>, which backups tar whole.
+        --public-downloads-url URL  pin the public update source: the downloads root announced to clients (e.g.
+                               https://vpn.example.com/downloads/ behind a reverse proxy; env IDNET_PUBLIC_DOWNLOADS_URL). Must be an
+                               absolute http(s) URL; normalized to end in /. Wins over the value set in the web ui; unset everywhere ⇒
+                               http://<public-ip>:<dl port>/downloads/. Requires --dl — without it the flag does nothing.
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                                regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
@@ -52,7 +56,8 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL.
+         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR,
+         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL.
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
        with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
@@ -78,6 +83,7 @@ switch (args[0])
     case "--web-totp-reset":
     case "--dl":
     case "--dl-dir":
+    case "--public-downloads-url":
     case "--public-ip":
     case "--log-level": return Serve(args);
     case "-h":
@@ -100,6 +106,13 @@ int Serve(string[] a)
     var (logLevel, logLevelError) = IdNetLogging.ResolveLevel(logLevelFlag, Environment.GetEnvironmentVariable(IdNetLogging.LevelEnvVar));
     if (logLevelError is not null) { Console.Error.WriteLine(logLevelError + "\n" + Usage); return 2; }
     ServerLog.MinimumLevel = logLevel;
+
+    // Public update source pin (plan client-update-sources #38): --public-downloads-url beats IDNET_PUBLIC_DOWNLOADS_URL and the web-ui
+    // value. Validated here, before anything starts, so a malformed URL fails like every other bad option (exit 2 + usage).
+    var dlUrlFlag = GetVal(a, IdNet.Server.Web.PublicDownloadsSource.Flag);
+    if (HasFlag(a, IdNet.Server.Web.PublicDownloadsSource.Flag) && dlUrlFlag is null) { Console.Error.WriteLine($"error: {IdNet.Server.Web.PublicDownloadsSource.Flag} needs a URL\n" + Usage); return 2; }
+    var (publicDownloadsPin, publicDownloadsError) = IdNet.Server.Web.PublicDownloadsSource.ResolvePin(dlUrlFlag, Environment.GetEnvironmentVariable(IdNet.Server.Web.PublicDownloadsSource.EnvVar));
+    if (publicDownloadsError is not null) { Console.Error.WriteLine(publicDownloadsError + "\n" + Usage); return 2; }
 
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
@@ -218,36 +231,27 @@ int Serve(string[] a)
     var dlDir = GetVal(a, "--dl-dir") ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
         ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads"); // sibling of the data dir — never inside it (backups tar <data>)
     IdNet.Server.Web.DownloadsState? dlState = null;
-    if (dlPort is int)
+    IdNet.Server.Web.PublicDownloadsSource? dlSource = null; // the announced downloads root (plan #38): pin > settings.json > http://{ip}:{dl}
+    if (dlPort is int dlP)
     {
         dlState = new IdNet.Server.Web.DownloadsState(dlDir);
+        dlSource = new IdNet.Server.Web.PublicDownloadsSource(publicDownloadsPin, settings, () => publicAddress.Current, dlP);
+    }
+    else if (publicDownloadsPin is not null)
+    {
+        ServerLog.Warn($"{IdNet.Server.Web.PublicDownloadsSource.Flag}: ignored — downloads are off (start them with --dl [PORT]); there is nothing to announce");
     }
 
     // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
     // Registered reply so clients can self-update — only when downloads are enabled (the holder stands otherwise). The
-    // provider is evaluated per registration, not once at startup: a public address detected later starts being announced
-    // without a restart; until then the field is omitted rather than emit an unresolvable URL (clients stay up-to-date).
-    // The SAME per-call discipline now covers the catalog itself (task 03): emptiness and latest are read from
-    // state.Current every time, so a publish hot-swaps what the next registration hears and a delete-latest falls
-    // back to what survives (the same rules, no closure over a concrete version anymore).
+    // provider is evaluated per registration, not once at startup: the announced root (pin > stored web-ui value > the
+    // http default on the public address, plan #38) and the catalog (emptiness + latest from state.Current, task 03) are
+    // re-read every time, so a publish or a changed source hot-swaps what the next registration hears. With neither a pin,
+    // a stored value nor a detected address the field is omitted rather than emit an unresolvable URL.
     Func<UpdateAnnouncement?>? updateAnnouncement = null;
-    if (dlPort is { } dlP && dlState is { } st0)
+    if (dlState is { } st0 && dlSource is { } src0)
     {
-        updateAnnouncement = () =>
-        {
-            if (publicAddress.Current is not { } addr)
-            {
-                return null;
-            }
-
-            var cat = st0.Current; // the CURRENT snapshot — re-read per registration
-            return cat.IsEmpty ? null : new UpdateAnnouncement
-            {
-                Version = cat.Latest!.Version, // Load guarantees Latest whenever the catalog has versions
-                BaseUrl = $"http://{addr}:{dlP}/downloads/",
-                Artifacts = cat.Latest.Artifacts.ToDictionary(x => x.Platform, x => x.Sha256),
-            };
-        };
+        updateAnnouncement = () => src0.Announcement(st0);
     }
 
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
@@ -317,6 +321,11 @@ int Serve(string[] a)
     }
 
     publicAddress.Changed += PushUpdate; // address learned later or moved: null→announcement or BaseUrl restamp
+
+    if (dlSource is not null)
+    {
+        dlSource.Changed += PushUpdate; // the operator saved/cleared the public update source (settings.json): BaseUrl restamp
+    }
 
 
     clients.ClientRevoked += e =>
@@ -469,7 +478,9 @@ int Serve(string[] a)
                     Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
-                    Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir)));
+                    Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),
+                    // The public update source (plan #38 task 08) behind GET/PUT /api/downloads/source — null with --dl off (→ 503).
+                    DownloadsSource: dlSource));
                 web.Start();
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
@@ -546,13 +557,14 @@ int Serve(string[] a)
             {
                 ServerLog.Info($"updates    : off   downloads enabled but no artifacts published in {Path.GetFullPath(dlDir)} — publishing from the web ui announces the next registration without a restart");
             }
-            else if (publicAddress.Current is not { } addr0)
+            else if (dlSource!.EffectiveBaseUrl is not { } root0)
             {
-                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip to announce immediately)");
+                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip, or set the public update source, to announce immediately)");
             }
             else
             {
-                ServerLog.Info($"updates    : announcing v{dlNow.Latest!.Version} from http://{addr0}:{dp}/downloads/   stamped into every registration reply");
+                var origin0 = dlSource.Pinned ? $"pinned by {IdNet.Server.Web.PublicDownloadsSource.Flag}" : dlSource.Stored is not null ? "set in the web ui" : "default";
+                ServerLog.Info($"updates    : announcing v{dlNow.Latest!.Version} from {root0}  ({origin0})   stamped into every registration reply");
             }
         }
 

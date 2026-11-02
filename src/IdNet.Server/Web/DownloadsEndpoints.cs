@@ -164,5 +164,75 @@ internal static class DownloadsEndpoints
             catch (LastReleaseDeleteException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
             catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 — the live shape was an rsync-published tree the service user cannot delete
         });
+
+        // The public update source (plan client-update-sources #38, task 08): the downloads root announced to clients as
+        // BaseUrl. GET reads { publicUrl (the stored value, omitted when unset), effectiveBaseUrl (what clients get: pin >
+        // stored > http://{ip}:{dl}/downloads/, omitted until resolvable), pinned }. PUT { "publicUrl": string | null } stores
+        // the normalized root (null/blank clears) and answers the GET body; the store's Changed pushes update-notify to every
+        // live member. 503 when downloads are off (no source wired), 409 while --public-downloads-url pins it.
+        app.MapGet("/api/downloads/source", (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.DownloadsSource is not { } src)
+            {
+                return ApiResults.Err(ctx, "downloads are disabled on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            return ApiResults.Ok(ctx, SourceView(src));
+        });
+
+        app.MapPut("/api/downloads/source", async (HttpContext ctx) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.DownloadsSource is not { } src)
+            {
+                return ApiResults.Err(ctx, "downloads are disabled on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            if (src.Pinned)
+            {
+                return ApiResults.Err(ctx, $"the public update source is pinned by {PublicDownloadsSource.Flag} / {PublicDownloadsSource.EnvVar}", StatusCodes.Status409Conflict);
+            }
+
+            // Parsed as a raw element so a missing key (or a non-string) is told apart from an explicit null (= clear).
+            JsonElement body;
+            try
+            {
+                body = await ctx.Request.ReadFromJsonAsync<JsonElement>(ApiResults.Json, ctx.RequestAborted);
+            }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) // bad JSON / missing Content-Type is the caller's error, not a 500
+            {
+                return ApiResults.Err(ctx, $"invalid JSON body: {e.Message}", StatusCodes.Status400BadRequest);
+            }
+
+            if (body.ValueKind != JsonValueKind.Object || !body.TryGetProperty("publicUrl", out var v)
+                || v.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+            {
+                return ApiResults.Err(ctx, "a JSON body { \"publicUrl\": string | null } is required", StatusCodes.Status400BadRequest);
+            }
+
+            var url = v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            if (!src.TrySetStored(url))
+            {
+                return ApiResults.Err(ctx, $"publicUrl '{url}' is not an absolute http(s) URL without user info, query or fragment (e.g. https://vpn.example.com/downloads/)", StatusCodes.Status400BadRequest);
+            }
+
+            return ApiResults.Ok(ctx, SourceView(src));
+        });
     }
+
+    private static object SourceView(PublicDownloadsSource src) => new
+    {
+        publicUrl = src.Stored,
+        effectiveBaseUrl = src.EffectiveBaseUrl,
+        pinned = src.Pinned,
+    };
 }

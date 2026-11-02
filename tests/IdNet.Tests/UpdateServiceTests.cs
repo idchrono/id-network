@@ -8,9 +8,10 @@ using IdNet.Core.Tun;
 
 namespace IdNet.Tests;
 
-/// <summary>Client self-update (plan client-auto-update, task 08): the UpdateService state machine + verified download
-/// pipeline against a local HttpListener fixture on an ephemeral port, and the MeshNode-side plumbing of the registration
-/// announcement — property + change event only on actual content change.</summary>
+/// <summary>Client self-update (plan client-auto-update, task 08): the UpdateService verified download pipeline against a local
+/// HttpListener fixture on an ephemeral port (offers seeded the production way — a check of the selected source's manifest, plan
+/// #38), StateChanged discipline, and the MeshNode-side plumbing of the registration announcement — property + change event only
+/// on actual content change.</summary>
 public class UpdateServiceTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
@@ -25,6 +26,15 @@ public class UpdateServiceTests
     };
 
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    /// <summary>Lands an offer the production way (plan #38): <paramref name="sourceRoot"/> is the selected source and its manifest lists
+    /// <see cref="Newer"/> for linux-x64 with <paramref name="sha256"/>.</summary>
+    private static async Task SeedOfferAsync(UpdateService svc, string sourceRoot, string sha256)
+    {
+        svc.SourceProvider = () => sourceRoot;
+        svc.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(Newer, ("linux-x64", UpdateService.FileNameForRid("linux-x64"), sha256)));
+        await svc.CheckAsync();
+    }
 
     // ---- RID → artifact contract (shared with the deploy layout — task 04 / scripts/build.sh) -------------------
 
@@ -50,83 +60,6 @@ public class UpdateServiceTests
             Assert.Contains(rid, new[] { "linux-x64", "linux-arm64", "osx-arm64", "win-x64" }); // FileNameForRid must know it
             _ = UpdateService.FileNameForRid(rid);
         }
-    }
-
-    // ---- state machine (no network) ------------------------------------------------------------------------
-
-    [Fact]
-    public void Newer_Stamp_And_Matching_Rid_Become_Update_Available()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        const string sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", sha), ("osx-arm64", "ff")));
-
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-        var u = svc.Update!;
-        Assert.Equal(Newer, u.Version);
-        Assert.Equal(sha, u.Sha256); // THIS machine's RID entry — not another platform's hash
-        Assert.Equal($"http://203.0.113.7:8789/downloads/{Newer}/idnet-client-linux-x64", u.Url);
-        Assert.Null(svc.Error);
-        Assert.Equal(Newer, svc.LatestVersion); // the UI's "server latest"
-    }
-
-    [Fact]
-    public void Equal_Or_Older_Stamps_Stay_Up_To_Date()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // first: a real offer…
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-
-        svc.OnAnnouncement(MakeAnnouncement(Current, ("linux-x64", "bb"))); // …then an EQUAL stamp arrives — no downgrade offers (plan) → silently up-to-date again
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-        Assert.Null(svc.Update);
-        Assert.Null(svc.Error);
-
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // re-offered…
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-        svc.OnAnnouncement(MakeAnnouncement(Older, ("linux-x64", "cc"))); // …then an OLDER one — same: silently up-to-date
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-        Assert.Null(svc.Update);
-
-        Assert.Equal(Newer, svc.LatestVersion); // the monotonic max of what was announced is kept for display
-    }
-
-    [Fact]
-    public void No_Artifact_For_This_Rid_Stays_Silently_Up_To_Date()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "osx-arm64" }; // this machine wants osx-arm64…
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"), ("win-x64", "bb"))); // …but the server published none for it
-
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State); // silently — no error state, nothing to show as broken
-        Assert.Null(svc.Update);
-        Assert.Null(svc.Error);
-        Assert.Equal(Newer, svc.LatestVersion); // but "server latest" is still known for the UI
-
-        var none = new UpdateService(Current) { RidProvider = () => null }; // and a machine with no published RID at all (e.g. an Intel Mac): same silence
-        none.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
-        Assert.Equal(UpdateService.Status.UpToDate, none.State);
-    }
-
-    [Fact]
-    public void Reset_And_Null_Announcements_Clear_Back_To_Up_To_Date()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-
-        svc.Reset(); // session ended / disconnected — no stale offer may survive an idle client
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-        Assert.Null(svc.Update);
-        Assert.Null(svc.Error);
-        Assert.Null(svc.LatestVersion);
-        Assert.Null(svc.StagedFile);
-
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // a live session offers again…
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-        svc.OnAnnouncement(null); // …then the server stops publishing (downloads switched off) — same as reset
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-        Assert.Null(svc.Update);
     }
 
     // ---- download pipeline against a local HttpListener on an ephemeral port ---------------------------------
@@ -204,14 +137,14 @@ public class UpdateServiceTests
         try
         {
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
-            svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha(payload) } });
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload));
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // state before the run…
 
             var staged = await svc.DownloadAsync(); // …after a successful run: the method returns the path (success)…
             try
             {
                 Assert.True(staged is not null, $"download failed — state={svc.State}, error={svc.Error}");
-                Assert.Equal(payload, File.ReadAllBytes(staged!)); // …and the staged bytes are exactly what was served — verified against the ANNOUNCEMENT hash…
+                Assert.Equal(payload, File.ReadAllBytes(staged!)); // …and the staged bytes are exactly what was served — verified against the offer's (manifest) hash…
                 Assert.Equal(staged!, svc.StagedFile);             // …recorded for the install step (task 09)…
                 Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …with the offer still live: downloading does not consume it
                 Assert.Null(svc.Error);
@@ -239,14 +172,14 @@ public class UpdateServiceTests
         try
         {
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
-            svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = bogus } });
+            await SeedOfferAsync(svc, server.BaseUrl, bogus);
 
             var staged = await svc.DownloadAsync(); // the download completes… and is rejected by the hash check
             Assert.Null(staged);                    // …nothing usable comes back
             Assert.Equal(UpdateService.Status.Error, svc.State);
             Assert.Contains("mismatch", svc.Error!); // a clear message naming what happened (expected vs got)
             Assert.Empty(Directory.GetFiles(tempDir)); // the temp file was deleted — an unverified artifact must not survive on disk
-            Assert.NotNull(svc.Update);               // but the offer itself survives, so a retry is possible without a fresh announcement
+            Assert.NotNull(svc.Update);               // but the offer itself survives, so a retry is possible without a fresh check
         }
         finally { Directory.Delete(tempDir, true); }
     }
@@ -260,7 +193,7 @@ public class UpdateServiceTests
         try
         {
             var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
-            svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha(Payload()) } });
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(Payload()));
 
             Assert.Null(await svc.DownloadAsync());
             Assert.Equal(UpdateService.Status.Error, svc.State);
@@ -373,40 +306,28 @@ public class UpdateServiceTests
     // ---- StateChanged (plan update-push-on-publish task 03): fires exactly on real snapshot transitions --------------
 
     [Fact]
-    public void StateChanged_Fires_On_Offer_Landing_And_Reset_But_Not_On_No_Ops()
+    public async Task StateChanged_Fires_On_Offer_Landing_And_Reset_But_Not_On_No_Ops()
     {
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
         int fired = 0; // subscribe BEFORE acting — the event is raised synchronously on the calling thread, outside _gate (subscribers push SSE frames from it)
         svc.StateChanged += () => fired++;
 
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // offer lands — a real transition…
+        await SeedOfferAsync(svc, "http://203.0.113.7:8789/downloads/", "aa"); // offer lands — a real transition…
         Assert.Equal(1, fired);
 
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa"))); // …content-equal repeat (fresh instance): silent, cf. MeshNode.SetUpdate's dedup discipline
+        await SeedOfferAsync(svc, "http://203.0.113.7:8789/downloads/", "aa"); // …a content-equal re-check: silent, cf. MeshNode.SetUpdate's dedup discipline
         Assert.Equal(1, fired);
 
-        svc.Reset();                                                      // an offer stood — clearing it is a real transition…
+        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "bb"))); // an announcement is recorded only (plan #38) — never a transition
+        Assert.Equal(1, fired);
+        Assert.Equal("aa", svc.Update!.Sha256);
+
+        svc.Reset();                                                      // the selected source changed — clearing the offer is a real transition…
         Assert.Equal(2, fired);
+        Assert.Null(svc.Update);
+        Assert.Null(svc.LatestVersion);
 
-        svc.OnAnnouncement(null);                                         // …but repeated nulls over an idle service are silent…
-        svc.Reset();                                                      // …and so are repeated resets from the initial state
-        Assert.Equal(2, fired);
-    }
-
-    [Fact]
-    public void StateChanged_Silent_For_Equal_Stamp_And_Missing_Rid_From_Idle_But_Not_When_An_Offer_Is_Cleared()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        int fired = 0; // subscribe BEFORE acting (cf. above): the event is raised synchronously on the calling thread, outside _gate
-        svc.StateChanged += () => fired++;
-
-        svc.OnAnnouncement(MakeAnnouncement(Current, ("linux-x64", "bb"))); // equal stamp from idle: the observable snapshot never moves — no event…
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("osx-arm64", "cc")));   // …same for an announcement with nothing for THIS RID (the monotonic LatestVersion is not part of the card's state line)
-        Assert.Equal(0, fired);
-
-        svc.OnAnnouncement(MakeAnnouncement(Newer, ("linux-x64", "aa")));   // a real offer lands → one event…
-        Assert.Equal(1, fired);
-        svc.OnAnnouncement(MakeAnnouncement(Current, ("linux-x64", "bb"))); // …then the equal stamp arrives: UpdateAvailable → silently up-to-date IS a visible transition (the card's line changes) → one more
+        svc.Reset();                                                      // …but repeated resets from the initial state are silent
         Assert.Equal(2, fired);
     }
 
@@ -424,7 +345,7 @@ public class UpdateServiceTests
             int fired = 0; // subscribe BEFORE acting (cf. above): the event is raised synchronously on the calling thread, outside _gate
             svc.StateChanged += () => fired++;
 
-            svc.OnAnnouncement(new UpdateAnnouncement { Version = Newer, BaseUrl = server.BaseUrl, Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha(payload) } }); // offer lands → 1…
+            await SeedOfferAsync(svc, server.BaseUrl, Sha(payload)); // offer lands → 1…
             Assert.Equal(1, fired);
 
             Assert.Null(await svc.DownloadAsync());                       // the fetch 404s — Error state is a real transition → 2…
@@ -445,8 +366,8 @@ public class UpdateServiceTests
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …the offer stands again with the artifact staged…
             Assert.Equal(3, fired);
 
-            svc.OnAnnouncement(null);                                     // …and switching downloads off resets → 4; a repeat of that null stays silent
-            svc.OnAnnouncement(null);
+            svc.Reset();                                                  // …and a source switch resets → 4; a repeat stays silent
+            svc.Reset();
             Assert.Equal(4, fired);
         }
         finally { Directory.Delete(tempDir, true); }

@@ -78,17 +78,15 @@ public static class AppHost
         platform.AppRoutesProvider = () => app.SessionAppRoutes();
         // APK pre-download escapes the full tunnel like the control link (no server escape route on Android — protect()).
         UpdateFlow.ProtectSocket = platform.SocketProtector;
-        // Registration announcements feed the persistent install prompt (plan client-auto-update task 13), as they did
-        // when the bespoke service subscribed to each session node directly.
-        app.Engine.UpdateChanged += a => UpdateFlow.OnAnnouncement(a);
         // Host capabilities behind the shared API surfaces (task 09): /api/apps enumerates launchable packages, and /api/update*
         // answers from the APK flow instead of desktop's self-replace pipeline.
         app.Apps = new PackageManagerAppInventory(context);
         app.UpdateHost = new ApkUpdateHost();
-        // Plan #28 task 06: point DesktopApp's shared off-mesh trigger loop (start / ~6 h while idle / right after every session end, all
-        // suppressed while a session stands) at the APK flow instead of desktop's RID-based UpdateService check — RidForThisMachine() is null
-        // on Android, so without this override manifest offers would never reach the installer path. The source reads back from Updates, which
-        // DesktopApp keeps pointed at the active/imported profile's stamped origin; landing shares UpdateFlow's single pipeline with announcements.
-        app.OffMeshChecker = () => UpdateFlow.CheckOffMeshAsync(app.Updates.OffMeshDownloadsUrl, app.Updates.OffMeshServerHost);
+        // Plan #28 task 06: point DesktopApp's shared update-check loop at the APK flow instead of desktop's RID-based UpdateService check —
+        // RidForThisMachine() is null on Android, so without this override manifest offers would never reach the installer path. Plan #38:
+        // the selected update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
+        // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), upserts the server's source and wakes this loop;
+        // the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.SelectedSource, app.Updates.LastAnnouncement);
     }
 }

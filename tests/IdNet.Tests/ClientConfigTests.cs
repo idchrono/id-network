@@ -25,7 +25,6 @@ public class ClientConfigTests
             Network = "default",
             ClientId = "c-abc123",
             NodeKeyHex = Key32,
-            DownloadsUrl = "https://id.example.com/downloads/",
         };
         var back = ClientConfig.Parse(cfg.ToJson());
         Assert.Equal("vps.example", back.Server);
@@ -35,7 +34,6 @@ public class ClientConfigTests
         Assert.Equal("default", back.Network);
         Assert.Equal("c-abc123", back.ClientId);
         Assert.Equal(Key32, back.NodeKeyHex);
-        Assert.Equal("https://id.example.com/downloads/", back.DownloadsUrl);
     }
 
     [Fact]
@@ -151,29 +149,14 @@ public class ClientConfigTests
     public void Compact_Output_Is_Single_Line() // pasted into the Android dialog / QR codes — no newlines allowed
         => Assert.DoesNotContain('\n', new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson());
 
-    // ---- downloadsUrl (plan off-mesh-updates #28): optional, omitted when null, old configs parse as null ------
+    // ---- downloadsUrl removed (plan #38): v1 configs minted by a #28 server still carry it ------------------
 
     [Fact]
-    public void DownloadsUrl_Round_Trips_On_The_Wire()
+    public void V1_Config_With_DownloadsUrl_Parses_And_The_Field_Is_Dropped()
     {
-        var json = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32, DownloadsUrl = "https://id.example.com/downloads/" }.ToJson();
-        Assert.Contains("\"downloadsUrl\":\"https://id.example.com/downloads/\"", json); // the wire name server and clients agree on
-        Assert.Equal("https://id.example.com/downloads/", ClientConfig.Parse(json).DownloadsUrl);
-    }
-
-    [Fact]
-    public void Null_DownloadsUrl_Emits_No_Key_And_Parses_Back_To_Null() // same WhenWritingNull pattern as `name`
-    {
-        var json = new ClientConfig { Server = "h", ServerPubHex = ServerPub, Network = "default", ClientId = "c-1", NodeKeyHex = Key32 }.ToJson();
-        Assert.DoesNotContain("downloadsUrl", json);
-        Assert.Null(ClientConfig.Parse(json).DownloadsUrl);
-    }
-
-    [Fact]
-    public void Old_Config_Without_DownloadsUrl_Still_Parses_As_Null() // configs minted before #28 must keep importing
-    {
-        var back = ClientConfig.Parse($$"""{"server":"h","serverPubHex":"{{ServerPub}}","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""");
-        Assert.Null(back.DownloadsUrl);
+        var back = ClientConfig.Parse($$"""{"server":"h","serverPubHex":"{{ServerPub}}","name":"home","downloadsUrl":"https://id.example.com/downloads/","nodeKeyHex":"{{Key32}}","clientId":"c-1","network":"default"}""");
+        Assert.Equal(("h", "home", "c-1"), (back.Server, back.Name, back.ClientId));
+        Assert.DoesNotContain("downloadsUrl", back.ToJson()); // nothing carries it forward
     }
 
     // ---- FetchAsync (plan join-links): URL normalization + error mapping over a local HttpListener ----

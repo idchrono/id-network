@@ -1,11 +1,17 @@
 ---
 type: Component
 title: Public downloads endpoint (server artifact hosting)
-description: 'The server''s one public HTTP surface: a static-only /downloads app on its own port serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #28 clients also read the manifest directly (over TLS) for off-mesh update checks.'
+description: 'The server''s one public HTTP surface: a static-only /downloads app on its own port serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s selected update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
 sources:
+  - id: plan-client-update-sources
+    resource: https://github.com/idchrono/id-network/issues/38
+    title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
+  - id: public-downloads-source
+    resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
+    title: The public update source — the announced BaseUrl (pin > settings.json publicDownloadsUrl > http default) + its Changed push trigger
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -26,10 +32,10 @@ sources:
     title: Publishing kernel — staging, streamed SHA-256, atomic move, manifest merge, prune-to-3, rollback
   - id: api
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: Admin read + write routes (PUT artifact, POST publish, DELETE version)
+    title: Admin read + write routes (PUT artifact, POST publish, DELETE version) + GET/PUT /api/downloads/source
   - id: ui-card
     resource: src/IdNet.Server/Web/ui/src/components/DownloadsPage.tsx
-    title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version
+    title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version, "update source for clients" section
   - id: ui-index
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx
     title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side and renders versions/artifacts/sha256 with the latest badge
@@ -43,7 +49,7 @@ sources:
 
 # Purpose
 
-Host the client binaries so clients can self-update ([client self-update](client-self-update.md)). This is the server's **one and only public HTTP surface** by design: everything else (the admin UI) binds 127.0.0.1 exclusively and never will change. Artifacts are not secret, there is no auth here, and this endpoint itself authenticates nothing — integrity for clients comes from the SHA-256 hashes travelling over the authenticated control channel in `registered.Update` ([wire-protocol.md](../../core/wire-protocol.md), normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)), or, since plan #28, from an off-mesh client reading `/downloads/manifest.json` itself over CA-validated TLS where a reverse proxy provides it ([off-mesh checks](client-self-update.md#off-mesh-update-checks-plan-28)); plain-HTTP reads of this endpoint carry no trust at all.
+Host the client binaries so clients can self-update ([client self-update](client-self-update.md)). This is the server's **one and only public HTTP surface** by design: everything else (the admin UI) binds 127.0.0.1 exclusively and never will change. Artifacts are not secret, there is no auth here, and this endpoint itself authenticates nothing — integrity for clients comes from the SHA-256 hashes listed in `manifest.json` itself, read by each client from its **selected update source** — the ONLY client-side offer feed since plan #38, connected or not ([client self-update](client-self-update.md#update-checks)). Read over CA-validated TLS (this endpoint behind a reverse proxy, [web-admin-public-exposure](../../guides/web-admin-public-exposure.md)) those hashes are as trustworthy as the certificate; read over plain HTTP they are protected only when the source is the connected server's own announced root, whose authenticated `registered.Update` / `update-notify` hashes ([wire-protocol.md](../../core/wire-protocol.md), normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)) cross-check the manifest's ([trust model](client-self-update.md#trust-model-one-origin-the-selected-sources-manifest)); anything else over plain HTTP carries no trust beyond the client's "not protected by TLS" badge.
 
 It is a **separate Kestrel app** (`DownloadsServer`, `src/IdNet.Server/Web/Downloads.cs`) — no admin route, middleware or token exists on it, so nothing of the loopback admin plane can leak onto the public port. It maps exactly three routes and nothing else:
 
@@ -63,6 +69,7 @@ Disabled by default for manual runs (no listener at all unless enabled); install
 |---|---|---|---|
 | enable + port | `--dl [PORT]` | `IDNET_DL=1`, `IDNET_DL_PORT` | **8789** when enabled via env; off otherwise |
 | artifacts dir | `--dl-dir DIR` | `IDNET_DL_DIR` | sibling of the data dir: `<parent-of-data>/idnet-downloads` — deliberately OUTSIDE `<data>` because backups tar the whole data dir |
+| announced root (pin) | `--public-downloads-url URL` | `IDNET_PUBLIC_DOWNLOADS_URL` | unset — the admin-UI value in `<data>/settings.json`, else `http://{publicAddress}:{dl}/downloads/` ([Public update source](#public-update-source)) |
 
 The unit installed by `scripts/install-service-linux.sh server` carries `Environment=IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=/var/lib/idnet-downloads`, and the installer creates + chowns that dir to the service user. Open `<dl-port>/tcp` in the host firewall (`deploy-server.sh --firewall` does it) **and** in any cloud-provider firewall — see [deploy-run.md](../../guides/deploy-run.md).
 
@@ -85,7 +92,7 @@ File names stay unversioned; the version dir is the only place a version identif
                                    "sha256": "<hex>", "size": 123 } ] } ] }
 ```
 
-Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement, and since plan #28 an off-mesh client uses these very hashes (from its TLS-fetched copy of this document) as its verification anchor. The wire records (`DownloadsManifest` / `DownloadVersionEntry` / `DownloadArtifact`) live in **`src/IdNet.Core/Updates/UpdateManifest.cs`** (`IdNet.Core.Updates`, relocated from the server so one shape serves both sides); companion `UpdateOffers.SelectOffer` does client-side offer selection over a parsed manifest with identical Latest-marker/newest-stamp semantics to the catalog rule below — minus the disk cross-check, which only the server can do.
+Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement (only as a cross-check since plan #38), and every client verifies downloads against these very hashes from its selected source's copy of this document. The wire records (`DownloadsManifest` / `DownloadVersionEntry` / `DownloadArtifact`) live in **`src/IdNet.Core/Updates/UpdateManifest.cs`** (`IdNet.Core.Updates`, relocated from the server so one shape serves both sides); companion `UpdateOffers.SelectOffer` does client-side offer selection over a parsed manifest with identical Latest-marker/newest-stamp semantics to the catalog rule below — minus the disk cross-check, which only the server can do — and `UpdateOffers.AnnouncedHashConflict` is the client's announcement hash cross-check.
 
 **`DownloadsCatalog.Load(dir)`** reads that manifest and cross-checks every listed version dir + artifact file against disk: entries whose dir or files are gone drop out (an entry with zero surviving artifacts disappears entirely), hostile names (separators, `.`/`..`) are skipped before any disk access. Missing/corrupt manifest → empty catalog; the constructor never throws. Latest rule: `manifest.latest` wins when that version survives the cross-check — even over a newer stamp on disk; otherwise fall back to the newest surviving stamp by name.
 
@@ -117,4 +124,17 @@ through the card — useful for publishing from a machine that is not the deploy
 
 # Admin view
 
-The loopback admin UI has a read/write **Downloads** card. `GET /api/downloads` (Bearer-gated like every `/api` route) answers `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }] }`, newest-first — read from the holder's CURRENT snapshot per request, so a publish appears without a refresh hack on the server side; when the endpoint is off it shows the resolved dir and how to enable it, with no publish surface. When on, the card adds the upload block (`static/app.js`): a `webkitdirectory` folder pick, stamp + whitelist review client-side (strays like `.stamped` or `idnet-server` are silently skipped), per-file `PUT` progress via `XMLHttpRequest.upload.onprogress` (fetch has none), the folder's `manifest.json` text sent along on the `POST publish` for the SERVER-side cross-check (no WebCrypto in the UI), and a per-version **delete** button. The `downloads` SSE event refetches an open card after any publish/delete.
+The loopback admin UI has a read/write **Downloads** card. `GET /api/downloads` (Bearer-gated like every `/api` route) answers `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }] }`, newest-first — read from the holder's CURRENT snapshot per request, so a publish appears without a refresh hack on the server side; when the endpoint is off it shows the resolved dir and how to enable it, with no publish surface. When on, the card also carries an **update source for clients** section (see [Public update source](#public-update-source)) and the upload block
+ (`static/app.js`): a `webkitdirectory` folder pick, stamp + whitelist review client-side (strays like `.stamped` or `idnet-server` are silently skipped), per-file `PUT` progress via `XMLHttpRequest.upload.onprogress` (fetch has none), the folder's `manifest.json` text sent along on the `POST publish` for the SERVER-side cross-check (no WebCrypto in the UI), and a per-version **delete** button. The `downloads` SSE event refetches an open card after any publish/delete.
+
+# Public update source
+
+The root the server announces to clients as `BaseUrl` (`registered.Update` / `update-notify`) — and therefore the root every connected client auto-adds as its `server` update source ([client self-update](client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38). It exists only when the endpoint is on (`--dl`). Effective value, re-read per registration:
+
+1. the deploy-time pin `--public-downloads-url URL` / env `IDNET_PUBLIC_DOWNLOADS_URL` (flag wins; blank env = unset; a malformed value fails startup with exit 2 + usage; given with downloads off → one Warn, ignored);
+2. else the value saved from the admin UI, stored normalized in `<data>/settings.json` under the key `publicDownloadsUrl` (a hand-edited invalid value reads as unset);
+3. else `http://{publicAddress}:{dl-port}/downloads/` — and nothing at all (field omitted) until the public address is detected.
+
+Values follow the client's URL rule (absolute `http`/`https`, no user info/query/fragment, lower-cased scheme + authority, trailing `/`). Saving or clearing the stored value pushes `update-notify` with the new `BaseUrl` to every live member (`PublicDownloadsSource.Changed` → `PushUpdate`), so connected clients move their server entry in place and check the new root at once. Typical value: `https://<domain>/downloads/` behind Nginx Proxy Manager — that location must actually proxy this endpoint before it is saved, because clients (and old clients that still download straight from the announcement) fetch from it.
+
+Admin surface: `GET /api/downloads/source` → `{ publicUrl?, effectiveBaseUrl?, pinned }` and `PUT /api/downloads/source { "publicUrl": string | null }` (null/blank clears; 409 while pinned; 503 with downloads off — [web-api-contract](../../server/web-api-contract.md#get--put-apidownloadssource--public-update-source)). The Downloads card's **update source for clients** section (`UpdateSourceSection` in `DownloadsPage.tsx`, endpoint-on branch only) shows the effective root clients get, a URL field seeded from the stored value, **use this page's address** (fills `${location.origin}/downloads/`), save and clear; when pinned the field shows the pin read-only with a note naming `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` and every button is disabled; an `http://` value (or effective root) shows a warning; 400/409 errors appear inline. The startup banner prints `updates    : announcing v… from <root>  (pinned by --public-downloads-url | set in the web ui | default)`.

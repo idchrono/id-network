@@ -155,7 +155,7 @@ public class LogLevelConfigTests
         Assert.DoesNotContain("psk", stdout, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<(int Exit, string Stdout, string Stderr)> RunToExit(string dll, string[] args, (string Name, string Value)? env = null)
+    internal static async Task<(int Exit, string Stdout, string Stderr)> RunToExit(string dll, string[] args, (string Name, string Value)? env = null)
     {
         var path = Path.Combine(AppContext.BaseDirectory, dll);
         Assert.True(File.Exists(path), $"{dll} not found next to the tests ({path})");

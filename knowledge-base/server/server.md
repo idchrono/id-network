@@ -4,8 +4,17 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
 sources:
+  - id: plan-client-update-sources
+    resource: https://github.com/idchrono/id-network/issues/38
+    title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
+  - id: public-downloads-source
+    resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
+    title: PublicDownloadsSource — the announced BaseUrl (pin > settings.json publicDownloadsUrl > http://{publicAddress}:{dl}/downloads/), TrySetStored, Changed → PushUpdate
+  - id: downloads-endpoints
+    resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
+    title: GET/PUT /api/downloads/source (401 / 503 downloads off / 409 pinned / 400 invalid)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -114,7 +123,19 @@ beyond that single field: no per-client routing happens here (the server never s
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
-- **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicAddress.Changed` (`BaseUrl` re-stamp) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) on `PublicAddress.Changed` (`BaseUrl` re-stamp of the http default) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+
+### Public update source
+
+The `BaseUrl` of that announcement — the downloads root every connected client registers as its `server` update source and, when selected, reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when `--dl` is on. Effective value, re-read per registration and per push:
+
+| precedence | where it comes from |
+|---|---|
+| 1. pin | `--public-downloads-url URL` / env `IDNET_PUBLIC_DOWNLOADS_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value or anything but an absolute http(s) URL without user info, query or fragment → exit 2 + usage. Given while downloads are off → one Warn, ignored |
+| 2. stored | the admin Web UI value (Downloads page → **update source for clients**, `PUT /api/downloads/source`), stored normalized in `<data>/settings.json` (the shared `SettingsStore`) under the key **`publicDownloadsUrl`**; survives restarts; a hand-edited invalid value reads as unset |
+| 3. default | `http://{publicAddress}:{dl-port}/downloads/` — omitted (no announcement) until the public address is detected |
+
+All values are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`). A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-downloads-url | set in the web ui | default)`. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (point it at the NPM `/downloads/` location): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 
 ## Web UI (generated single-file pages)
 

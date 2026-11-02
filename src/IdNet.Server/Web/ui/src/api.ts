@@ -1,4 +1,4 @@
-import type { ProxySettings, ProxyUpdate } from "./types";
+import type { DownloadsSource, ProxySettings, ProxyUpdate } from "./types";
 
 // The api() fetch wrapper from app.js:34-47 — Bearer token, JSON body content-type only when there is a body,
 // 204 → no parse, non-ok throws with the server's {error} text ("HTTP <status>" fallback), and any 401 bounces
@@ -122,3 +122,11 @@ export const getProxy = (api: ApiFn): Promise<ProxySettings> => api<ProxySetting
 // PUT /api/proxy — partial update; the server answers with the full settings shape (errors throw with its {error} text).
 export const putProxy = (api: ApiFn, body: ProxyUpdate): Promise<ProxySettings> =>
     api<ProxySettings>("/api/proxy", { method: "PUT", body: JSON.stringify(body) });
+
+// GET /api/downloads/source — the public update source announced to clients (plan #38).
+export const getDownloadsSource = (api: ApiFn): Promise<DownloadsSource> => api<DownloadsSource>("/api/downloads/source");
+
+// PUT /api/downloads/source — null clears back to the http://{ip}:{dl}/downloads/ default; the server normalizes the value
+// and answers the GET body (errors throw with its {error} text: 400 invalid URL, 409 pinned by the server option).
+export const putDownloadsSource = (api: ApiFn, publicUrl: string | null): Promise<DownloadsSource> =>
+    api<DownloadsSource>("/api/downloads/source", { method: "PUT", body: JSON.stringify({ publicUrl }) });

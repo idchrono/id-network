@@ -47,9 +47,6 @@ internal static class ClientsEndpoints
             ClientConfig cfg;
             try { cfg = o.Clients.CreateClient(name, serverHost); }
             catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
-            // The downloads base follows the same admin-facing origin as linkUrl below (#13): behind a trusted proxy it is
-            // the public https origin. Stamped BEFORE JoinLinks.Create so the redeemed /join/<token>/config carries it verbatim.
-            cfg = cfg with { DownloadsUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/downloads/" };
             (string Token, DateTime ExpiresAtUtc) link;
             try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
             catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }

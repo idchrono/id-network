@@ -70,6 +70,128 @@ public class UpdateSettingsTests
         Assert.False(new UpdateSettings(path).AutoUpdate);
     }
 
+    // ---- update sources (plan client-update-sources) -------------------------------------------------------------------
+
+    private const string ServerA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+    private const string ServerB = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+
+    [Fact]
+    public void Added_Source_Auto_Selects_And_Survives_A_Restart_With_AutoUpdate_Kept()
+    {
+        var path = TempPath();
+        var store = new UpdateSettings(path);
+        store.SetAutoUpdate(true);
+        var changes = 0;
+        store.SourcesChanged += () => changes++;
+
+        var added = store.Add("HTTPS://Vpn.Example.com/downloads"); // what a user types: odd case, no trailing slash
+
+        Assert.Equal("https://vpn.example.com/downloads/", added.Url);
+        Assert.Equal("https://vpn.example.com/downloads/", store.SelectedSource); // the first source auto-selects
+        Assert.Equal(1, changes);
+
+        var reloaded = new UpdateSettings(path); // client restart
+        Assert.True(reloaded.SourcesInitialized);
+        Assert.True(reloaded.AutoUpdate);
+        Assert.Equal([new UpdateSource("https://vpn.example.com/downloads/", UpdateSourceKind.Manual, null)], reloaded.Sources);
+        Assert.Equal("https://vpn.example.com/downloads/", reloaded.SelectedSource);
+
+        using var doc = JsonDocument.Parse(File.ReadAllText(path)); // the plan's file shape
+        Assert.Equal("manual", doc.RootElement.GetProperty("sources")[0].GetProperty("kind").GetString());
+        Assert.Equal("https://vpn.example.com/downloads/", doc.RootElement.GetProperty("selectedSource").GetString());
+    }
+
+    [Theory]
+    [InlineData("ftp://vpn.example.com/downloads/")]
+    [InlineData("vpn.example.com/downloads/")]
+    [InlineData("")]
+    [InlineData("HTTPS://VPN.EXAMPLE.COM/downloads")] // the existing source after normalization (scheme/host case, trailing slash)
+    public void Invalid_Or_Duplicate_Url_Is_Rejected_And_Nothing_Is_Persisted(string candidate)
+    {
+        var path = TempPath();
+        new UpdateSettings(path).Add("https://vpn.example.com/downloads/");
+        var before = File.ReadAllText(path);
+        var store = new UpdateSettings(path);
+        var changes = 0;
+        store.SourcesChanged += () => changes++;
+
+        Assert.Throws<ArgumentException>(() => store.Add(candidate));
+
+        Assert.Equal(before, File.ReadAllText(path));
+        Assert.Single(store.Sources);
+        Assert.Equal(0, changes);
+    }
+
+    [Fact]
+    public void Server_Moving_Its_Root_Updates_Its_Entry_In_Place_And_The_Selection_Follows()
+    {
+        var path = TempPath();
+        var store = new UpdateSettings(path);
+        store.Add("https://mirror.example.org/idnet/");
+        Assert.True(store.UpsertServer(ServerA, "http://203.0.113.7:8789/downloads/")); // connect: the announced root
+        store.Select("http://203.0.113.7:8789/downloads/");
+
+        Assert.True(store.UpsertServer(ServerA, "https://vpn.example.com/downloads/")); // the operator set a public update source
+        Assert.False(store.UpsertServer(ServerA, "https://vpn.example.com/downloads/")); // the same announcement again changes nothing
+
+        var reloaded = new UpdateSettings(path);
+        Assert.Equal(
+            [
+                new UpdateSource("https://mirror.example.org/idnet/", UpdateSourceKind.Manual, null),
+                new UpdateSource("https://vpn.example.com/downloads/", UpdateSourceKind.Server, ServerA),
+            ],
+            reloaded.Sources);
+        Assert.Equal("https://vpn.example.com/downloads/", reloaded.SelectedSource);
+    }
+
+    [Fact]
+    public void A_Second_Server_Is_Added_Without_Changing_The_Existing_Selection()
+    {
+        var path = TempPath();
+        var store = new UpdateSettings(path);
+        store.UpsertServer(ServerA, "https://a.example.com/downloads/"); // first server: becomes selected
+
+        store.UpsertServer(ServerB, "https://b.example.com/downloads/");
+
+        var reloaded = new UpdateSettings(path);
+        Assert.Equal(2, reloaded.Sources.Count);
+        Assert.Equal(new UpdateSource("https://b.example.com/downloads/", UpdateSourceKind.Server, ServerB), reloaded.Sources[1]);
+        Assert.Equal("https://a.example.com/downloads/", reloaded.SelectedSource);
+    }
+
+    [Fact]
+    public void Removing_The_Selected_Source_Leaves_No_Selection()
+    {
+        var path = TempPath();
+        var store = new UpdateSettings(path);
+        store.Add("https://a.example.com/downloads/");
+        store.Add("https://b.example.com/downloads/");
+
+        store.Remove("https://a.example.com/downloads"); // the selected one, typed without the slash
+
+        var reloaded = new UpdateSettings(path);
+        Assert.Equal([new UpdateSource("https://b.example.com/downloads/", UpdateSourceKind.Manual, null)], reloaded.Sources);
+        Assert.Null(reloaded.SelectedSource);
+        Assert.Throws<ArgumentException>(() => store.Remove("https://a.example.com/downloads/")); // gone — unknown now
+        Assert.Throws<ArgumentException>(() => store.Select("https://c.example.com/downloads/"));
+    }
+
+    [Fact]
+    public void V1_File_Reads_As_Uninitialized_Sources_With_AutoUpdate_Kept()
+    {
+        var path = TempPath();
+        File.WriteAllText(path, """{ "autoUpdate": true }"""); // a client upgraded from v1 — the migration trigger
+
+        var store = new UpdateSettings(path);
+        Assert.False(store.SourcesInitialized);
+        Assert.True(store.AutoUpdate);
+        Assert.Empty(store.Sources);
+        Assert.Null(store.SelectedSource);
+
+        store.SetAutoUpdate(true); // a toggle before the migration ran must not mark the list initialized
+        Assert.False(new UpdateSettings(path).SourcesInitialized);
+    }
+
     // ---- old-format file tolerance (plan client-desired-state-reconnect) -----------------------------------------------
 
     [Fact]

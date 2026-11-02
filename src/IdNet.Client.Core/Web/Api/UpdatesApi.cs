@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Client.App;
+using IdNet.Client.Storage;
 using IdNet.Client.Updates;
 
 namespace IdNet.Client.Web.Api;
@@ -13,7 +14,8 @@ namespace IdNet.Client.Web.Api;
 /// its own binary and restarts, so that HTTP response may or may not reach the caller — the SPA toasts accordingly.
 /// POST /api/update/settings persists the autoUpdate switch to update-settings.json ONLY (a CLI/env override still wins
 /// at runtime) and answers with the stored state. POST /api/update/check (plan #28) runs one immediate off-mesh check when
-/// allowed and answers the GET snapshot.</summary>
+/// allowed and answers the GET snapshot. POST /api/update/sources[/select|/remove] { url } (plan #38) edit the persisted update-source
+/// list behind the snapshot's <c>sources</c> / <c>selectedSource</c> and answer the same snapshot.</summary>
 internal static class UpdatesApi
 {
     // One pipeline per DesktopApp at a time. Pre-migration this was a closure inside UpdatesEndpoints.Map ("per-server" gate); with the
@@ -28,11 +30,10 @@ internal static class UpdatesApi
         // GET /api/update — the card's snapshot: current stamp, server's latest, state line (+ offer/error details).
         new("GET", "/api/update", (_, app) => Task.FromResult(ApiResponse.Ok(app.UpdateHost is { } host ? host.GetSnapshot(app) : Snapshot(app)))),
 
-        // POST /api/update/check — the card's "check now" (plan #28): runs ONE immediate off-mesh manifest check when allowed and answers
-        // with the SAME snapshot body as GET above, so the SPA sets its state straight from the reply. The suppression rules live in
-        // DesktopApp.CheckForUpdatesNowAsync; both suppressions — a session standing (announcements own offers then, no fetch at all) and
-        // a check already running — are silent no-ops that still return the CURRENT snapshot unchanged rather than an error: honest shape,
-        // silence is the check's contract. Bounded by UpdateService's own short manifest-fetch budget.
+        // POST /api/update/check — the card's "check now" (plan #28): runs ONE immediate check of the selected source's manifest (plan #38:
+        // whether or not a session is live) and answers with the SAME snapshot body as GET above, so the SPA sets its state straight from
+        // the reply. A check already running is a silent no-op (DesktopApp.CheckForUpdatesNowAsync) that still returns the CURRENT snapshot
+        // rather than an error: honest shape, silence is the check's contract. Bounded by UpdateService's own short manifest-fetch budget.
         new("POST", "/api/update/check", async (_, app) =>
         {
             await app.CheckForUpdatesNowAsync();
@@ -63,6 +64,19 @@ internal static class UpdatesApi
             return ApiResponse.Ok(new { autoUpdate = app.UpdateSettings.AutoUpdate }); // the stored state as it now stands on disk
         })
         { ConsumesJson = true },
+
+        // POST /api/update/sources { "url": … } — the card's "add" (plan client-update-sources #38): a manual source, normalized and
+        // persisted; the first one becomes selected (its check then runs on the loop's wake). Not an absolute http(s) URL / a duplicate
+        // after normalization / bad body → 400, nothing persisted. Answers with the GET snapshot.
+        new("POST", "/api/update/sources", (req, app) => WithSourceUrl(req, app, url => { app.UpdateSettings.Add(url); return Task.CompletedTask; })) { ConsumesJson = true },
+
+        // POST /api/update/sources/select { "url": … } — switches the selected source (the only origin of new versions) and answers
+        // AFTER a check of it, like /api/update/check, so the reply already carries the new source's offer. Unknown url → 400.
+        new("POST", "/api/update/sources/select", (req, app) => WithSourceUrl(req, app, app.SelectUpdateSourceAsync)) { ConsumesJson = true },
+
+        // POST /api/update/sources/remove { "url": … } — deletes an entry; removing the selected one leaves no selection (no check fetches
+        // anything until another is picked). Unknown url → 400.
+        new("POST", "/api/update/sources/remove", (req, app) => WithSourceUrl(req, app, url => { app.UpdateSettings.Remove(url); return Task.CompletedTask; })) { ConsumesJson = true },
 
         // POST /api/update/run — download → verify against the ANNOUNCEMENT hash → install + restart. Errors ride
         // { error } verbatim (they are already actionable); no request cancellation token: a closed browser tab must not
@@ -116,6 +130,26 @@ internal static class UpdatesApi
         }),
     ];
 
+    /// <summary>The shared body of the three source routes: reads <c>{ "url": string }</c>, applies <paramref name="change"/> and answers
+    /// the GET snapshot. Garbage JSON, a missing/non-string url, or the store's <see cref="ArgumentException"/> (invalid, duplicate,
+    /// unknown url) → 400 with the message, nothing persisted.</summary>
+    private static async Task<ApiResponse> WithSourceUrl(ApiRequest req, DesktopApp app, Func<string, Task> change)
+    {
+        JsonObject body;
+        try { body = await req.BindAsync<JsonObject>() ?? throw new JsonException("body is required"); }
+        catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); }
+
+        if (body["url"]?.GetValueKind() is not JsonValueKind.String)
+        {
+            return ApiResponse.Err("url must be a string", ApiStatus.BadRequest);
+        }
+
+        try { await change(body["url"]!.GetValue<string>()); }
+        catch (ArgumentException e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); }
+
+        return ApiResponse.Ok(app.UpdateHost is { } host ? host.GetSnapshot(app) : Snapshot(app));
+    }
+
     /// <summary>The GET /api/update projection of the service state. States are kebab-case wire strings (the UI compares them verbatim); version/url describe the live offer — they survive an Error so the card still shows what was being applied. Internal: EventStreams serializes THE SAME snapshot into its SSE "update" frame (plan update-push-on-publish).</summary>
     internal static object Snapshot(DesktopApp app)
     {
@@ -123,7 +157,7 @@ internal static class UpdatesApi
         return new
         {
             currentVersion = u.CurrentVersion,
-            latestVersion = u.LatestVersion, // newest announced stamp — null (omitted) until a live session announces one
+            latestVersion = u.LatestVersion, // newest stamp in the selected source's manifest — null (omitted) until one was read
             state = u.State switch
             {
                 UpdateService.Status.UpdateAvailable => "update-available",
@@ -134,6 +168,13 @@ internal static class UpdatesApi
             url = u.Update?.Url,         // where a run would fetch it from
             error = u.Error,             // actionable message while in Error state
             autoUpdate = app.IsAutoUpdateEnabled, // effective switch (CLI/env override > file): the card's toggle reads this and writes the FILE via POST /api/update/settings
+            sources = app.UpdateSettings.Sources.Select(s => new
+            {
+                url = s.Url,
+                kind = s.Kind == UpdateSourceKind.Server ? "server" : "manual",
+                insecure = s.Url.StartsWith("http://", StringComparison.Ordinal), // normalized urls carry a lower-case scheme — the card's "not protected by TLS" badge
+            }),
+            selectedSource = app.UpdateSettings.SelectedSource, // null (omitted) when nothing is selected — the card says so
         };
     }
 }

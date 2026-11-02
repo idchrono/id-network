@@ -103,6 +103,15 @@ export interface DownloadsResponse {
     versions: DownloadVersion[];
 }
 
+// GET / PUT /api/downloads/source (plan #38) — the downloads root the server announces to clients as their update source.
+// publicUrl is the stored value (still reported while pinned), effectiveBaseUrl what clients actually get (pin > stored >
+// http://{ip}:{dl}/downloads/); both are omitted when absent. 503 while downloads are off, 409 on PUT while pinned.
+export interface DownloadsSource {
+    publicUrl?: string | null;
+    effectiveBaseUrl?: string | null;
+    pinned: boolean;
+}
+
 // GET /api/logs (plan file-logging-incident-analysis task 04) — chronological entries; `tsUtc` is the canonical
 // ms form (`2026-10-19T12:33:05.123Z`, parses via new Date), `level` a lowercase token, and `truncated` says more
 // matches exist beyond what this page returned (narrow the window).
