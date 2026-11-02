@@ -231,7 +231,8 @@ also covers the push and the per-issue comments of [section 5](#5-create).
 3. **Create the PR.** Write the description verbatim to `.tmp/gh/pr-body.md`, then:
 
    ```bash
-   gh pr create --repo idchrono/id-network --base master --head <branch>      --title "<title>" --body-file .tmp/gh/pr-body.md          # + --reviewer a,b / --draft only if asked
+   gh pr create --repo idchrono/id-network --base master --head <branch> \
+     --title "<title>" --body-file .tmp/gh/pr-body.md     # + --reviewer a,b / --draft only if asked
    ```
 
    Pass `--reviewer` only if the user named any, `--draft` only if they asked. `gh` prints the PR URL; keep it and
@@ -243,7 +244,8 @@ also covers the push and the per-issue comments of [section 5](#5-create).
    The card's `Status` stays as it is (`In review`); the merge closes the issue and the project workflow
    `Item closed` moves the card to `Done`.
 5. **If a `gh` call fails:** report its exact message. Give the user the web-form link from [Where](#where) with
-   the title and description to paste, and say what was and was not done (for example, "pushed, PR not created"). Do not retry in a loop, and do not install or log in to anything without asking.
+   the title and description to paste, and say what was and was not done (for example, "pushed, PR not created").
+   Do not retry in a loop, and do not install or log in to anything without asking.
 
 ## 6. Report
 
