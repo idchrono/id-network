@@ -3,28 +3,15 @@ using System.Security.Cryptography;
 using IdNet.Client;
 using IdNet.Client.Updates;
 using IdNet.Core.Logging;
-using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
 
-/// <summary>The off-mesh update check in UpdateService (plan #28 off-mesh updates, task 04): offers land from a fetched public
-/// manifest.json through the SAME landing semantics as live-session announcements — offer selection via injected ManifestFetcher +
-/// RidProvider seams, resolution of the profile-stamped downloadsUrl vs the well-known serverHost fallback leg, the silence matrix
-/// (unreachable / malformed / no-RID-artifact / equal / older → silently UpToDate, never Error), precedence against standing
-/// announcement offers, snapshot dedup on repeated checks, and end-to-end flow through the UNTOUCHED download/auto-apply pipelines
-/// against a local HttpListener.</summary>
-public class UpdateServiceOffMeshTests
+/// <summary>Shared manifest builder for the update tests: one release marked latest with the given artifacts, serialized through the
+/// shared wire model — exactly what deploy-server.sh serves at manifest.json.</summary>
+internal static class TestManifests
 {
-    private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
-    private const string Newer = "2099.12.31.235959";   // strictly newer than any real stamp (and than a dev build's "dev")
-    private const string Middle = "2098.06.01.120000";  // newer than Current but older than Newer — the precedence comparator
-    private const string Older = "2025.12.31.235959";
-
-    private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-
-    /// <summary>One release marked latest with the given artifacts, serialized through the shared wire model — exactly what deploy-server.sh serves at manifest.json.</summary>
-    private static string ManifestJson(string version, params (string Platform, string File, string Sha)[] artifacts) => new DownloadsManifest
+    public static string Json(string version, params (string Platform, string File, string Sha)[] artifacts) => new DownloadsManifest
     {
         Latest = version,
         Versions =
@@ -36,87 +23,62 @@ public class UpdateServiceOffMeshTests
             },
         ],
     }.ToJson();
+}
 
-    private static UpdateAnnouncement MakeAnnouncement(string version, string sha) => new()
-    {
-        Version = version,
-        BaseUrl = "http://203.0.113.7:8789/downloads/", // live-session announcements always carry the server's /downloads/ endpoint
-        Artifacts = new Dictionary<string, string> { ["linux-x64"] = sha },
-    };
+/// <summary>The update check in UpdateService (plan #28, single selected source since plan client-update-sources #38): offers land
+/// only from the selected source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
+/// seams, no fetch without a selected source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
+/// silently UpToDate, never Error), snapshot dedup on repeated checks, a selection change mid-fetch dropping the result, and
+/// end-to-end flow through the download/auto-apply pipelines against a local cleartext HttpListener (http sources are accepted).</summary>
+public class UpdateServiceOffMeshTests
+{
+    private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
+    private const string Newer = "2099.12.31.235959";   // strictly newer than any real stamp (and than a dev build's "dev")
+    private const string Older = "2025.12.31.235959";
 
-    // ---- landing an offer from the manifest ---------------------------------------------------------------------
+    private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static string ManifestJson(string version, params (string Platform, string File, string Sha)[] artifacts) => TestManifests.Json(version, artifacts);
+
+    // ---- landing an offer from the selected source's manifest ----------------------------------------------------
 
     [Fact]
     public async Task Newer_Manifest_Release_Lands_Update_Available_With_The_Manifest_Hash_And_Url()
     {
-        const string downloadsUrl = "https://dl.example.test/downloads/"; // the profile-stamped root (always ends with /downloads/)
+        const string source = "https://dl.example.test/downloads/"; // the selected source (normalized: ends with /)
         const string linuxSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        svc.SetOffMeshSource(downloadsUrl, "srv.example.test");
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source };
         svc.ManifestFetcher = url =>
         {
             fetched.Add(url);
             return Task.FromResult<string?>(ManifestJson(Newer, ("win-x64", "idnet-client-win.exe", "ff"), ("linux-x64", "idnet-client-linux-x64", linuxSha)));
         };
 
-        await svc.CheckOffMeshAsync();
+        await svc.CheckAsync();
 
-        Assert.Equal(["https://dl.example.test/downloads/manifest.json"], fetched); // explicit source: exactly one fetch, at <downloadsUrl>manifest.json — never the serverHost fallback
+        Assert.Equal(["https://dl.example.test/downloads/manifest.json"], fetched); // exactly one fetch, at <source>manifest.json
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
         var u = svc.Update!;
         Assert.Equal(Newer, u.Version);
         Assert.Equal(linuxSha, u.Sha256); // THIS machine's RID entry — not another platform's hash
-        Assert.StartsWith(downloadsUrl, u.Url);
         Assert.Equal($"https://dl.example.test/downloads/{Newer}/idnet-client-linux-x64", u.Url);
         Assert.Null(svc.Error);
-        Assert.Equal(Newer, svc.LatestVersion); // the UI's "server latest" tracks manifest landings too
+        Assert.Equal(Newer, svc.LatestVersion); // the UI's "latest" is what the selected source publishes
     }
 
     [Fact]
-    public async Task No_Explicit_Downloads_Url_Checks_The_Well_Known_Fallback_Leg()
+    public async Task No_Selected_Source_Fetches_Nothing()
     {
-        const string sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        svc.SetOffMeshSource(null, "srv.example.test"); // profile without a stamped root (old mint / hand-written config) → best-effort fallback
-        svc.ManifestFetcher = url =>
-        {
-            fetched.Add(url);
-            return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", sha)));
-        };
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => null }; // the list is empty or nothing is selected
+        svc.ManifestFetcher = url => { fetched.Add(url); return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); };
 
-        await svc.CheckOffMeshAsync();
+        await svc.CheckAsync();
 
-        Assert.Equal(["https://srv.example.test/downloads/manifest.json"], fetched); // the well-known path under the server host…
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);               // …and success from this leg proceeds identically:
-        Assert.Equal($"https://srv.example.test/downloads/{Newer}/idnet-client-linux-x64", svc.Update!.Url);
-        Assert.Equal(sha, svc.Update!.Sha256);
-    }
-
-    [Fact]
-    public async Task Failed_Checks_Stay_Silently_Up_To_Date_And_A_Explicit_Source_Never_Falls_Back()
-    {
-        // Fallback leg fails (TLS failure, dead origin — the fetcher's null answer): silently up-to-date, no Error, no offer.
-        var fetchedFallback = new List<string>();
-        var fallbackSvc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        fallbackSvc.SetOffMeshSource(null, "srv.example.test");
-        fallbackSvc.ManifestFetcher = url => { fetchedFallback.Add(url); return Task.FromResult<string?>(null); };
-        await fallbackSvc.CheckOffMeshAsync();
-        Assert.Equal(["https://srv.example.test/downloads/manifest.json"], fetchedFallback); // exactly one attempt at the fallback leg
-        Assert.Equal(UpdateService.Status.UpToDate, fallbackSvc.State);
-        Assert.Null(fallbackSvc.Update);
-        Assert.Null(fallbackSvc.Error);
-
-        // An EXPLICIT downloadsUrl that fails does NOT fall through to the guessed path: the stamped source IS the configured truth.
-        var fetchedExplicit = new List<string>();
-        var explicitSvc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        explicitSvc.SetOffMeshSource("https://dl.example.test/downloads/", "srv.example.test");
-        explicitSvc.ManifestFetcher = url => { fetchedExplicit.Add(url); return Task.FromResult<string?>(null); };
-        await explicitSvc.CheckOffMeshAsync();
-        Assert.Equal(["https://dl.example.test/downloads/manifest.json"], fetchedExplicit); // only the explicit URL was ever tried…
-        Assert.Equal(UpdateService.Status.UpToDate, explicitSvc.State);                     // …and the service stayed silently up-to-date
-        Assert.Null(explicitSvc.Error);
+        Assert.Empty(fetched); // no host fallback leg any more — no selection, no request at all
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
+        Assert.Null(svc.Error);
     }
 
     [Fact]
@@ -125,8 +87,7 @@ public class UpdateServiceOffMeshTests
         string[] cases = ["unreachable", "garbage-json", "no-artifact-for-rid", "equal-stamp", "older-stamp"];
         foreach (var name in cases)
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-            svc.SetOffMeshSource($"https://{name}.example.test/downloads/", "srv.example.test");
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => $"https://{name}.example.test/downloads/" };
             int fired = 0; // subscribe BEFORE acting: silence means not even a StateChanged ripple
             svc.StateChanged += () => fired++;
             svc.ManifestFetcher = _ => name switch
@@ -138,7 +99,7 @@ public class UpdateServiceOffMeshTests
                 _ => Task.FromResult<string?>(ManifestJson(Older, ("linux-x64", "idnet-client-linux-x64", "cc"))),
             };
 
-            await svc.CheckOffMeshAsync();
+            await svc.CheckAsync();
 
             Assert.Equal(UpdateService.Status.UpToDate, svc.State); // every case: silently up-to-date…
             Assert.Null(svc.Update);                                 // …no offer to retry or press a button for…
@@ -150,86 +111,45 @@ public class UpdateServiceOffMeshTests
         Assert.DoesNotContain(AppLog.Entries(), e => e.Level == LogLevel.Error && cases.Any(c => e.Message.Contains(c)));
     }
 
-    // ---- precedence through the real entry points -----------------------------------------------------------------
-
     [Fact]
-    public async Task Off_Mesh_Landing_Never_Clobbers_A_Strictly_Newer_Standing_Offer()
+    public async Task Repeated_Identical_Checks_Are_Snapshot_Silent()
     {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        const string announcedSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-        svc.OnAnnouncement(MakeAnnouncement(Newer, announcedSha)); // a live session holds an offer for Newer…
-        int fired = 0;
-        svc.StateChanged += () => fired++;
-
-        // …an off-mesh manifest offering only Middle must not clobber it — even though Middle alone WOULD have landed.
-        svc.SetOffMeshSource("https://dl.example.test/downloads/", "srv.example.test");
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Middle, ("linux-x64", "idnet-client-linux-x64", "beef")));
-        await svc.CheckOffMeshAsync();
-
-        Assert.Equal(0, fired); // the suppression is fully silent: same snapshot stands
-        Assert.Equal(Newer, svc.Update!.Version);
-        Assert.Equal(announcedSha, svc.Update!.Sha256); // still the announcement-backed offer, hash and all
-
-        // The other direction keeps the NEWER: a manifest stamp above the standing one lands over it (one visible transition).
-        svc.OnAnnouncement(MakeAnnouncement(Middle, announcedSha)); // stand down to a Middle offer first (announcements overwrite freely)…
-        Assert.Equal(1, fired);
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "beef")));
-        await svc.CheckOffMeshAsync();                              // …now a Newer manifest beats the Middle offer → UpdateAvailable moves up…
-        Assert.Equal(2, fired);
-        Assert.Equal(Newer, svc.Update!.Version);
-    }
-
-    [Fact]
-    public async Task Announcements_Replace_Off_Mesh_Offers_And_Reset_Opens_Relanding()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        const string manifestSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-        svc.SetOffMeshSource("https://dl.example.test/downloads/", "srv.example.test");
-        svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", manifestSha)));
-        int fired = 0;
-        svc.StateChanged += () => fired++;
-
-        await svc.CheckOffMeshAsync();                                 // an off-mesh offer lands → 1…
-        Assert.Equal(1, fired);
-        Assert.Equal(Newer, svc.Update!.Version);
-
-        svc.OnAnnouncement(MakeAnnouncement(Middle, "cafe"));          // a live session takes over: announcements overwrite freely, even with an older stamp → 2…
-        Assert.Equal(2, fired);
-        Assert.Equal(Middle, svc.Update!.Version);
-        Assert.StartsWith("http://203.0.113.7:8789/downloads/", svc.Update!.Url); // …and the offer is fully announcement-backed now (url + hash)
-
-        svc.Reset();                                                   // session ended → UpToDate again → 3…
-        Assert.Equal(3, fired);
-        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
-
-        await svc.CheckOffMeshAsync();                                 // …and the next off-mesh check can land again → 4…
-        Assert.Equal(4, fired);
-        Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
-        Assert.Equal(Newer, svc.Update!.Version);
-    }
-
-    [Fact]
-    public async Task Repeated_Identical_Off_Mesh_Checks_Are_Snapshot_Silent()
-    {
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64" };
-        svc.SetOffMeshSource("https://dl.example.test/downloads/", "srv.example.test");
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => "https://dl.example.test/downloads/" };
         var json = ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"));
         svc.ManifestFetcher = _ => Task.FromResult<string?>(json);
         int fired = 0;
         svc.StateChanged += () => fired++;
 
-        await svc.CheckOffMeshAsync();                          // first check: offer lands — one real transition…
+        await svc.CheckAsync();                          // first check: offer lands — one real transition…
         Assert.Equal(1, fired);
 
-        await svc.CheckOffMeshAsync();                          // repeated identical checks re-land on the same snapshot (Available is a record): silent, cf. content-equal announcements…
-        await svc.CheckOffMeshAsync();
+        await svc.CheckAsync();                          // repeated identical checks re-land on the same snapshot (Available is a record): silent…
+        await svc.CheckAsync();
         Assert.Equal(1, fired);
 
         Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // …with the offer standing all along
         Assert.NotNull(svc.Update);
     }
 
-    // ---- end-to-end through the EXISTING download + auto-apply pipelines ------------------------------------------
+    [Fact]
+    public async Task A_Selection_Change_While_The_Fetch_Runs_Drops_The_Old_Sources_Offer()
+    {
+        // The user selects source B while A's manifest is still in flight: A's answer must not land an offer that B never published.
+        var selected = "https://a.example.test/downloads/";
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => selected };
+        svc.ManifestFetcher = _ =>
+        {
+            selected = "https://b.example.test/downloads/"; // the selection moves mid-fetch
+            return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
+        };
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State);
+        Assert.Null(svc.Update);
+    }
+
+    // ---- end-to-end through the download + auto-apply pipelines, over a cleartext http source ------------------------
 
     private static byte[] Payload() // 300 KB of deterministic pseudo-random bytes — larger than the read buffer, so several chunks flow through
     {
@@ -238,13 +158,13 @@ public class UpdateServiceOffMeshTests
         return p;
     }
 
-    /// <summary>Loopback HttpListener serving the /downloads layout — stands in for the stamped public origin (same fixture as UpdateServiceTests).</summary>
+    /// <summary>Loopback HttpListener serving the /downloads layout (manifest.json + version dirs) — stands in for an http update source.</summary>
     private sealed class DownloadServer : IDisposable
     {
         private readonly HttpListener _listener = new();
         private readonly Func<string, (int Status, byte[]? Body)> _handler;
 
-        public string BaseUrl { get; } // http://127.0.0.1:<port>/downloads/ — what a profile's downloadsUrl looks like
+        public string BaseUrl { get; } // http://127.0.0.1:<port>/downloads/ — what a source entry looks like
 
         public DownloadServer(Func<string, (int Status, byte[]? Body)> handler)
         {
@@ -286,28 +206,40 @@ public class UpdateServiceOffMeshTests
         }
     }
 
+    /// <summary>Serves manifest.json (Newer, linux-x64 with <paramref name="manifestSha"/>) and the artifact bytes at their versioned path.</summary>
+    private static DownloadServer SourceServing(byte[] payload, string manifestSha)
+    {
+        var manifest = System.Text.Encoding.UTF8.GetBytes(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", manifestSha)));
+        return new DownloadServer(p => p switch
+        {
+            "/downloads/manifest.json" => (200, manifest),
+            _ when p == $"/downloads/{Newer}/idnet-client-linux-x64" => (200, payload),
+            _ => (404, null),
+        });
+    }
+
     [Fact]
-    public async Task Off_Mesh_Offer_Downloads_And_Stages_Verified_Bytes()
+    public async Task Http_Source_Offer_Downloads_And_Stages_Verified_Bytes()
     {
         var payload = Payload();
-        using var server = new DownloadServer(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        using var server = SourceServing(payload, Sha(payload));
 
-        var tempDir = Directory.CreateTempSubdirectory("idnet-offmesh-test").FullName;
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
-            svc.SetOffMeshSource(server.BaseUrl, "srv.example.test");
-            svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
+            // No ManifestFetcher seam: the production fetch reads the manifest over cleartext http (plan #38 accepts http sources).
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
 
-            await svc.CheckOffMeshAsync(); // the offer arrives with NO session and no announcement ever made…
+            await svc.CheckAsync();
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State);
+            Assert.Equal($"{server.BaseUrl}{Newer}/idnet-client-linux-x64", svc.Update!.Url);
 
-            var staged = await svc.DownloadAsync(); // …and flows through the UNTOUCHED manual download pipeline:
+            var staged = await svc.DownloadAsync(); // …and flows through the manual download pipeline:
             try
             {
                 Assert.True(staged is not null, $"download failed — state={svc.State}, error={svc.Error}");
                 Assert.Equal(payload, File.ReadAllBytes(staged!)); // bytes verified against the manifest's own sha256…
-                Assert.Equal(staged!, svc.StagedFile);             // …recorded for the install step exactly like an announcement-backed run
+                Assert.Equal(staged!, svc.StagedFile);             // …recorded for the install step
                 Assert.Null(svc.Error);
             }
             finally
@@ -322,54 +254,50 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
-    public async Task Off_Mesh_Offer_Hash_Mismatch_Errors_And_Deletes_The_Staged_File()
+    public async Task Source_Offer_Hash_Mismatch_Errors_And_Deletes_The_Staged_File()
     {
         var payload = Payload(); // served bytes…
-        using var server = new DownloadServer(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        const string bogus = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // …but the manifest promises a different hash — a swapped artifact on the source
+        using var server = SourceServing(payload, bogus);
 
-        const string bogus = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"; // the manifest promises a different hash — a swapped artifact on the public origin
-        var tempDir = Directory.CreateTempSubdirectory("idnet-offmesh-test").FullName;
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
-            svc.SetOffMeshSource(server.BaseUrl, "srv.example.test");
-            svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", bogus)));
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
 
-            await svc.CheckOffMeshAsync();
+            await svc.CheckAsync();
             Assert.Null(await svc.DownloadAsync());                    // the download completes… and is rejected by the offer-hash check
             Assert.Equal(UpdateService.Status.Error, svc.State);       // the DOWNLOAD pipeline may Error — only CHECK failures are silent
             Assert.Contains("mismatch", svc.Error!);
             Assert.Empty(Directory.GetFiles(tempDir));                 // an unverified artifact must not survive on disk
-            Assert.NotNull(svc.Update);                                // the offer survives for a retry, same discipline as announcement-backed offers
+            Assert.NotNull(svc.Update);                                // the offer survives for a retry
         }
         finally { Directory.Delete(tempDir, true); }
     }
 
     [Fact]
-    public async Task Auto_Update_On_Lands_From_An_Off_Mesh_Check_Unattended_To_The_Install_Seam()
+    public async Task Auto_Update_On_Lands_From_A_Check_Unattended_To_The_Install_Seam()
     {
         var payload = Payload();
-        using var server = new DownloadServer(p => p == $"/downloads/{Newer}/idnet-client-linux-x64" ? (200, payload) : (404, null));
+        using var server = SourceServing(payload, Sha(payload));
 
-        var tempDir = Directory.CreateTempSubdirectory("idnet-offmesh-test").FullName;
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
         try
         {
             var installs = new List<string>(); // recorder Installer — CI never replaces a binary or restarts anything
-            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir };
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
             svc.AutoUpdateEnabled = () => true;
             svc.Installer = staged => { installs.Add(staged); return Task.FromResult<string?>(null); };
-            svc.SetOffMeshSource(server.BaseUrl, "srv.example.test");
-            svc.ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload))));
 
-            await svc.CheckOffMeshAsync(); // the landing itself kicks the unattended pipeline — no button, and NO session ever announced anything…
+            await svc.CheckAsync(); // the landing itself kicks the unattended pipeline — no button…
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await ControlClient.WaitUntilAsync(() => installs.Count > 0 || svc.State == UpdateService.Status.Error, cts.Token); // …the run drives itself to the install seam
 
             Assert.Null(svc.Error);                                     // no failure on this path
             var installed = Assert.Single(installs);                    // exactly one unattended download→verify→install from a manifest offer…
-            Assert.Equal(payload, File.ReadAllBytes(installed));        // …with bytes verified against the MANIFEST's hash (TLS-fetched-origin trust)…
-            Assert.Equal(installed, svc.StagedFile);                    // …and the same staged-artifact bookkeeping as the announcement path
+            Assert.Equal(payload, File.ReadAllBytes(installed));        // …with bytes verified against the manifest's hash…
+            Assert.Equal(installed, svc.StagedFile);                    // …and the staged-artifact bookkeeping
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // a successful run leaves the offer standing (the new binary takes over)
         }
         finally { Directory.Delete(tempDir, true); }

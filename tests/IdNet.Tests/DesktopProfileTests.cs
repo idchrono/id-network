@@ -13,7 +13,7 @@ public class DesktopProfileTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
 
-    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null, string? downloadsUrl = null) => new()
+    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null) => new()
     {
         Server = "192.0.2.50",
         TcpPort = 7443,
@@ -23,7 +23,6 @@ public class DesktopProfileTests
         Network = "work",
         ClientId = clientId,
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
-        DownloadsUrl = downloadsUrl, // plan off-mesh-updates #28: stamped by the server at mint time; absent in old configs
     };
 
     [Fact]
@@ -86,7 +85,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var imported = app.ImportConfig(Cfg().ToJson());
             Assert.Equal(imported.Id, app.ActiveProfile?.Id);
 
@@ -106,7 +105,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("a", "c-1", nodeKey: new string('1', 64)).ToJson());
             var second = app.ImportConfig(Cfg("b", "c-2", nodeKey: new string('2', 64)).ToJson()); // the import makes it active
 
@@ -119,7 +118,7 @@ public class DesktopProfileTests
     [Fact]
     public void Connect_With_No_Profiles_Asks_For_An_Import()
     {
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         Assert.Equal("no profile — import a config first", app.RequestConnect());
         Assert.Equal("no profile — import a config first", app.RequestConnect(""));
         Assert.Equal("unknown profile 'x'", app.RequestConnect("x")); // an explicit id still names what is missing
@@ -134,7 +133,7 @@ public class DesktopProfileTests
     {
         // Plan per-client-keys: the server's static public key replaced the PSK as the profile's connect prerequisite — the
         // session handshake cannot start without it, so connect refuses up front and points at the fix (a fresh import).
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
         var p = app.AddProfile(new Profile
         {
             Name = "office",
@@ -259,7 +258,7 @@ public class DesktopProfileTests
     {
         // Plan server-controlled-dns: an OLD one-time config that still carries "dns" imports fine (unknown
         // field ignored) — the profile simply has no resolver settings; the server delivers DNS now.
-        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+        var app = new DesktopApp(TempPath(), accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
         var json = JsonSerializer.Serialize(new
         {
             server = "192.0.2.50",
@@ -293,7 +292,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             var first = app.ImportConfig(Cfg("office-pc", "c-1").ToJson());
             var second = app.ImportConfig(Cfg("renamed", "c-1").ToJson()); // same clientId, new display name
             Assert.Equal(first.Id, second.Id);
@@ -314,7 +313,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: TempPath()); // temp files — keep the test off ~/.config/idnet
             var keyA = new string('1', 64);
             var keyB = new string('2', 64);
             var imported = app.ImportConfig(Cfg("office-pc", "c-1", serverPub: keyA).ToJson());
@@ -329,64 +328,113 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
+    // ---- plan #38: downloadsUrl is gone from configs; v1 profiles seed the update-source list once ------------------------
+
+    private const string KeyA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string KeyB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// <summary>A profiles.json exactly as a v1 (#28) client wrote it: PascalCase profiles, the legacy DownloadsUrl key where the
+    /// imported config carried one.</summary>
+    private static string V1Profile(string id, string serverPub, string? downloadsUrl) =>
+        $$"""{"Id":"{{id}}","Name":"{{id}}","Host":"192.0.2.4","TcpPort":7443,"UdpPort":7443,"ServerPubHex":"{{serverPub}}","NodeKeyHex":"{{new string('0', 64)}}","ClientId":"c-{{id}}","Network":"work","DeviceName":"{{id}}"{{(downloadsUrl is null ? "" : $",\"DownloadsUrl\":\"{downloadsUrl}\"")}}}""";
+
+    private static DesktopApp UpgradedApp(string profiles, string updates) =>
+        new(profiles, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: updates,
+            manifestFetcher: _ => Task.FromResult<string?>(null)); // the start-of-life check must not leave the machine
+
     [Fact]
-    public void Import_Persists_DownloadsUrl_And_A_Fresh_Load_Returns_It()
+    public void Upgrade_Seeds_Each_Profiles_Downloads_Root_As_A_Server_Source_Once_And_Keeps_AutoUpdate()
     {
-        // Plan off-mesh-updates #28: the stamped public downloads origin rides the profile so later processes can check for
-        // updates without a mesh session — persisted on import and readable by a fresh Load (and a fresh DesktopApp).
-        var path = TempPath();
+        var (profiles, updates) = (TempPath(), TempPath());
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
-            var imported = app.ImportConfig(Cfg(downloadsUrl: "https://updates.example/downloads").ToJson());
-            Assert.Equal("https://updates.example/downloads", imported.DownloadsUrl);
-            Assert.Equal("https://updates.example/downloads", Assert.Single(ProfileStore.Load(path).Profiles).DownloadsUrl); // persisted roundtrip
+            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, "https://a.example/downloads/")}},{{V1Profile("p2", KeyB, "https://B.example/downloads")}}],"Active":"p2"}""");
+            File.WriteAllText(updates, """{ "autoUpdate": true }"""); // v1 update-settings.json: no sources key
 
-            var reloaded = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // next process sees it
-            Assert.Equal("https://updates.example/downloads", reloaded.ActiveProfile?.DownloadsUrl);
+            var app = UpgradedApp(profiles, updates);
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(updates));
+                var root = doc.RootElement;
+                Assert.True(root.GetProperty("autoUpdate").GetBoolean());
+                var sources = root.GetProperty("sources").EnumerateArray()
+                    .Select(e => (e.GetProperty("url").GetString(), e.GetProperty("kind").GetString(), e.GetProperty("serverKey").GetString())).ToList();
+                Assert.Equal([("https://a.example/downloads/", "server", KeyA), ("https://b.example/downloads/", "server", KeyB)], sources);
+                Assert.Equal("https://b.example/downloads/", root.GetProperty("selectedSource").GetString()); // the ACTIVE profile's root, not the first
+
+                app.UpdateSettings.Remove("https://a.example/downloads/"); // the user prunes the list after the upgrade
+            }
+            finally { app.Dispose(); }
+
+            var restarted = UpgradedApp(profiles, updates); // the legacy roots are still in profiles.json — they must not come back
+            try
+            {
+                Assert.Equal(["https://b.example/downloads/"], restarted.UpdateSettings.Sources.Select(x => x.Url));
+                Assert.Equal("https://b.example/downloads/", restarted.UpdateSettings.SelectedSource);
+            }
+            finally { restarted.Dispose(); }
         }
-        finally { File.Delete(path); }
+        finally { File.Delete(profiles); File.Delete(updates); }
     }
 
     [Fact]
-    public void Reimport_Refreshes_DownloadsUrl_And_Clears_It_When_The_New_Config_Lacks_It()
+    public void Upgrade_Selects_The_First_Root_When_The_Active_Profile_Has_None()
     {
-        // Plan off-mesh-updates #28: re-importing a freshly minted config refreshes the downloads origin in place; importing a
-        // pre-feature config (no downloadsUrl) over an existing profile clears it back to null — and the key is omitted on disk.
-        var path = TempPath();
+        var (profiles, updates) = (TempPath(), TempPath());
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
-            var first = app.ImportConfig(Cfg(downloadsUrl: "https://a.example/downloads").ToJson());
-            var second = app.ImportConfig(Cfg(downloadsUrl: "https://b.example/downloads").ToJson()); // same clientId → in place
-            Assert.Equal(first.Id, second.Id);
-            Assert.Equal("https://b.example/downloads", Assert.Single(ProfileStore.Load(path).Profiles).DownloadsUrl);
-
-            var third = app.ImportConfig(Cfg().ToJson()); // old-shape config for the same device → cleared, not stale
-            Assert.Equal(first.Id, third.Id);
-            Assert.Null(third.DownloadsUrl);
-            var stored = Assert.Single(ProfileStore.Load(path).Profiles);
-            Assert.Null(stored.DownloadsUrl);
-            Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(path)); // WhenWritingNull: absent from the file entirely
+            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, "https://a.example/downloads/")}},{{V1Profile("p2", KeyB, null)}}],"Active":"p2"}""");
+            var app = UpgradedApp(profiles, updates); // no update-settings.json at all: a v1 machine that never touched the switch
+            try
+            {
+                Assert.Equal([new UpdateSource("https://a.example/downloads/", UpdateSourceKind.Server, KeyA)], app.UpdateSettings.Sources);
+                Assert.Equal("https://a.example/downloads/", app.UpdateSettings.SelectedSource);
+                Assert.False(app.UpdateSettings.AutoUpdate);
+            }
+            finally { app.Dispose(); }
         }
-        finally { File.Delete(path); }
+        finally { File.Delete(profiles); File.Delete(updates); }
     }
 
     [Fact]
-    public void Old_Format_Profile_File_Without_DownloadsUrl_Loads_With_Null()
+    public void Upgrade_Without_Legacy_Roots_Persists_An_Empty_Initialized_List()
     {
-        // Plan off-mesh-updates #28: profiles.json written before downloadsUrl existed must load with null — no migration.
-        var path = TempPath();
+        var (profiles, updates) = (TempPath(), TempPath());
         try
         {
-            File.WriteAllText(path, """
-            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.4","TcpPort":7443,"UdpPort":7443,"ServerPubHex":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","NodeKeyHex":"","ClientId":"c-1","Network":"work","DeviceName":"old"}],"Active":"p1"}
-            """);
-            var (loaded, active) = ProfileStore.Load(path);
-            Assert.Equal("p1", active);
-            Assert.Null(Assert.Single(loaded).DownloadsUrl);
+            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, null)}}],"Active":"p1"}""");
+            File.WriteAllText(updates, """{ "autoUpdate": true }""");
+            UpgradedApp(profiles, updates).Dispose();
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(updates));
+            Assert.Empty(doc.RootElement.GetProperty("sources").EnumerateArray()); // "initialized, empty" — the migration is spent
+            Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
-        finally { File.Delete(path); }
+        finally { File.Delete(profiles); File.Delete(updates); }
+    }
+
+    [Fact]
+    public void A_V1_Config_Carrying_DownloadsUrl_Imports_And_The_Root_Is_Not_Kept()
+    {
+        // Configs minted by a #28 server still carry downloadsUrl: the import must succeed, and the value must reach neither the
+        // profile store nor the update-source list (the server's root arrives through its announcement instead).
+        var (profiles, updates) = (TempPath(), TempPath());
+        try
+        {
+            var app = UpgradedApp(profiles, updates);
+            try
+            {
+                var v1 = Cfg().ToJson().Replace("\"network\"", "\"downloadsUrl\":\"https://updates.example/downloads/\",\"network\"");
+                Assert.Contains("downloadsUrl", v1);
+                var imported = app.ImportConfig(v1);
+                Assert.Equal("office-pc", imported.Name);
+                Assert.Null(imported.DownloadsUrl);
+                Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(profiles));
+                Assert.Empty(app.UpdateSettings.Sources);
+            }
+            finally { app.Dispose(); }
+        }
+        finally { File.Delete(profiles); File.Delete(updates); }
     }
 
     [Fact]
@@ -396,7 +444,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             var imported = app.ImportConfig(Cfg("office-pc", "c-1", nodeKey: new string('c', 64)).ToJson());
             var edited = app.RenameProfile(imported.Id, "  laptop  ");
             Assert.NotNull(edited);
@@ -414,7 +462,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             var office = app.ImportConfig(Cfg("office", "c-1").ToJson());
             var home = app.ImportConfig(Cfg("home", "c-2", nodeKey: new string('d', 64)).ToJson()); // a distinct device (imports match on identity)
 
@@ -434,7 +482,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             app.ImportConfig(Cfg("office", "c-1").ToJson());
             Assert.Null(app.RenameProfile("no-such-id", "x"));
             Assert.Equal("office", Assert.Single(ProfileStore.Load(path).Profiles).Name); // nothing changed
@@ -450,7 +498,7 @@ public class DesktopProfileTests
         var path = TempPath();
         try
         {
-            var app = new DesktopApp(path, accessRulesPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), updateSettingsPath: TempPath()); // temp rule file — keep the test off ~/.config/idnet
             var office = app.ImportConfig(Cfg("office", "c-1").ToJson());
             Assert.Throws<ArgumentException>(() => app.RenameProfile(office.Id, name));
             Assert.Equal("office", Assert.Single(ProfileStore.Load(path).Profiles).Name); // the stored name is untouched

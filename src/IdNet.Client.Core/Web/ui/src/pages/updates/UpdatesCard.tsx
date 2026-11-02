@@ -6,13 +6,19 @@
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
 // different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
 // collapsed behind a one-line state summary; the 10 s poll stays mounted regardless of open/closed. "check now" posts
-// /api/update/check (plan off-mesh-updates #28) — an immediate off-mesh manifest fetch while disconnected, answered with the fresh snapshot.
+// /api/update/check (plan off-mesh-updates #28) — an immediate check of the selected source, answered with the fresh snapshot.
+// Update sources (plan client-update-sources #38): the persisted list with its single selected source — the only origin of new
+// versions. A radio picks one (POST /api/update/sources/select answers after checking it), the add field posts /api/update/sources,
+// each row's remove posts /api/update/sources/remove; every reply is the GET snapshot, rendered straight away. http:// entries carry
+// an "HTTP — not protected by TLS" badge; with nothing selected the card says so (no check fetches anything then).
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
 import type { UpdateResponse } from "../../types";
 import Hint from "../../components/Hint";
+import { TrashIcon } from "../../components/icons";
+import TableWrap from "../../components/TableWrap";
 
 export default function UpdatesCard() {
   const { d, api, toast } = useClient();
@@ -21,6 +27,8 @@ export default function UpdatesCard() {
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState("");
+  const [sourceBusy, setSourceBusy] = useState(false);
 
   useEffect(() => {
     // the announcement arrives with registration — poll while open (silent like the access-rules poll), plus a refetch after every run;
@@ -75,6 +83,24 @@ export default function UpdatesCard() {
     }
   };
 
+  // add / select / remove share one shape: POST { url }, the reply is the fresh snapshot; a 400 (invalid, duplicate, unknown) toasts verbatim
+  const editSources = async (path: string, url: string, done?: () => void) => {
+    setSourceBusy(true);
+    try {
+      setU(await api<UpdateResponse>(path, { method: "POST", body: JSON.stringify({ url }) }));
+      done?.();
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setSourceBusy(false);
+    }
+  };
+  const addSource = () => {
+    const url = sourceDraft.trim();
+    if (url) void editSources("/api/update/sources", url, () => setSourceDraft(""));
+  };
+
+  const sources = u?.sources ?? [];
   const available = u?.state === "update-available";
   let stateLine = "";
   if (u) {
@@ -96,10 +122,10 @@ export default function UpdatesCard() {
         <summary>{summaryLine}</summary>
         <div className="net-head">
           <span className="dim mono">
-            this build v{u?.currentVersion || "?"} · server latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
+            this build v{u?.currentVersion || "?"} · source latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
           </span>
           <span className="spacer"></span>
-          {/* plan #28: manual off-mesh check — while disconnected this asks the server's public downloads origin directly; while a session stands it fetches nothing and just refreshes the snapshot */}
+          {/* plan #28 / #38: manual check of the selected source's manifest (connected or not); with no source selected it fetches nothing and just refreshes the snapshot */}
           <button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
             {checking ? "checking…" : "check now"}
           </button>
@@ -110,6 +136,77 @@ export default function UpdatesCard() {
         <p id="update-state" className={"mono" + (u?.state === "error" ? " warn-text" : " dim")}>
           {stateLine}
         </p>
+        <h3>Update sources</h3>
+        {u && !u.selectedSource && (
+          <p id="update-no-source" className="warn-text">
+            No update source selected — this client checks nowhere for new versions until you add or pick one.
+          </p>
+        )}
+        {sources.length > 0 && (
+          <TableWrap>
+            <table id="update-sources" className="rt" role="table">
+              <thead role="rowgroup">
+                <tr role="row">
+                  <th role="columnheader">use</th>
+                  <th role="columnheader">source</th>
+                  <th role="columnheader">kind</th>
+                  <th role="columnheader"></th>
+                </tr>
+              </thead>
+              <tbody role="rowgroup">
+                {sources.map((src) => (
+                  <tr key={src.url} role="row" className="update-source">
+                    <td role="cell" data-label="use">
+                      <input
+                        type="radio"
+                        name="update-source"
+                        aria-label={`use ${src.url}`}
+                        checked={src.url === u?.selectedSource}
+                        disabled={sourceBusy}
+                        onChange={() => void editSources("/api/update/sources/select", src.url)}
+                      />
+                    </td>
+                    <td role="cell" data-label="source" className="mono">
+                      {src.url}{" "}
+                      {src.insecure && (
+                        <span className="badge warn-text insecure-badge" title="plain HTTP: the manifest and its hashes can be tampered with on the way">
+                          HTTP — not protected by TLS
+                        </span>
+                      )}
+                    </td>
+                    <td role="cell" data-label="kind">
+                      <span className="badge" title={src.kind === "server" ? "registered from a connected server's announcement" : "added by hand"}>
+                        {src.kind}
+                      </span>
+                    </td>
+                    <td role="cell" data-label="" className="row-actions">
+                      <button className="danger" aria-label="remove" title="remove this update source" disabled={sourceBusy} onClick={() => void editSources("/api/update/sources/remove", src.url)}>
+                        <TrashIcon />
+                        <span className="btn-label">remove</span>
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableWrap>
+        )}
+        <div className="net-head">
+          <input
+            id="update-source-url"
+            aria-label="update source URL"
+            placeholder="https://vpn.example.com/downloads/"
+            spellCheck="false"
+            value={sourceDraft}
+            onChange={(e) => setSourceDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") addSource();
+            }}
+          />
+          <button id="add-update-source" disabled={!sourceDraft.trim() || sourceBusy} onClick={addSource}>
+            add
+          </button>
+        </div>
         <label htmlFor="auto-update-toggle">
           <input
             id="auto-update-toggle"
@@ -122,7 +219,7 @@ export default function UpdatesCard() {
           <ApplyBadge kind="live" />
         </label>
         <Hint>
-          While connected, updates are announced over the authenticated control channel; while disconnected this client checks the server's public downloads address itself ("check now", plus about every six hours). Either way artifacts download from the server's public /downloads endpoint and every one is verified against its offer SHA-256 before it replaces this binary, then the client restarts itself.
+          New versions come only from the selected update source: this client reads its manifest.json at start, about every six hours, on "check now", when you pick a source and whenever the connected server announces a release (a connected server's own downloads address is added to the list automatically). Every artifact is verified against the SHA-256 in that manifest before it replaces this binary, then the client restarts itself. An HTTP source has no TLS protection — use one only on a network you trust.
         </Hint>
       </details>
     </section>

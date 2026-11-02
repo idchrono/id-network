@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
 sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
@@ -150,10 +150,14 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   `/etc/idnet/web.env` on the target is kept (`--web-token` replaces it). The version stamp lives inside the binary
   (`InformationalVersion`, `YYYY.MM.DD.HHMMSS`), not an image tag — build with a pinned `$BUILD_VERSION` for
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
-  Clients can update themselves independently of server deploys: a release published through the admin UI is pushed
-  live over the control channel (`update-notify`) and seeded at each new registration from the hot-reloaded catalog,
-  so connected clients pick it up without reconnecting via
-  self-update ([client self-update](../features/client-updates/client-self-update.md)).
+  Clients can update themselves independently of server deploys: a release published through the admin UI is announced
+  live over the control channel (`update-notify`) and at each new registration from the hot-reloaded catalog, and that
+  announcement makes connected clients check their selected update source at once — the server's own root, which they
+  add automatically on connect, unless the user picked another — so they pick it up without reconnecting
+  ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g. the
+  HTTPS `/downloads/` location behind a reverse proxy) is its public update source — set on the admin Downloads page or
+  pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
+
   `--remove [--purge-data]` tears the unit down (+ optionally `/etc/idnet`, `/var/lib/idnet`).
 
 ## 3. Add a client (in the web UI)

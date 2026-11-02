@@ -113,6 +113,57 @@ function answerSecurity(state: SecurityState, p: string, init?: RequestInit) {
 }
 
 
+// ---- /api/downloads/source (plan #38 task 09) -------------------------------------------------------------------
+// A mirror of DownloadsEndpoints' source routes over a live state seeded from overrides["/api/downloads/source"]: PUT
+// 409s while pinned, clears on null/blank back to DL_DEFAULT_BASE (the server's http://{ip}:{dl}/downloads/ fallback),
+// 400s anything but an absolute http(s) URL without user info/query/fragment, and otherwise stores it normalized
+// (lower-case scheme/host — URL does that — plus a trailing /). Error strings are the server's own wording.
+export const DL_DEFAULT_BASE = "http://203.0.113.10:8789/downloads/";
+
+interface DownloadsSourceState {
+    publicUrl: string | null;
+    pinnedUrl: string | null; // set → pinned, and it is what clients get
+}
+
+function normalizeSource(raw: string): string | null {
+    let u: URL;
+    try {
+        u = new URL(raw.trim());
+    } catch {
+        return null;
+    }
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname || u.username || u.password || u.search || u.hash) return null;
+    return `${u.protocol}//${u.host}${u.pathname.endsWith("/") ? u.pathname : u.pathname + "/"}`;
+}
+
+function answerDownloadsSource(state: DownloadsSourceState, init?: RequestInit) {
+    const view = () => ({
+        ...(state.publicUrl && { publicUrl: state.publicUrl }),
+        effectiveBaseUrl: state.pinnedUrl ?? state.publicUrl ?? DL_DEFAULT_BASE,
+        pinned: state.pinnedUrl !== null,
+    });
+    if (init?.method !== "PUT") return jsonOk(view());
+    if (state.pinnedUrl !== null) return jsonErr(409, "the public update source is pinned by --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL");
+    let body: unknown;
+    try {
+        body = JSON.parse(String(init.body));
+    } catch {
+        return jsonErr(400, "invalid JSON body");
+    }
+    const v = (body as { publicUrl?: unknown } | null)?.publicUrl;
+    if (typeof body !== "object" || body === null || !("publicUrl" in body) || (v !== null && typeof v !== "string"))
+        return jsonErr(400, 'a JSON body { "publicUrl": string | null } is required');
+    if (v === null || v.trim() === "") {
+        state.publicUrl = null;
+        return jsonOk(view());
+    }
+    const normalized = normalizeSource(v);
+    if (!normalized)
+        return jsonErr(400, `publicUrl '${v}' is not an absolute http(s) URL without user info, query or fragment (e.g. https://vpn.example.com/downloads/)`);
+    state.publicUrl = normalized;
+    return jsonOk(view());
+}
+
 let totpRequiredMode = false; // live value served by GET /api/auth/status; reset by stubServer, flipped via the setter
 export const setTotpRequired = (on: boolean): void => {
     totpRequiredMode = on;
@@ -230,9 +281,16 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
     // deleted range (bounds omitted when nothing matched — the API's WhenWritingNull contract).
     const lvlSeed = (table["/api/logs/level"] ?? {}) as { level?: string; source?: string };
     const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
+    // Live public update source (plan #38): seeded from that override row — pinned seeds pin its effectiveBaseUrl.
+    const srcSeed = (table["/api/downloads/source"] ?? {}) as { publicUrl?: string | null; effectiveBaseUrl?: string | null; pinned?: boolean };
+    const dlSource: DownloadsSourceState = {
+        publicUrl: srcSeed.publicUrl ?? null,
+        pinnedUrl: srcSeed.pinned ? (srcSeed.effectiveBaseUrl ?? null) : null,
+    };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
         const p = String(path);
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
+        if (p === "/api/downloads/source") return answerDownloadsSource(dlSource, _init);
         if (p === "/api/logs/level") {
             if (_init?.method === "PUT") {
                 let want = "";

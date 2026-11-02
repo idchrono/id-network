@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Core.Updates;
 
@@ -92,6 +93,48 @@ public static class UpdateOffers
         }
 
         return null; // newer release exists but publishes nothing for this platform → silently up-to-date
+    }
+
+    /// <summary>The announcement hash cross-check (plan client-update-sources #38): returns the hash the connected server's
+    /// authenticated announcement carries for <paramref name="platformKey"/> when it CONTRADICTS <paramref name="offer"/>, else null.
+    /// The check applies only when all of these hold — otherwise there is nothing to compare and the answer is null:
+    /// the announcement's <see cref="UpdateAnnouncement.BaseUrl"/> IS <paramref name="sourceUrl"/> (the root the offer was read from),
+    /// its version equals the offer's and it carries a hash for this platform. The source is matched by URL rather than by the
+    /// server key of its list entry: the BaseUrl travels inside the same authenticated message as the hashes, so the announcement
+    /// itself vouches for exactly that root — whichever way the entry got into the list (auto-added server entry or a manual entry
+    /// naming the same root) and without any keying the caller would have to thread through. URLs compare after canonicalization
+    /// (scheme/host case, default port, trailing slash); paths stay case-sensitive. http and https alike.</summary>
+    public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, string platformKey, UpdateOffer offer)
+    {
+        if (announcement?.Artifacts is null || offer is null || announcement.Version != offer.Version)
+        {
+            return null; // no announcement, or it speaks about another release — nothing to compare
+        }
+
+        var announcedRoot = CanonicalRoot(announcement.BaseUrl);
+        if (announcedRoot is null || announcedRoot != CanonicalRoot(sourceUrl))
+        {
+            return null; // the selected source is not the root the connected server announced (another server's, or a foreign manual one)
+        }
+
+        if (!announcement.Artifacts.TryGetValue(platformKey, out var announced) || string.IsNullOrWhiteSpace(announced))
+        {
+            return null; // the announcement carries no hash for this platform
+        }
+
+        return string.Equals(announced.Trim(), offer.Sha256.Trim(), StringComparison.OrdinalIgnoreCase) ? null : announced.Trim();
+    }
+
+    /// <summary>Comparable form of a downloads root: absolute http(s) only, scheme/host lower-cased and default port dropped by
+    /// <see cref="Uri"/>, query/fragment cut, exactly one trailing slash. Null when it is not such a URL.</summary>
+    private static string? CanonicalRoot(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            return null;
+        }
+
+        return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/";
     }
 
     /// <summary>The release to offer: the Latest marker wins when it names an existing version entry, else the newest stamp. Stamps are lexicographically sortable, so ordinal order IS chronological (cf. DownloadsCatalog's resolution rule).</summary>

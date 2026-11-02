@@ -4,8 +4,14 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
 sources:
+  - id: plan-client-update-sources
+    resource: https://github.com/idchrono/id-network/issues/38
+    title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
+  - id: public-downloads-source
+    resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
+    title: The server's public update source — the announced BaseUrl, set from the admin Downloads page or pinned by --public-downloads-url
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -283,13 +289,23 @@ location /downloads/ {               # optional: client downloads over HTTPS
   If a `?token=` (the admin code itself) was in them, treat that code as burned and rotate it
   (`deploy-server.sh … --web-token '<new>'`).
 - **`/downloads/` over HTTPS** (optional, additive). The downloads endpoint stays public on plain HTTP
-  `http://<host>:<dl-port>/downloads/` — client auto-update depends on that URL and is safe on it while a session feeds offers (the sha-256 comes from the authenticated control channel, [downloads endpoint](../features/client-updates/downloads-endpoint.md)) — but a
-  *manual* first install over plain HTTP is MITM-able. With the location above, hand out
-  `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json` must return the same bytes as
-  `http://<host>:8789/downloads/manifest.json`. Since plan #28 this location is also what makes **off-mesh update checks**
-  work: a session-less client fetches `{downloadsUrl}manifest.json` itself and accepts only CA-validated HTTPS (minted
-  configs stamp `downloadsUrl` from the request origin, so minting through NPM yields exactly this origin), verifying
-  artifacts against the hashes in that TLS-fetched manifest ([client self-update](../features/client-updates/client-self-update.md#off-mesh-update-checks-plan-28)).
+  `http://<host>:<dl-port>/downloads/`, but anything fetched from it in cleartext is MITM-able: a *manual* install,
+  and every client whose selected update source is that `http://` root (clients read new versions — and the
+  sha-256 they verify against — ONLY from their selected source's `manifest.json`; on the server's own http root
+  the authenticated announcement cross-checks those hashes, nothing else does —
+  [client self-update](../features/client-updates/client-self-update.md#trust-model-one-origin-the-selected-sources-manifest)).
+  With the location above, hand out `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json`
+  must return the same bytes as `http://<host>:8789/downloads/manifest.json`. **Then make it the server's public
+  update source** so clients use it automatically: admin UI → **Downloads** → *update source for clients* → **use
+  this page's address** (fills `https://<domain>/downloads/` when the admin UI is opened through this NPM host) →
+  save — or pin it at deploy time with `--public-downloads-url https://<domain>/downloads/` /
+  `IDNET_PUBLIC_DOWNLOADS_URL` (the UI then shows it read-only). The server announces that root as `BaseUrl`, pushes
+  it live to connected clients (`update-notify`), and every client that connects adds/updates it as its `server`
+  source — selected automatically when it had none — then checks it over CA-validated TLS
+  ([server → Public update source](../server/server.md#public-update-source)). Save it only once the location
+  above actually serves `/downloads/`: clients — and older clients that still download straight from the
+  announcement — fetch from exactly that root. Clients that already selected another source keep it; their users
+  can pick the https entry in the client's Updates card.
   The admin UI's Downloads tab also offers per-artifact **Download** buttons linking to
   `{origin}/downloads/{version}/{file}` on the same origin without any credential; those links work
   only where that origin actually proxies `/downloads/` — i.e., with this location in place — and will 404
@@ -342,7 +358,9 @@ location /downloads/ {               # optional: client downloads over HTTPS
    ([Nginx Proxy Manager in Docker](#nginx-proxy-manager-in-docker-bridge-network)) — and it all survives a reboot.
 9. **Advanced-tab hardening in place**: `access_log off;`, the four `more_set_headers` headers verified with
    `curl -sI`, old access logs with `session=`/`token=` deleted, NPM image tag pinned; optional HTTPS
-   `/downloads/` ([NPM hardening](#npm-hardening-advanced-tab)).
+   `/downloads/` ([NPM hardening](#npm-hardening-advanced-tab)) — and once it serves, the Downloads page's
+   *update source for clients* shows `https://<domain>/downloads/` as the effective root.
+
 
 ## Caveats
 

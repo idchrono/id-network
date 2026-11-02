@@ -17,10 +17,8 @@ public sealed record ClientConfig
     /// server the client trusts: a config whose key no longer matches the server must be re-imported.</summary>
     [JsonPropertyName("serverPubHex")] public required string ServerPubHex { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("name")] public string? Name { get; init; } // optional profile hint (also the device's DNS label)
-    /// <summary>Base url of the server's PUBLIC downloads area (plan off-mesh-updates #28), stamped by the web API from
-    /// the request origin at mint time — lets a client check for updates without a mesh session. Absent (null, omitted
-    /// on the wire) in configs minted before this change.</summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)][JsonPropertyName("downloadsUrl")] public string? DownloadsUrl { get; init; }
+    // No downloadsUrl (plan #38): the update origin is the client's own source list, fed by the server's announcement —
+    // a v1 config that still carries the key parses fine (unknown fields are ignored) and the value is dropped.
     [JsonPropertyName("network")] public required string Network { get; init; } // target hosted network — the client registers into it
     [JsonPropertyName("clientId")] public required string ClientId { get; init; } // stable id from the server's clients store (the revocation target)
     /// <summary>The client's X25519 PRIVATE key (server-generated), 32 bytes lowercase hex. The client's identity —

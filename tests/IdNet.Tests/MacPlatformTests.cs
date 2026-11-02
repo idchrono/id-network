@@ -229,7 +229,7 @@ public class MacPlatformTests
     public void Host_Wiring_Publishes_The_Inventory_And_The_App_Group_Capabilities()
     {
         var platform = new MacPlatform();
-        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), platform: platform);
+        var app = new DesktopApp(TempPath(), statsPath: TempPath(), accessRulesPath: TempPath(), platform: platform, updateSettingsPath: TempPath());
 
         Assert.True(platform.CurrentAppRoutes().IsEmpty); // not wired yet
         ClientHost.WireAppSplitTunnel(app, platform);
@@ -513,7 +513,7 @@ public class MacPlatformTests
     private static DesktopApp NewApp(out string profilesPath)
     {
         profilesPath = TempPath();
-        return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: new MacPlatform());
+        return new DesktopApp(profilesPath, statsPath: TempPath(), accessRulesPath: TempPath(), platform: new MacPlatform(), updateSettingsPath: TempPath());
     }
 
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-client-mac-test-" + Guid.NewGuid().ToString("N") + ".json");

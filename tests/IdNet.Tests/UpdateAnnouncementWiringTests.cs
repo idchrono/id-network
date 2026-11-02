@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
+using IdNet.Core.Settings;
 using IdNet.Server.Net;
 using IdNet.Core.Updates;
 using IdNet.Server.Web;
@@ -483,6 +484,138 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
 
                 Assert.Empty(await DrainQuietAsync(connB.GetStream())); // …pushes nothing
             }
+        }
+    }
+
+    // ---- public update source (plan client-update-sources #38 task 07) -------------------------------------------
+    // The announced BaseUrl is resolved by PublicDownloadsSource — the production provider Program.cs builds: pin
+    // (--public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL) > settings.json `publicDownloadsUrl` (the admin web ui) >
+    // http://{publicAddress}:{dl}/downloads/. Program.cs's top-level PushUpdate cannot be driven from a test, so the push
+    // test replays its one-line body on the source's Changed — the same seam the publish/address push tests above use.
+
+    [Fact]
+    public async Task Announced_BaseUrl_Is_Pin_Over_Stored_Value_Over_The_Http_Default()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var settingsPath = Path.Combine(_root, "data", "settings.json");
+        var settings = SettingsStore.Open(settingsPath);
+        using var state = new DownloadsState(DlDir);
+        var address = PublicAddress.Create(pinned: null); // no refresh loop: Observe stands in for detection
+        var source = new PublicDownloadsSource(pin: null, settings, () => address.Current, DlPort);
+
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: () => source.Announcement(state)); // Program.cs's provider; `source` swaps below
+
+        // Nothing pinned, nothing stored, no address yet → omitted (never an unresolvable URL).
+        Assert.Null(await RegisterOptionalAsync(fx, "none-pc", cts.Token));
+
+        // The operator stores the NPM root (any case / no trailing slash) → announced at once, no public address needed.
+        settings.Set(PublicDownloadsSource.SettingsKey, "HTTPS://Vpn.Example.com/downloads");
+        var stored = Assert.IsType<UpdateAnnouncement>(await RegisterOptionalAsync(fx, "stored-pc", cts.Token));
+        Assert.Equal("https://vpn.example.com/downloads/", stored.BaseUrl);
+        Assert.Equal(VNew, stored.Version);
+        Assert.Equal(Sha256(_linuxX64), stored.Artifacts["linux-x64"]); // hashes still come from the catalog
+
+        // The address is detected later — the stored value still wins over the http default.
+        address.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40000));
+        Assert.Equal("https://vpn.example.com/downloads/", (await RegisterOptionalAsync(fx, "stored2-pc", cts.Token))!.BaseUrl);
+
+        // The value survives a restart: a fresh store over the same file announces it too.
+        Assert.Equal("https://vpn.example.com/downloads/", new PublicDownloadsSource(null, SettingsStore.Open(settingsPath), () => null, DlPort).EffectiveBaseUrl);
+
+        // Cleared → back to http://{ip}:{dl}/downloads/.
+        settings.Set<string?>(PublicDownloadsSource.SettingsKey, null);
+        Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", (await RegisterOptionalAsync(fx, "default-pc", cts.Token))!.BaseUrl);
+
+        // A deploy-time pin wins over a stored value (the next boot's source, same settings file).
+        settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/");
+        var (pin, error) = PublicDownloadsSource.ResolvePin("https://Pin.Example.com/dl", envValue: "https://env.example.com/downloads/"); // the flag beats the env
+        Assert.Null(error);
+        source = new PublicDownloadsSource(pin, settings, () => address.Current, DlPort);
+        Assert.True(source.Pinned);
+        Assert.Equal("https://pin.example.com/dl/", (await RegisterOptionalAsync(fx, "pinned-pc", cts.Token))!.BaseUrl);
+    }
+
+    [Fact]
+    public async Task Changing_The_Stored_Source_Pushes_Update_Notify_With_The_New_BaseUrl_To_Live_Members()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var settings = SettingsStore.Open(Path.Combine(_root, "data", "settings.json"));
+        using var state = new DownloadsState(DlDir);
+        var address = PublicAddress.Create(pinned: FakePublicIp);
+        var source = new PublicDownloadsSource(pin: null, settings, () => address.Current, DlPort);
+        Func<UpdateAnnouncement?> provider = () => source.Announcement(state);
+
+        await using var fx = MeshServerFixture.Create(updateAnnouncement: provider);
+        source.Changed += () => fx.Server.SendToAll(new UpdateNotify { Announcement = provider() }); // Program.cs PushUpdate on this trigger
+
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "source-watcher", cts.Token);
+        using (conn)
+        {
+            Assert.Null(rej);
+            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", Assert.IsType<UpdateAnnouncement>(reg!.Update).BaseUrl); // registration: http default
+
+            settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/"); // the web ui saves the NPM root
+            var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(conn.GetStream(), cts.Token)).Announcement);
+            Assert.Equal("https://vpn.example.com/downloads/", pushed.BaseUrl);
+            Assert.Equal(VNew, pushed.Version);
+
+            settings.Set<string?>(PublicDownloadsSource.SettingsKey, null); // cleared → the push reverts to the http default
+            var reverted = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(conn.GetStream(), cts.Token)).Announcement);
+            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", reverted.BaseUrl);
+
+            settings.LogLevel = IdNet.Core.Logging.LogLevel.Warn; // another settings key changing is not an update-source change
+            Assert.Empty(await DrainQuietAsync(conn.GetStream()));
+        }
+    }
+
+    [Theory]
+    [InlineData("HTTPS://Vpn.Example.com/downloads", "https://vpn.example.com/downloads/")]
+    [InlineData("https://vpn.example.com:443/downloads/", "https://vpn.example.com/downloads/")]
+    [InlineData("http://203.0.113.7:8789/downloads", "http://203.0.113.7:8789/downloads/")]
+    [InlineData(" https://vpn.example.com/ ", "https://vpn.example.com/")]
+    public void Server_And_Client_Normalize_A_Source_Url_To_The_Same_Root(string raw, string expected)
+    {
+        // The client keys its server entry by the announced BaseUrl: both sides must agree on the canonical form.
+        Assert.Equal(expected, PublicDownloadsSource.TryNormalize(raw));
+        Assert.Equal(expected, IdNet.Client.Storage.UpdateSettings.NormalizeSourceUrl(raw));
+    }
+
+    [Theory]
+    [InlineData("ftp://vpn.example.com/downloads/")]
+    [InlineData("vpn.example.com/downloads/")]
+    [InlineData("https://user:pw@vpn.example.com/downloads/")]
+    [InlineData("https://vpn.example.com/downloads/?v=1")]
+    public async Task Server_Rejects_A_Malformed_Public_Downloads_Url_From_Flag_Or_Env_With_Exit_2_And_Usage(string bad)
+    {
+        var data = Path.Combine(_root, $"data-{Guid.NewGuid():N}");
+        var (flagExit, _, flagErr) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--data", data, PublicDownloadsSource.Flag, bad]);
+        var (envExit, _, envErr) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--data", data], env: (PublicDownloadsSource.EnvVar, bad));
+
+        Assert.Equal(2, flagExit);
+        Assert.Contains($"error: {PublicDownloadsSource.Flag} '{bad}' is not an absolute http(s) URL", flagErr);
+        Assert.Contains("self-hosted Home Lab Network, server side", flagErr); // usage echo, like other bad options
+        Assert.Equal(2, envExit);
+        Assert.Contains($"error: {PublicDownloadsSource.EnvVar} '{bad}' is not an absolute http(s) URL", envErr);
+        Assert.False(Directory.Exists(Path.Combine(data, "logs")), "a rejected option must fail before the server starts");
+    }
+
+    [Fact]
+    public async Task Server_Rejects_The_Public_Downloads_Url_Flag_Without_A_Value()
+    {
+        var (exit, _, stderr) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--data", Path.Combine(_root, "data-missing"), PublicDownloadsSource.Flag]);
+
+        Assert.Equal(2, exit);
+        Assert.Contains($"error: {PublicDownloadsSource.Flag} needs a URL", stderr);
+    }
+
+    private static async Task<UpdateAnnouncement?> RegisterOptionalAsync(MeshServerFixture fx, string hostname, CancellationToken ct)
+    {
+        var (cfg, kp) = fx.Mint();
+        var (conn, reg, rej) = await ControlClient.RawRegisterAsync(fx.Server, kp, Convert.FromHexString(cfg.ServerPubHex), cfg.Network, hostname, ct);
+        using (conn)
+        {
+            Assert.Null(rej);
+            return Assert.IsType<Registered>(reg).Update;
         }
     }
 

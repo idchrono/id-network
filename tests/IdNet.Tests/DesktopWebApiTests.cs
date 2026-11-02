@@ -38,7 +38,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         _accessRulesPath = tmp + "-rules.json"; // temp rule file — keep the test off ~/.config/idnet
         _portForwardsPath = tmp + "-forwards.json"; // same for port forwards: API writes must never touch the real user's file
         _routingPath = tmp + "-routing.json";   // same for routing: /api/routing writes must never touch the real user's file
-        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath);
+        _app = new DesktopApp(_profilesPath, accessRulesPath: _accessRulesPath, routingPath: _routingPath, portForwardsPath: _portForwardsPath, updateSettingsPath: tmp + "-update-settings.json");
     }
 
     public Task InitializeAsync()
@@ -239,9 +239,10 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         const string newer = "2099.12.31.235959"; // strictly newer than any real stamp (cf. UpdateServiceTests)
         _app.Updates.RidProvider = () => "linux-x64"; // internal test seam: pin this machine's RID so the offer deterministically lands…
-        var ann = new IdNet.Core.Protocol.UpdateAnnouncement { Version = newer, BaseUrl = "http://203.0.113.7:8789/downloads/", Artifacts = new Dictionary<string, string> { ["linux-x64"] = "aabbccdd" } };
+        _app.Updates.SourceProvider = () => "http://203.0.113.7:8789/downloads/"; // …from this source (seams only — this app's update-settings.json is never written)
+        _app.Updates.ManifestFetcher = _ => Task.FromResult<string?>(TestManifests.Json(newer, ("linux-x64", "idnet-client-linux-x64", "aabbccdd")));
 
-        _app.Updates.OnAnnouncement(ann); // offer lands → the stream must carry it…
+        await _app.Updates.CheckAsync(); // offer lands → the stream must carry it…
         var frame = await NextSseDataAsync(reader, "update", cts.Token);
         using (var doc = JsonDocument.Parse(frame))
         {
@@ -255,14 +256,15 @@ public class DesktopWebApiTests : IAsyncLifetime
         var b = JsonNode.Parse(await snap.Content.ReadAsStringAsync());
         Assert.True(JsonNode.DeepEquals(a, b), $"frame {frame} differs from GET /api/update");
 
-        _app.Updates.OnAnnouncement(null); // downloads switched off — the reset must ride too…
+        _app.Updates.Reset(); // the selected source changed — the reset must ride too…
         frame = await NextSseDataAsync(reader, "update", cts.Token);
         using (var doc = JsonDocument.Parse(frame))
         {
             Assert.Equal("up-to-date", doc.RootElement.GetProperty("state").GetString());
         }
 
-        _app.Updates.RidProvider = null; // restore the production RID detection on this app instance — no cross-test bleed via shared state
+        _app.Updates.RidProvider = null; // restore the production seams on this app instance — no cross-test bleed via shared state
+        _app.Updates.ManifestFetcher = null;
     }
 
     /// <summary>Reads SSE blocks (blank-line separated) until one carries `name` and returns its data; ": ping" comments form

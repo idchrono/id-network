@@ -6,17 +6,18 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The Android off-mesh selection surface (plan #28 task 06): ApkUpdate.SelectOfferFromManifest + ManifestBaseUrl are pure and live in
-/// the linked src/IdNet.Client.Droid/ApkUpdate.cs, so they run on the host runner exactly like ApkUpdateFlowTests drives the announcement side.
-/// The discipline mirrors it too — every no-offer case answers null WITHOUT throwing, and an offer built from a manifest is record-equal to the
-/// one an equivalent announcement builds, which is what makes both sources flow through UpdateFlow's single landing → download → verify → prompt
-/// pipeline unchanged (the device-side half of that pipeline stays on the manual-checks list, as it was before this task).</summary>
+/// <summary>The Android offer surface (plan #28 task 06, plan #38): UpdateFlow.CheckAsync fetches the SELECTED update source's manifest.json and
+/// decides through the pure ApkUpdate.SelectOfferFromManifest + ApkUpdate.AnnouncedHashConflict, which live in the linked
+/// src/IdNet.Client.Droid/ApkUpdate.cs and so run on the host runner. Every no-offer case answers null WITHOUT throwing; an offer is the
+/// strictly-newer android artifact of that source, verified later against the manifest's own hash — unless the connected server's announcement
+/// for the same root contradicts it (the device-side half of the pipeline stays on the manual-checks list).</summary>
 public class ApkUpdateOffMeshTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
     private const string Newer = "2099.12.31.235959";   // strictly newer than any real stamp (and than a dev build's "dev")
     private const string Older = "2025.12.31.235959";
-    private const string Base = "https://dl.example.test/downloads"; // the profile-stamped public origin (plan #28 task 02), trailing slash variants tested below
+    private const string Base = "https://dl.example.test/downloads"; // a selected https update source, trailing slash variants tested below
+    private const string ServerRoot = "http://203.0.113.7:8789/downloads/"; // the connected server's own (cleartext) downloads root, as its announcement carries it
 
     private static readonly byte[] ApkBytes = [1, 2, 3, 4, 5, 6, 7, 8]; // stand-in APK payload — the hash checks are content-agnostic
     private static string Sha(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
@@ -94,42 +95,44 @@ public class ApkUpdateOffMeshTests
         Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(unmarked, Base, Current)!.Sha256); // …and without a marker the newest stamp is offered (shared Core resolution)
     }
 
-    // ---- source resolution (profile-stamped origin → manifest base) -------------------------------------------------
+    // ---- announcement hash cross-check (the connected server's http source vs its own announcement) -------------------
 
     [Fact]
-    public void Stamped_Root_Wins_Else_Https_Well_Known_Path_Under_The_Server_Host()
+    public void The_Connected_Servers_Http_Source_Is_Cross_Checked_Against_The_Announced_Android_Hash()
     {
-        Assert.Equal($"{Base}/x", ApkUpdate.ManifestBaseUrl($"{Base}/x/", null));            // explicit root: trimmed, kept verbatim — it never falls through to the guess
-        Assert.Equal($"{Base}/x", ApkUpdate.ManifestBaseUrl($"  {Base}/x///  ", "192.0.2.7"));// blanks and extra slashes normalized; an explicit root still beats a host
-        Assert.Equal("https://net.example.test/downloads", ApkUpdate.ManifestBaseUrl("", " net.example.test ")); // no stamp → best-effort well-known path, HTTPS-only
-        Assert.Equal("https://192.0.2.7:8443/downloads", ApkUpdate.ManifestBaseUrl(null, "192.0.2.7:8443"));     // host:port rides along unchanged
-        Assert.Null(ApkUpdate.ManifestBaseUrl(null, null));                                   // nothing configured → nothing to check
-        Assert.Null(ApkUpdate.ManifestBaseUrl("   ", ""));                                    // blank is not a source either
-    }
-
-    // ---- source equivalence (a manifest offer IS an announcement offer downstream) -----------------------------------
-
-    [Fact]
-    public void Manifest_And_Announcement_Build_The_Same_Offer_For_The_Same_Release()
-    {
-        const string sha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-        var fromAnnouncement = ApkUpdate.SelectOffer(new UpdateAnnouncement
+        var real = Sha(ApkBytes);
+        var tampered = Sha([9, 9, 9]);
+        var announcement = new UpdateAnnouncement
         {
             Version = Newer,
-            BaseUrl = $"{Base}/",
-            Artifacts = new Dictionary<string, string> { ["android"] = sha },
-        }, Current);
+            BaseUrl = ServerRoot,
+            Artifacts = new Dictionary<string, string> { ["linux-x64"] = tampered, ["android"] = real },
+        };
+        var selected = ServerRoot.TrimEnd('/'); // UpdateFlow.CheckAsync hands the selected source over without its trailing slash
 
-        var fromManifest = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, sha)])), Base, Current);
+        var honest = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, real)])), selected, Current)!;
+        Assert.Equal($"{selected}/{Newer}/idnet-android.apk", honest.Url);                 // an http source is a source like any other
+        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, honest));     // agreeing hash → the offer lands
 
-        Assert.NotNull(fromAnnouncement);
-        Assert.Equal(fromAnnouncement, fromManifest); // record-equal triple — UpdateFlow's single landing → download → verify → prompt pipeline cannot tell the sources apart
+        var forged = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, tampered)])), selected, Current)!;
+        Assert.Equal(real, ApkUpdate.AnnouncedHashConflict(announcement, selected, forged)); // MITM'd manifest → rejected, naming the ANDROID entry's announced hash
 
+        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, Base, forged));          // a source the server did not announce: no cross-check, the manifest's hash rules
+        Assert.Null(ApkUpdate.AnnouncedHashConflict(null, selected, forged));              // no session announcement recorded: nothing to compare against
+        var older = ApkUpdate.SelectOfferFromManifest(Manifest(Older, (Older, [Android(Older, tampered)])), selected, "2025.01.01.000000")!;
+        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, older));       // the announcement speaks about another release
+    }
+
+    // ---- hash verification (a manifest offer's own hash gates the download) ---------------------------------------
+
+    [Fact]
+    public void A_Manifest_Offer_Verifies_The_Download_Against_The_Manifest_Hash()
+    {
         var real = Manifest(Newer, (Newer, [new DownloadArtifact { Platform = "android", File = ApkUpdate.ApkFileName, Sha256 = Sha(ApkBytes) }]));
         var withRealHash = ApkUpdate.SelectOfferFromManifest(real, Base, Current)!;
         Assert.True(ApkUpdate.Sha256Matches(new MemoryStream(ApkBytes), withRealHash.Sha256));   // a download of exactly these bytes verifies against the MANIFEST hash…
         byte[] tampered = [.. ApkBytes];
         tampered[^1] ^= 0xFF;
-        Assert.False(ApkUpdate.Sha256Matches(new MemoryStream(tampered), withRealHash.Sha256));   // …and swapped bytes still die at the same mismatch gate that deletes the staged file
+        Assert.False(ApkUpdate.Sha256Matches(new MemoryStream(tampered), withRealHash.Sha256));   // …and swapped bytes die at the mismatch gate that deletes the staged file
     }
 }

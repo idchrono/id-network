@@ -1,10 +1,10 @@
 // Downloads tab on the admin SPA (plan #27): every artifact row carries exactly one ghost download anchor pointing at the
 // public /downloads/{version}/{file} route with a download attribute named after the file — no query string or credential ever —
 // and when the endpoint is off there are zero such anchors anywhere while the off-state explainer still renders.
-import { cleanup, fireEvent } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DownloadsResponse } from "../types";
-import { renderAuthed, settle } from "./fakeServer";
+import { DL_DEFAULT_BASE, renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -73,5 +73,113 @@ describe("downloads page", () => {
         expect(document.querySelectorAll("a[download]")).toHaveLength(0); // no download anchor anywhere in the document
         expect(document.querySelectorAll(".card.page a.ghost")).toHaveLength(0); // and none inside the page card itself
         expect(document.body.textContent).toContain("The download endpoint is off"); // the existing explainer paragraph renders instead
+    });
+});
+
+// Plan #38 task 09 — the "update source for clients" section: the operator sees the BaseUrl clients are announced, can fill
+// this page's own /downloads/ address, save or clear it through PUT /api/downloads/source (fakeServer mirrors the route),
+// cannot touch it while --public-downloads-url pins it, and is warned whenever clients would fetch updates over plain http.
+describe("downloads page — update source for clients", () => {
+    const urlInput = () => document.querySelector<HTMLInputElement>("#dl-source-url")!;
+    const effective = () => document.querySelector("#dl-source-effective")?.textContent;
+    const warning = () => document.querySelector("#dl-source-http-warning");
+    const button = (label: string) => {
+        const btn = [...document.querySelectorAll<HTMLButtonElement>("#dl-source button")].find((b) => b.textContent?.trim() === label);
+        if (!btn) throw new Error(`no "${label}" button in the update-source section`);
+        return btn;
+    };
+    const sourcePuts = (fetchMock: ReturnType<typeof vi.fn>) =>
+        fetchMock.mock.calls
+            .filter(([path, init]) => String(path) === "/api/downloads/source" && (init as RequestInit | undefined)?.method === "PUT")
+            .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as unknown);
+    // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed tick.
+    const openSource = async () => {
+        await openTab("Downloads");
+        await waitFor(() => expect(effective()).toMatch(/^https?:\/\//));
+    };
+
+    it("shows the effective BaseUrl and the stored value of an https source, without the cleartext warning", async () => {
+        const stored = "https://vpn.example.com/downloads/";
+        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
+        await openSource();
+
+        expect(effective()).toBe(stored); // what clients are announced
+        expect(urlInput().value).toBe(stored); // the field starts from the stored value
+        expect(urlInput().disabled).toBe(false);
+        expect(warning()).toBeNull(); // https → no warning
+    });
+
+    it("'use this page's address' fills origin + /downloads/, save PUTs it and clear reverts to the plain download port", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn }); // nothing stored yet → the http default
+        await openSource();
+        expect(effective()).toBe(DL_DEFAULT_BASE);
+        expect(urlInput().value).toBe("");
+
+        fireEvent.click(button("use this page's address"));
+        const pageRoot = `${window.location.origin}/downloads/`;
+        expect(urlInput().value).toBe(pageRoot);
+
+        fireEvent.click(button("save"));
+        await settle();
+        expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }]); // exactly the filled value goes out
+        expect(effective()).toBe(pageRoot); // the server's answer becomes what the section shows clients get
+        expect(document.querySelector("#dl-source-error")?.textContent).toBe("");
+
+        fireEvent.click(button("clear"));
+        await settle();
+        expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }, { publicUrl: null }]); // clear sends an explicit null
+        expect(effective()).toBe(DL_DEFAULT_BASE);
+        expect(urlInput().value).toBe("");
+    });
+
+    it("an invalid URL is refused inline with the server's message and the announced source stays as it was", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        await openSource();
+
+        fireEvent.change(urlInput(), { target: { value: "ftp://files.example.com/downloads/" } });
+        fireEvent.click(button("save"));
+        await settle();
+
+        expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: "ftp://files.example.com/downloads/" }]);
+        expect(document.querySelector("#dl-source-error")?.textContent).toContain("is not an absolute http(s) URL");
+        expect(effective()).toBe(DL_DEFAULT_BASE);
+    });
+
+    it("pinned by the server option: the field shows the pin read-only with the note and nothing can be sent", async () => {
+        const pin = "https://pinned.example.com/downloads/";
+        const { fetchMock } = await renderAuthed({
+            "/api/downloads": downloadsOn,
+            "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
+        });
+        await openSource();
+
+        expect(effective()).toBe(pin);
+        expect(urlInput().value).toBe(pin); // the pin, not the overridden stored value
+        expect(urlInput().disabled).toBe(true);
+        expect(document.querySelector("#dl-source-pinned")?.textContent).toContain("pinned by the server option");
+        for (const label of ["use this page's address", "save", "clear"]) expect(button(label).disabled).toBe(true);
+        fireEvent.click(button("save"));
+        await settle();
+        expect(sourcePuts(fetchMock)).toEqual([]);
+    });
+
+    it("warns while clients would fetch over plain http — the effective default or a typed http value — and not for https", async () => {
+        await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{ip}:{dl}/downloads/ default
+        await openSource();
+        expect(warning()?.textContent).toContain("plain http");
+
+        fireEvent.change(urlInput(), { target: { value: "https://vpn.example.com/downloads/" } });
+        expect(warning()).toBeNull();
+
+        fireEvent.change(urlInput(), { target: { value: "http://vpn.example.com/downloads/" } });
+        expect(warning()?.textContent).toContain("plain http");
+    });
+
+    it("is absent while the download endpoint is off and its route is never called", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOff });
+        await openTab("Downloads"); // the off branch has no section, so nothing to wait for
+
+        expect(document.querySelector("#dl-source")).toBeNull();
+        expect(fetchMock.mock.calls.some(([path]) => String(path) === "/api/downloads/source")).toBe(false);
     });
 });

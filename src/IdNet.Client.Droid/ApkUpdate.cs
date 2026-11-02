@@ -1,5 +1,4 @@
 using System.Security.Cryptography;
-using IdNet.Core;
 using IdNet.Core.Protocol;
 using IdNet.Core.Updates;
 
@@ -7,11 +6,10 @@ namespace IdNet.Client.Droid;
 
 /// <summary>Pure (Android-free) half of the Android APK update flow — plan client-auto-update task 13. The Droid app hosts the shared
 /// DesktopApp via AppHost and DOES reference IdNet.Client.Core, but this file deliberately stays free of any Android type so it compiles
-/// into the host test project too (tests/IdNet.Tests links this file): offer selection for the "android" platform key from either offer
-/// source — a live session's announcement or an off-mesh manifest.json (plan #28 task 06) — SHA-256 verification of a downloaded artifact
-/// against THE hash that offer carries (the authenticated announcement's while a session feeds offers; the TLS-fetched manifest's when
-/// off-mesh — CA-validated TLS replaces channel trust there, same dual-source reality as desktop), and the PackageInstaller session result
-/// mapping. Real-device glue lives in UpdateFlow.cs / ApkInstaller.cs / MainActivity.</summary>
+/// into the host test project too (tests/IdNet.Tests links this file): offer selection for the "android" platform key from the selected
+/// update source's manifest.json — the only origin of new versions (plan #38; a registration announcement is never an offer) — the
+/// announcement hash cross-check for that offer, SHA-256 verification of a downloaded artifact against THE hash the offer carries, and the
+/// PackageInstaller session result mapping. Real-device glue lives in UpdateFlow.cs / ApkInstaller.cs / MainActivity.</summary>
 public static class ApkUpdate
 {
     /// <summary>This platform's key in an announcement's artifact map (plan client-auto-update: linux-x64 | … | android).</summary>
@@ -36,8 +34,8 @@ public static class ApkUpdate
     /// <summary><c>PackageInstaller.STATUS_FAILURE_ABORTED</c>: the user declined the system dialog — not an error worth a red line.</summary>
     public const int StatusFailureAborted = 3;
 
-    /// <summary>An offer for THIS app: announced version stamp, its ANNOUNCEMENT SHA-256 (the only hash a download may be verified
-    /// against) and where to fetch the APK. Mirrors UpdateService.Available on desktop.</summary>
+    /// <summary>An offer for THIS app: version stamp, the SHA-256 the selected source's manifest publishes for it (the only hash a download
+    /// may be verified against) and where to fetch the APK. Mirrors UpdateService.Available on desktop.</summary>
     public sealed record Offer(string Version, string Sha256, string Url);
 
     /// <summary>Maps a session result to the user-facing failure text, or null when it is not a failure (pending user action, success, the user's own
@@ -59,49 +57,29 @@ public static class ApkUpdate
         return reason is null ? null : string.IsNullOrWhiteSpace(message) ? reason : $"{reason}: {message}";
     }
 
-    /// <summary>Picks THIS app's offer out of an announcement: null (silently up-to-date — no error state) when the server publishes
-    /// nothing, announces no "android" entry, or the stamp is not STRICTLY newer than this build. Same rules as UpdateService.OnAnnouncement.</summary>
-    public static Offer? SelectOffer(UpdateAnnouncement? announcement, string currentVersion)
-    {
-        if (announcement is null || !announcement.Artifacts.TryGetValue(PlatformKey, out var sha256) || string.IsNullOrWhiteSpace(sha256))
-        {
-            return null; // no artifacts / no android entry — silently up-to-date, exactly like a desktop machine with no published RID
-        }
-
-        if (AppVersion.Compare(announcement.Version, currentVersion) <= 0)
-        {
-            return null; // equal or older stamp: never offer a downgrade or a reinstall of the same build
-        }
-
-        var url = $"{announcement.BaseUrl.TrimEnd('/')}/{announcement.Version}/{ApkFileName}"; // BaseUrl already ends in /downloads/ — trim so no doubled separator
-        return new Offer(announcement.Version, sha256.Trim(), url);
-    }
-
-    /// <summary>Resolves the manifest base for an off-mesh check against the profile-stamped origin (plan #28 task 06) — mirrors
-    /// UpdateService.CheckOffMeshAsync's resolution verbatim: the stamped root wins (trailing slash trimmed), else best-effort the well-known
-    /// path under the server host over HTTPS only, null when neither stands configured. The fetcher appends <c>/manifest.json</c>; a failed
-    /// EXPLICIT source must never fall through to the guess.</summary>
-    public static string? ManifestBaseUrl(string? downloadsUrl, string? serverHost) =>
-        !string.IsNullOrWhiteSpace(downloadsUrl) ? downloadsUrl!.Trim().TrimEnd('/')
-      : !string.IsNullOrWhiteSpace(serverHost) ? $"https://{serverHost!.Trim()}/downloads"
-      : null;
-
-    /// <summary>Picks THIS app's offer out of fetched manifest.json text (plan #28 task 06): the exact null-on-no-offer discipline of
-    /// <see cref="SelectOffer"/> — missing/empty/malformed document, no "android" artifact in the offered release, equal/older stamp or a
-    /// blank download root all answer null (silently up-to-date), and it NEVER throws across that surface. Delegates to Core's shared
-    /// <see cref="UpdateOffers.SelectOffer(string?, string?, string, string)"/> with platform key <see cref="PlatformKey"/> so version comparison and release resolution can
-    /// not drift from desktop's. Unlike the announcement side, which reconstructs the file name from the deploy contract, here the manifest
-    /// names each release's files explicitly — <c>{manifestBase}/{version}/{file}</c> is honored as published.</summary>
+    /// <summary>Picks THIS app's offer out of the selected update source's fetched manifest.json text (plan #28 task 06, plan #38): a
+    /// missing/empty/malformed document, no "android" artifact in the offered release, an equal/older stamp (only a STRICTLY newer one is
+    /// offered) or a blank download root all answer null (silently up-to-date), and it NEVER throws across that surface. Delegates to Core's
+    /// shared <see cref="UpdateOffers.SelectOffer(string?, string?, string, string)"/> with platform key <see cref="PlatformKey"/> so version
+    /// comparison and release resolution can not drift from desktop's. The manifest names each release's files explicitly —
+    /// <c>{manifestBase}/{version}/{file}</c> is honored as published.</summary>
     public static Offer? SelectOfferFromManifest(string? manifestJson, string? manifestBaseUrl, string currentVersion)
     {
         var offer = UpdateOffers.SelectOffer(manifestJson, manifestBaseUrl, PlatformKey, currentVersion); // malformed JSON included: selection degrades to null across that whole surface
         return offer is null ? null : new Offer(offer.Version, offer.Sha256, offer.Url);
     }
 
+    /// <summary>The announcement hash cross-check for an offer taken from <paramref name="sourceUrl"/> (plan #38, shared with desktop through
+    /// <see cref="UpdateOffers.AnnouncedHashConflict"/>): when the connected server's last announcement vouches for exactly that root and the
+    /// offer's version and carries an "android" hash that differs from the manifest's, the announced hash is returned and the offer must be
+    /// rejected; null = no conflict (agreeing hash, another root, another version, or no announcement / no android entry).</summary>
+    public static string? AnnouncedHashConflict(UpdateAnnouncement? announcement, string? sourceUrl, Offer offer) =>
+        UpdateOffers.AnnouncedHashConflict(announcement, sourceUrl, PlatformKey, new UpdateOffer(offer.Version, offer.Sha256, offer.Url));
+
     /// <summary>Streams <paramref name="data"/> through SHA-256 and compares (case-insensitive) against the expected hex digest. True = verified,
     /// false = mismatch or malformed expectation — a caller that got false must discard the artifact. The ONLY accepted hash is the one carried by
-    /// the update offer being applied: the authenticated registration announcement's while sessions feed offers, the TLS-fetched manifest's when
-    /// off-mesh (plan #28). This check is what makes swapping bytes on the unauthenticated download URL detectable.</summary>
+    /// the update offer being applied — the selected source's manifest's (plan #38). This check is what makes swapping bytes on the
+    /// unauthenticated download URL detectable.</summary>
     public static bool Sha256Matches(Stream data, string expectedSha256Hex)
     {
         if (string.IsNullOrWhiteSpace(expectedSha256Hex))
