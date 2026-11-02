@@ -222,6 +222,11 @@ internal static class DownloadsEndpoints
             var url = v.ValueKind == JsonValueKind.String ? v.GetString() : null;
             if (!src.TrySetStored(url))
             {
+                if (PublicDownloadsSource.LoopbackHost(url) is { } host)
+                {
+                    return ApiResults.Err(ctx, $"publicUrl '{url}' {PublicDownloadsSource.LoopbackReason(host)}", StatusCodes.Status400BadRequest);
+                }
+
                 return ApiResults.Err(ctx, $"publicUrl '{url}' is not an absolute http(s) URL without user info, query or fragment (e.g. https://vpn.example.com/downloads/)", StatusCodes.Status400BadRequest);
             }
 

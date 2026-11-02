@@ -115,10 +115,10 @@ function answerSecurity(state: SecurityState, p: string, init?: RequestInit) {
 
 // ---- /api/downloads/source (plan #38 task 09) -------------------------------------------------------------------
 // A mirror of DownloadsEndpoints' source routes over a live state seeded from overrides["/api/downloads/source"]: PUT
-// 409s while pinned, clears on null/blank back to DL_DEFAULT_BASE (the server's http://{ip}:{dl}/downloads/ fallback),
+// 409s while pinned, clears on null/blank back to DL_DEFAULT_BASE (the server's mesh root http://{overlayIp}:{web}/downloads/),
 // 400s anything but an absolute http(s) URL without user info/query/fragment, and otherwise stores it normalized
 // (lower-case scheme/host — URL does that — plus a trailing /). Error strings are the server's own wording.
-export const DL_DEFAULT_BASE = "http://203.0.113.10:8789/downloads/";
+export const DL_DEFAULT_BASE = "http://100.64.0.1:8787/downloads/";
 
 interface DownloadsSourceState {
     publicUrl: string | null;

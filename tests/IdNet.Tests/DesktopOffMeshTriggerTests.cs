@@ -248,25 +248,33 @@ public sealed class DesktopUpdateSourceSessionTests
 
         /// <summary>Starts the server (announcing <paramref name="announcement"/>), seeds <paramref name="sources"/> (first = selected),
         /// stores the minted profile as the active one and opens the app; nothing connects yet.</summary>
-        public void Start(UpdateAnnouncement announcement, Func<string, string?> manifest, params string[] sources)
+        public void Start(UpdateAnnouncement announcement, Func<string, string?> manifest, params string[] sources) =>
+            Start(() => announcement, manifest, (settings, _) =>
+            {
+                foreach (var s in sources)
+                {
+                    settings.Add(s);
+                }
+            });
+
+        /// <summary>The core of the overload above: the server announces whatever <paramref name="announcement"/> resolves per
+        /// registration; <paramref name="seed"/> writes update-settings.json (given the profile's server key) before the app opens.
+        /// A null <paramref name="manifest"/> leaves the production manifest fetcher (a real HTTP GET) in place.</summary>
+        public void Start(Func<UpdateAnnouncement?> announcement, Func<string, string?>? manifest, Action<UpdateSettings, string> seed)
         {
-            Fx = MeshServerFixture.Create(updateAnnouncement: () => announcement);
+            Fx = MeshServerFixture.Create(updateAnnouncement: announcement);
             var (cfg, _) = Fx.Mint("update-src");
             ServerKey = cfg.ServerPubHex;
             var profile = ProfileStore.FromClientConfig(cfg with { TcpPort = Fx.Server.TcpPort, UdpPort = Fx.Server.UdpPort });
             ProfileStore.Save([profile], profile.Id, Path.Combine(Dir, "profiles.json"));
 
-            var settings = new UpdateSettings(SettingsPath);
-            foreach (var s in sources)
-            {
-                settings.Add(s);
-            }
+            seed(new UpdateSettings(SettingsPath), ServerKey);
 
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), new RecordingPlatform(),
                 updateSettingsPath: SettingsPath, connectionStatePath: Path.Combine(Dir, "connection-state.json"),
                 updateCheckInterval: TimeSpan.FromHours(6), // no timer fire inside a test: every check below is event-driven
-                manifestFetcher: url => { Fetched.Enqueue(url); return Task.FromResult(manifest(url)); });
+                manifestFetcher: manifest is null ? null : url => { Fetched.Enqueue(url); return Task.FromResult(manifest(url)); });
             App.Updates.RidProvider = () => "linux-x64";
             App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json"); // keep engine-side state out of the real user config dir
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
@@ -283,6 +291,36 @@ public sealed class DesktopUpdateSourceSessionTests
 
         public int FetchesOf(string root) => Fetched.Count(u => u == root + "manifest.json");
 
+        // ---- issue #40: the server half wired as Program.cs does with --web --dl and no public update source ----
+
+        public IdNet.Server.Web.WebServer? Web;
+        private IdNet.Server.Web.DownloadsState? _downloads;
+
+        /// <summary>The root the server announces for its bound mesh listener (Program.cs's PublicDownloadsSource mesh-root lambda).</summary>
+        public string MeshRoot => $"{Web!.MeshUrl}/downloads/";
+
+        /// <summary>Publishes <paramref name="artifact"/> as <paramref name="version"/>'s linux-x64 client into a temp downloads dir
+        /// (the upload kernel), then starts the server whose announcement is a PublicDownloadsSource with no pin and nothing stored —
+        /// so its BaseUrl is the mesh root of a real web host whose mesh listener binds <paramref name="meshIp"/> (port 0) and serves
+        /// /downloads/ — and opens the app with the production manifest fetcher.</summary>
+        public void StartMeshServed(IPAddress meshIp, string version, byte[] artifact, Action<UpdateSettings, string> seed)
+        {
+            var dlDir = Path.Combine(Dir, "server-downloads");
+            var publisher = new IdNet.Server.Web.ReleasePublisher(dlDir);
+            publisher.Stage(version, UpdateService.FileNameForRid("linux-x64"), new MemoryStream(artifact));
+            publisher.Publish(version);
+
+            var settings = IdNet.Core.Settings.SettingsStore.Open(Path.Combine(Dir, "server-settings.json"));
+            var state = _downloads = new IdNet.Server.Web.DownloadsState(dlDir);
+            IdNet.Server.Web.WebServer? web = null;
+            var source = new IdNet.Server.Web.PublicDownloadsSource(pin: null, settings, () => web?.MeshUrl is { } meshUrl ? $"{meshUrl}/downloads/" : null); // Program.cs verbatim
+            Start(() => source.Announcement(state), manifest: null, seed);
+            web = Web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(0, "mesh-root-token", Fx.Server, new StubClientAdmin(),
+                DownloadsEnabled: true, DownloadsDir: dlDir, DownloadsState: state, Settings: settings, DownloadsSource: source));
+            web.Start();
+            web.StartMeshListener(meshIp, 0); // the exit node is up: its overlay IP (a loopback alias here) is bound before the client connects
+        }
+
         public async ValueTask DisposeAsync()
         {
             if (App is not null)
@@ -291,6 +329,13 @@ public sealed class DesktopUpdateSourceSessionTests
                 App.Engine.Shutdown();
                 App.Dispose();
             }
+
+            if (Web is not null)
+            {
+                await Web.DisposeAsync();
+            }
+
+            _downloads?.Dispose();
 
             if (Fx is not null)
             {
@@ -439,6 +484,101 @@ public sealed class DesktopUpdateSourceSessionTests
         Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State);
         Assert.Equal(new UpdateService.Available(Announced, foreignSha, $"{OtherRoot}{Announced}/idnet-client-linux-x64"), sc.App.Updates.Update);
         Assert.Equal(0, sc.FetchesOf(ServerRoot));
+    }
+
+    // ---- issue #40: the announced mesh root end to end, over the real transport (no fetch seam) ---------------------------
+
+    private const string MeshAlias = "127.0.0.2";                        // stands in for the exit node's overlay IP the web host's mesh listener binds
+    private const string OldDlRoot = "http://127.0.0.4:8789/downloads/"; // the pre-#40 dedicated downloads port — nothing listens there any more
+
+    /// <summary>A connected desktop client with no update source: the server (--web --dl, no public source) announces the mesh root
+    /// of its web host; the client adds it as the server's source and selects it, its real manifest fetch finds the newer published
+    /// release, the announcement cross-check agrees, and the artifact is downloaded from the mesh listener and hash-verified.</summary>
+    [Fact]
+    public async Task The_Announced_Mesh_Root_Is_Added_Checked_And_Its_Artifact_Downloaded_From_The_Mesh_Listener()
+    {
+        if (!LoopAliasAvailable(MeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        var artifact = new byte[200_000]; // larger than one 80 KiB read buffer — the streamed hash crosses chunk boundaries
+        for (int i = 0; i < artifact.Length; i++)
+        {
+            artifact[i] = (byte)(i * 31 % 251);
+        }
+
+        var sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(artifact)).ToLowerInvariant();
+        await using var sc = new Scenario();
+        sc.StartMeshServed(IPAddress.Parse(MeshAlias), Announced, artifact, (_, _) => { }); // empty source list
+        sc.App.Updates.TempDirectory = sc.Dir;
+
+        await sc.ConnectAsync(); // registration announces the mesh root → added, auto-selected, checked over HTTP at once
+        await ControlClient.WaitUntilAsync(() => sc.App.Updates.State != UpdateService.Status.UpToDate, CancellationToken.None, 20_000);
+
+        var root = sc.MeshRoot;
+        Assert.StartsWith($"http://{MeshAlias}:", root);
+        AssertSettingsFile(sc, root); // the one server entry, keyed by the profile's server key, selected
+        Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State); // not Error: the cross-check below agreed
+        Assert.Equal(new UpdateService.Available(Announced, sha, $"{root}{Announced}/idnet-client-linux-x64"), sc.App.Updates.Update);
+        var announcement = sc.App.Updates.LastAnnouncement!; // the cross-check applied: same root and version as the offer, same hash
+        Assert.Equal(root, announcement.BaseUrl);
+        Assert.Equal(Announced, announcement.Version);
+        Assert.Equal(sha, announcement.Artifacts["linux-x64"]);
+
+        var staged = await sc.App.Updates.DownloadAsync(); // the Download button: a real GET from the mesh listener, hashed as it streams
+        Assert.NotNull(staged);
+        Assert.Null(sc.App.Updates.Error);
+        Assert.Equal(artifact, await File.ReadAllBytesAsync(staged));
+        Assert.Equal(staged, sc.App.Updates.StagedFile);
+        Assert.Equal(UpdateService.Status.UpdateAvailable, sc.App.Updates.State);
+    }
+
+    /// <summary>A client upgraded from a pre-#40 server: its selected server source still points at the dedicated :8789 downloads
+    /// port. Registering with that server (same key) rewrites the entry in place to the announced mesh root — still selected, no
+    /// second entry — and the woken check reaches the new root.</summary>
+    [Fact]
+    public async Task A_Selected_8789_Server_Source_Is_Rewritten_In_Place_To_The_Announced_Mesh_Root()
+    {
+        if (!LoopAliasAvailable(MeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        await using var sc = new Scenario();
+        sc.StartMeshServed(IPAddress.Parse(MeshAlias), Announced, [1, 2, 3, 4, 5], (settings, serverKey) => settings.UpsertServer(serverKey, OldDlRoot));
+        Assert.Equal(OldDlRoot, sc.App.UpdateSettings.SelectedSource);
+
+        await sc.ConnectAsync();
+        await ControlClient.WaitUntilAsync(() => sc.App.Updates.State == UpdateService.Status.UpdateAvailable, CancellationToken.None, 20_000); // only the mesh root can offer — :8789 refuses
+
+        AssertSettingsFile(sc, sc.MeshRoot); // the same server entry, rewritten in place; the selection followed it
+        Assert.StartsWith(sc.MeshRoot, sc.App.Updates.Update!.Url);
+    }
+
+    /// <summary>Escape clause (as in MeshListenerWebApiTests): Linux and Windows bind any 127.0.0.x unprivileged; macOS only
+    /// explicitly aliased lo0 addresses — probe once, skip the mesh-root tests when absent.</summary>
+    private static bool LoopAliasAvailable(string ip)
+    {
+        try
+        {
+            var probe = new TcpListener(IPAddress.Parse(ip), 0);
+            probe.Start();
+            probe.Stop();
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
+
+    // The server web host only needs an IClientAdmin for its plumbing — no admin surface is hit here.
+    private sealed class StubClientAdmin : IdNet.Core.Coordination.IClientAdmin
+    {
+        public IdNet.Core.Coordination.ClientConfig CreateClient(string name, string serverHost) => throw new NotSupportedException();
+        public IReadOnlyList<IdNet.Core.Coordination.ClientRecord> GetClients() => [];
+        public bool RevokeClient(string clientId) => false;
     }
 
     /// <summary>update-settings.json on disk holds exactly one server entry for <paramref name="root"/> keyed by the profile's server key, and selects it.</summary>

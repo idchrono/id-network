@@ -56,12 +56,18 @@ function UpdateSourceSection() {
             <p>
                 The downloads root this server announces to clients as their update source — they read its manifest.json for
                 new releases. Behind a reverse proxy use its public https address (e.g. https://vpn.example.com/downloads/);
-                clear the field to fall back to this server's plain download port.
+                clear the field to fall back to this server's own mesh address.
             </p>
             <p>
                 {"clients get: "}
-                <span className="mono" id="dl-source-effective">{effective || "— (no address known yet)"}</span>
+                <span className="mono" id="dl-source-effective">{effective || "— (exit node not up yet)"}</span>
             </p>
+            {data && !pinned && !data.publicUrl && (
+                <p className="dim" id="dl-source-default">
+                    nothing set: the default is this server&apos;s mesh address on the web port, reachable only by clients that are
+                    already connected — set a public address for clients to update from anywhere.
+                </p>
+            )}
             <div className="field">
                 <label>public downloads url</label>
                 <input
@@ -300,7 +306,7 @@ export default function DownloadsPage() {
                 // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
                 <>
                     <h2>downloads</h2>
-                    <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl [PORT] (default 8789), or set IDNET_DL=1 (+ IDNET_DL_PORT, IDNET_DL_DIR) in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
+                    <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl together with --web, or set IDNET_DL=1 (+ IDNET_DL_DIR) next to the web ui's settings in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
                 </>
             ) : (
                 <>

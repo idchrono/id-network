@@ -103,6 +103,11 @@ public sealed class WebServer : IAsyncDisposable
     /// <summary>The resolved URL of the running mesh host, or null while it is down — tests hit this when bound with port 0.</summary>
     public string? MeshUrl { get { lock (_meshGate) { return _meshApp?.Urls.FirstOrDefault(); } } }
 
+    /// <summary>Raised after the mesh listener came up, moved to a new endpoint, or went down (stop, dispose, or a failed rebind
+    /// that left it down) — never for an idempotent same-endpoint call or a stop with nothing bound. Raised outside the gate, so a
+    /// handler may read <see cref="MeshUrl"/> (Program.cs re-announces the mesh downloads root through it, issue #40).</summary>
+    public event Action? MeshListenerChanged;
+
     /// <summary>Binds (or rebinds) the second Kestrel host on an explicit overlay address. Idempotent: calling it again with the
     /// same ip+port is a no-op; a different one stops the previous bind first, so at most ONE mesh listener ever exists and every
     /// transition releases what it replaced (rebind = stop-then-start under the gate). The loopback host is untouched. Throws on a
@@ -115,46 +120,64 @@ public sealed class WebServer : IAsyncDisposable
             throw new ArgumentException("the mesh listener must bind an explicit overlay address — wildcard binds are forbidden", nameof(ip));
         }
 
-        lock (_meshGate)
+        var changed = false;
+        try
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            lock (_meshGate)
             {
-                throw new ObjectDisposedException(nameof(WebServer), "cannot start the mesh listener on a disposed web server");
-            }
+                if (Volatile.Read(ref _disposed) != 0)
+                {
+                    throw new ObjectDisposedException(nameof(WebServer), "cannot start the mesh listener on a disposed web server");
+                }
 
-            if (_meshApp is not null && _meshPort == port && IPAddress.Equals(_meshIp, ip))
-            {
-                return; // idempotent rebind — same address already serving
-            }
+                if (_meshApp is not null && _meshPort == port && IPAddress.Equals(_meshIp, ip))
+                {
+                    return; // idempotent rebind — same address already serving
+                }
 
-            DisposeMeshLocked(); // stop-then-start: rebinding to an identical endpoint must never race the old bind for it
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
-            builder.Logging.ClearProviders(); // same rule as loopback: no Kestrel noise on the CLI console
-            builder.WebHost.ConfigureKestrel(k => k.Listen(ip, port)); // explicit overlay address only — never Loopback (that host exists), never Any
-            var app = builder.Build();
-            MapRoutes(app); // identical route table + token: full parity with loopback by construction
-            try
-            {
-                app.Start(); // resolves an ephemeral port 0 into the real one before we publish it below
-            }
-            catch
-            {
-                DisposeMeshCore(app); // a failed bind must not leak its host — previous listener already stopped above, so mesh is simply down
-                throw;
-            }
+                changed = DisposeMeshLocked(); // stop-then-start: rebinding to an identical endpoint must never race the old bind for it
+                var builder = WebApplication.CreateBuilder(new WebApplicationOptions { Args = [] });
+                builder.Logging.ClearProviders(); // same rule as loopback: no Kestrel noise on the CLI console
+                builder.WebHost.ConfigureKestrel(k => k.Listen(ip, port)); // explicit overlay address only — never Loopback (that host exists), never Any
+                var app = builder.Build();
+                MapRoutes(app); // identical route table + token: full parity with loopback by construction
+                try
+                {
+                    app.Start(); // resolves an ephemeral port 0 into the real one before we publish it below
+                }
+                catch
+                {
+                    DisposeMeshCore(app); // a failed bind must not leak its host — previous listener already stopped above, so mesh is simply down
+                    throw;
+                }
 
-            _meshApp = app;
-            _meshIp = ip;
-            _meshPort = ResolveBoundPort(app.Urls.FirstOrDefault(), fallback: port);
+                _meshApp = app;
+                _meshIp = ip;
+                _meshPort = ResolveBoundPort(app.Urls.FirstOrDefault(), fallback: port);
+                changed = true;
+            }
+        }
+        finally
+        {
+            if (changed)
+            {
+                MeshListenerChanged?.Invoke(); // outside the gate — also when a failed rebind took the previous listener down
+            }
         }
     }
 
     /// <summary>Stops and releases the mesh listener (idempotent — a no-op when nothing is bound). The loopback host keeps serving.</summary>
     public void StopMeshListener()
     {
+        bool changed;
         lock (_meshGate)
         {
-            DisposeMeshLocked();
+            changed = DisposeMeshLocked();
+        }
+
+        if (changed)
+        {
+            MeshListenerChanged?.Invoke();
         }
     }
 
@@ -170,8 +193,8 @@ public sealed class WebServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Closes the current mesh host and clears its fields. Caller holds <see cref="_meshGate"/>.</summary>
-    private void DisposeMeshLocked()
+    /// <summary>Closes the current mesh host and clears its fields; true when one was up. Caller holds <see cref="_meshGate"/>.</summary>
+    private bool DisposeMeshLocked()
     {
         var app = _meshApp;
         if (app is not null)
@@ -182,6 +205,7 @@ public sealed class WebServer : IAsyncDisposable
         _meshApp = null;
         _meshIp = null;
         _meshPort = null;
+        return app is not null;
     }
 
     private static void DisposeMeshCore(WebApplication app)
@@ -198,9 +222,15 @@ public sealed class WebServer : IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
+            bool meshWasUp;
             lock (_meshGate)
             {
-                DisposeMeshLocked(); // mesh host down first — the overlay stops answering before loopback goes away
+                meshWasUp = DisposeMeshLocked(); // mesh host down first — the overlay stops answering before loopback goes away
+            }
+
+            if (meshWasUp)
+            {
+                MeshListenerChanged?.Invoke();
             }
 
             try { await _app.StopAsync(TimeSpan.FromSeconds(3)); } catch { /* shutting down anyway */ }
@@ -243,6 +273,7 @@ public sealed class WebServer : IAsyncDisposable
         MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
         DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)
         AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
+        PublicDownloadsEndpoints.Map(app, o, _ui); // GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} — public, outside the /api session gate (issue #40); unmapped while downloads are off
 
         // ---- Static UI (embedded; the catch-all loses to the more specific /api and /join routes) ----
         app.MapGet("/", () => _ui.Serve("index.html"));

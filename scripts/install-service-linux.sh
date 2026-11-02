@@ -27,7 +27,6 @@ WEB_ENV_FILE="/etc/idnet/web.env"    # where WEB_TOKEN is persisted (0600 root:r
 TRUST_PROXY=()                       # server role: --web-trust-proxy entries (IP|CIDR), repeatable; syntax validated by the server at startup
 
 # Server downloads-endpoint options (client-artifact hosting, plan client-auto-update). Client roles ignore them.
-DL_PORT=""                           # /downloads port; empty = default 8789 (server role)
 DL_DIR="/var/lib/idnet-downloads"    # dir holding published client artifacts + manifest.json — OUTSIDE $DATA_DIR so backups stay small
 DL_EXPLICIT=false                    # --dl/--dl-dir were passed (client roles: noted as ignored)
 
@@ -59,8 +58,10 @@ Options (all roles):
 Server options:
   --tcp PORT        control TCP port (default 7443)
   --udp PORT        data UDP port (default 7443)
-  --dl [PORT]       client-artifact downloads endpoint (/downloads; default on, port 8789). Server role
-                    only — other roles print a note and ignore it. The unit gets IDNET_DL=1 + the port.
+  --dl              client-artifact downloads (default on), served by the web UI under /downloads/ — no own
+                    port (a PORT after --dl is an old option: accepted and ignored with a note). Needs the
+                    web UI: with --web off the unit gets no IDNET_DL. Server role only — other roles print
+                    a note and ignore it. The unit gets IDNET_DL=1 + IDNET_DL_DIR.
   --dl-dir DIR      dir holding published client artifacts + manifest.json (default /var/lib/idnet-downloads);
                     created here and owned by the service account. Server role only, like --dl.
   --trust-proxy IP|CIDR
@@ -114,7 +115,11 @@ while [[ $# -gt 0 ]]; do
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; usage; exit 2; }
                    TRUST_PROXY+=("$2"); shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
-    --dl)         DL_EXPLICIT=true; if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
+    --dl)         DL_EXPLICIT=true
+                  if [[ "${2:-}" =~ ^[0-9]+$ ]]; then
+                    echo "note: --dl $2: the port is ignored — downloads are served on the web UI port under /downloads/." >&2
+                    shift 2
+                  else shift; fi ;;
     --dl-dir)     DL_EXPLICIT=true; DL_DIR="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
     --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node no longer applies to the 'server' role — the server embeds its exit node, always on (no flag). For an additional external exit run 'idnet-client-linux --exit-node' on another host." >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
@@ -130,8 +135,8 @@ case "$ROLE" in
   server)  UNIT="${UNIT:-idnet-server}";  RUN_AS="${RUN_AS:-idnet}"; BIN_NAME=idnet-server ;;
   desktop) UNIT="${UNIT:-idnet-client-linux}"; RUN_AS="${RUN_AS:-root}";  BIN_NAME=idnet-client-linux ;;
 esac
-# Downloads endpoint is a server-role feature: default the port, and ignore --dl/--dl-dir cleanly elsewhere.
-if [[ "$ROLE" == server ]]; then DL_PORT="${DL_PORT:-8789}"; else
+# Downloads endpoint is a server-role feature: ignore --dl/--dl-dir cleanly elsewhere.
+if [[ "$ROLE" != server ]]; then
   $DL_EXPLICIT && echo "note: --dl/--dl-dir apply to the 'server' role only — ignored for '$ROLE'." >&2 || true
 fi
 # Unattended self-update is a client-binary feature: the server has nothing to auto-apply.
@@ -222,12 +227,17 @@ if [[ "$ROLE" == server ]]; then
 fi
 
 # Downloads dir for published client artifacts (+ root manifest.json), owned by the service account —
-# deploy-server.sh rsyncs version dirs into it; the /downloads endpoint serves them read-only.
+# deploy-server.sh rsyncs version dirs into it; the web UI serves them read-only under /downloads/.
+# Downloads ride on the web host, so with --web off the unit gets no IDNET_DL (the server would refuse it).
 DL_ENV=""
 if [[ "$ROLE" == server ]]; then
   run mkdir -p "$DL_DIR"
   run chown "$RUN_AS":"$(id -gn "$RUN_AS" 2>/dev/null || echo nobody)" "$DL_DIR"
-  DL_ENV=$'Environment=IDNET_DL=1\nEnvironment=IDNET_DL_PORT='"${DL_PORT}"$'\nEnvironment=IDNET_DL_DIR='"${DL_DIR}"
+  if [[ "$WEB_PORT" == off ]]; then
+    echo "note: --web off — client downloads need the web UI (served under /downloads/); IDNET_DL is not set." >&2
+  else
+    DL_ENV=$'Environment=IDNET_DL=1\nEnvironment=IDNET_DL_DIR='"${DL_DIR}"
+  fi
 fi
 
 # Exit-gateway duty: persist IP forwarding so it survives reboot even before the service starts.

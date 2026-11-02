@@ -1,17 +1,23 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
   - id: downloads-source-api
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned)
+    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned; 400 for a loopback host)
+  - id: plan-downloads-on-web-port
+    resource: https://github.com/idchrono/id-network/issues/40
+    title: Client updates 404 behind Nginx Proxy Manager
+  - id: public-downloads-endpoints
+    resource: src/IdNet.Server/Web/PublicDownloadsEndpoints.cs
+    title: Public /downloads/* routes on the web host (unauthenticated, outside the session gate)
   - id: plan-off-mesh-updates
     resource: https://github.com/idchrono/id-network/issues/28
     title: "Client updates without a mesh session"
@@ -98,6 +104,11 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 - **Join endpoints are public**: `GET /join/{token}` and `GET /join/{token}/config` take **no** Bearer token — the
   token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on them. They stay public
   regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static UI catch-all.
+- **Public downloads are public** (issue #40): with downloads on (`--web --dl`), `GET /downloads/` (index page),
+  `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
+  take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
+  `<dl-dir>`; a traversal or an unknown version/file → `404`, never `500`. With downloads off they are not mapped and
+  fall into the SPA catch-all (`404`). Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 - Errors are always JSON: `{ "error": "<human-readable message>" }` with the status code carrying the class.
 
 ## Endpoints
@@ -445,8 +456,8 @@ read route answers from the **CURRENT** catalog snapshot (the shared `DownloadsS
 through the write routes appears here — and on the public `/downloads` endpoint, the per-registration self-update
 announcement seed, and every live client's control channel (`update-notify` push) —
 **without a server restart**. All three write routes answer `503` `"publishing is not wired on this server"` until a
-`ReleasePublisher` is wired (it is whenever `--dl` is on). The public `/downloads` port maps NO write route and stays
-read-only; the admin UI reaching these routes is loopback-bound (`ssh -L 8787:127.0.0.1:8787`).
+`ReleasePublisher` is wired (it is whenever `--dl` is on). The public `/downloads/*` routes on the same web host are
+GET-only (no write route under `/downloads/`); every write goes through these gated `/api/downloads` routes.
 
 ### GET /api/downloads — catalog read
 
@@ -511,7 +522,7 @@ script now chowns `<dl-dir>` back to `User=` after publishing).
 
 The root announced to clients as `BaseUrl` (plan #38; [server → Public update source](server.md#public-update-source)). Both
 routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloads are disabled on this server"` when
-`--dl` is off (no source is wired; the admin card hides the section then).
+downloads are off (no `--dl`, or `IDNET_DL=1` without the web ui: no source is wired; the admin card hides the section then).
 
 `GET` →
 
@@ -521,15 +532,19 @@ routes are Bearer-gated (`401` without a valid token) and answer `503` `"downloa
 
 `publicUrl` is the value stored in `<data>/settings.json` (key `publicDownloadsUrl`), omitted when unset; it is still
 reported while pinned so the UI can show what the pin overrides. `effectiveBaseUrl` is what clients are announced —
-pin > stored > `http://{publicAddress}:{dl}/downloads/` — omitted until one resolves. `pinned` is true when
-`--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` is set.
+pin > stored > the mesh root `http://{overlayIp}:{web}/downloads/` while the mesh listener is bound — omitted while
+none resolves (the embedded exit node is not up). `pinned` is true when `--public-downloads-url` /
+`IDNET_PUBLIC_DOWNLOADS_URL` is set.
 
 `PUT { "publicUrl": "https://vpn.example.com/downloads/" }` stores the value normalized (lower-cased scheme + host,
-default port dropped, trailing `/`); `{ "publicUrl": null }` or a blank string clears it (back to the http default).
+default port dropped, trailing `/`); `{ "publicUrl": null }` or a blank string clears it (back to the mesh root).
 Success answers `200` with the GET body; the write raises the store's change event, which pushes `update-notify` with
 the new `BaseUrl` to every live member. Errors, nothing written: `409` while pinned (message names the flag and env);
-`400` for an invalid JSON body, a non-object, a missing `publicUrl` key, a non-string/non-null value, or a value that is
-not an absolute http(s) URL without user info, query or fragment.
+`400` for an invalid JSON body, a non-object, a missing `publicUrl` key, a non-string/non-null value, a value that is
+not an absolute http(s) URL without user info, query or fragment, or a **loopback host** — `localhost`, `127.0.0.0/8`,
+`::1` (e.g. `http://localhost:8787/downloads/`, `http://127.0.0.1:8787/downloads/`, `http://[::1]:8787/downloads/`,
+what "use this page's address" yields over an `ssh -L` tunnel): `{"error":"publicUrl '<url>' points at the loopback
+host <host> — every client would look for updates on its own machine; …"}`.
 
 ### GET /api/logs — server log query
 
@@ -695,6 +710,7 @@ a toast meanwhile).
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
+| GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
  `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |

@@ -4,14 +4,13 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using IdNet.Core.Settings;
-using IdNet.Server.Net;
 using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Server-side wiring of the self-update announcement (plan client-auto-update task 07): a real CoordinationServer stamps whatever its provider resolves into every Registered reply — version + BaseUrl + per-platform SHA-256 built from a temp downloads dir through DownloadsCatalog exactly as Program.cs does. No provider / empty catalog → the field is omitted on an otherwise successful registration; public address not known yet → omitted until it is (never an unresolvable URL).
+/// <summary>Server-side wiring of the self-update announcement (plan client-auto-update task 07): a real CoordinationServer stamps whatever its provider resolves into every Registered reply — version + BaseUrl + per-platform SHA-256 built from a temp downloads dir through DownloadsCatalog exactly as Program.cs does. No provider / empty catalog → the field is omitted on an otherwise successful registration; no pin, no stored source and no mesh listener (exit node down) → omitted until the listener binds (never an unreachable URL, issue #40).
 /// The task-03 half drives the SAME resolution through the mutable <see cref="DownloadsState"/> holder: publishing (and deleting) through a wired <see cref="ReleasePublisher"/> hot-swaps what the next registration announces — no restart — and the endpoint card, the announcement and the public index built on the one holder always name the same version (plan Risks bullet 1).</summary>
 public class UpdateAnnouncementWiringTests : IAsyncLifetime
 {
@@ -118,44 +117,6 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Registration_Omits_The_Announcement_Until_The_Public_Address_Is_Known()
-    {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        // The production shape (Program.cs): the provider reads a mutable address — null until detection, then pinned.
-        string? address = null;
-        Func<UpdateAnnouncement?> provider = () => address is not { } ip ? null : new UpdateAnnouncement
-        {
-            Version = VNew,
-            BaseUrl = $"http://{ip}:{DlPort}/downloads/",
-            Artifacts = new Dictionary<string, string> { ["linux-x64"] = Sha256(_linuxX64) },
-        };
-
-        await using var fx = MeshServerFixture.Create(updateAnnouncement: provider);
-
-        // Before detection: registration succeeds but the field is omitted — never an unresolvable URL.
-        var (cfg1, kp1) = fx.Mint();
-        var (conn1, reg1, rej1) = await ControlClient.RawRegisterAsync(fx.Server, kp1, Convert.FromHexString(cfg1.ServerPubHex), cfg1.Network, "early-pc", cts.Token);
-        using (conn1)
-        {
-            Assert.Null(rej1);
-            Assert.Null(Assert.IsType<Registered>(reg1).Update); // omitted — not an empty announcement
-        }
-
-        // The address is detected; the NEXT registration announces it — no server restart needed.
-        address = FakePublicIp;
-        var (cfg2, kp2) = fx.Mint();
-        var (conn2, reg2, rej2) = await ControlClient.RawRegisterAsync(fx.Server, kp2, Convert.FromHexString(cfg2.ServerPubHex), cfg2.Network, "late-pc", cts.Token);
-        using (conn2)
-        {
-            Assert.Null(rej2);
-            var update = Assert.IsType<UpdateAnnouncement>(Assert.IsType<Registered>(reg2).Update);
-            Assert.Equal(VNew, update.Version);
-            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", update.BaseUrl);
-            Assert.Equal(Sha256(_linuxX64), update.Artifacts["linux-x64"]);
-        }
-    }
-
-    [Fact]
     public async Task Registration_On_A_Server_Without_A_Provider_Omits_Update()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -258,10 +219,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             DownloadsEnabled: true, DownloadsDir: DlDir, DownloadsPublisher: publisher, DownloadsState: state));
         web.Start();
         using var http = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(10) };
-        var dl = new DownloadsServer(new DownloadsOptions(0, DlDir, State: state));
-        dl.Start();
-        var dlPort = new Uri(dl.BaseUrl).Port; // AnyIP bind — dial it on loopback
-        using var dlHttp = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{dlPort}/"), Timeout = TimeSpan.FromSeconds(5) };
+        using var dlHttp = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) }; // the public /downloads surface lives on the same web host (issue #40), no token
         try
         {
             var hotLinux = new byte[] { 4, 5, 6 };
@@ -293,7 +251,6 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         finally
         {
             await web.DisposeAsync();
-            await dl.DisposeAsync();
         }
     }
 
@@ -318,7 +275,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     }
 
     // ---- live push on announcement change (plan update-push-on-publish task 02) ------------------------------
-    // The production wiring of Program.cs replayed here: the holder reload pushes an UpdateNotify carrying whatever the provider resolves, broadcast to every live member — publish hot-swaps the offer in session, delete-latest falls back (or goes null when nothing remains), and a public-address change re-stamps BaseUrl. With downloads disabled there is no provider: PushUpdate returns early on every event.
+    // The production wiring of Program.cs replayed here: the holder reload pushes an UpdateNotify carrying whatever the provider resolves, broadcast to every live member — publish hot-swaps the offer in session, delete-latest falls back (or goes null when nothing remains); a mesh listener rebind re-stamps BaseUrl (the mesh-root tests below).
 
     /// <summary>Reads frames until an <see cref="UpdateNotify"/> arrives — directory chatter like PeerJoined may precede it, exactly as in the DnsPolicy push tests.</summary>
     private static async Task<UpdateNotify> ReadUpdateNotifyAsync(Stream stream, CancellationToken ct)
@@ -427,143 +384,208 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         }
     }
 
-    [Fact]
-    public async Task Public_Address_Change_Pushes_The_Announcement_And_Disabled_Downloads_Push_Nothing()
+    // ---- public update source (plan client-update-sources #38 task 07) + mesh root (issue #40) ---------------------
+    // The announced BaseUrl is resolved by PublicDownloadsSource — the production provider Program.cs builds: pin
+    // (--public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL) > settings.json `publicDownloadsUrl` (the admin web ui) >
+    // http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound > nothing. StartWired replays Program.cs's
+    // wiring over real parts: a CoordinationServer whose provider is the source, a WebServer serving /downloads whose MeshUrl feeds
+    // the source's mesh root and whose MeshListenerChanged re-announces it, and PushUpdate's one-line body on the source's Changed.
+    // A loopback alias (127.0.0.x) stands in for the exit node's overlay IP, bound with port 0.
+
+    private const string MeshAlias = "127.0.0.2";
+    private const string MovedMeshAlias = "127.0.0.3"; // the overlay IP after a reassignment (a server restart resets the allocator)
+
+    /// <summary>Escape clause (as in MeshListenerWebApiTests): Linux and Windows bind any 127.0.0.x unprivileged; macOS only
+    /// explicitly aliased lo0 addresses — probe once, skip the mesh-root tests when absent.</summary>
+    private static bool LoopAliasAvailable(string ip)
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-
-        // Part 1 — downloads enabled, address learned later (the production shape): the provider reads a mutable PublicAddress and PushUpdate rides its Changed. No refresh loop is started; Observe stands in for detection without any egress probe.
-        var state = new DownloadsState(DlDir);
-        var addrOn = PublicAddress.Create(pinned: null);
-        Func<UpdateAnnouncement?> providerOn = () => addrOn.Current is not { } ip ? null : new UpdateAnnouncement
+        try
         {
-            Version = state.Current.Latest!.Version, // per-call catalog read — the production discipline
-            BaseUrl = $"http://{ip}:{DlPort}/downloads/",
-            Artifacts = state.Current.Latest.Artifacts.ToDictionary(a => a.Platform, a => a.Sha256),
-        };
-
-        await using var fxOn = MeshServerFixture.Create(updateAnnouncement: providerOn);
-        addrOn.Changed += () => fxOn.Server.SendToAll(new UpdateNotify { Announcement = providerOn() }); // production wiring (Program.cs) on the address event
-
-        var (connA, regA, rejA, _) = await ControlClient.RegisterAsync(fxOn, "early-watcher", cts.Token);
-        using (connA)
+            var probe = new System.Net.Sockets.TcpListener(IPAddress.Parse(ip), 0);
+            probe.Start();
+            probe.Stop();
+            return true;
+        }
+        catch (System.Net.Sockets.SocketException)
         {
-            Assert.Null(rejA);
-            Assert.Null(regA!.Update); // no address yet — registration omits the announcement as always
-
-            addrOn.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40000)); // detection moves the address → Changed fires
-
-            var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
-            Assert.Equal(VNew, pushed.Version);
-            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", pushed.BaseUrl); // the freshly detected address is stamped in
-
-            // Part 2 — downloads disabled: no holder, provider null. The production PushUpdate (early return) rides the same event and must stay silent end to end.
-            var addrOff = PublicAddress.Create(pinned: null);
-            await using var fxOff = MeshServerFixture.Create(); // a server without --dl: no dlState, no updateAnnouncement
-            Func<UpdateAnnouncement?>? disabledProvider = null;
-
-            void PushDisabled()
-            {
-                if (disabledProvider is null)
-                {
-                    return; // downloads disabled — nothing to announce (the production guard)
-                }
-
-                fxOff.Server.SendToAll(new UpdateNotify { Announcement = disabledProvider() });
-            }
-
-            addrOff.Changed += PushDisabled;
-
-            var (connB, regB, rejB, _) = await ControlClient.RegisterAsync(fxOff, "off-watcher", cts.Token);
-            using (connB)
-            {
-                Assert.Null(rejB);
-                Assert.Null(regB!.Update); // seeding path untouched by the wiring
-
-                addrOff.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40001)); // an address change with downloads off…
-
-                Assert.Empty(await DrainQuietAsync(connB.GetStream())); // …pushes nothing
-            }
+            return false;
         }
     }
 
-    // ---- public update source (plan client-update-sources #38 task 07) -------------------------------------------
-    // The announced BaseUrl is resolved by PublicDownloadsSource — the production provider Program.cs builds: pin
-    // (--public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL) > settings.json `publicDownloadsUrl` (the admin web ui) >
-    // http://{publicAddress}:{dl}/downloads/. Program.cs's top-level PushUpdate cannot be driven from a test, so the push
-    // test replays its one-line body on the source's Changed — the same seam the publish/address push tests above use.
-
-    [Fact]
-    public async Task Announced_BaseUrl_Is_Pin_Over_Stored_Value_Over_The_Http_Default()
+    /// <summary>The Program.cs trio with <c>--web --dl</c>: settings + holder + source over the real web host and coordination server.</summary>
+    private sealed class WiredUpdates : IAsyncDisposable
     {
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        public required MeshServerFixture Fx { get; init; }
+        public required WebServer Web { get; init; }
+        public required SettingsStore Settings { get; init; }
+        public required DownloadsState State { get; init; }
+        public required string SettingsPath { get; init; }
+        public required PublicDownloadsSource Source { get; set; } // the provider reads it per call — a test may swap in a pinned one (the next boot)
+
+        /// <summary>The mesh root the source must announce for the currently bound listener.</summary>
+        public string MeshRoot => $"{Web.MeshUrl}/downloads/";
+
+        public async ValueTask DisposeAsync()
+        {
+            await Web.DisposeAsync();
+            await Fx.DisposeAsync();
+            State.Dispose();
+        }
+    }
+
+    private WiredUpdates StartWired()
+    {
         var settingsPath = Path.Combine(_root, "data", "settings.json");
         var settings = SettingsStore.Open(settingsPath);
-        using var state = new DownloadsState(DlDir);
-        var address = PublicAddress.Create(pinned: null); // no refresh loop: Observe stands in for detection
-        var source = new PublicDownloadsSource(pin: null, settings, () => address.Current, DlPort);
+        var state = new DownloadsState(DlDir);
+        WebServer? web = null;
+        WiredUpdates? wired = null;
+        var source = new PublicDownloadsSource(pin: null, settings, () => web?.MeshUrl is { } meshUrl ? $"{meshUrl}/downloads/" : null); // Program.cs verbatim
+        Func<UpdateAnnouncement?> provider = () => wired?.Source.Announcement(state); // Program.cs's provider
+        var fx = MeshServerFixture.Create(updateAnnouncement: provider);
+        web = new WebServer(new WebOptions(0, "wired-token", fx.Server, new StubClientAdmin(),
+            DownloadsEnabled: true, DownloadsDir: DlDir, DownloadsState: state, Settings: settings, DownloadsSource: source));
+        web.Start();
+        wired = new WiredUpdates { Fx = fx, Web = web, Settings = settings, State = state, SettingsPath = settingsPath, Source = source };
+        source.Changed += () => fx.Server.SendToAll(new UpdateNotify { Announcement = provider() }); // Program.cs PushUpdate on this trigger
+        web.MeshListenerChanged += source.MeshRootChanged; // Program.cs: the mesh root follows the listener
+        return wired;
+    }
 
-        await using var fx = MeshServerFixture.Create(updateAnnouncement: () => source.Announcement(state)); // Program.cs's provider; `source` swaps below
+    [Fact]
+    public async Task Without_A_Public_Source_Registration_Announces_The_Mesh_Root_Only_While_The_Mesh_Listener_Is_Up()
+    {
+        if (!LoopAliasAvailable(MeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
 
-        // Nothing pinned, nothing stored, no address yet → omitted (never an unresolvable URL).
-        Assert.Null(await RegisterOptionalAsync(fx, "none-pc", cts.Token));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var w = StartWired();
 
-        // The operator stores the NPM root (any case / no trailing slash) → announced at once, no public address needed.
-        settings.Set(PublicDownloadsSource.SettingsKey, "HTTPS://Vpn.Example.com/downloads");
-        var stored = Assert.IsType<UpdateAnnouncement>(await RegisterOptionalAsync(fx, "stored-pc", cts.Token));
+        // Exit node not up yet → no mesh listener → nothing pinned/stored/bound: registration succeeds without an announcement.
+        Assert.Null(await RegisterOptionalAsync(w.Fx, "early-pc", cts.Token));
+
+        // The exit node registers and the mesh listener binds its overlay IP → the next registration announces that root.
+        w.Web.StartMeshListener(IPAddress.Parse(MeshAlias), 0);
+        var port = new Uri(w.Web.MeshUrl!).Port;
+        var update = Assert.IsType<UpdateAnnouncement>(await RegisterOptionalAsync(w.Fx, "mesh-pc", cts.Token));
+        Assert.Equal($"http://{MeshAlias}:{port}/downloads/", update.BaseUrl);
+        Assert.Equal(VNew, update.Version);
+        Assert.Equal(Sha256(_linuxX64), update.Artifacts["linux-x64"]);
+
+        // The announced root serves what it announces — a client fetches {BaseUrl}manifest.json and the artifact, no token.
+        using var dl = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+        using (var man = System.Text.Json.JsonDocument.Parse(await dl.GetStringAsync($"{update.BaseUrl}manifest.json", cts.Token)))
+        {
+            Assert.Equal(VNew, man.RootElement.GetProperty("latest").GetString());
+        }
+
+        Assert.Equal(_linuxX64, await dl.GetByteArrayAsync($"{update.BaseUrl}{VNew}/idnet-client-linux-x64", cts.Token));
+
+        // The listener goes down (exit node gone) → back to no announcement, never a dead URL.
+        w.Web.StopMeshListener();
+        Assert.Null(await RegisterOptionalAsync(w.Fx, "down-pc", cts.Token));
+    }
+
+    [Fact]
+    public async Task Mesh_Listener_Rebind_Pushes_Update_Notify_With_The_New_Mesh_Root_To_Live_Members()
+    {
+        if (!LoopAliasAvailable(MeshAlias) || !LoopAliasAvailable(MovedMeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var w = StartWired();
+        w.Web.StartMeshListener(IPAddress.Parse(MeshAlias), 0);
+        var firstRoot = w.MeshRoot;
+
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(w.Fx, "rebind-watcher", cts.Token);
+        using (conn)
+        {
+            Assert.Null(rej);
+            Assert.Equal(firstRoot, Assert.IsType<UpdateAnnouncement>(reg!.Update).BaseUrl); // registration: the first overlay IP
+
+            // Overlay IP reassigned → Program.cs's OverlayIpChanged handler rebinds → the live member hears the new root.
+            w.Web.StartMeshListener(IPAddress.Parse(MovedMeshAlias), 0);
+            var movedPort = new Uri(w.Web.MeshUrl!).Port;
+            var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(conn.GetStream(), cts.Token)).Announcement);
+            Assert.Equal($"http://{MovedMeshAlias}:{movedPort}/downloads/", pushed.BaseUrl);
+            Assert.Equal(VNew, pushed.Version);
+
+            // The same endpoint again (a repeated OverlayIpChanged) is a no-op: nothing moved, nothing pushed — and the rebind above pushed once.
+            w.Web.StartMeshListener(IPAddress.Parse(MovedMeshAlias), movedPort);
+            Assert.Empty(await DrainQuietAsync(conn.GetStream()));
+        }
+    }
+
+    [Fact]
+    public async Task Announced_BaseUrl_Is_Pin_Over_Stored_Value_Over_The_Mesh_Root()
+    {
+        if (!LoopAliasAvailable(MeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        await using var w = StartWired();
+        w.Web.StartMeshListener(IPAddress.Parse(MeshAlias), 0);
+
+        // Nothing pinned, nothing stored → the mesh root.
+        Assert.Equal(w.MeshRoot, (await RegisterOptionalAsync(w.Fx, "mesh-pc", cts.Token))!.BaseUrl);
+
+        // The operator stores the NPM root (any case / no trailing slash) → it wins over the mesh root at once.
+        w.Settings.Set(PublicDownloadsSource.SettingsKey, "HTTPS://Vpn.Example.com/downloads");
+        var stored = Assert.IsType<UpdateAnnouncement>(await RegisterOptionalAsync(w.Fx, "stored-pc", cts.Token));
         Assert.Equal("https://vpn.example.com/downloads/", stored.BaseUrl);
         Assert.Equal(VNew, stored.Version);
         Assert.Equal(Sha256(_linuxX64), stored.Artifacts["linux-x64"]); // hashes still come from the catalog
 
-        // The address is detected later — the stored value still wins over the http default.
-        address.Observe(new IPEndPoint(IPAddress.Parse(FakePublicIp), 40000));
-        Assert.Equal("https://vpn.example.com/downloads/", (await RegisterOptionalAsync(fx, "stored2-pc", cts.Token))!.BaseUrl);
+        // The value survives a restart: a fresh store over the same file announces it too — even with no mesh listener yet.
+        Assert.Equal("https://vpn.example.com/downloads/", new PublicDownloadsSource(null, SettingsStore.Open(w.SettingsPath), () => null).EffectiveBaseUrl);
 
-        // The value survives a restart: a fresh store over the same file announces it too.
-        Assert.Equal("https://vpn.example.com/downloads/", new PublicDownloadsSource(null, SettingsStore.Open(settingsPath), () => null, DlPort).EffectiveBaseUrl);
+        // Cleared → back to the mesh root.
+        w.Settings.Set<string?>(PublicDownloadsSource.SettingsKey, null);
+        Assert.Equal(w.MeshRoot, (await RegisterOptionalAsync(w.Fx, "default-pc", cts.Token))!.BaseUrl);
 
-        // Cleared → back to http://{ip}:{dl}/downloads/.
-        settings.Set<string?>(PublicDownloadsSource.SettingsKey, null);
-        Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", (await RegisterOptionalAsync(fx, "default-pc", cts.Token))!.BaseUrl);
-
-        // A deploy-time pin wins over a stored value (the next boot's source, same settings file).
-        settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/");
+        // A deploy-time pin wins over a stored value and the mesh root (the next boot's source, same settings file).
+        w.Settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/");
         var (pin, error) = PublicDownloadsSource.ResolvePin("https://Pin.Example.com/dl", envValue: "https://env.example.com/downloads/"); // the flag beats the env
         Assert.Null(error);
-        source = new PublicDownloadsSource(pin, settings, () => address.Current, DlPort);
-        Assert.True(source.Pinned);
-        Assert.Equal("https://pin.example.com/dl/", (await RegisterOptionalAsync(fx, "pinned-pc", cts.Token))!.BaseUrl);
+        w.Source = new PublicDownloadsSource(pin, w.Settings, () => w.MeshRoot);
+        Assert.True(w.Source.Pinned);
+        Assert.Equal("https://pin.example.com/dl/", (await RegisterOptionalAsync(w.Fx, "pinned-pc", cts.Token))!.BaseUrl);
     }
 
     [Fact]
     public async Task Changing_The_Stored_Source_Pushes_Update_Notify_With_The_New_BaseUrl_To_Live_Members()
     {
+        if (!LoopAliasAvailable(MeshAlias))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var settings = SettingsStore.Open(Path.Combine(_root, "data", "settings.json"));
-        using var state = new DownloadsState(DlDir);
-        var address = PublicAddress.Create(pinned: FakePublicIp);
-        var source = new PublicDownloadsSource(pin: null, settings, () => address.Current, DlPort);
-        Func<UpdateAnnouncement?> provider = () => source.Announcement(state);
+        await using var w = StartWired();
+        w.Web.StartMeshListener(IPAddress.Parse(MeshAlias), 0);
 
-        await using var fx = MeshServerFixture.Create(updateAnnouncement: provider);
-        source.Changed += () => fx.Server.SendToAll(new UpdateNotify { Announcement = provider() }); // Program.cs PushUpdate on this trigger
-
-        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(fx, "source-watcher", cts.Token);
+        var (conn, reg, rej, _) = await ControlClient.RegisterAsync(w.Fx, "source-watcher", cts.Token);
         using (conn)
         {
             Assert.Null(rej);
-            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", Assert.IsType<UpdateAnnouncement>(reg!.Update).BaseUrl); // registration: http default
+            Assert.Equal(w.MeshRoot, Assert.IsType<UpdateAnnouncement>(reg!.Update).BaseUrl); // registration: the mesh root
 
-            settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/"); // the web ui saves the NPM root
+            w.Settings.Set(PublicDownloadsSource.SettingsKey, "https://vpn.example.com/downloads/"); // the web ui saves the NPM root
             var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(conn.GetStream(), cts.Token)).Announcement);
             Assert.Equal("https://vpn.example.com/downloads/", pushed.BaseUrl);
             Assert.Equal(VNew, pushed.Version);
 
-            settings.Set<string?>(PublicDownloadsSource.SettingsKey, null); // cleared → the push reverts to the http default
+            w.Settings.Set<string?>(PublicDownloadsSource.SettingsKey, null); // cleared → the push reverts to the mesh root
             var reverted = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(conn.GetStream(), cts.Token)).Announcement);
-            Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", reverted.BaseUrl);
+            Assert.Equal(w.MeshRoot, reverted.BaseUrl);
 
-            settings.LogLevel = IdNet.Core.Logging.LogLevel.Warn; // another settings key changing is not an update-source change
+            w.Settings.LogLevel = IdNet.Core.Logging.LogLevel.Warn; // another settings key changing is not an update-source change
             Assert.Empty(await DrainQuietAsync(conn.GetStream()));
         }
     }
@@ -596,6 +618,21 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         Assert.Contains("self-hosted Home Lab Network, server side", flagErr); // usage echo, like other bad options
         Assert.Equal(2, envExit);
         Assert.Contains($"error: {PublicDownloadsSource.EnvVar} '{bad}' is not an absolute http(s) URL", envErr);
+        Assert.False(Directory.Exists(Path.Combine(data, "logs")), "a rejected option must fail before the server starts");
+    }
+
+    [Fact]
+    public async Task Server_Rejects_A_Loopback_Public_Downloads_Url_From_Flag_Or_Env_With_Exit_2_Naming_The_Host()
+    {
+        const string loopback = "http://localhost/downloads/";
+        var data = Path.Combine(_root, $"data-{Guid.NewGuid():N}");
+        var (flagExit, _, flagErr) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--data", data, PublicDownloadsSource.Flag, loopback]);
+        var (envExit, _, envErr) = await LogLevelConfigTests.RunToExit("idnet-server.dll", ["--data", data], env: (PublicDownloadsSource.EnvVar, loopback));
+
+        Assert.Equal(2, flagExit);
+        Assert.Contains($"error: {PublicDownloadsSource.Flag} '{loopback}' points at the loopback host localhost", flagErr);
+        Assert.Equal(2, envExit);
+        Assert.Contains($"error: {PublicDownloadsSource.EnvVar} '{loopback}' points at the loopback host localhost", envErr);
         Assert.False(Directory.Exists(Path.Combine(data, "logs")), "a rejected option must fail before the server starts");
     }
 

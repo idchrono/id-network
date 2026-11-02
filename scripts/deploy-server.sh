@@ -30,7 +30,6 @@ RESTORE_FILE=""
 UNIT="idnet-server"                 # systemd unit name on the target
 DATA_DIR="/var/lib/idnet"           # server state dir on the target (networks.json, clients.json)
 WEB_PORT=8787                       # installer default (web UI on by default, loopback-only)
-DL_PORT=""                          # client downloads endpoint port; empty = 8789 (default-on). Forwarded to the installer as --dl PORT.
 DL_DIR="/var/lib/idnet-downloads"   # target-side dir holding published client artifacts + manifest.json (--dl-dir DIR); outside $DATA_DIR so backups stay small
 CLIENT_RIDS="${CLIENT_RIDS:-linux-x64 linux-arm64 osx-arm64 win-x64}"   # env override: narrow the staged RID set on a constrained host (missing runtime packs / no network); android rides on the x64 pass when its toolchain is present
 PUBLISH_CLIENTS_DIR=""              # local-only maintenance mode: publish the staged release into this LOCAL dir instead of over ssh (CI / offline verification; no server sync)
@@ -73,8 +72,9 @@ Options:
                     proxy's mesh/loopback/source IP or CIDR. Repeatable. Only meaningful with a reverse proxy
                     in front of the web UI — see knowledge-base/guides/web-admin-public-exposure.md.
   --remote-dir DIR  remote staging dir for the binary/installer (default /opt/idnet)
-  --dl [PORT]       client downloads endpoint on the target (default: on, port 8789); forwarded to the
-                    installer as --dl PORT. The unit gets IDNET_DL=1 + IDNET_DL_PORT/IDNET_DL_DIR.
+  --dl              client downloads on the target (default: on), served by the web UI under /downloads/ —
+                    no own port (a PORT after --dl is an old option: accepted and ignored with a note).
+                    Forwarded to the installer as --dl; the unit gets IDNET_DL=1 + IDNET_DL_DIR.
   --dl-dir DIR      target-side downloads dir for published client artifacts + manifest.json
                     (default /var/lib/idnet-downloads; outside the data dir so backups stay small)
   --publish-clients DIR   local-only maintenance mode: stage all desktop clients under ONE release stamp
@@ -89,7 +89,7 @@ Options:
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also enable a default-deny host firewall on the target (ufw, else firewalld) allowing
                     only SSH (the deploy's own port; a plain allow, not `ufw limit` — see scripts/open-firewall.sh),
-                    the TCP/UDP ports, the client downloads port, the mesh TUN and — per --trust-proxy —
+                    the TCP/UDP ports, the mesh TUN and — per --trust-proxy —
                     proxy -> web port
   --restore FILE    upload a web-UI backup archive over ssh stdin and restore it in place: stop the unit,
                     safety-copy /var/lib/idnet to /var/lib/idnet.pre-restore-<stamp>, extract, start.
@@ -117,7 +117,10 @@ while [[ $# -gt 0 ]]; do
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; exit 2; }
                    TRUST_PROXY+=("$2"); shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
-    --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then DL_PORT="$2"; shift 2; else shift; fi ;;
+    --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then
+                    echo "note: --dl $2: the port is ignored — downloads are served on the web UI port under /downloads/." >&2
+                    shift 2
+                  else shift; fi ;;
     --dl-dir)     DL_DIR="$2"; shift 2 ;;
     --publish-clients) PUBLISH_CLIENTS_DIR="$2"; shift 2 ;;
     --no-clients) SKIP_CLIENTS=true; shift ;;
@@ -143,7 +146,6 @@ if [[ -n "$RESTORE_FILE" ]]; then
   $REMOVE && { echo "error: --restore combines with neither --remove." >&2; exit 2; }
   [[ -s "$RESTORE_FILE" ]] || { echo "error: --restore '$RESTORE_FILE' is missing or empty." >&2; exit 2; }
 fi
-DL_PORT="${DL_PORT:-8789}"          # the downloads endpoint defaults ON (installer-side default too)
 
 # Client publishing on a remote deploy: ON by default — the same one command stages all desktop
 # clients under the release stamp and publishes them into the target's <dl-dir>/<stamp>/ after the
@@ -457,8 +459,8 @@ deploy() {
 
   local remote_cmd=(bash "$REMOTE_DIR/install-service-linux.sh" server --bin "$REMOTE_DIR/idnet-server" \
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
-  # Downloads endpoint: always forwarded (default-on); the unit gets IDNET_DL=1 + port + dir.
-  remote_cmd+=(--dl "$DL_PORT" --dl-dir "$DL_DIR")
+  # Downloads: always forwarded (default-on, served on the web port); the unit gets IDNET_DL=1 + dir.
+  remote_cmd+=(--dl --dl-dir "$DL_DIR")
   # Trusted reverse proxies (repeatable): plain network config, not secret — fine in argv/ssh command.
   if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote_cmd+=(--trust-proxy "$v"); done; fi
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
@@ -491,7 +493,7 @@ wait_healthy() {
 # it), so it stays right behind ssh-config aliases and --port.
 open_firewall() {
   local script="$REPO_ROOT/scripts/open-firewall.sh"
-  local remote="$SUDO sh -s -- --tcp $TCP_PORT --udp $UDP_PORT --dl $DL_PORT --web-port $WEB_PORT"
+  local remote="$SUDO sh -s -- --tcp $TCP_PORT --udp $UDP_PORT --web-port $WEB_PORT"
   if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote+=" --trust-proxy $v"; done; fi
   remote+=" --ssh-port \"\${SSH_CONNECTION##* }\""   # escaped: expanded by the TARGET shell, not here
   echo "-- enabling the default-deny host firewall on the target (scripts/open-firewall.sh over ssh stdin)"
@@ -590,7 +592,7 @@ fi
 ADMIN_NOTE="the generated admin code is logged masked only — set/pin one via --web-token or manage /etc/idnet/web.env on the target"
 [[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (passed with --web-token) — it now lives in /etc/idnet/web.env on the target"
 if $PUBLISH_REMOTE; then
-  CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from http://<target>:$DL_PORT/manifest.json; skip with --no-clients"
+  CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from the web port's /downloads/ (http://<mesh-ip>:${WEB_PORT}/downloads/ over the mesh, or the public update source behind a reverse proxy); skip with --no-clients"
 else
   CLIENTS_NOTE="this run did not publish client artifacts (--no-clients) — the server serves whatever is already in $DL_DIR; re-run without --no-clients to stage + publish a fresh release"
 fi
@@ -604,7 +606,7 @@ cat <<EOF
   exit   : built in — the server is the mesh's internet exit (embedded exit-node device; NAT + mesh dns out of the box, forwarding persisted in /etc/sysctl.d/90-idnet.conf)
   clients: add them in the web UI on the target's loopback — tunnel in with
             ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
-  ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp + ${DL_PORT}/tcp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); the web UI is loopback-only, never opened to the internet.
+  ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); the web UI is loopback-only, never opened to the internet.
   clients: $CLIENTS_NOTE
 EOF
 echo "  key    : the server mints its static key into $DATA_DIR/server-key.json on first start (public key in the startup log); clients join with configs from the web UI."
