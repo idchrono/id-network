@@ -34,7 +34,7 @@ Talk to the user in their language. The PR title and description are written in 
   done on GitHub by the user; the merge closes the linked issues. The only merge the skill makes is `origin/master`
   into the work branch. It never pushes `master`.
 - **Long commands** (build, tests) run as one blocking call with an explicit timeout (20 minutes); network probes
-  (`git fetch`, MCP calls) are tried once — on failure, report and stop rather than retry in a loop.
+  (`git fetch`, `gh` calls) are tried once — on failure, report and stop rather than retry in a loop.
 
 ## Where
 
@@ -43,12 +43,12 @@ Talk to the user in their language. The PR title and description are written in 
 | Repository | `idchrono/id-network` (private) — `origin` = `git@github.com:idchrono/id-network.git` |
 | PR page | `https://github.com/idchrono/id-network/pull/<number>` |
 | Web form (fallback) | `https://github.com/idchrono/id-network/compare/master...<branch>?expand=1` |
-| Issues and board | [`github-tracker.md`](../to-plan/github-tracker.md) — constants and MCP recipes; use them, don't improvise |
+| Issues and board | [`github-tracker.md`](../to-plan/github-tracker.md) — constants and `gh` CLI recipes; use them, don't improvise |
 
-The PR is created with the GitHub MCP server (`.mcp.json`, `opencode.json`): `create_pull_request`,
-`list_pull_requests`. In Claude Code the tools are `mcp__github__<name>`. The `gh` CLI is not assumed to be
-installed; use it only as a fallback if it is present and logged in (`gh pr create --repo idchrono/id-network
---base master --head <branch> --title … --body-file …`).
+Every GitHub call — PRs, issues, the board — goes through the `gh` CLI with `--repo idchrono/id-network`
+([`github-tracker.md`](../to-plan/github-tracker.md) → Recipes, Setup and caveats). There is no MCP server for GitHub.
+Before section 1, check `gh auth status` once: if `gh` is missing or not logged in, say so and stop — never install
+it or log in without asking.
 
 ## 1. Gather the facts
 
@@ -68,8 +68,8 @@ git rev-list --left-right --count origin/<branch>...HEAD      # behind / ahead o
 git merge-tree --write-tree origin/master HEAD                # non-zero exit = conflicts, files listed
 ```
 
-and the open PRs from this branch: `list_pull_requests` with `{"owner": "idchrono", "repo": "id-network",
-"head": "idchrono:<branch>", "state": "open", "fields": ["number","title","html_url","base"]}`.
+and the open PRs from this branch: `gh pr list --repo idchrono/id-network --head <branch> --state open --json
+number,title,url,baseRefName`.
 
 Compare the branch with `origin/<branch>` by name, not with `@{u}`: a branch made by `git checkout -b <branch>
 origin/master` tracks `origin/master`, so its upstream says nothing about whether the branch itself is pushed.
@@ -132,9 +132,9 @@ would be lost.
    - other references in the commit messages and in `knowledge-base/log.md` lines added on the branch: `#N`,
      `issues/N`;
    - the issue an `implement` run in this conversation worked on;
-   - open issues whose card is `In review` on Project #1 and whose work is in this diff (`list_project_items` with
-     `"query": "status:\"In review\""`, then `issue_read`).
-2. **Check each** with `issue_read` (`get`, `get_labels`, `get_comments`). Drop numbers that do not resolve, are pull
+   - open issues whose card is `In review` on Project #1 and whose work is in this diff (`gh project item-list` with
+     `--query 'status:"In review"'`, then `gh issue view`).
+2. **Check each** with `gh issue view` (`state`, `labels`, `body`, `comments`). Drop numbers that do not resolve, are pull
    requests, or belong to another repository, and mention them.
 3. **Classify:**
    - **Closes** — open, and its work is in this branch, complete.
@@ -228,25 +228,22 @@ also covers the push and the per-issue comments of [section 5](#5-create).
    If the tree is not clean, or the hashes differ, stop. Say what is missing (uncommitted files, unpushed or diverged
    commits) and create no PR. Start again from [section 1](#1-gather-the-facts) once it is fixed. If `master` has
    moved on since the summary, stop too and start again from section 1, which merges it in and shows a new summary.
-3. **Create the PR** with `create_pull_request`:
+3. **Create the PR.** Write the description verbatim to `.tmp/gh/pr-body.md`, then:
 
-   ```json
-   {"owner": "idchrono", "repo": "id-network", "base": "master", "head": "<branch>",
-    "title": "<title>", "body": "<description>", "draft": false, "reviewers": ["<login>", …]}
+   ```bash
+   gh pr create --repo idchrono/id-network --base master --head <branch>      --title "<title>" --body-file .tmp/gh/pr-body.md          # + --reviewer a,b / --draft only if asked
    ```
 
-   Pass `reviewers` only if the user named any. Check in the response that the base is `master`, and keep its
-   `number` and `html_url`.
-4. **Check the links.** Read the PR back (`pull_request_read` `get`) and confirm the body carries every `Closes #N` of
-   the summary. Then post on each linked issue (`add_issue_comment`): `Linked to PR #<number> (<url>) — closes when
+   Pass `--reviewer` only if the user named any, `--draft` only if they asked. `gh` prints the PR URL; keep it and
+   the number.
+4. **Check the links.** Read the PR back (`gh pr view <n> --json baseRefName,body,closingIssuesReferences`) and
+   confirm the base is `master` and `closingIssuesReferences` holds every `Closes #N` of the summary. Then post on
+   each linked issue (`gh issue comment --body-file`): `Linked to PR #<number> (<url>) — closes when
    it is merged into master.` for **Closes**, `Referenced by PR #<number> (<url>); stays open: <why>.` for **Refs**.
    The card's `Status` stays as it is (`In review`); the merge closes the issue and the project workflow
    `Item closed` moves the card to `Done`.
-5. **If the MCP server is unavailable or the call fails:** report the exact error. If `gh` is installed and logged in,
-   the same PR can be made with `gh pr create --repo idchrono/id-network --base master --head <branch> --title
-   "<title>" --body-file .tmp/pr-body.md` (body written to `.tmp/` first). Otherwise give the user the web-form link
-   from [Where](#where) with the title and description to paste, and say what was and was not done (for example,
-   "pushed, PR not created"). Do not retry in a loop, and do not install or log in to anything without asking.
+5. **If a `gh` call fails:** report its exact message. Give the user the web-form link from [Where](#where) with
+   the title and description to paste, and say what was and was not done (for example, "pushed, PR not created"). Do not retry in a loop, and do not install or log in to anything without asking.
 
 ## 6. Report
 

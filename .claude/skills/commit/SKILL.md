@@ -75,12 +75,12 @@ for the message.
 
 ## 2. Issues this commit completes
 
-Work is tracked as issues on Project #1; every constant and MCP call (tool + arguments) is in
+Work is tracked as issues on Project #1; every constant and `gh` CLI call (command + flags) is in
 [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes.
 
 - **Identify them before writing the message:** the issue an `implement` run in this conversation worked on, or open
-  issues whose card is `In review` and whose work is in this diff (`list_project_items` with
-  `"query": "status:\"In review\""`, then `issue_read`). Ask the user when unsure; when there are none, skip the rest
+  issues whose card is `In review` and whose work is in this diff (`gh project item-list` with
+  `--query 'status:"In review"'`, then `gh issue view`). Ask the user when unsure; when there are none, skip the rest
   of this section.
 - **Skip partial results.** An issue with label `blocked`, a `### Failed: …` comment, or an
   `## Implementation Result` comment with failed/blocked tasks is not closed — leave `Closes` out for it and tell the
@@ -88,10 +88,10 @@ Work is tracked as issues on Project #1; every constant and MCP call (tool + arg
 - **Message:** add one `Closes #N` line per completed issue at the end of the commit body. The issue is closed by
   GitHub when the PR carrying the commit is merged into `master`; the agent does not close it by hand, and the card
   stays `In review` until then. After the merge the project workflow `Item closed` moves the card to `Done`; if the
-  user asks to check afterwards and it is not `Done`, set `Status` = `Done` with `update_project_item`.
+  user asks to check afterwards and it is not `Done`, set `Status` = `Done` with `gh project item-edit`.
 - **Comment:** after committing, show the comment(s) you will post on each such issue — `Committed in <full commit SHA> on \`<branch>\` —
   <subject>; closes when the PR into master is merged.`, plus any remaining manual checks as deployment-time
-  verification — and post them with `add_issue_comment` only after the user's OK
+  verification — and post them with `gh issue comment` only after the user's OK
   ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate). The `Closes #N` lines themselves are
   local — the issue closes on the PR merge, not on the commit — but state them in the commit summary so the user
   sees what is about to close.

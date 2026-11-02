@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 Turn one plan — a **GitHub issue** in `idchrono/id-network` on Project #1 (the issue body is the plan) — into a sequence of tasks, run each task in its own subagent, and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, dispatch, verify and keep the books — subagents write the code.
 
-Constants, Status meanings, the `blocked` label and every MCP call (tool + arguments) live in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes, don't improvise argument shapes. Every write to GitHub also goes through its **Approval gate**: show the package (comment, label, `Status`, body ticks), ask once, write on the OK.
+Constants, Status meanings, the `blocked` label and every `gh` CLI call (command + flags) live in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes, don't improvise flags. Every write to GitHub also goes through its **Approval gate**: show the package (comment, label, `Status`, body ticks), ask once, write on the OK.
 
 ## Files
 
@@ -23,7 +23,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 
 ## Process
 
-1. **Resolve the plan.** Take the issue number, URL or title from the user; resolve a title with `list_issues` (`search_issues` as a semantic supplement — its index lags). If missing or ambiguous, list the open Ready / In progress items on Project #1 (`list_project_items`) and ask. Read the issue body and all its comments in full (`issue_read` `get` + `get_comments`) — an `## Approach` moved to the first comment and earlier run results live there. If its *Risks & Open Questions* contain an unresolved decision that changes what gets built, ask the user before going on.
+1. **Resolve the plan.** Take the issue number, URL or title from the user; resolve a title with `gh issue list` (`gh issue list --search` as a keyword supplement — its index lags). If missing or ambiguous, list the open Ready / In progress items on Project #1 (`gh project item-list`) and ask. Read the issue body and all its comments in full (`gh issue view` with `body` and `comments`) — an `## Approach` moved to the first comment and earlier run results live there. If its *Risks & Open Questions* contain an unresolved decision that changes what gets built, ask the user before going on.
    - **Resume:** if `.tmp/implement/<N>-*/` already exists, a previous run was interrupted. Read `PROGRESS.md` and the task files, get onto the branch its `Branch:` line names (step 2), reset any `in-progress` task to `todo` (inspect `git status`/`git diff` for its partial work and note it in the task file), and jump to step 5.
    - **Re-run after a partial result:** if the issue already has an `## Implementation Result` comment (or `### Failed: …` comments) with failed or blocked tasks, continue on the branch the earlier run named (its `Implementation started` comment or the result's `Branch:`) and split only the remaining work (step 3) — the failed-task descriptions there are your input.
 
@@ -38,7 +38,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
         - commits behind and ahead of `origin/master` (`git rev-list --left-right --count origin/master...<branch>`);
         - its last commit (`git log -1 --format='%h %ad %s' --date=short <branch>`);
         - whether it is on `origin` and behind or ahead of its remote copy (`git rev-list --left-right --count origin/<branch>...<branch>`);
-        - whether an open PR comes from it (`list_pull_requests` with `head: "idchrono:<branch>"`, `state: "open"`).
+        - whether an open PR comes from it (`gh pr list --head <branch> --state open`).
      3. Note the uncommitted changes (`git status --short`), and whether they belong to this plan or are unrelated.
      4. Show the user these facts in a few lines, then ask one question — what to do:
         - **Continue on the current branch.** The run records it as the plan's branch.
@@ -63,7 +63,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
-   Write the task files and `PROGRESS.md`. Then mark the start on GitHub as one package ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate): show the short issue comment `Implementation started on <branch> — N tasks` with the numbered task list together with the `Status` → `In progress` move (`update_project_item`), and apply both on the user's OK. Show the user the task list with the `PROGRESS.md` path.
+   Write the task files and `PROGRESS.md`. Then mark the start on GitHub as one package ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate): show the short issue comment `Implementation started on <branch> — N tasks` with the numbered task list together with the `Status` → `In progress` move (`gh project item-edit`), and apply both on the user's OK. Show the user the task list with the `PROGRESS.md` path.
 
 4. **Baseline.** Run the project build and test suite once and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task.
 
@@ -78,13 +78,13 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - **Silent deaths** (empty result and zero/partial work attributable — infra death, not task design) do NOT count as ordinary failures for re-dispatch purposes: they say nothing about the task. After TWO consecutive silent deaths on one task, stop blind re-dispatching it; instead inspect what survived in the tree + checkpoint log and either implement the remainder yourself (the orchestrator-direct exception — keep it small, verifiable, and record "orchestrator-implemented after N agent deaths" in Result) or ask the user which they prefer.
    - Set the status to `failed` and fill the task file's Result with the reason and what was attempted.
    - Mark every task that depends on it `blocked`.
-   - Record it on the issue: show one package (Approval gate) — the label `blocked` (read the current labels first — `labels` replaces the set) and a comment `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria (enough for a later run to resume without the task folder) — and post it on the user's OK.
+   - Record it on the issue: show one package (Approval gate) — the label `blocked` (`gh issue edit --add-label blocked`) and a comment `### Failed: <task title>` with the reason, what was attempted, what remains, and the task's description and acceptance criteria (enough for a later run to resume without the task folder) — and post it on the user's OK.
    - Tell the user in one or two lines, then continue with tasks that don't depend on it.
 
 7. **Write the result to the issue** once every task is `done`, `failed` or `blocked`. Show one package first ([`github-tracker.md`](../to-plan/github-tracker.md) → Approval gate) and apply it on the user's OK:
    - the `## Implementation Result` comment (template below);
-   - the *Acceptance Criteria* boxes the run demonstrated, ticked in the issue body (`issue_read` the current body, change `- [ ]` → `- [x]` for those lines only, `issue_write` `update` with the new body; leave the rest unticked);
-   - the card: every task done → `In review`, and remove the `blocked` label if an earlier run left it (`labels` replaces the set — read the current labels first); remaining manual checks do not block — list them in the result as deployment-time verification. Any task failed or blocked → the card stays `In progress` with label `blocked`.
+   - the *Acceptance Criteria* boxes the run demonstrated, ticked in the issue body (read the current body with `gh issue view`, change `- [ ]` → `- [x]` for those lines only, write it back with `gh issue edit --body-file`; leave the rest unticked);
+   - the card: every task done → `In review`, and remove the `blocked` label if an earlier run left it (`gh issue edit --remove-label blocked`); remaining manual checks do not block — list them in the result as deployment-time verification. Any task failed or blocked → the card stays `In progress` with label `blocked`.
    - Committing stays with the user and the [commit](../commit/SKILL.md) skill, and the PR into `master` with the [to-pull-request](../to-pull-request/SKILL.md) skill — both happen after they review the work; the issue closes when that PR is merged.
 
 8. **Clean up.** Delete the task folder `.tmp/implement/<N>-<slug>/`. Report to the user: outcome, issue URL, tasks done/failed/blocked, manual checks left, the card's Status, the branch, and that the changes are uncommitted.

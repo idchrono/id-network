@@ -8,7 +8,7 @@ disable-model-invocation: false
 
 Create or update a structured plan as a **GitHub issue** in `idchrono/id-network`, tracked on Project #1 `id-network`. The issue body is the plan; the kind is a label; the board's `Status` / `Priority` fields say where it stands. Before creating anything new, always check for existing issues that overlap.
 
-Constants, Status/Priority meanings, the plan-as-issue format and every MCP call (tool + arguments) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise argument shapes. Every write to GitHub also goes through its **Approval gate**: show the draft or the field diff, then write only after an explicit OK.
+Constants, Status/Priority meanings, the plan-as-issue format and every `gh` CLI call (command + flags) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise flags. Every write to GitHub also goes through its **Approval gate**: show the draft or the field diff, then write only after an explicit OK.
 
 ## Input from find-a-way
 
@@ -27,9 +27,9 @@ Done when someone who missed the conversation could implement the plan without r
 
 2. Classify the work type: **feature**, **task**, or **bug** (= the kind label). If ambiguous, ask.
 
-3. Overlap scan: `list_issues` (open, plus recently closed when relevant) and the Project #1 board items (`list_project_items`), with `search_issues` as a semantic supplement — its index lags, so it never replaces the list. Compare against the user's description looking for duplicates, overlaps, or conflicts.
+3. Overlap scan: `gh issue list` (open, plus recently closed when relevant) and the Project #1 board items (`gh project item-list`), with `gh issue list --search` as a keyword supplement — its index lags, so it never replaces the list. Compare against the user's description looking for duplicates, overlaps, or conflicts.
 
-4. **If updating**: identify the target issue. If multiple candidates match, list them (number, title, link) and ask the user to pick one. Read it with `issue_read`, confirm with the user "Did you mean #N `<title>`?", then show the `Issue update diff` (including `Status` / `Priority` when they move) and apply the requested changes with `issue_write` (method `update`, only the changed fields) only after the user's OK. If the change resolves or adds open decisions, or the user changes urgency, adjust `Status` / `Priority` with `update_project_item` (Backlog/Ready rule in step 8). Skip to step 10.
+4. **If updating**: identify the target issue. If multiple candidates match, list them (number, title, link) and ask the user to pick one. Read it with `gh issue view`, confirm with the user "Did you mean #N `<title>`?", then show the `Issue update diff` (including `Status` / `Priority` when they move) and apply the requested changes with `gh issue edit` (only the changed fields) only after the user's OK. If the change resolves or adds open decisions, or the user changes urgency, adjust `Status` / `Priority` with `gh project item-edit` (Backlog/Ready rule in step 8). Skip to step 10.
 
 5. **If creating and a similar/conflicting issue exists**: present the match(es) with number, title, link and summary. Ask whether to update the existing issue instead, merge into it, or proceed with a new one. If update, go to step 4. If merge, fold the content into the existing issue's body (step 4 path). If new, continue below.
 
@@ -38,9 +38,9 @@ Done when someone who missed the conversation could implement the plan without r
 7. **Show the draft and ask.** Fill every section of the template, then show the `Issue draft` ([`github-tracker.md`](github-tracker.md) → Approval gate) — title, kind label, `Status` (Backlog/Ready rule below), the `Priority` confirmed in step 6 and the full body verbatim — and ask one question: create it, or change something? Apply what the user asks and show the draft again; write only on an explicit yes after the latest draft. The draft covers the create, the board add and the `Status` / `Priority` writes as one package.
 
 8. Create the plan:
-   - `issue_write` (method `create`): title = plan title, body = the template below filled in (every section; `N/A` only when truly not applicable), labels = `[<kind>]`.
-   - `add_project_item` to put the issue on Project #1.
-   - `update_project_item` twice: `Status` = **Backlog** if *Risks & Open Questions* still hold an unresolved decision, otherwise **Ready**; `Priority` = the value confirmed in step 6.
+   - `gh issue create`: title = plan title, body (via `--body-file`) = the template below filled in (every section; `N/A` only when truly not applicable), `--label <kind>`.
+   - `gh project item-add` to put the issue on Project #1.
+   - `gh project item-edit` twice: `Status` = **Backlog** if *Risks & Open Questions* still hold an unresolved decision, otherwise **Ready**; `Priority` = the value confirmed in step 6.
 
 9. Body size: if the body would exceed **65 536** chars, post `## Approach` as the first comment and replace the section in the body with `## Approach` + a link to that comment (see `github-tracker.md`). Logs and evidence go in `<details>` comments, never in the body. That first comment is shown with the draft in step 7 and posted on the same OK.
 
