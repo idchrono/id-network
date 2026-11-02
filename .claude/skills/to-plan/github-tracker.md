@@ -1,6 +1,6 @@
 # GitHub tracker reference
 
-Shared constants and MCP recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills. Every skill that writes to GitHub also obeys the **[Approval gate](#approval-gate)** below — it lives here, not in the skills — and every skill that creates or names a branch follows **[Branch naming](#branch-naming)**.
+Shared constants and `gh` CLI recipes for the skills that track work in GitHub (`to-plan`, `implement`, `commit`, `to-pull-request`, `find-a-way`, `knowledge-base`). Change a recipe here, not in the skills. Every skill that writes to GitHub also obeys the **[Approval gate](#approval-gate)** below — it lives here, not in the skills — and every skill that creates or names a branch follows **[Branch naming](#branch-naming)**.
 
 ## Approval gate
 
@@ -8,9 +8,9 @@ Shared constants and MCP recipes for the skills that track work in GitHub (`to-p
 
 **Gated:** issue create / update (title, body — including ticking acceptance-criteria boxes — labels, close / reopen), issue comments, board add / `Status` / `Priority` / remove, PR create / update (title, description, reviewers, draft), and `git push` of a work branch.
 
-**Not gated:** reads (`list_*`, `issue_read`, every `projects_*` reader), local git operations (a commit is not a GitHub write), and merging a PR (done by the user in GitHub).
+**Not gated:** reads (`gh issue list` / `view`, `gh pr list` / `view`, `gh project item-list` / `field-list` / `view`), local git operations (a commit is not a GitHub write), and merging a PR (done by the user in GitHub).
 
-**Closing.** A close the agent starts (`issue_write` `state: "closed"`) is gated. A close that happens because the PR carrying `Closes #N` is merged into `master` is not the agent's doing and needs no separate confirmation — but the `Closes #N` set is shown in the `PR summary`, since it is part of the PR body.
+**Closing.** A close the agent starts (`gh issue close`) is gated. A close that happens because the PR carrying `Closes #N` is merged into `master` is not the agent's doing and needs no separate confirmation — but the `Closes #N` set is shown in the `PR summary`, since it is part of the PR body.
 
 **Batching.** One show and one question per stage, not per call: when a stage touches several fields, or posts a comment together with a board move, it presents them as one package and the single answer covers it. `implement` therefore gates three times — the start package (comment + `Status`), a failure package (label `blocked` + `### Failed` comment), and the result package (`## Implementation Result` + acceptance-criteria boxes + `Status`) — while `to-pull-request` gates once, on the `PR summary`, which also covers the push and the per-issue comments.
 
@@ -90,10 +90,10 @@ Follow the scheme: `feature/17-per-client-keys`, `refactor/15-relay-only-data-pl
 
 | What | Value |
 |---|---|
-| Repo | `idchrono/id-network` (private) — `owner: "idchrono"`, `repo: "id-network"` |
-| Board | Project #1 `id-network` — `owner: "idchrono"`, `owner_type: "user"`, `project_number: 1` — <https://github.com/users/idchrono/projects/1> |
+| Repo | `idchrono/id-network` (private) — `gh … --repo idchrono/id-network` |
+| Board | Project #1 `id-network`, user-owned — `gh project … 1 --owner idchrono` — <https://github.com/users/idchrono/projects/1> |
 | Issue URL | `https://github.com/idchrono/id-network/issues/N` |
-| Kind labels | `feature` · `task` · `bug` (Issue Types are org-only — not available here; never pass `type`) |
+| Kind labels | `feature` · `task` · `bug` (Issue Types are org-only — not available here; never set an issue type) |
 | State label | `blocked` — implement stopped on a failure or a missing decision; the reason is in a comment |
 
 ## Project fields
@@ -114,7 +114,7 @@ Only `Status` and `Priority` are used; leave every other project field (`Size`, 
 
 - Title = plan title. Body = the `to-plan` template sections (Summary … Risks & Open Questions) **without** YAML frontmatter: kind → label, status → project `Status`, dates → issue metadata.
 - Body limit is **65 536 chars**. If the body would exceed it, post `## Approach` as the first comment and replace the section in the body with `## Approach` + a link to that comment.
-- Logs / evidence: one comment per file, never attachments (the API cannot upload files):
+- Logs / evidence: one comment per file, inline — never attachments (`gh --attach` takes only images and video; screenshots may be attached with it):
 
   ````markdown
   <details><summary>crash-2026-10-26T0503.txt</summary>
@@ -130,31 +130,51 @@ Only `Status` and `Priority` are used; leave every other project field (`Size`, 
 
 ## Recipes
 
-Tool names are the GitHub MCP server's (`mcp__github__<name>` in Claude Code). `R` below stands for `"owner": "idchrono", "repo": "id-network"`; `P` for `"owner": "idchrono", "owner_type": "user", "project_number": 1`.
+Every GitHub call goes through the **`gh` CLI** — no MCP server. `R` below stands for `--repo idchrono/id-network`; `P` for `1 --owner idchrono` (the board's number and owner); `U` for the issue URL `https://github.com/idchrono/id-network/issues/N`. Always pass `R` (it works from any worktree and never guesses the repo from a remote). Keep output small with `--json <fields>` / `--jq`. A `\|` inside the tables is only Markdown escaping — type a plain `|`.
 
-| Operation | Tool | Arguments |
-|---|---|---|
-| Overlap / duplicate search | `list_issues` | `{R, "state": "OPEN", "fields": ["number","title","labels"], "perPage": 100}` (page with `after` = `pageInfo.endCursor`; drop `state` to include closed) — deterministic, the primary check; then `issue_read` the candidates |
-| Semantic search (supplement) | `search_issues` | `{R, "query": "<natural-language keywords>", "fields": ["number","title","state"], "perPage": 10}` — natural language only (no `repo:`/`is:` qualifiers; owner/repo are separate arguments). Its index lags: a fresh issue may be missing, so never rely on it alone |
-| Read issue | `issue_read` | `{R, "method": "get", "issue_number": N}` |
-| Read comments | `issue_read` | `{R, "method": "get_comments", "issue_number": N, "perPage": 100}` |
-| Read labels | `issue_read` | `{R, "method": "get_labels", "issue_number": N}` |
-| Create issue | `issue_write` | `{R, "method": "create", "title": "…", "body": "…", "labels": ["feature"]}` → returns the number and URL |
-| Update title / body | `issue_write` | `{R, "method": "update", "issue_number": N, "body": "…"}` (send only the fields that change) |
-| Add / remove label | `issue_write` | `{R, "method": "update", "issue_number": N, "labels": [<full new set>]}` — `labels` **replaces** the set: read the current labels first, then add/drop `blocked` |
-| Comment | `add_issue_comment` | `{R, "issue_number": N, "body": "…"}` |
-| Close | `issue_write` | `{R, "method": "update", "issue_number": N, "state": "closed", "state_reason": "completed"}` (`not_planned` for abandoned/throwaway; `duplicate` + `duplicate_of`) — gated: show the `Close` block first (Approval gate) |
-| Add to board | `projects_write` | `{P, "method": "add_project_item", "item_type": "issue", "item_owner": "idchrono", "item_repo": "id-network", "issue_number": N}` → returns the numeric `item_id` (every `item_id` argument is that number; the `PVTI_…` string in `id` is rejected) |
-| Set Status / Priority | `projects_write` | `{P, "method": "update_project_item", "item_owner": "idchrono", "item_repo": "id-network", "issue_number": N, "updated_field": {"name": "Status", "value": "In progress"}}` — or `"item_id": <id>` instead of the three `item_*`/`issue_number` keys |
-| Read an item's fields | `projects_get` | `{P, "method": "get_project_item", "item_id": <id>, "field_names": ["Status","Priority"]}` |
-| List board items | `projects_list` | `{P, "method": "list_project_items", "field_names": ["Status","Priority"], "perPage": 50}` — optional `"query": "status:Ready"` (project filter syntax); page with `after` = `pageInfo.nextCursor` |
-| List fields + options | `projects_list` | `{P, "method": "list_project_fields"}` |
-| Remove from board | `projects_write` | `{P, "method": "delete_project_item", "item_id": <id>}` |
+**Bodies always go through a file.** Write every issue body, comment and PR description to `.tmp/gh/<name>.md` with the file-writing tool, then pass `--body-file .tmp/gh/<name>.md`. Never inline a body with `--body "…"`: Markdown backticks, quotes and `$` break in PowerShell and Bash alike.
 
-**Field and option IDs are never hardcoded.** The name form `updated_field: {"name": "Status", "value": "<option name>"}` lets the server resolve both. If it is rejected, use the ID form `{"id": <field id>, "value": "<option id>"}` with IDs looked up **by name** in `list_project_fields` (field `name` → `id`; option `name.raw` → `id`). Find an issue's numeric item id as `id` in `list_project_items` (or `item_id` in the `add_project_item` response). `null` as `value` clears a field.
+### Issues
+
+| Operation | Command |
+|---|---|
+| Overlap / duplicate search | `gh issue list R --state open --json number,title,labels -L 500` (`--state all` to include closed) — deterministic, the primary check; then read the candidates |
+| Keyword search (supplement) | `gh issue list R --state all --search "<keywords>" --json number,title,state -L 20` — GitHub search syntax; its index lags, so a fresh issue may be missing: never rely on it alone |
+| Read issue | `gh issue view N R --json number,title,state,stateReason,labels,body,url,projectItems` (`projectItems` gives the board `Status`) |
+| Read comments | `gh issue view N R --json comments --jq '.comments[] \| {author: .author.login, createdAt, url, body}'` — all comments, paged by `gh` |
+| Create issue | `gh issue create R --title "<title>" --body-file .tmp/gh/issue.md --label feature` → prints the issue URL (the number is its last segment) |
+| Update title / body | `gh issue edit N R --title "<title>"` / `--body-file .tmp/gh/issue-N.md` (send only what changes). To tick boxes: `gh issue view N R --json body --jq .body > .tmp/gh/issue-N.md`, change `- [ ]` → `- [x]` on those lines only, then `--body-file` |
+| Add / remove label | `gh issue edit N R --add-label blocked` / `--remove-label blocked` — touches only that label, the rest of the set stays |
+| Comment | `gh issue comment N R --body-file .tmp/gh/comment.md` → prints the comment URL (use it to link evidence) |
+| Close | `gh issue close N R --reason completed` (`--reason "not planned"` for abandoned/throwaway; `--reason duplicate --duplicate-of M`) — gated: show the `Close` block first (Approval gate) |
+| Reopen | `gh issue reopen N R` — gated like a close |
+
+### Board (Project #1)
+
+| Operation | Command |
+|---|---|
+| Add to board | `gh project item-add P --url U --format json --jq .id` → the item id `PVTI_…`. Idempotent: on an issue already on the board it returns the existing item |
+| Set Status / Priority | `gh project item-edit P --url U --field Status --value "In progress"` — one field per call (`--field Priority --value P1` is a second call). Field and option are resolved **by name**; the item must be on the board (add it first) |
+| Clear a field | `gh project item-edit --project-id <PVT_…> --id <PVTI_…> --field-id <PVTSSF_…> --clear` — IDs looked up by name with *List fields* and *List board items* |
+| Read an item's fields | `gh project item-list P --format json -L 500 --jq '.items[] \| select(.content.number == N and .content.type == "Issue") \| {id, status, priority}'` |
+| List board items | `gh project item-list P --format json -L 500 --jq '.items[] \| {id, number: .content.number, type: .content.type, title, status, priority}'` — optional `--query 'status:"In review"'` (project filter syntax; also `-status:Done`, `label:bug`, `is:issue`) |
+| List fields + options | `gh project field-list P --format json` (project id: `gh project view P --format json --jq .id`) |
+| Remove from board | `gh project item-delete P --id <PVTI_…>` |
+
+**Field and option IDs are never hardcoded.** Use the name form (`--field` / `--value`) everywhere it is accepted; only `--clear` needs IDs, and those are looked up by name at the time of the call.
+
+### Pull requests
+
+| Operation | Command |
+|---|---|
+| Open PRs from a branch | `gh pr list R --head <branch> --state open --json number,title,url,baseRefName` |
+| Create PR | `gh pr create R --base master --head <branch> --title "<title>" --body-file .tmp/gh/pr-body.md` (+ `--reviewer a,b` only when named, `--draft` only when asked) → prints the PR URL. Push the branch yourself first; with `--head` given, `gh` neither pushes nor prompts |
+| Read PR back | `gh pr view <n> R --json number,url,baseRefName,headRefName,body,closingIssuesReferences --jq '{number, url, base: .baseRefName, closes: [.closingIssuesReferences[].number]}'` — `closes` is what GitHub actually linked from the `Closes #N` lines |
+| Update title / description | `gh pr edit <n> R --title "<title>"` / `--body-file .tmp/gh/pr-body.md` — gated like a create |
 
 ## Setup and caveats
 
-- Project tools exist only when the client sends header `X-MCP-Toolsets: context,repos,issues,pull_requests,users,projects` (`.mcp.json`, `opencode.json`). Restart the client after changing it.
-- Token: classic PAT in user env `GITHUB_PAT` with scopes `repo, project, read:org` (fine-grained PATs cannot write user-owned projects).
-- The `projects_*` toolset is **experimental** upstream. When a call fails on its shape (unknown method or argument, validation error), re-read the tool's live input schema (`tools/list`) and adapt — then fix this file.
+- **`gh` is required**, checked on 2.103.3 (the board recipes need `gh project item-edit --url/--field/--value`; an older `gh` lacks them — `gh upgrade` or reinstall, after asking the user).
+- **Auth:** `gh auth status` must show the account `idchrono` with token scopes `repo, project, read:org`. Either `gh auth login` (then `gh auth refresh -s project,read:org` for the board), or a classic PAT with those scopes in user env `GH_TOKEN` (fine-grained PATs cannot write user-owned projects). Never log in, refresh scopes or change tokens without asking the user — those steps are interactive and theirs.
+- **Failures:** a non-zero exit is reported with `gh`'s exact message and not retried in a loop. `GraphQL: Could not resolve to an Issue` = wrong number (or it is a PR); `missing required scopes [project]` = the token lacks `project` (see Auth); `could not find item` on `item-edit` = the issue is not on the board yet (`item-add` first).
+- **Encoding:** `.tmp/gh/*.md` files are UTF-8 without BOM (the file-writing tool's default; PowerShell 7 `>` too). A BOM would end up as the first character of the body.

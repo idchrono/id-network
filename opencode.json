@@ -4,15 +4,6 @@
     "gitnexus": {
       "type": "local",
       "command": ["node", ".gitnexus/run.cjs", "mcp"]
-    },
-    "github": {
-      "type": "remote",
-      "url": "https://api.githubcopilot.com/mcp/",
-      "oauth": false,
-      "headers": {
-        "Authorization": "Bearer {env:GITHUB_PAT}",
-        "X-MCP-Toolsets": "context,repos,issues,pull_requests,users,projects"
-      }
     }
   }
 }
