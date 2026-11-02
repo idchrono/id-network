@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/llama-cpp-gmk-96/Qwen3.8-27B, at: 2026-11-01T17:23:05Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
 sources:
+  - id: plan-off-mesh-updates
+    resource: https://github.com/idchrono/id-network/issues/28
+    title: "Client updates without a mesh session"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -280,11 +283,13 @@ location /downloads/ {               # optional: client downloads over HTTPS
   If a `?token=` (the admin code itself) was in them, treat that code as burned and rotate it
   (`deploy-server.sh … --web-token '<new>'`).
 - **`/downloads/` over HTTPS** (optional, additive). The downloads endpoint stays public on plain HTTP
-  `http://<host>:<dl-port>/downloads/` — client auto-update depends on that URL and is safe on it (the sha-256 comes
-  from the authenticated control channel, [downloads endpoint](../features/client-updates/downloads-endpoint.md)) — but a
+  `http://<host>:<dl-port>/downloads/` — client auto-update depends on that URL and is safe on it while a session feeds offers (the sha-256 comes from the authenticated control channel, [downloads endpoint](../features/client-updates/downloads-endpoint.md)) — but a
   *manual* first install over plain HTTP is MITM-able. With the location above, hand out
   `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json` must return the same bytes as
-  `http://<host>:8789/downloads/manifest.json`.
+  `http://<host>:8789/downloads/manifest.json`. Since plan #28 this location is also what makes **off-mesh update checks**
+  work: a session-less client fetches `{downloadsUrl}manifest.json` itself and accepts only CA-validated HTTPS (minted
+  configs stamp `downloadsUrl` from the request origin, so minting through NPM yields exactly this origin), verifying
+  artifacts against the hashes in that TLS-fetched manifest ([client self-update](../features/client-updates/client-self-update.md#off-mesh-update-checks-plan-28)).
   The admin UI's Downloads tab also offers per-artifact **Download** buttons linking to
   `{origin}/downloads/{version}/{file}` on the same origin without any credential; those links work
   only where that origin actually proxies `/downloads/` — i.e., with this location in place — and will 404

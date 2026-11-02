@@ -1,17 +1,20 @@
 ---
 type: Component
 title: Public downloads endpoint (server artifact hosting)
-description: 'The server''s one public HTTP surface: a static-only /downloads app on its own port serving client artifacts + manifest.json, with releases published and rolled back from the admin UI.'
+description: 'The server''s one public HTTP surface: a static-only /downloads app on its own port serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #28 clients also read the manifest directly (over TLS) for off-mesh update checks.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-10-17T16:39:57Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
 sources:
+  - id: plan-off-mesh-updates
+    resource: https://github.com/idchrono/id-network/issues/28
+    title: "Client updates without a mesh session"
   - id: endpoint
     resource: src/IdNet.Server/Web/Downloads.cs
     title: DownloadsServer — the second Kestrel app (routes + traversal guards)
   - id: manifest
-    resource: src/IdNet.Server/Web/DownloadsManifest.cs
-    title: Root manifest.json read model (camelCase wire shape)
+    resource: src/IdNet.Core/Updates/UpdateManifest.cs
+    title: Root manifest.json wire model (camelCase, nulls omitted) — relocated to IdNet.Core.Updates so server AND clients share one shape (+ UpdateOffers.SelectOffer for client offer selection)
   - id: catalog
     resource: src/IdNet.Server/Web/DownloadsCatalog.cs
     title: Catalog — manifest cross-checked against disk
@@ -40,7 +43,7 @@ sources:
 
 # Purpose
 
-Host the client binaries so clients can self-update ([client self-update](client-self-update.md)). This is the server's **one and only public HTTP surface** by design: everything else (the admin UI) binds 127.0.0.1 exclusively and never will change. Artifacts are not secret, there is no auth and no TLS here — integrity for clients comes from the SHA-256 hashes travelling over the authenticated control channel in `registered.Update` ([wire-protocol.md](../../core/wire-protocol.md), normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)), never from this endpoint.
+Host the client binaries so clients can self-update ([client self-update](client-self-update.md)). This is the server's **one and only public HTTP surface** by design: everything else (the admin UI) binds 127.0.0.1 exclusively and never will change. Artifacts are not secret, there is no auth here, and this endpoint itself authenticates nothing — integrity for clients comes from the SHA-256 hashes travelling over the authenticated control channel in `registered.Update` ([wire-protocol.md](../../core/wire-protocol.md), normative shape in [PROTOCOL.md](../../core/PROTOCOL.md)), or, since plan #28, from an off-mesh client reading `/downloads/manifest.json` itself over CA-validated TLS where a reverse proxy provides it ([off-mesh checks](client-self-update.md#off-mesh-update-checks-plan-28)); plain-HTTP reads of this endpoint carry no trust at all.
 
 It is a **separate Kestrel app** (`DownloadsServer`, `src/IdNet.Server/Web/Downloads.cs`) — no admin route, middleware or token exists on it, so nothing of the loopback admin plane can leak onto the public port. It maps exactly three routes and nothing else:
 
@@ -82,7 +85,7 @@ File names stay unversioned; the version dir is the only place a version identif
                                    "sha256": "<hex>", "size": 123 } ] } ] }
 ```
 
-Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement.
+Platform keys: `linux-x64 | linux-arm64 | osx-arm64 | win-x64 | android`. The sha256 is lowercase hex of the artifact bytes — it also rides in the authenticated announcement, and since plan #28 an off-mesh client uses these very hashes (from its TLS-fetched copy of this document) as its verification anchor. The wire records (`DownloadsManifest` / `DownloadVersionEntry` / `DownloadArtifact`) live in **`src/IdNet.Core/Updates/UpdateManifest.cs`** (`IdNet.Core.Updates`, relocated from the server so one shape serves both sides); companion `UpdateOffers.SelectOffer` does client-side offer selection over a parsed manifest with identical Latest-marker/newest-stamp semantics to the catalog rule below — minus the disk cross-check, which only the server can do.
 
 **`DownloadsCatalog.Load(dir)`** reads that manifest and cross-checks every listed version dir + artifact file against disk: entries whose dir or files are gone drop out (an entry with zero surviving artifacts disappears entirely), hostile names (separators, `.`/`..`) are skipped before any disk access. Missing/corrupt manifest → empty catalog; the constructor never throws. Latest rule: `manifest.latest` wins when that version survives the cross-check — even over a newer stamp on disk; otherwise fall back to the newest surviving stamp by name.
 

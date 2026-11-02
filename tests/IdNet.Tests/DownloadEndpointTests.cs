@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 

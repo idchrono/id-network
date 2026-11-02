@@ -85,5 +85,10 @@ public static class AppHost
         // answers from the APK flow instead of desktop's self-replace pipeline.
         app.Apps = new PackageManagerAppInventory(context);
         app.UpdateHost = new ApkUpdateHost();
+        // Plan #28 task 06: point DesktopApp's shared off-mesh trigger loop (start / ~6 h while idle / right after every session end, all
+        // suppressed while a session stands) at the APK flow instead of desktop's RID-based UpdateService check — RidForThisMachine() is null
+        // on Android, so without this override manifest offers would never reach the installer path. The source reads back from Updates, which
+        // DesktopApp keeps pointed at the active/imported profile's stamped origin; landing shares UpdateFlow's single pipeline with announcements.
+        app.OffMeshChecker = () => UpdateFlow.CheckOffMeshAsync(app.Updates.OffMeshDownloadsUrl, app.Updates.OffMeshServerHost);
     }
 }

@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using IdNet.Core.Coordination;
+using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 

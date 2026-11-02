@@ -4,8 +4,14 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
 sources:
+  - id: plan-off-mesh-updates
+    resource: https://github.com/idchrono/id-network/issues/28
+    title: "Client updates without a mesh session"
+  - id: profile-downloads-url
+    resource: src/IdNet.Client.Core/Storage/ProfileStore.cs
+    title: 'Optional Profile.DownloadsUrl (null-omitted) copied from imported configs — base for off-mesh update checks; refreshed/cleared on re-import'
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -259,6 +265,11 @@ Routing → Traffic rules):
   or network cannot connect — Connect refuses it with a hint to re-import a fresh config; a missing or malformed
   `ServerPubHex` (a profile imported before #17) is refused with `profile '<name>': missing or malformed server key — import a
   fresh config from the server's web ui`.
+- **Off-mesh updates (plan #28)**: optional `DownloadsUrl`, copied verbatim from an imported config's `downloadsUrl`
+  (the public downloads origin the server stamps from the request origin — see
+  [client self-update](../features/client-updates/client-self-update.md#off-mesh-update-checks-plan-28)). The key is
+  null-omitted on disk, so profiles stored before #28 load unchanged (null → best-effort fallback only); re-importing a
+  freshly minted config refreshes or clears it in place. Not exposed through `ProfileView`.
 
 The **only hand edit is the display name**: `DesktopApp.RenameProfile(id, name)` trims the name and makes it unique
 among the other profiles; it touches nothing else. The server address, ports, server key and identity all come from an
@@ -329,7 +340,7 @@ forward each, managed through a `PortForwardModal` with client-side validation m
 see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
-`#page-updates`: the self-update card on its own tab — version state + Update button; its 10 s `/api/update` poll and SSE refetch keep running while hidden)
+`#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one off-mesh manifest check while disconnected — plan #28); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 and **Logs** (`pages/LogsPage.tsx`, split into **Live | Search** sub-tabs mirrored in the store/hash as `#/logs/search`; both panels stay mounted, Search lazy-mounts): Live keeps the old buffer view exactly (SSE tail with follow/pause on scroll, substring filter, warn/err line colouring, copy-all + local `.log` download — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI); Search embeds the shared LogConsole component (`src/IdNet.WebShared/logconsole/`, alias `@shared`) against `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, load-older cursor paging and a pinned row-detail pane with ±20 context lines; above the sub-tabs a management strip carries the log-level selector (`GET /api/logs/level` at mount — hidden on hosts without the route; PUT on change adopts the answer; `#log-level-source` badge + flag/env re-assert warning), the clean-7-days flow (preview query → promise-based confirm dialog naming count + oldest doomed line → POST → deleted-count toast) and the archive button downloading the committed filters as `.log.gz` ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so log lines, stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row

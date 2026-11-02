@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using IdNet.Core.Coordination;
 using System.Text.Json;
+using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 

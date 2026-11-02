@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using IdNet.Core.Coordination;
 
 namespace IdNet.Client.Storage;
@@ -33,6 +34,11 @@ public sealed record Profile
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
+
+    /// <summary>Base url of the server's PUBLIC downloads area (plan off-mesh-updates #28) from the imported config — lets the
+    /// client check for updates without a mesh session. Null in profiles imported before this change and refreshed on re-import.</summary>
+    // Omitted when null so old-shape stores stay byte-identical until a re-import sets it (cf. ClientConfig's own downloadsUrl).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DownloadsUrl { get; init; }
 
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.
@@ -105,6 +111,7 @@ public static class ProfileStore
         ClientId = cfg.ClientId,
         Network = cfg.Network,
         DeviceName = cfg.Name ?? "",
+        DownloadsUrl = cfg.DownloadsUrl,
     };
 
     /// <summary>A unique display name: appends -2, -3… until it does not collide.</summary>

@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/llama-cpp-gmk-128/Qwen3.8-Flash-Next-UD-IQ4_XS, at: 2026-11-02T02:30:03Z }
 sources:
+  - id: plan-off-mesh-updates
+    resource: https://github.com/idchrono/id-network/issues/28
+    title: "Client updates without a mesh session"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -196,12 +199,12 @@ origin the admin UI was opened on (`Host` as sent, port included only when the b
 the admin's browser reached the server (plan #13). Behind `--web-trust-proxy` the scheme follows `X-Forwarded-Proto`,
 giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays the raw `http` while the host still
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
-still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials.
+still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. The same origin derivation also stamps the config's optional `downloadsUrl` = `{request-scheme}://{request-host}/downloads/` at mint (plan #28): clients persist it in their profiles and use it as the base for [off-mesh update checks](../features/client-updates/client-self-update.md#off-mesh-update-checks-plan-28), so behind `--web-trust-proxy` it is automatically the public https downloads origin; configs minted before #28 simply lack the key (null on parse).
 The UI shows it
 with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **server's public key**
 `serverPubHex` (64 hex chars — the static key the client's session handshake authenticates; `ClientConfig.Parse`
-rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports — no shared secret, no `stealth`
+rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports, plus the optional request-origin-stamped `downloadsUrl` (above) — no shared secret, no `stealth`
 field) now leaves the server only through
 `GET /join/{token}/config` below — **the link is a bearer credential: never log it, never cache it in proxies.**
 The server stores a record (node key fingerprint: `nodeIdHex` + `pubKeyHex`, no secrets) in clients.json; the client

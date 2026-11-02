@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 
