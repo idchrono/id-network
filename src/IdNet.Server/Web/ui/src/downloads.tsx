@@ -65,7 +65,7 @@ function Downloads(): ReactNode {
                         {(v.artifacts ?? []).map((a) => (
                             <tr key={`${a.platform}/${a.file}`}>
                                 <td>{a.platform}</td>
-                                <td className="mono"><a href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a></td>
+                                <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a></td> // download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers
                                 <td className="num">{formatSize(a.size ?? 0)}</td>
                                 <td className="sha" title={a.sha256}>{a.sha256}</td>
                             </tr>
