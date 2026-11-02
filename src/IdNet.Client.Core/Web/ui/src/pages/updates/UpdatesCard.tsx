@@ -5,7 +5,8 @@
 // The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
 // different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
-// collapsed behind a one-line state summary; the 10 s poll stays mounted regardless of open/closed.
+// collapsed behind a one-line state summary; the 10 s poll stays mounted regardless of open/closed. "check now" posts
+// /api/update/check (plan off-mesh-updates #28) — an immediate off-mesh manifest fetch while disconnected, answered with the fresh snapshot.
 import { useEffect, useState } from "react";
 import ApplyBadge from "../../components/ApplyBadge";
 import { useClient } from "../../client";
@@ -18,6 +19,7 @@ export default function UpdatesCard() {
   const updateRev = useStore((s) => s.updateRev); // SSE "update" frame bumps it — refetch immediately (plan update-push-on-publish)
   const [u, setU] = useState<UpdateResponse | null>(null);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
 
   useEffect(() => {
@@ -60,6 +62,19 @@ export default function UpdatesCard() {
     }
   };
 
+  const checkNow = async () => {
+    setChecking(true);
+    try {
+      // POST /api/update/check runs one off-mesh manifest check when allowed and always answers with the fresh GET snapshot; while a
+      // session stands it fetches nothing and just returns the current state (silent no-op by contract, plan #28)
+      setU(await api<UpdateResponse>("/api/update/check", { method: "POST" }));
+    } catch (e) {
+      toast((e as Error).message, true);
+    } finally {
+      setChecking(false);
+    }
+  };
+
   const available = u?.state === "update-available";
   let stateLine = "";
   if (u) {
@@ -84,6 +99,10 @@ export default function UpdatesCard() {
             this build v{u?.currentVersion || "?"} · server latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
           </span>
           <span className="spacer"></span>
+          {/* plan #28: manual off-mesh check — while disconnected this asks the server's public downloads origin directly; while a session stands it fetches nothing and just refreshes the snapshot */}
+          <button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
+            {checking ? "checking…" : "check now"}
+          </button>
           <button id="run-update" className="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
             {busy ? "updating…" : "update"}
           </button>
@@ -103,7 +122,7 @@ export default function UpdatesCard() {
           <ApplyBadge kind="live" />
         </label>
         <Hint>
-          Updates are announced over the authenticated control channel and downloaded from the server's public /downloads endpoint; every artifact is verified against its announcement SHA-256 before it replaces this binary, then the client restarts itself.
+          While connected, updates are announced over the authenticated control channel; while disconnected this client checks the server's public downloads address itself ("check now", plus about every six hours). Either way artifacts download from the server's public /downloads endpoint and every one is verified against its offer SHA-256 before it replaces this binary, then the client restarts itself.
         </Hint>
       </details>
     </section>

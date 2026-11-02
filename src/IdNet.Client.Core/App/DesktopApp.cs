@@ -127,14 +127,25 @@ public sealed class DesktopApp
     /// executable (Android's APK installer flow, plan android-web-ui-parity task 09). Null = today's desktop pipeline, unchanged.</summary>
     public IClientUpdateHost? UpdateHost { get; set; }
 
+    /// <summary>Platform replacement for the off-mesh check this app's trigger loop drives (plan #28 task 06): Android sets it so the
+    /// shared start / ~6 h periodic / post-session-end triggers run its APK manifest check INSTEAD of
+    /// <see cref="UpdateService.CheckOffMeshAsync"/> — under the identical suppression rules (no fetch while a session stands, checks never
+    /// stack, silence is the contract). Null = desktop: the trigger calls UpdateService's own RID-based check, unchanged.</summary>
+    public Func<Task>? OffMeshChecker { get; set; }
+
     /// <param name="platform">The OS layer the tunnel engine drives. Defaults to <see cref="NoClientPlatform"/> —
     /// enough for the profile/web surface (and the tests), and it refuses by name on the first connect, so a
     /// platform binary that forgot to pass its own layer fails loudly instead of half-working.</param>
     /// <param name="desiredReconnectBackoff">The desired-state supervisor's retry curve: attempt number → wait before the next try.
     /// Defaults to <see cref="MeshNode.ReconnectBackoff"/> so one policy paces every death (2^(n−1) s, cap 30 s); tests inject a ~ms schedule.</param>
+    /// <param name="offMeshCheckInterval">Cadence of the off-mesh update trigger loop (plan #28): defaults to <see cref="DefaultOffMeshCheckInterval"/>
+    /// (~6 h); tests inject a tiny interval so periodic re-checks are observable without waiting for production's cadence.</param>
+    /// <param name="offMeshManifestFetcher">Test seam wired straight into <c>Updates.ManifestFetcher</c> BEFORE the trigger task starts,
+    /// so the start-of-life check is already observed; null = the production bounded-HTTPS-GET default.</param>
     public DesktopApp(string? profilesPath = null, string? statsPath = null, string? accessRulesPath = null,
         string? portForwardsPath = null, string? routingPath = null, IClientPlatform? platform = null,
-        string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null)
+        string? updateSettingsPath = null, string? connectionStatePath = null, Func<int, TimeSpan>? desiredReconnectBackoff = null,
+        TimeSpan? offMeshCheckInterval = null, Func<string, Task<string?>>? offMeshManifestFetcher = null)
     {
         Engine = new Engine(platform ?? NoClientPlatform.Instance);
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
@@ -167,6 +178,23 @@ public sealed class DesktopApp
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
         ConnectionState = new ConnectionStateStore(connectionStatePath); // plan client-desired-state-reconnect: the persisted "wanted connected with profile X" desire, restored by ClientHost on every interactive start
+
+        // Plan off-mesh-updates #28: seed the public downloads origin from the ACTIVE profile so an idle client can check for updates
+        // without a session; ImportConfig / RequestConnect refresh it so a re-imported config's stamped origin takes effect without restart.
+        if (ActiveProfile is { } initialProfile)
+        {
+            Updates.SetOffMeshSource(initialProfile.DownloadsUrl, initialProfile.Host);
+        }
+
+        Engine.SessionStarted += _ => TrackSessionLiveness(live: true);  // suppresses off-mesh checks while the authenticated channel feeds offers…
+        Engine.SessionEnded += e => TrackSessionLiveness(live: false);   // …and triggers the post-session check — registered AFTER the Updates.Reset() handler above, so that wake always lands on a cleared service
+        _offMeshCheckInterval = offMeshCheckInterval ?? DefaultOffMeshCheckInterval;
+        if (offMeshManifestFetcher is not null)
+        {
+            Updates.ManifestFetcher = offMeshManifestFetcher; // test seam wired BEFORE the trigger task starts — see ctor param
+        }
+
+        _ = Task.Run(() => RunOffMeshCheckerAsync(_offMeshCts.Token));   // long-lived with this app; cancelled silently in Dispose (same teardown discipline as the desired-state supervisor below)
 
         _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
@@ -446,6 +474,7 @@ public sealed class DesktopApp
                     ClientId = imported.ClientId,
                     Network = imported.Network,
                     DeviceName = imported.DeviceName,
+                    DownloadsUrl = imported.DownloadsUrl, // refreshed on re-import — and cleared to null when the new config lacks it
                 };
                 _profiles[idx] = existing;
                 result = existing;
@@ -457,6 +486,7 @@ public sealed class DesktopApp
             _activeId = result.Id;
             ProfileStore.Save(_profiles, _activeId, _profilesPath);
         }
+        Updates.SetOffMeshSource(result.DownloadsUrl, result.Host); // plan off-mesh-updates #28: the imported config's stamped origin is active immediately — the next off-mesh check hits it without a restart (cleared back to the host fallback when the config lacks the stamp)
         AppLog.Info($"imported config '{result.Name}' (server {cfg.Server}, network '{cfg.Network}')");
         return result;
     }
@@ -553,6 +583,7 @@ public sealed class DesktopApp
             PersistSelection(p.Id);
             ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
             BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
+            Updates.SetOffMeshSource(p.DownloadsUrl, p.Host); // plan off-mesh-updates #28: keep the off-mesh source pointed at the profile being connected with — when that session ends, checks resume against ITS server's public origin
         }
 
         return err;
@@ -823,6 +854,126 @@ public sealed class DesktopApp
         }
     }
 
+    // ---- plan off-mesh-updates #28: the off-mesh check trigger loop -------------------------------------------------
+    // A second long-lived task drives UpdateService.CheckOffMeshAsync (or the platform's OffMeshChecker override, task 06) while no
+    // session feeds offers: once at start, right after
+    // every Engine.SessionEnded (announcements stop flowing there and Updates.Reset() has just cleared the service — AC 4's resume
+    // point), and on a periodic cadence while idle. Liveness rides SessionStarted/SessionEnded bookkeeping: while a session stands,
+    // NO off-mesh fetch happens at all. Checks never stack — they run sequentially on this one task, and _offMeshChecking also
+    // serializes manual POST /api/update/check presses against them. Silence is the contract: CheckOffMeshAsync swallows its own failures.
+
+    /// <summary>The production cadence of the off-mesh update re-check (~6 h): an idle client notices a published release within
+    /// a workday without hammering the server's public downloads origin; live-session announcements remain the instant path.</summary>
+    private static readonly TimeSpan DefaultOffMeshCheckInterval = TimeSpan.FromHours(6);
+
+    private readonly TimeSpan _offMeshCheckInterval;      // ctor seam — tests inject a tiny interval so periodic re-fires are observable
+    private readonly CancellationTokenSource _offMeshCts = new();
+    private readonly object _offMeshGate = new();         // guards everything below: engine worker threads write it from event handlers, the trigger task reads/writes it
+    private TaskCompletionSource? _offMeshWakeTcs;        // this cycle's one-shot wake-up (a session end fires it) — RunContinuationsAsynchronously like the supervisor's: continuations must never run inside an engine event handler
+    private bool _offMeshPendingWake;                     // delivery-loss cover across cycles, same flag trick as _pendingWake above: a session end landing while the loop was between waits still triggers exactly one check on the next take
+    private bool _offMeshSessionLive;                     // true between Engine.SessionStarted and SessionEnded — suppresses checks while set
+    private int _offMeshChecking;                         // Interlocked 0/1 — never two checks in flight (trigger task vs manual press); repeats are skipped, not queued behind each other
+
+    /// <summary>The manual "check now" entry (plan #28, POST /api/update/check): runs one immediate off-mesh check when allowed —
+    /// suppressed exactly like the timer (no fetch while a session stands, no stacking onto a running one). A no-op suppression is
+    /// NOT an error: callers answer with the current snapshot either way. Completes once the check (if any) finished, so the caller's
+    /// snapshot already reflects its offer.</summary>
+    public Task CheckForUpdatesNowAsync() => TryRunOffMeshCheckAsync();
+
+    /// <summary>Session-liveness bookkeeping for the update checks (AC 4): live from SessionStarted to SessionEnded; every end also
+    /// wakes the trigger task for its post-session check. Internal test seam driving "a session counts as live" without a real handshake.</summary>
+    internal void TrackSessionLiveness(bool live)
+    {
+        TaskCompletionSource? wake = null;
+        lock (_offMeshGate)
+        {
+            _offMeshSessionLive = live;
+            if (!live)
+            {
+                // session ended → the next cycle IS that check; repeated ends coalesce into one follow-up. Deliver through EXACTLY ONE channel:
+                // completing an armed parked waiter alone (setting the flag too made the woken cycle AND the next take each run a check — a
+                // double post-session fetch), else the flag when no live waiter stands between cycles.
+                var armed = _offMeshWakeTcs;
+                if (armed is { Task.IsCompleted: false })
+                {
+                    wake = armed;
+                }
+                else
+                {
+                    _offMeshPendingWake = true;
+                }
+            }
+        }
+        wake?.TrySetResult(); // outside the gate, cf. DesiredWakeUp
+    }
+
+    /// <summary>One off-mesh check under the suppression rules: skip while a session stands or another check runs — never stack,
+    /// and the service serializes internally anyway. Whatever happens, this never throws: it drives both the long-lived task and the API route.</summary>
+    private async Task TryRunOffMeshCheckAsync()
+    {
+        if (Interlocked.CompareExchange(ref _offMeshChecking, 1, 0) != 0)
+        {
+            return; // one in flight — skipped, not queued
+        }
+
+        try
+        {
+            bool live; lock (_offMeshGate) { live = _offMeshSessionLive; }
+            if (live)
+            {
+                return; // AC 4: while a session is live no manifest fetch happens at all — announcements feed offers over the authenticated channel
+            }
+
+            var checker = OffMeshChecker; // set on platforms whose update application isn't UpdateService's self-replace pipeline (Android → APK flow): same trigger loop, different check
+            if (checker is not null)
+            {
+                await checker().ConfigureAwait(false); // carries its own silence contract, mirroring CheckOffMeshAsync's
+            }
+            else
+            {
+                await Updates.CheckOffMeshAsync().ConfigureAwait(false); // desktop default: its silence rule covers unreachable origins / malformed manifests; only caller cancellation propagates — none passed here
+            }
+        }
+        catch (Exception e) // defensive: an unexpected throw must end THIS check, not the long-lived trigger task with it
+        {
+            AppLog.Debug($"update(off-mesh): check aborted — {e.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _offMeshChecking, 0);
+        }
+    }
+
+    /// <summary>The long-lived off-mesh trigger task: start check immediately, then per cycle wait for EITHER a session-end wake or the
+    /// periodic deadline and run one suppressed check. Wake-TCS + pending-flag + cancellation-sentinel follow RunDesiredSupervisorAsync's
+    /// waiter shape exactly (no busy polling, Dispose ends it promptly, nothing can fault this loop).</summary>
+    private async Task RunOffMeshCheckerAsync(CancellationToken ct)
+    {
+        var firstCycle = true; // the start-of-life check runs without waiting…
+        while (!ct.IsCancellationRequested)
+        {
+            var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool hadPending;
+            lock (_offMeshGate) { _offMeshWakeTcs = wake; hadPending = _offMeshPendingWake; _offMeshPendingWake = false; } // consumed by this cycle's action below — an end landing between takes rides the flag into exactly one immediate check (TrackSessionLiveness delivers via the armed waiter OR the flag, never both)
+
+            if (!firstCycle && !hadPending) // a pending wake means "check NOW" — arming waiters first would only add latency
+            {
+                var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var reg = ct.Register(() => { try { cancelled.TrySetResult(); } catch (ObjectDisposedException) { /* already gone */ } });
+                await Task.WhenAny(wake.Task, Task.Delay(_offMeshCheckInterval), cancelled.Task); // never throws; an abandoned deadline from a woken cycle just completes later on its own and is GC'd
+                lock (_offMeshGate) { if (ReferenceEquals(_offMeshWakeTcs, wake))
+                    {
+                        _offMeshWakeTcs = null;
+                    }
+                } // this waiter is retired: a session end landing now falls back to the flag instead of completing a TCS nobody awaits anymore (this cycle's action below still runs immediately, so nothing is delayed)
+            }
+
+            firstCycle = false;
+            if (ct.IsCancellationRequested) { return; } // Dispose owns everything now — silent exit
+            await TryRunOffMeshCheckAsync().ConfigureAwait(false); // periodic timing restarts from here: idle cycles land ~interval apart, suppressed ones simply cost no fetch
+        }
+    }
+
     // ---- Per-peer access control (plan mesh-inter-device-access) ---------------------------
 
     /// <summary>The current per-peer access rules.</summary>
@@ -852,6 +1003,6 @@ public sealed class DesktopApp
     /// <summary>Removes one forward by its id. True when it existed.</summary>
     public bool RemovePortForward(string id) => PortForwards.Remove(id);
 
-    /// <summary>Cancels the desired-state supervisor (plan startup-connect-self-heal) — silently, before anything else: its token is ours alone and a cancelled loop exits at its next check without logging or acting. ClientHost's teardown runs Engine.Shutdown first, so any racing wake-up dies on those same checks; no retry can outlive this process.</summary>
-    public void Dispose() { _desiredCts.Cancel(); AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
+    /// <summary>Cancels the desired-state supervisor and the off-mesh update trigger (plan startup-connect-self-heal, plan #28) — silently, before anything else: their tokens are ours alone and cancelled loops exit at their next check without logging or acting. ClientHost's teardown runs Engine.Shutdown first, so any racing wake-up dies on those same checks; no retry can outlive this process.</summary>
+    public void Dispose() { _desiredCts.Cancel(); _offMeshCts.Cancel(); AccessRules.Dispose(); PortForwards.Dispose(); Routing.Dispose(); }
 }

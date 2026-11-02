@@ -4,21 +4,25 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using IdNet.Core;
 using IdNet.Core.Protocol;
+using IdNet.Core.Updates;
 
 namespace IdNet.Client.Updates;
 
 /// <summary>The client-side update brain (plan client-auto-update): fed by the authenticated-channel announcement a live
-/// session receives at registration, it decides whether THIS machine has an offer and runs the verified download pipeline.
-/// Trust model: the ONLY hash a download is verified against is the one from that announcement — never the public
-/// manifest.json. A MITM can swap files on the unauthenticated BaseUrl but cannot forge the hashes, so any tamper is caught
-/// by the check below and aborted with the staged file deleted. OS-neutral: install + restart live in a later task's
+/// session receives at registration, or — when no session feeds offers — by the public manifest.json fetched off-mesh via
+/// <see cref="CheckOffMeshAsync"/> (plan #28), it decides whether THIS machine has an offer and runs the verified download
+/// pipeline. Trust model is dual-source: while a mesh session feeds offers, a download is verified against the hash from
+/// that AUTHENTICATED announcement alone (never the public manifest.json); an offer landed off-mesh carries instead the hash
+/// of the manifest fetched over CA-validated TLS from the server-stamped public origin — there TLS replaces the channel trust
+/// (user decision, plan #28). Either way the offer carries its own hash: a swapped artifact is caught by the check below and
+/// aborted with the staged file deleted. OS-neutral: install + restart live in a later task's
 /// <c>IClientPlatform</c> member; this service only stages verified artifacts.</summary>
 public sealed class UpdateService
 {
     /// <summary>The state machine (plan client-auto-update): UpToDate | UpdateAvailable(version, sha256, url) | Error(msg).</summary>
     public enum Status { UpToDate, UpdateAvailable, Error }
 
-    /// <summary>An offer for THIS machine: the announced version stamp, its ANNOUNCEMENT SHA-256 (the only hash a download may be verified against), and where to fetch it.</summary>
+    /// <summary>An offer for THIS machine: the version stamp to move to, its SHA-256 (the ONLY hash a download may be verified against — from the authenticated announcement while mesh-fed, from the TLS-fetched manifest when landed off-mesh), and where to fetch it.</summary>
     public sealed record Available(string Version, string Sha256, string Url);
 
     private readonly object _gate = new();
@@ -28,6 +32,8 @@ public sealed class UpdateService
     private string? _error;          // human-readable message while in Error state
     private string? _latestVersion;  // newest stamp announced by a live session (monotonic) — the "server latest" for the UI
     private string? _stagedFile;     // last verified staged artifact path, consumed by the install step
+    private string? _downloadsUrl;   // off-mesh source root stamped into the profile at mint time (ends in /downloads/); null = not configured → checks use the serverHost fallback leg (plan #28 task 04)
+    private string? _serverHost;     // the server host name paired with _downloadsUrl for the best-effort fallback manifest leg
 
     /// <param name="currentVersion">The build stamp announcements are compared against (<see cref="AppVersion.Current"/> by default). Tests pin a known value so the newer/equal/older matrix is deterministic.</param>
     public UpdateService(string? currentVersion = null) => _currentVersion = string.IsNullOrWhiteSpace(currentVersion) ? AppVersion.Current : currentVersion;
@@ -81,11 +87,17 @@ public sealed class UpdateService
     /// <summary>Scripts which platform key this machine reports as — tests exercise every RID without running on that OS.</summary>
     internal Func<string?>? RidProvider { get; set; }
 
+    /// <summary>The off-mesh manifest fetch seam (<see cref="CheckOffMeshAsync"/>): given a manifest URL, return its JSON text or null on ANY failure (HTTP error, TLS failure, timeout). Unset = the production bounded-HTTPS-GET default.</summary>
+    internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
+
     // Where tests stage downloads so cleanup assertions are deterministic against a known dir instead of the shared OS temp.
     internal string? TempDirectory { get; set; }
 
     /// <summary>Budget for one download run (connect + full body). A stalled stream must not hang the UI button forever.</summary>
     private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(10);
+
+    /// <summary>Budget for one off-mesh manifest fetch: a small document over the public internet — short and explicit (cf. ClientConfig.FetchAsync), a check fired from a timer must never linger on a dead origin.</summary>
+    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(15);
 
     // ---- RID selection: how this machine maps onto an announcement's artifact map -------------------------------
 
@@ -126,57 +138,185 @@ public sealed class UpdateService
 
     // ---- state machine ------------------------------------------------------------------------------------------
 
-    /// <summary>Feeds the state machine with an announcement from a live session (the engine forwards MeshNode.UpdateChanged). Null = the server no longer publishes artifacts — same as a reset. Only STRICTLY-newer stamps trigger an offer; equal/older stamps and missing-RID announcements leave the service silently up-to-date.</summary>
+    /// <summary>Feeds the state machine with an announcement from a live session (the engine forwards MeshNode.UpdateChanged). Null = the server no longer publishes artifacts — same as a reset. Only STRICTLY-newer stamps trigger an offer; equal/older stamps and missing-RID announcements leave the service silently up-to-date. Announcements always overwrite whatever offer stands — they are the trusted feed and never suppressed.</summary>
     public void OnAnnouncement(UpdateAnnouncement? announcement)
     {
-        bool offerLive = false; // set when this announcement establishes an offer — the unattended auto-apply kicks off OUTSIDE the lock below
-        bool changed;
+        if (announcement is null)
+        {
+            Reset(); // downloads switched off mid-session — no offer stands; repeated nulls over an idle service stay silent via Reset()'s dedup
+            return;
+        }
+
+        var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
+        string? sha256 = rid is not null && announcement.Artifacts.TryGetValue(rid, out var h) ? h : null;
+        if (sha256 is null || AppVersion.Compare(announcement.Version, CurrentVersion) <= 0)
+        {
+            ClearToUpToDate(announcement.Version); // no artifact for this RID, or the stamp is equal/older: silently up-to-date — no error, no log noise
+            return;
+        }
+
+        LandOffer(announcement.Version, sha256!, BuildDownloadUrl(announcement.BaseUrl, announcement.Version, rid!), respectStandingOffer: false);
+    }
+
+    /// <summary>The shared landing core both offer sources funnel through (plan #28 task 04): swap in the new offer — invalidating any previously staged artifact — move "server latest", raise StateChanged on a real snapshot change and kick the unattended auto-apply, all outside <c>_gate</c>. When <paramref name="respectStandingOffer"/> is set (off-mesh manifest offers only), a strictly-newer offer already standing suppresses the landing entirely — see <see cref="CheckOffMeshAsync"/>.</summary>
+    private void LandOffer(string version, string sha256, string url, bool respectStandingOffer)
+    {
+        bool changed = false;
         lock (_gate)
         {
+            if (respectStandingOffer && _available is { } standing && AppVersion.Compare(standing.Version, version) > 0)
+            {
+                return; // a live-session announcement holds a strictly-newer offer — an off-mesh manifest must not clobber it ("keep the newer"); announcements themselves never pass this flag
+            }
+
             var before = SnapshotLocked();
-            if (announcement is null)
+            NoteLatestLocked(version, ref _latestVersion); // the UI's "server latest" tracks what was offered even when nothing applies to this machine
+            if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
             {
-                ResetLocked(); // downloads switched off mid-session — no offer stands
-                changed = !before.Equals(SnapshotLocked()); // repeated nulls over an already-idle service are silent
+                try { File.Delete(stale); } catch { /* best effort */ }
             }
-            else
-            {
-                NoteLatestLocked(announcement.Version, ref _latestVersion); // the UI's "server latest" tracks what was announced even when nothing applies to this machine
-                var rid = (RidProvider ?? RidForThisMachine)(); // test seam — null in production, so this is the real OS + arch detection
-                string? sha256 = rid is not null && announcement.Artifacts.TryGetValue(rid, out var h) ? h : null;
-                if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
-                {
-                    try { File.Delete(stale); } catch { /* best effort */ }
-                }
 
-                if (sha256 is null || AppVersion.Compare(announcement.Version, CurrentVersion) <= 0)
-                {
-                    // No artifact for this RID, or the stamp is equal/older: silently up-to-date — no error, no log noise.
-                    _status = Status.UpToDate;
-                    _available = null;
-                    _error = null;
-                    _stagedFile = null;
-                }
-                else
-                {
-                    _status = Status.UpdateAvailable;
-                    _available = new Available(announcement.Version, sha256, BuildDownloadUrl(announcement.BaseUrl, announcement.Version, rid!));
-                    _error = null;
-                    _stagedFile = null;
-                    AppLog.Info($"update available: v{announcement.Version} (this client is v{CurrentVersion})");
-                    offerLive = true;
-                }
-
-                changed = !before.Equals(SnapshotLocked()); // a content-equal repeat lands on the same snapshot — silent, cf. MeshNode.SetUpdate's dedup
-            }
+            _status = Status.UpdateAvailable;
+            _available = new Available(version, sha256, url);
+            _error = null;
+            _stagedFile = null;
+            AppLog.Info($"update available: v{version} (this client is v{CurrentVersion})");
+            changed = !before.Equals(SnapshotLocked()); // a content-equal repeat lands on the same snapshot — silent, cf. MeshNode.SetUpdate's dedup
         }
 
         if (changed) { StateChanged?.Invoke(); } // outside _gate: subscribers push SSE frames and must never run under the service lock
 
         // Task 12: an offer just landed and auto-update may be ON — kick the unattended pipeline OUTSIDE the lock. OFF (the default) reads as a no-op here, so state simply stays UpdateAvailable for the manual button.
-        if (offerLive)
+        TryStartAutoApply();
+    }
+
+    /// <summary>The announcement half of landing: nothing this announcement says applies to THIS machine, so any standing offer (and staged artifact) is invalidated back to UpToDate — while "server latest" still tracks what was announced.</summary>
+    private void ClearToUpToDate(string version)
+    {
+        bool changed;
+        lock (_gate)
         {
-            TryStartAutoApply();
+            var before = SnapshotLocked();
+            NoteLatestLocked(version, ref _latestVersion); // the UI's "server latest" tracks what was announced even when nothing applies to this machine
+            if (_stagedFile is { } stale) // an offer that no longer stands invalidates any previously staged artifact (a different version, or a rollback) — never leave it behind
+            {
+                try { File.Delete(stale); } catch { /* best effort */ }
+            }
+
+            _status = Status.UpToDate;
+            _available = null;
+            _error = null;
+            changed = !before.Equals(SnapshotLocked());
+        }
+
+        if (changed) { StateChanged?.Invoke(); } // outside _gate, cf. OnAnnouncement
+    }
+
+    // ---- off-mesh check (plan #28): offers without a mesh session -------------------------------------------------
+
+    /// <summary>Wires the off-mesh update source (plan #28 task 04; DesktopApp calls this from the profile's server-stamped
+    /// fields). <paramref name="downloadsUrl"/> is the public downloads root (<c>…/downloads/</c>) stamped at config mint time;
+    /// when null/blank, checks fall back best-effort to the well-known manifest path under <paramref name="serverHost"/>.
+    /// Pure wiring input — it never touches the state machine by itself.</summary>
+    public void SetOffMeshSource(string? downloadsUrl, string serverHost)
+    {
+        lock (_gate)
+        {
+            _downloadsUrl = string.IsNullOrWhiteSpace(downloadsUrl) ? null : downloadsUrl.Trim();
+            _serverHost = string.IsNullOrWhiteSpace(serverHost) ? null : serverHost.Trim();
+        }
+    }
+
+    /// <summary>The currently wired off-mesh source (<see cref="SetOffMeshSource"/>, blank-normalized as stored). Platform flows that run
+    /// their own check instead of this service's RID-based one (Android's APK flow via <c>DesktopApp.OffMeshChecker</c>, plan #28 task 06)
+    /// read the live values back here — DesktopApp keeps them pointed at the active/imported profile, so there is ONE source of truth.</summary>
+    public string? OffMeshDownloadsUrl { get { lock (_gate) { return _downloadsUrl; } } }
+
+    /// <summary>The currently wired fallback server host (<see cref="SetOffMeshSource"/>) — see <see cref="OffMeshDownloadsUrl"/>.</summary>
+    public string? OffMeshServerHost { get { lock (_gate) { return _serverHost; } } }
+
+    /// <summary>The off-mesh update check (plan #28 task 04): fetches the public manifest.json from the configured source and lands
+    /// THIS machine's offer through the very same semantics as <see cref="OnAnnouncement"/> — strictly-newer stamp + an artifact for
+    /// our RID → UpdateAvailable with the manifest's own sha256/url (+ the auto-apply kick); anything else leaves the service exactly
+    /// as it was. Silence IS the contract: unreachable origin, TLS failure, malformed JSON, no artifact for this platform or an
+    /// equal/older stamp produce at most a debug log and NEVER Error state — a client checking on a timer must not see noise when its
+    /// downloads origin is down. Resolution: the profile-stamped <c>downloadsUrl</c> wins; only when none stands configured does the
+    /// best-effort fallback leg (<c>https://{serverHost}/downloads/manifest.json</c>) get its one attempt. A landed manifest offer never
+    /// clobbers a strictly-newer announcement-backed offer standing from a live session ("keep the newer"); announcements themselves
+    /// still overwrite freely. Caller cancellation propagates as OperationCanceledException.</summary>
+    public async Task CheckOffMeshAsync(CancellationToken ct = default)
+    {
+        string? downloadsUrl, serverHost;
+        lock (_gate) { downloadsUrl = _downloadsUrl; serverHost = _serverHost; }
+
+        // The stamped root wins; without one, the well-known path under the server host (best effort — plan #28). One URL per check: a failed EXPLICIT source must not fall through to the guess.
+        var manifestBase = !string.IsNullOrWhiteSpace(downloadsUrl) ? downloadsUrl!.TrimEnd('/')
+                       : !string.IsNullOrWhiteSpace(serverHost) ? $"https://{serverHost!.Trim()}/downloads"
+                       : null;
+        if (manifestBase is null)
+        {
+            AppLog.Debug("update(off-mesh): no downloads source configured — nothing to check");
+            return;
+        }
+
+        Func<string, Task<string?>> fetch = ManifestFetcher ?? (url => FetchManifestAsync(url, ct)); // test seam; production default is the bounded HTTPS GET below
+        string? json;
+        try
+        {
+            json = await fetch($"{manifestBase}/manifest.json").ConfigureAwait(false);
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            json = null; // whatever the seam or the wire threw — TLS failure, DNS, timeout: the silence rule treats it as "no manifest", never Error
+            AppLog.Debug($"update(off-mesh): fetching {manifestBase}/manifest.json failed — {e.Message}");
+        }
+
+        if (json is null)
+        {
+            AppLog.Debug($"update(off-mesh): no manifest reachable at {manifestBase}/manifest.json — staying up-to-date");
+            return;
+        }
+
+        var rid = (RidProvider ?? RidForThisMachine)(); // same detection + seam as the announcement path
+        if (rid is null)
+        {
+            return; // this machine publishes no artifact — silently up-to-date, cf. OnAnnouncement
+        }
+
+        var offer = UpdateOffers.SelectOffer(json, manifestBase, rid, CurrentVersion); // malformed document included: selection degrades to null across that whole surface
+        if (offer is null)
+        {
+            AppLog.Debug($"update(off-mesh): nothing to offer for '{rid}' from {manifestBase} (malformed, no artifact, or not newer than v{CurrentVersion})");
+            return;
+        }
+
+        LandOffer(offer.Version, offer.Sha256, offer.Url, respectStandingOffer: true); // identical landing: staged-file invalidation, snapshot-dedup StateChanged, auto-apply kick
+    }
+
+    /// <summary>The production default behind <see cref="ManifestFetcher"/>: a bounded HTTPS GET with an explicit short timeout
+    /// (cf. ClientConfig.FetchAsync's pattern). HTTPS-only by design — off-mesh, CA-validated TLS is what carries the trust for the
+    /// hash we verify against, so a cleartext URL is refused outright rather than fetched. Every failure (non-success status, TLS
+    /// failure, timeout) answers null and lets the caller apply its silence rule; only genuine caller cancellation propagates.</summary>
+    private static async Task<string?> FetchManifestAsync(string url, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null; // never fetch update-trust material over cleartext
+        }
+
+        try
+        {
+            using var client = new HttpClient { Timeout = ManifestTimeout };
+            var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            using (res)
+            {
+                return res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false) : null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            AppLog.Debug($"update(off-mesh): GET {url} failed — {e.Message}");
+            return null; // TLS/DNS/connect failure — exactly the silent-UpToDate case the check's contract is built around
         }
     }
 
@@ -212,7 +352,7 @@ public sealed class UpdateService
             var offer = Update;
             AppLog.Info($"update(auto): applying v{offer?.Version} — download started from {offer?.Url}"); // step 1: the run begins (bytes/hash-ok are logged by DownloadAsync itself)
 
-            var staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the ANNOUNCEMENT hash; a mismatch aborts, deletes the temp file and sets Error with the reason already logged
+            var staged = await DownloadAsync().ConfigureAwait(false); // streams + verifies against the offer's own hash (announcement- or manifest-sourced); a mismatch aborts, deletes the temp file and sets Error with the reason already logged
             if (staged is null)
             {
                 return; // failure: state is Error with an actionable message — tunnel/session untouched, no exit; the offer survives for a retry on the next announcement/reconnect
@@ -307,8 +447,9 @@ public sealed class UpdateService
 
     // ---- download pipeline --------------------------------------------------------------------------------------
 
-    /// <summary>Downloads the current offer and verifies it against the ANNOUNCEMENT hash (never the public manifest): HTTP GET
-    /// streamed to a temp file while incrementally hashing SHA-256. Returns the staged temp path on success — state stays
+    /// <summary>Downloads the current offer and verifies it against the hash the OFFER itself carries — the authenticated
+    /// announcement's while mesh-fed, the TLS-fetched manifest's when the offer landed off-mesh (never a hash taken from anywhere
+    /// else): HTTP GET streamed to a temp file while incrementally hashing SHA-256. Returns the staged temp path on success — state stays
     /// UpdateAvailable, with <see cref="StagedFile"/> set for the install step; null on failure, with the Error state carrying
     /// why (a hash mismatch aborts and deletes the temp file). A caller cancellation propagates as OperationCanceledException.</summary>
     public async Task<string?> DownloadAsync(CancellationToken ct = default)
@@ -361,10 +502,10 @@ public sealed class UpdateService
                 }
 
                 sha256.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
-                var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash a download is verified against: the authenticated-channel announcement — never the public manifest.json
+                var actual = Convert.ToHexString(sha256.Hash!).ToLowerInvariant(); // the ONLY hash this run is verified against: the one carried by the offer — authenticated announcement while mesh-fed, TLS-fetched manifest when off-mesh
                 if (!string.Equals(actual, target.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
-                    FailWith($"download failed: sha256 mismatch — expected {target.Sha256} (from the authenticated announcement) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
+                    FailWith($"download failed: sha256 mismatch — expected {target.Sha256} (from the update offer) but got {actual}; the file was discarded. Try again, or download manually from the server's /downloads page");
                     return null; // finally deletes tempPath below — an unverified artifact must not survive on disk
                 }
 

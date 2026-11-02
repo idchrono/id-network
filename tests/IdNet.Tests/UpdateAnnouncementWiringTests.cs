@@ -4,6 +4,7 @@ using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
 using IdNet.Core.Protocol;
 using IdNet.Server.Net;
+using IdNet.Core.Updates;
 using IdNet.Server.Web;
 using Xunit;
 

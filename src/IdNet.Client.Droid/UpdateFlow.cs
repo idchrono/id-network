@@ -6,14 +6,16 @@ using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Droid;
 
-/// <summary>The Android update flow (plan client-auto-update task 13): process-wide state for the APK offer that a live session's
-/// registration announcement carries. "Auto" on Android = PRE-DOWNLOAD while connected + a persistent install prompt — the system
+/// <summary>The Android update flow (plan client-auto-update task 13): process-wide state for the APK offer, fed by either source — a live
+/// session's registration announcement or an off-mesh manifest.json check driven by DesktopApp's shared trigger loop (plan #28 task 06); both
+/// land through the same landing core, so download, verification and prompt behavior are source-independent. "Auto" on Android = PRE-DOWNLOAD while connected + a persistent install prompt — the system
 /// confirmation dialog is never auto-confirmed and no silent install exists: apply ends in a PackageInstaller session (<see cref="ApkInstaller"/>)
 /// whose system dialog the user taps through. Pure decisions (offer selection, hash verification,
 /// intent inputs) live in <see cref="ApkUpdate"/> so they run on the host test runner; this class is the Android glue + download.</summary>
 public static class UpdateFlow
 {
     private const int DownloadTimeoutMinutes = 10; // same wall-clock budget as desktop's UpdateService.DownloadAsync
+    private const int ManifestTimeoutSeconds = 15; // one small document over the public internet — same budget as desktop's UpdateService.ManifestTimeout
 
     private static readonly object Gate = new();
     private static ApkUpdate.Offer? _offer;          // the live offer for THIS app (null = none / up-to-date)
@@ -44,12 +46,22 @@ public static class UpdateFlow
     /// <summary>Feeds the flow with a registration announcement (MeshNode.UpdateChanged — control thread; also seeded once after connect).
     /// A superseded or withdrawn offer deletes any staged APK for the old version and clears error/dismissal state that no longer applies.
     /// An unchanged repeat (reconnect repeating the same announcement) is fully transparent: a staged APK survives it.</summary>
-    public static void OnAnnouncement(UpdateAnnouncement? announcement)
-    {
-        var offer = ApkUpdate.SelectOffer(announcement, AppVersion.Current); // null = no android entry / not newer → silently up-to-date
+    public static void OnAnnouncement(UpdateAnnouncement? announcement) =>
+        LandOffer(ApkUpdate.SelectOffer(announcement, AppVersion.Current), respectStandingOffer: false); // null = no android entry / not newer → silently up-to-date
 
+    /// <summary>The shared landing core both offer sources funnel through (plan #28 task 06, mirroring UpdateService.LandOffer): swap in the new
+    /// offer — invalidating any staged artifact — raise Changed and kick the pre-download, all outside <c>Gate</c>. When
+    /// <paramref name="respectStandingOffer"/> is set (off-mesh manifest offers only), a strictly-newer offer already standing suppresses the
+    /// landing entirely ("keep the newer"); announcements never pass the flag and still overwrite freely.</summary>
+    private static void LandOffer(ApkUpdate.Offer? offer, bool respectStandingOffer)
+    {
         lock (Gate)
         {
+            if (respectStandingOffer && _offer is { } standing && AppVersion.Compare(standing.Version, offer!.Version) > 0)
+            {
+                return; // an announcement-backed offer for a newer build stands — an off-mesh manifest must not clobber it, silently
+            }
+
             if (SameOfferLocked(offer))
             {
                 return; // same version + hash as the live offer — nothing moved, keep staged file and error state for the retry flow
@@ -71,6 +83,79 @@ public static class UpdateFlow
         if (ShouldDownload())
         {
             EnsureDownloading();
+        }
+    }
+
+    /// <summary>The off-mesh update check (plan #28 task 06), driven by DesktopApp's shared trigger loop via its OffMeshChecker seam — once at
+    /// start, periodically while idle, right after every session end; suppressed with zero fetches while a session stands and never stacking
+    /// (the loop owns those rules). Resolves the manifest source like desktop does (<see cref="ApkUpdate.ManifestBaseUrl"/>: stamped root wins,
+    /// else the well-known HTTPS path under the server host), selects THIS app's offer from the fetched document
+    /// (<see cref="ApkUpdate.SelectOfferFromManifest"/>) and lands it through the SAME core an announcement uses — identical staged-file
+    /// discipline, hash verification against the offer's own sha256, and PackageInstaller prompt. Silence IS the contract (AC 7): unreachable
+    /// origin, TLS failure, malformed JSON, no android artifact or an equal/older stamp leave the flow exactly as it was, debug-logged at most.</summary>
+    public static async Task CheckOffMeshAsync(string? downloadsUrl, string? serverHost)
+    {
+        var manifestBase = ApkUpdate.ManifestBaseUrl(downloadsUrl, serverHost);
+        if (manifestBase is null)
+        {
+            AppLog.Debug("update(off-mesh): no downloads source configured — nothing to check");
+            return;
+        }
+
+        var url = $"{manifestBase}/manifest.json"; // one URL per check: a failed EXPLICIT source must not fall through to the guess (cf. UpdateService.CheckOffMeshAsync)
+        string? json;
+        try
+        {
+            json = await (ManifestFetcher ?? FetchManifestAsync)(url).ConfigureAwait(false);
+        }
+        catch (Exception e) // whatever the seam or the wire threw — TLS, DNS, timeout: silence rule, never Error state from a timer-fired check
+        {
+            json = null;
+            AppLog.Debug($"update(off-mesh): fetching {url} failed — {e.Message}");
+        }
+
+        if (json is null)
+        {
+            AppLog.Debug($"update(off-mesh): no manifest reachable at {url} — staying up-to-date");
+            return;
+        }
+
+        var offer = ApkUpdate.SelectOfferFromManifest(json, manifestBase, AppVersion.Current); // malformed document included: selection degrades to null across that whole surface
+        if (offer is null)
+        {
+            AppLog.Debug($"update(off-mesh): nothing to offer for android from {manifestBase} (malformed, no artifact, or not newer than v{AppVersion.Current})");
+            return;
+        }
+
+        LandOffer(offer, respectStandingOffer: true); // identical landing incl. the pre-download kick — an off-mesh offer is just an Offer carrying its own hash
+    }
+
+    /// <summary>Test seam mirroring UpdateService.ManifestFetcher (house style): URL in, manifest JSON or null on ANY failure out. Unset = the
+    /// production bounded HTTPS-GET default below.</summary>
+    internal static Func<string, Task<string?>>? ManifestFetcher { get; set; }
+
+    /// <summary>The production default behind <see cref="ManifestFetcher"/> (mirror of UpdateService.FetchManifestAsync): a bounded GET with an
+    /// explicit short timeout over the same protect()-able socket path as the APK download. HTTPS-only — off-mesh, CA-validated TLS is what
+    /// carries the trust for the hash we verify against, so a cleartext URL is refused outright rather than fetched. Every failure answers null;
+    /// only genuine cancellation propagates.</summary>
+    private static async Task<string?> FetchManifestAsync(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null; // never fetch update-trust material over cleartext
+        }
+
+        try
+        {
+            using var handler = new SocketsHttpHandler { UseProxy = false, ConnectCallback = ConnectDirectAsync }; // managed socket + protect(): survives even if a tunnel still stands at check time
+            using var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(ManifestTimeoutSeconds) };
+            using var res = await client.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            return res.IsSuccessStatusCode ? await res.Content.ReadAsStringAsync().ConfigureAwait(false) : null; // 404/5xx from whatever stands at that path: no manifest, stay silent
+        }
+        catch (Exception e)
+        {
+            AppLog.Debug($"update(off-mesh): GET {url} failed — {e.Message}");
+            return null; // TLS/DNS/connect failure — exactly the silent-UpToDate case the check's contract is built around
         }
     }
 
@@ -198,14 +283,14 @@ public static class UpdateFlow
             try
             {
                 await using var verify = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
-                ok = ApkUpdate.Sha256Matches(verify, offer.Sha256); // THE check: bytes on disk vs the hash from the AUTHENTICATED announcement — a MITM swapping files on BaseUrl dies here
+                ok = ApkUpdate.Sha256Matches(verify, offer.Sha256); // THE check: bytes on disk vs the hash THIS offer carries (announcement or manifest) — a MITM swapping files on the download URL dies here
             }
             catch (Exception ex) { Fail($"could not read back the download for verification: {ex.Message}"); return; }
 
             if (!ok)
             {
                 try { File.Delete(path); } catch { /* best effort */ } // an unverified artifact must NOT survive on disk, let alone reach an install intent
-                Fail("sha256 mismatch — the downloaded APK does not match the announcement hash and was discarded. Retry later or reinstall from the server's downloads page");
+                Fail("sha256 mismatch — the downloaded APK does not match the update offer's hash and was discarded. Retry later or reinstall from the server's downloads page");
                 return;
             }
 

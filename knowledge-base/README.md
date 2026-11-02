@@ -31,6 +31,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
   Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs LanCidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
+  Updates/       UpdateManifest.cs   # shared downloads-manifest wire model + UpdateOffers.SelectOffer — server catalog AND client off-mesh checks (features/client-updates/, plan #28)
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
   Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
   Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
@@ -40,7 +41,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Proxy/         ProxyConfig.cs ProxyService.cs   # SOCKS5/HTTP proxy settings + lifecycle (server/socks-proxy.md)
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
-  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs Downloads.cs DownloadsManifest.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs Downloads.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
@@ -54,7 +55,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
                  CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
-  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine + verified download, atomic replace/restart helpers
+  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (mesh-announcement AND off-mesh manifest offers, plan #28) + verified download, atomic replace/restart helpers
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)

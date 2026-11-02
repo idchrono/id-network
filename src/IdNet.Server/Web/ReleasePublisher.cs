@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using IdNet.Core.Updates;
 
 namespace IdNet.Server.Web;
 

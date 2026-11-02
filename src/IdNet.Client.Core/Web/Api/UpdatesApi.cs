@@ -12,7 +12,8 @@ namespace IdNet.Client.Web.Api;
 /// gets an immediate 409 (the ApiResults conflict convention), never a queued second download. On success the process replaces
 /// its own binary and restarts, so that HTTP response may or may not reach the caller — the SPA toasts accordingly.
 /// POST /api/update/settings persists the autoUpdate switch to update-settings.json ONLY (a CLI/env override still wins
-/// at runtime) and answers with the stored state.</summary>
+/// at runtime) and answers with the stored state. POST /api/update/check (plan #28) runs one immediate off-mesh check when
+/// allowed and answers the GET snapshot.</summary>
 internal static class UpdatesApi
 {
     // One pipeline per DesktopApp at a time. Pre-migration this was a closure inside UpdatesEndpoints.Map ("per-server" gate); with the
@@ -26,6 +27,17 @@ internal static class UpdatesApi
     [
         // GET /api/update — the card's snapshot: current stamp, server's latest, state line (+ offer/error details).
         new("GET", "/api/update", (_, app) => Task.FromResult(ApiResponse.Ok(app.UpdateHost is { } host ? host.GetSnapshot(app) : Snapshot(app)))),
+
+        // POST /api/update/check — the card's "check now" (plan #28): runs ONE immediate off-mesh manifest check when allowed and answers
+        // with the SAME snapshot body as GET above, so the SPA sets its state straight from the reply. The suppression rules live in
+        // DesktopApp.CheckForUpdatesNowAsync; both suppressions — a session standing (announcements own offers then, no fetch at all) and
+        // a check already running — are silent no-ops that still return the CURRENT snapshot unchanged rather than an error: honest shape,
+        // silence is the check's contract. Bounded by UpdateService's own short manifest-fetch budget.
+        new("POST", "/api/update/check", async (_, app) =>
+        {
+            await app.CheckForUpdatesNowAsync();
+            return ApiResponse.Ok(app.UpdateHost is { } host ? host.GetSnapshot(app) : Snapshot(app));
+        }),
 
         // POST /api/update/settings { "autoUpdate": bool } — the card's toggle: persists to update-settings.json and answers
         // with the stored state. A CLI/env override (service deploy) still wins at runtime — the file is written regardless,

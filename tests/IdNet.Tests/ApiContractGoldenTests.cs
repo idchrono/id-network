@@ -373,6 +373,11 @@ public sealed class ApiContractGoldenTests
     public async Task Update_Idle_Golden()
         => await CaptureAsync("update-idle", HttpMethod.Get, "/api/update", fx => fx.SendAsync(HttpMethod.Get, "/api/update"));
 
+    // The off-mesh check press on an idle app with no downloads source configured (plan #28): silent no-op fetch-wise, answers the GET snapshot body verbatim.
+    [Fact]
+    public async Task Update_Check_Idle_Golden()
+        => await CaptureAsync("update-check-idle", HttpMethod.Post, "/api/update/check", fx => fx.SendAsync(HttpMethod.Post, "/api/update/check"));
+
     [Fact]
     public async Task UpdateSettings_Garbage_Json_Golden()
         => await CaptureAsync("update-settings-garbage-json", HttpMethod.Post, "/api/update/settings", fx => fx.SendRawAsync(HttpMethod.Post, "/api/update/settings", "{oops"));

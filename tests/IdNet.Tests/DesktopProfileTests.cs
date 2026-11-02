@@ -13,7 +13,7 @@ public class DesktopProfileTests
 {
     private static string TempPath() => Path.Combine(Path.GetTempPath(), "idnet-test-" + Guid.NewGuid().ToString("N") + ".json");
 
-    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null) => new()
+    private static ClientConfig Cfg(string name = "office-pc", string clientId = "c-1", string? nodeKey = null, string? serverPub = null, string? downloadsUrl = null) => new()
     {
         Server = "192.0.2.50",
         TcpPort = 7443,
@@ -23,6 +23,7 @@ public class DesktopProfileTests
         Network = "work",
         ClientId = clientId,
         NodeKeyHex = nodeKey ?? Convert.ToHexString(new byte[32]).ToLowerInvariant(),
+        DownloadsUrl = downloadsUrl, // plan off-mesh-updates #28: stamped by the server at mint time; absent in old configs
     };
 
     [Fact]
@@ -324,6 +325,66 @@ public class DesktopProfileTests
             Assert.Equal(imported.Id, again.Id);
             Assert.Equal(keyB, again.ServerPubHex);
             Assert.Equal(keyB, Assert.Single(ProfileStore.Load(path).Profiles).ServerPubHex);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Import_Persists_DownloadsUrl_And_A_Fresh_Load_Returns_It()
+    {
+        // Plan off-mesh-updates #28: the stamped public downloads origin rides the profile so later processes can check for
+        // updates without a mesh session — persisted on import and readable by a fresh Load (and a fresh DesktopApp).
+        var path = TempPath();
+        try
+        {
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var imported = app.ImportConfig(Cfg(downloadsUrl: "https://updates.example/downloads").ToJson());
+            Assert.Equal("https://updates.example/downloads", imported.DownloadsUrl);
+            Assert.Equal("https://updates.example/downloads", Assert.Single(ProfileStore.Load(path).Profiles).DownloadsUrl); // persisted roundtrip
+
+            var reloaded = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // next process sees it
+            Assert.Equal("https://updates.example/downloads", reloaded.ActiveProfile?.DownloadsUrl);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Reimport_Refreshes_DownloadsUrl_And_Clears_It_When_The_New_Config_Lacks_It()
+    {
+        // Plan off-mesh-updates #28: re-importing a freshly minted config refreshes the downloads origin in place; importing a
+        // pre-feature config (no downloadsUrl) over an existing profile clears it back to null — and the key is omitted on disk.
+        var path = TempPath();
+        try
+        {
+            var app = new DesktopApp(path, accessRulesPath: TempPath(), connectionStatePath: TempPath()); // temp files — keep the test off ~/.config/idnet
+            var first = app.ImportConfig(Cfg(downloadsUrl: "https://a.example/downloads").ToJson());
+            var second = app.ImportConfig(Cfg(downloadsUrl: "https://b.example/downloads").ToJson()); // same clientId → in place
+            Assert.Equal(first.Id, second.Id);
+            Assert.Equal("https://b.example/downloads", Assert.Single(ProfileStore.Load(path).Profiles).DownloadsUrl);
+
+            var third = app.ImportConfig(Cfg().ToJson()); // old-shape config for the same device → cleared, not stale
+            Assert.Equal(first.Id, third.Id);
+            Assert.Null(third.DownloadsUrl);
+            var stored = Assert.Single(ProfileStore.Load(path).Profiles);
+            Assert.Null(stored.DownloadsUrl);
+            Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(path)); // WhenWritingNull: absent from the file entirely
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Old_Format_Profile_File_Without_DownloadsUrl_Loads_With_Null()
+    {
+        // Plan off-mesh-updates #28: profiles.json written before downloadsUrl existed must load with null — no migration.
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """
+            {"Profiles":[{"Id":"p1","Name":"old","Host":"192.0.2.4","TcpPort":7443,"UdpPort":7443,"ServerPubHex":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","NodeKeyHex":"","ClientId":"c-1","Network":"work","DeviceName":"old"}],"Active":"p1"}
+            """);
+            var (loaded, active) = ProfileStore.Load(path);
+            Assert.Equal("p1", active);
+            Assert.Null(Assert.Single(loaded).DownloadsUrl);
         }
         finally { File.Delete(path); }
     }

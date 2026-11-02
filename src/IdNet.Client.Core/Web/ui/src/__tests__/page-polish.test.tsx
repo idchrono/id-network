@@ -231,6 +231,22 @@ describe("updates card disclosure", () => {
     await settle();
     expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("update available v2.0");
   });
+
+  it("check now posts /api/update/check and renders the snapshot it answers (plan off-mesh-updates #28)", async () => {
+    const fetchMock = stubServer({
+      "/api/update": { state: "up-to-date", currentVersion: "1.0", latestVersion: "1.0", autoUpdate: false },
+      "/api/update/check": { state: "update-available", version: "2.0", currentVersion: "1.0", latestVersion: "2.0", url: "https://dl.example/downloads/2.0/idnet-client-linux-x64", autoUpdate: false }, // what a landed off-mesh offer looks like
+    });
+    const { view } = await renderAuthed();
+    await settle();
+    expect(view.container.querySelector("#update-state")?.textContent).toBe("up to date");
+
+    act(() => (view.container.querySelector("#check-update") as HTMLButtonElement).click());
+    await settle();
+    const press = fetchMock.mock.calls.filter(([p, init]) => p === "/api/update/check" && (init as RequestInit | undefined)?.method === "POST");
+    expect(press.length).toBe(1); // exactly one POST — the reply's fresh snapshot is rendered straight from it
+    expect(view.container.querySelector("#update-state")?.textContent).toBe("update available — v2.0");
+  });
 });
 
 describe("dns card on its own page", () => {
