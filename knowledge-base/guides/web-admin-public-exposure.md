@@ -4,8 +4,14 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
 sources:
+  - id: plan-downloads-on-web-port
+    resource: https://github.com/idchrono/id-network/issues/40
+    title: Client updates 404 behind Nginx Proxy Manager
+  - id: public-downloads-endpoints
+    resource: src/IdNet.Server/Web/PublicDownloadsEndpoints.cs
+    title: /downloads/* served by the web host — reached through the standard proxy host, no extra NPM location
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -132,7 +138,8 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
    installer, which renders one `--web-trust-proxy` per entry into the server unit's `ExecStart`. The installer takes
    the same repeatable `--trust-proxy` directly for on-host installs; roles other than `server` print a note and ignore it.
 5. **Harden the proxy host** — the Advanced-tab snippet in [NPM hardening](#npm-hardening-advanced-tab) (no access
-   log, security headers, optional HTTPS downloads).
+   log, security headers). Client downloads over HTTPS need nothing extra: `/downloads/` is served by the web port
+   this proxy host already forwards to ([HTTPS downloads](#npm-hardening-advanced-tab)).
 
 ## Nginx Proxy Manager in Docker (bridge network)
 
@@ -239,15 +246,16 @@ browser ──443──▶ NPM container 172.31.99.x ──▶ 172.31.99.1:8787 
    # on the target this adds: ufw allow proto tcp from 172.31.99.0/24 to any port 8787
    ```
 
-   NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. The optional `/downloads/` location below
-   reaches the host's `0.0.0.0:<dl-port>` through the bridge and is covered by the downloads-port rule `--firewall`
-   already adds.
+   NPM's own 80/443 need no ufw rule — Docker-published ports bypass ufw. Client downloads (`https://<domain>/downloads/`)
+   take the same proxy → `127.0.0.1:8787` path, so this rule covers them too; there is no downloads port any more
+   (issue #40). On a host deployed before that change, the separate downloads port is **removed — delete the stale
+   rule** after the redeploy: `sudo ufw status numbered | grep 8789`, then `sudo ufw delete allow 8789/tcp`
+   (firewalld: `sudo firewall-cmd --permanent --remove-port=8789/tcp && sudo firewall-cmd --reload`).
 
 ## NPM hardening (Advanced tab)
 
 Proxy host → **Advanced** → *Custom Nginx Configuration* (lands in the generated `server {}` block). The complete
-content, including the SSE settings from setup step 3 (example values: bridge gateway `172.31.99.1`, downloads port
-`8789`):
+content, including the SSE settings from setup step 3:
 
 ```nginx
 proxy_buffering off;                 # SSE /api/events (setup step 3)
@@ -258,12 +266,13 @@ more_set_headers "X-Frame-Options: DENY";
 more_set_headers "X-Content-Type-Options: nosniff";
 more_set_headers "Referrer-Policy: no-referrer";
 more_set_headers "Content-Security-Policy: frame-ancestors 'none'";
-location /downloads/ {               # optional: client downloads over HTTPS
-    proxy_pass http://172.31.99.1:8789;
-    proxy_set_header Host $host;
-    proxy_buffering on;
-}
 ```
+
+No `location /downloads/` block: the standard proxy host already forwards `/downloads/` to the web port, which
+serves it (issue #40). A host configured before that change may still carry
+`location /downloads/ { proxy_pass http://…:8789; … }` here — it is **removed — delete the stale block**: it proxies to
+a port nothing listens on any more and shadows the working route (`https://<domain>/downloads/…` answers an error
+from openresty instead of the files).
 
 - **Why `more_set_headers`, not `add_header`.** nginx inherits `add_header` from the server level into a location
   only if that location has **no** `add_header` of its own — and NPM's generated `location /` has one (HSTS, when
@@ -288,28 +297,26 @@ location /downloads/ {               # optional: client downloads over HTTPS
 
   If a `?token=` (the admin code itself) was in them, treat that code as burned and rotate it
   (`deploy-server.sh … --web-token '<new>'`).
-- **`/downloads/` over HTTPS** (optional, additive). The downloads endpoint stays public on plain HTTP
-  `http://<host>:<dl-port>/downloads/`, but anything fetched from it in cleartext is MITM-able: a *manual* install,
-  and every client whose selected update source is that `http://` root (clients read new versions — and the
-  sha-256 they verify against — ONLY from their selected source's `manifest.json`; on the server's own http root
-  the authenticated announcement cross-checks those hashes, nothing else does —
-  [client self-update](../features/client-updates/client-self-update.md#trust-model-one-origin-the-selected-sources-manifest)).
-  With the location above, hand out `https://<domain>/downloads/…` instead; `https://<domain>/downloads/manifest.json`
-  must return the same bytes as `http://<host>:8789/downloads/manifest.json`. **Then make it the server's public
-  update source** so clients use it automatically: admin UI → **Downloads** → *update source for clients* → **use
-  this page's address** (fills `https://<domain>/downloads/` when the admin UI is opened through this NPM host) →
-  save — or pin it at deploy time with `--public-downloads-url https://<domain>/downloads/` /
-  `IDNET_PUBLIC_DOWNLOADS_URL` (the UI then shows it read-only). The server announces that root as `BaseUrl`, pushes
-  it live to connected clients (`update-notify`), and every client that connects adds/updates it as its `server`
-  source — selected automatically when it had none — then checks it over CA-validated TLS
-  ([server → Public update source](../server/server.md#public-update-source)). Save it only once the location
-  above actually serves `/downloads/`: clients — and older clients that still download straight from the
-  announcement — fetch from exactly that root. Clients that already selected another source keep it; their users
-  can pick the https entry in the client's Updates card.
+- **`/downloads/` over HTTPS** (no extra configuration). `/downloads/*` is served by the web port itself
+  (unauthenticated, outside the 2FA gate — [downloads endpoint](../features/client-updates/downloads-endpoint.md)),
+  so this proxy host serves `https://<domain>/downloads/`, `…/manifest.json` and `…/<version>/<file>` as is. Without a
+  public source the server announces its **mesh** root `http://<overlay-ip>:8787/downloads/`: plain HTTP (protected
+  only by the authenticated announcement's hash cross-check —
+  [client self-update](../features/client-updates/client-self-update.md#trust-model-one-origin-the-selected-sources-manifest))
+  and reachable only by connected clients, so clients cannot update off-mesh. **Make the HTTPS root the server's
+  public update source** so clients use it automatically: admin UI opened at `https://<domain>/` → **Downloads** →
+  *update source for clients* → **use this page's address** (fills `https://<domain>/downloads/`) → save — or pin it
+  at deploy time with `--public-downloads-url https://<domain>/downloads/` / `IDNET_PUBLIC_DOWNLOADS_URL` (the UI then
+  shows it read-only). A loopback address is refused (400 / exit 2): "use this page's address" from an `ssh -L` tunnel
+  would yield `http://localhost:8787/downloads/`. The server announces that root as `BaseUrl`, pushes it live to
+  connected clients (`update-notify`), and every client that connects adds/updates it as its `server` source —
+  selected automatically when it had none, and an existing `server` entry moves in place — then checks it over
+  CA-validated TLS ([server → Public update source](../server/server.md#public-update-source)). Verify:
+  `curl -s https://<domain>/downloads/manifest.json` returns the published manifest. Clients that already selected
+  another source keep it; their users can pick the https entry in the client's Updates card.
   The admin UI's Downloads tab also offers per-artifact **Download** buttons linking to
-  `{origin}/downloads/{version}/{file}` on the same origin without any credential; those links work
-  only where that origin actually proxies `/downloads/` — i.e., with this location in place — and will 404
-  behind a plain `ssh -L` loopback tunnel (`http://localhost:8787`).
+  `{origin}/downloads/{version}/{file}` on the same origin without any credential; they work through this proxy
+  host and through an `ssh -L` tunnel alike.
 - **Pin the NPM image** (`image: jc21/nginx-proxy-manager:<release tag>`, never `:latest`), then
   `docker compose pull && docker compose up -d` in the compose dir. Upgrade deliberately: re-check `curl -sI` for the
   headers after every bump (the headers-more module is what this snippet relies on).
@@ -357,9 +364,10 @@ location /downloads/ {               # optional: client downloads over HTTPS
    enabled (DNAT + `route_localnet` on the bridge only), deployed with `--firewall --trust-proxy <npm subnet>`
    ([Nginx Proxy Manager in Docker](#nginx-proxy-manager-in-docker-bridge-network)) — and it all survives a reboot.
 9. **Advanced-tab hardening in place**: `access_log off;`, the four `more_set_headers` headers verified with
-   `curl -sI`, old access logs with `session=`/`token=` deleted, NPM image tag pinned; optional HTTPS
-   `/downloads/` ([NPM hardening](#npm-hardening-advanced-tab)) — and once it serves, the Downloads page's
-   *update source for clients* shows `https://<domain>/downloads/` as the effective root.
+   `curl -sI`, old access logs with `session=`/`token=` deleted, NPM image tag pinned, no custom
+   `location /downloads/` left from before issue #40 ([NPM hardening](#npm-hardening-advanced-tab)) —
+   `https://<domain>/downloads/manifest.json` returns the manifest, and the Downloads page's *update source for
+   clients* (saved via **use this page's address**) shows `https://<domain>/downloads/` as the effective root.
 
 
 ## Caveats

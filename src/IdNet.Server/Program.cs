@@ -21,7 +21,7 @@ const string Usage = """
       idnet-server [--tcp PORT] [--udp PORT]
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
                     [--web [PORT]] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
-                    [--dl [PORT]] [--dl-dir DIR] [--public-downloads-url URL]
+                    [--dl] [--dl-dir DIR] [--public-downloads-url URL]
 
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
@@ -38,16 +38,17 @@ const string Usage = """
         --web-totp-reset     recovery for a lost authenticator (plan server-web-2fa-totp): before anything starts, disables two-factor
                                 authentication and erases the TOTP secret stored in <data>/security.json, logs one line, then serves
                                 normally — web access falls back to the token alone until 2FA is enrolled again. No backup codes exist.
-           --dl [PORT]           public download endpoint for client artifacts (plan auto-update; default port 8789) — the server's ONE
-                                public HTTP surface: a separate app bound to all interfaces serving ONLY /downloads/* (browsable index,
-                                manifest.json, versioned files), so no admin route can leak onto it. Artifacts are public by design —
-                                integrity comes from the hashes on the authenticated control channel, not TLS. Off unless --dl or IDNET_DL=1.
+           --dl                  public download endpoint for client artifacts (plan auto-update): /downloads/* (browsable index,
+                                manifest.json, versioned files) served UNAUTHENTICATED on the web port — the loopback host and the mesh
+                                listener, so a reverse proxy in front of the web port serves it too. Requires --web (without it: exit 2).
+                                Artifacts are public by design — integrity comes from the hashes on the authenticated control channel, not
+                                TLS. Off unless --dl or IDNET_DL=1. A port value (--dl PORT, IDNET_DL_PORT) is ignored with a warning.
         --dl-dir DIR           downloads directory holding <version>/<artifact> + root manifest.json (env IDNET_DL_DIR). Default is the
                                sibling of the data dir named idnet-downloads — artifacts stay OUTSIDE <data>, which backups tar whole.
         --public-downloads-url URL  pin the public update source: the downloads root announced to clients (e.g.
                                https://vpn.example.com/downloads/ behind a reverse proxy; env IDNET_PUBLIC_DOWNLOADS_URL). Must be an
                                absolute http(s) URL; normalized to end in /. Wins over the value set in the web ui; unset everywhere ⇒
-                               http://<public-ip>:<dl port>/downloads/. Requires --dl — without it the flag does nothing.
+                               the mesh address http://<overlay-ip>:<web port>/downloads/. Requires --dl — without it the flag does nothing.
         --public-ip IP         pin the server's WAN address for new client configs + join links (env
                                IDNET_PUBLIC_IP). Auto-detection (IP-echo, then the observed client UDP source) runs
                                regardless, but a pin always wins — the escape hatch for tunneled egress / CGNAT / multiple egress.
@@ -56,8 +57,8 @@ const string Usage = """
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
         (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
-         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1), IDNET_DL_PORT (8789), IDNET_DL_DIR,
-         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL.
+         IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1; needs the web ui), IDNET_DL_DIR,
+         IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
 
          Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
        with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
@@ -113,6 +114,24 @@ int Serve(string[] a)
     if (HasFlag(a, IdNet.Server.Web.PublicDownloadsSource.Flag) && dlUrlFlag is null) { Console.Error.WriteLine($"error: {IdNet.Server.Web.PublicDownloadsSource.Flag} needs a URL\n" + Usage); return 2; }
     var (publicDownloadsPin, publicDownloadsError) = IdNet.Server.Web.PublicDownloadsSource.ResolvePin(dlUrlFlag, Environment.GetEnvironmentVariable(IdNet.Server.Web.PublicDownloadsSource.EnvVar));
     if (publicDownloadsError is not null) { Console.Error.WriteLine(publicDownloadsError + "\n" + Usage); return 2; }
+
+    // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787). Resolved this early because
+    // the downloads switch below depends on it.
+    int? webPort = GetPortFlag(a, "--web");
+    if (webPort is null && IsTruthyEnv("IDNET_WEB"))
+    {
+        webPort = EnvInt("IDNET_WEB_PORT", 8787);
+    }
+
+    // Public download endpoint switch (issue #40): /downloads/* is served by the web host (loopback + mesh listener), so --dl / IDNET_DL is
+    // on/off only. A port value (--dl 8789, IDNET_DL_PORT) from existing units is accepted and ignored — warned about once the log is up.
+    // An explicit --dl without the web host is a config error (exit 2 before anything starts); env-only IDNET_DL=1 without it is NOT fatal
+    // (an existing unit would restart-loop) — it warns below and runs with downloads off.
+    bool dlFlag = HasFlag(a, "--dl");
+    if (dlFlag && webPort is null) { Console.Error.WriteLine("error: --dl needs --web — /downloads is served on the web port (loopback + mesh listener)\n" + Usage); return 2; }
+    bool dlRequested = dlFlag || IsTruthyEnv("IDNET_DL");
+    bool dlEnabled = dlRequested && webPort is not null;
+    bool dlPortGiven = int.TryParse(GetVal(a, "--dl"), out _) || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("IDNET_DL_PORT"));
 
     // Flags win; service installs and manual runs can set IDNET_* env vars instead.
     int tcp = GetInt(a, "--tcp", EnvInt("IDNET_TCP_PORT", 7443));
@@ -199,7 +218,6 @@ int Serve(string[] a)
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
     IdNet.Server.Web.WebServer? web = null;
-    IdNet.Server.Web.DownloadsServer? downloads = null; // the public /downloads endpoint (plan client-auto-update) — only when enabled
 
     // Every diag channel below is wired to ServerLog.Debug unconditionally; --log-level / IDNET_LOG_LEVEL decides whether
     // those lines are kept.
@@ -213,13 +231,17 @@ int Serve(string[] a)
     publicAddress.StartRefreshLoop(cts.Token);
 
     // Public download endpoint resolution (plan client-auto-update) — resolved BEFORE the server below because the
-    // registration announcement needs it too. --dl [PORT] / IDNET_DL=1 (+IDNET_DL_PORT), dir via --dl-dir / IDNET_DL_DIR;
-    // disabled by default for manual runs, installer-managed units set IDNET_DL=1. Artifacts live OUTSIDE <data> (backups
-    // tar the whole data dir).
-    int? dlPort = GetPortFlag(a, "--dl", 8789);
-    if (dlPort is null && IsTruthyEnv("IDNET_DL"))
+    // registration announcement needs it too. The --dl / IDNET_DL switch was resolved at the top (it needs the web host);
+    // dir via --dl-dir / IDNET_DL_DIR; disabled by default for manual runs, installer-managed units set IDNET_DL=1.
+    // Artifacts live OUTSIDE <data> (backups tar the whole data dir).
+    if (dlRequested && dlPortGiven)
     {
-        dlPort = EnvInt("IDNET_DL_PORT", 8789);
+        ServerLog.Warn("--dl PORT is ignored: /downloads is served on the web port");
+    }
+
+    if (dlRequested && !dlEnabled)
+    {
+        ServerLog.Warn("IDNET_DL: downloads are off — /downloads is served on the web port and the web ui is off (set IDNET_WEB=1 or start with --web [PORT])");
     }
 
     // The dir + catalog are resolved ONCE here and shared by the public endpoint, the admin card AND the registration
@@ -231,23 +253,25 @@ int Serve(string[] a)
     var dlDir = GetVal(a, "--dl-dir") ?? Environment.GetEnvironmentVariable("IDNET_DL_DIR")
         ?? Path.Combine(Path.GetDirectoryName(Path.GetFullPath(dataDir))!, "idnet-downloads"); // sibling of the data dir — never inside it (backups tar <data>)
     IdNet.Server.Web.DownloadsState? dlState = null;
-    IdNet.Server.Web.PublicDownloadsSource? dlSource = null; // the announced downloads root (plan #38): pin > settings.json > http://{ip}:{dl}
-    if (dlPort is int dlP)
+    IdNet.Server.Web.PublicDownloadsSource? dlSource = null; // the announced downloads root (plan #38): pin > settings.json > the mesh root
+    if (dlEnabled) // /downloads lives on the web port now (issue #40) — dlEnabled implies the web host
     {
         dlState = new IdNet.Server.Web.DownloadsState(dlDir);
-        dlSource = new IdNet.Server.Web.PublicDownloadsSource(publicDownloadsPin, settings, () => publicAddress.Current, dlP);
+        // Mesh root (issue #40): http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound (the embedded exit node is
+        // up), null otherwise → no announcement. Read per call through `web`, assigned further down; WebServer.MeshListenerChanged re-announces it.
+        dlSource = new IdNet.Server.Web.PublicDownloadsSource(publicDownloadsPin, settings, () => web?.MeshUrl is { } meshUrl ? $"{meshUrl}/downloads/" : null);
     }
     else if (publicDownloadsPin is not null)
     {
-        ServerLog.Warn($"{IdNet.Server.Web.PublicDownloadsSource.Flag}: ignored — downloads are off (start them with --dl [PORT]); there is nothing to announce");
+        ServerLog.Warn($"{IdNet.Server.Web.PublicDownloadsSource.Flag}: ignored — downloads are off (start them with --web --dl); there is nothing to announce");
     }
 
     // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
     // Registered reply so clients can self-update — only when downloads are enabled (the holder stands otherwise). The
     // provider is evaluated per registration, not once at startup: the announced root (pin > stored web-ui value > the
-    // http default on the public address, plan #38) and the catalog (emptiness + latest from state.Current, task 03) are
+    // mesh root on the exit node's overlay IP, plan #38 / issue #40) and the catalog (emptiness + latest from state.Current, task 03) are
     // re-read every time, so a publish or a changed source hot-swaps what the next registration hears. With neither a pin,
-    // a stored value nor a detected address the field is omitted rather than emit an unresolvable URL.
+    // a stored value nor a bound mesh listener the field is omitted rather than emit an unreachable URL.
     Func<UpdateAnnouncement?>? updateAnnouncement = null;
     if (dlState is { } st0 && dlSource is { } src0)
     {
@@ -304,7 +328,7 @@ int Serve(string[] a)
     server.RegistrationRefused += r => ServerLog.Warn( // refusals are security-relevant events, not Info noise — task 04 filters them with level>=warn.
         $"[mesh] ! refused from {r.RemoteAddress} node={Short(r.NodeIdHex)} host='{Name(r.Hostname, r.NodeIdHex)}' net='{r.NetworkId}': {r.Reason}");
 
-    // Update announcement push over the control channel (plan update-push-on-publish task 02): every live member hears about catalog changes without waiting for its next re-registration — publish / delete-latest fallback / switch-off ride DownloadsState.Changed (raised AFTER Current swaps, so the provider re-read here sees the fresh snapshot) and a detected or moved public address re-stamps BaseUrl via PublicAddress.Changed. Downloads disabled means nothing to announce: with no provider PushUpdate returns early on every event — startup behavior unchanged. Both events are multicast; existing subscriptions stay intact.
+    // Update announcement push over the control channel (plan update-push-on-publish task 02): every live member hears about catalog changes without waiting for its next re-registration — publish / delete-latest fallback / switch-off ride DownloadsState.Changed (raised AFTER Current swaps, so the provider re-read here sees the fresh snapshot) and a saved source or a mesh listener (re)bind/loss re-stamps BaseUrl via PublicDownloadsSource.Changed (the public address no longer feeds the announcement, issue #40). Downloads disabled means nothing to announce: with no provider PushUpdate returns early on every event — startup behavior unchanged. Both events are multicast; existing subscriptions stay intact.
     void PushUpdate()
     {
         if (updateAnnouncement is null)
@@ -320,11 +344,9 @@ int Serve(string[] a)
         dlState.Changed += PushUpdate; // publish / delete-latest fallback / switch-off, per successful reload
     }
 
-    publicAddress.Changed += PushUpdate; // address learned later or moved: null→announcement or BaseUrl restamp
-
     if (dlSource is not null)
     {
-        dlSource.Changed += PushUpdate; // the operator saved/cleared the public update source (settings.json): BaseUrl restamp
+        dlSource.Changed += PushUpdate; // the operator saved/cleared the public update source (settings.json), or the mesh root moved: BaseUrl restamp
     }
 
 
@@ -382,12 +404,7 @@ int Serve(string[] a)
             ? $"backups  : every {bcfg.IntervalHours} h, keep {bcfg.Keep} → {backups.BackupDirectory}  (a full credential dump — managed in the web ui)"
             : $"backups  : off   (managed in the web ui)");
 
-        // --web [PORT] wins; else the env var IDNET_WEB=1 enables it (port from IDNET_WEB_PORT, default 8787).
-        int? webPort = GetPortFlag(a, "--web");
-        if (webPort is null && IsTruthyEnv("IDNET_WEB"))
-        {
-            webPort = EnvInt("IDNET_WEB_PORT", 8787);
-        }
+        // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the --dl switch depends on them).
 
         // Proxy trust list (--web-trust-proxy / IDNET_WEB_TRUST_PROXY, plan admin-public-exposure-hardening task 04): parsed HERE so a malformed entry fails startup like every other bad option (exit 2 + usage) and ONE parsed list serves both Kestrel hosts through WebOptions. Unset ⇒ null ⇒ no forwarded-headers middleware anywhere — byte-for-byte today's behavior.
         var trustEntries = TrustProxyArg.Entries(a, Environment.GetEnvironmentVariable(TrustProxyArg.EnvVar));
@@ -407,7 +424,7 @@ int Serve(string[] a)
         // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
         // bind is logged and shown in its status; coordination is untouched.
         proxy = new IdNet.Server.Proxy.ProxyService(dataDir, server.SnapshotMembers, clients, publicAddress,
-            reservedPorts: new[] { server.TcpPort, server.UdpPort, webPort, dlPort }.OfType<int>(),
+            reservedPorts: new[] { server.TcpPort, server.UdpPort, webPort }.OfType<int>(),
             log: (level, message) =>
             {
                 switch (level)
@@ -435,16 +452,16 @@ int Serve(string[] a)
             ? $"proxy      : {string.Join(" + ", proxyParts)} on the mesh ip — binds once the exit node is up  (managed in the web ui)"
             : "proxy      : off   (managed in the web ui)");
 
-        // Public download endpoint (plan client-auto-update): the server's ONE public HTTP surface — a separate Kestrel app bound AnyIP
-        // serving ONLY /downloads/* so no admin route can leak onto it. Disabled by default for manual runs; installer-managed units set
-        // IDNET_DL=1 (+ port/dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
+        // Public download endpoint (plan client-auto-update): /downloads/* is served by the web host below (issue #40 — loopback + mesh
+        // listener, unauthenticated, outside the /api session gate). Disabled by default for manual runs; installer-managed units set
+        // IDNET_DL=1 (+ dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
         // --dl/--dl-dir flags and catalog were resolved above with the server wiring, which also builds the announcement provider.
 
         // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed at
         // 127.0.0.1 — it must never bind a public or mesh interface; admin access from outside goes through ssh -L.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
-        // --web [PORT] / IDNET_WEB were resolved above with the proxy wiring (its port check refuses the web port).
+        // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
         if (webPort is int wp)
         {
             try
@@ -472,7 +489,7 @@ int Serve(string[] a)
                 // the announcement and the public index without a restart. No --dl ⇒ no holder ⇒ no publisher ⇒ the
                 // write routes answer 503 and the card lists nothing.
                 var dlPublisher = dlState is { } stp ? new IdNet.Server.Web.ReleasePublisher(dlDir, onChanged: stp.Reload) : null;
-                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlPort is not null, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
+                web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
                     Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
@@ -482,6 +499,19 @@ int Serve(string[] a)
                     // The public update source (plan #38 task 08) behind GET/PUT /api/downloads/source — null with --dl off (→ 503).
                     DownloadsSource: dlSource));
                 web.Start();
+                if (dlSource is { } meshRootSource)
+                {
+                    // The mesh root follows the listener (issue #40): bind / rebind / loss → dlSource.Changed → PushUpdate. Not on the way down —
+                    // disposing the web host during shutdown must not broadcast a null announcement to members about to lose the server anyway.
+                    web.MeshListenerChanged += () =>
+                    {
+                        if (!cts.IsCancellationRequested)
+                        {
+                            meshRootSource.MeshRootChanged();
+                        }
+                    };
+                }
+
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
 
@@ -537,19 +567,11 @@ int Serve(string[] a)
             }
         }
 
-        if (dlPort is int dp) // dir + holder were resolved above with the server wiring — no second load here
+        if (dlEnabled) // dir + holder were resolved above with the server wiring — no second load here
         {
-            try
-            {
-                downloads = new IdNet.Server.Web.DownloadsServer(new IdNet.Server.Web.DownloadsOptions(dp, dlDir, State: dlState));
-                downloads.Start();
-                ServerLog.Info($"downloads : {downloads.BaseUrl}   dir: {Path.GetFullPath(dlDir)}  (public — /downloads only; artifacts are public by design)");
-            }
-            catch (Exception ex)
-            {
-                ServerLog.Error($"--dl: cannot start the download endpoint: {ex.Message}"); // fatal startup failure → Error (was stderr); finally flushes before exit.
-                return 1;
-            }
+            // /downloads/* is mapped by the web host itself (issue #40) — loopback and mesh listener, outside the /api session gate; no separate listener.
+            // dlEnabled implies the web host is up: --dl without --web exits 2 at the top, env-only IDNET_DL=1 without it runs with downloads off.
+            ServerLog.Info($"downloads : {web!.BaseUrl}/downloads/   dir: {Path.GetFullPath(dlDir)}  (public — no auth; artifacts are public by design)");
 
             // What registration replies will announce (plan client-auto-update): one line so an operator sees whether clients get self-updates from this server, or why not. Snapshot of the holder's CURRENT at echo time — later publishes change what the next registration hears, not this line.
             var dlNow = dlState!.Current;
@@ -559,11 +581,11 @@ int Serve(string[] a)
             }
             else if (dlSource!.EffectiveBaseUrl is not { } root0)
             {
-                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the server address is detected  (pin with --public-ip, or set the public update source, to announce immediately)");
+                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the exit node is up  (from its mesh address; set the public update source, or pin with {IdNet.Server.Web.PublicDownloadsSource.Flag}, to announce immediately)");
             }
             else
             {
-                var origin0 = dlSource.Pinned ? $"pinned by {IdNet.Server.Web.PublicDownloadsSource.Flag}" : dlSource.Stored is not null ? "set in the web ui" : "default";
+                var origin0 = dlSource.Pinned ? $"pinned by {IdNet.Server.Web.PublicDownloadsSource.Flag}" : dlSource.Stored is not null ? "set in the web ui" : "mesh address";
                 ServerLog.Info($"updates    : announcing v{dlNow.Latest!.Version} from {root0}  ({origin0})   stamped into every registration reply");
             }
         }
@@ -575,7 +597,6 @@ int Serve(string[] a)
     {
         proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the exit node's overlay IP — close it (and its relays) before the node goes
         exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the rest
-        downloads?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();

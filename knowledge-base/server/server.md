@@ -4,17 +4,23 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
   - id: public-downloads-source
     resource: src/IdNet.Server/Web/PublicDownloadsSource.cs
-    title: PublicDownloadsSource — the announced BaseUrl (pin > settings.json publicDownloadsUrl > http://{publicAddress}:{dl}/downloads/), TrySetStored, Changed → PushUpdate
+    title: PublicDownloadsSource — the announced BaseUrl (pin > settings.json publicDownloadsUrl > mesh root http://{overlayIp}:{web}/downloads/ > none), loopback-host rejection, TrySetStored, MeshRootChanged / Changed → PushUpdate
+  - id: plan-downloads-on-web-port
+    resource: https://github.com/idchrono/id-network/issues/40
+    title: Client updates 404 behind Nginx Proxy Manager
+  - id: public-downloads-endpoints
+    resource: src/IdNet.Server/Web/PublicDownloadsEndpoints.cs
+    title: /downloads/* routes on the web host (loopback + mesh listener), unauthenticated, traversal guards
   - id: downloads-endpoints
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: GET/PUT /api/downloads/source (401 / 503 downloads off / 409 pinned / 400 invalid)
+    title: GET/PUT /api/downloads/source (401 / 503 downloads off / 409 pinned / 400 invalid or loopback host)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -123,19 +129,20 @@ beyond that single field: no per-client routing happens here (the server never s
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
-- **TCP** (public downloads, optional): a second Kestrel app (`DownloadsServer`) bound to all interfaces on its own port — `--dl [PORT]` / `IDNET_DL=1` + `IDNET_DL_PORT`, default **8789**, off unless enabled for manual runs. It serves ONLY `/downloads/*` (client artifacts, published from the admin UI through the `/api/downloads` write routes) and is the server's ONE public HTTP surface by design: no admin route can reach it, while the web UI stays loopback-only. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) on `PublicAddress.Changed` (`BaseUrl` re-stamp of the http default) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the Downloads card on the loopback plane reads the catalog and IS the publish/rollback surface. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the loopback host `127.0.0.1:<web>` (and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **`--dl`** / `IDNET_DL=1`, off unless enabled for manual runs, and it **needs the web host** — `--dl` without `--web` exits 2 with `error: --dl needs --web …`; env-only `IDNET_DL=1` with the web ui off logs one warning and starts with downloads off (an installed unit must not restart-loop). A port value from older units — `--dl PORT` or `IDNET_DL_PORT` — is accepted and ignored with one warning (`--dl PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more. They serve client artifacts published from the admin UI through the `/api/downloads` write routes. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 
 ### Public update source
 
-The `BaseUrl` of that announcement — the downloads root every connected client registers as its `server` update source and, when selected, reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when `--dl` is on. Effective value, re-read per registration and per push:
+The `BaseUrl` of that announcement — the downloads root every connected client registers as its `server` update source and, when selected, reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when downloads are on (`--web --dl`). Effective value, re-read per registration and per push:
 
 | precedence | where it comes from |
 |---|---|
-| 1. pin | `--public-downloads-url URL` / env `IDNET_PUBLIC_DOWNLOADS_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value or anything but an absolute http(s) URL without user info, query or fragment → exit 2 + usage. Given while downloads are off → one Warn, ignored |
-| 2. stored | the admin Web UI value (Downloads page → **update source for clients**, `PUT /api/downloads/source`), stored normalized in `<data>/settings.json` (the shared `SettingsStore`) under the key **`publicDownloadsUrl`**; survives restarts; a hand-edited invalid value reads as unset |
-| 3. default | `http://{publicAddress}:{dl-port}/downloads/` — omitted (no announcement) until the public address is detected |
+| 1. pin | `--public-downloads-url URL` / env `IDNET_PUBLIC_DOWNLOADS_URL` (the flag wins; a blank env value = unset). Validated before the data dir is touched: a missing value, anything but an absolute http(s) URL without user info, query or fragment, or a loopback host (`localhost`, `127.0.0.0/8`, `::1`) → exit 2 + usage. Given while downloads are off → one Warn, ignored |
+| 2. stored | the admin Web UI value (Downloads page → **update source for clients**, `PUT /api/downloads/source`), stored normalized in `<data>/settings.json` (the shared `SettingsStore`) under the key **`publicDownloadsUrl`**; survives restarts; a loopback host is refused (400); a hand-edited invalid or loopback value reads as unset |
+| 3. mesh root | `http://{overlayIp}:{web}/downloads/` (`WebServer.MeshUrl`) while the web host's mesh listener is bound — reachable by connected clients only |
+| 4. none | the embedded exit node is not up → no announcement |
 
-All values are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`). A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-downloads-url | set in the web ui | default)`. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (point it at the NPM `/downloads/` location): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
+Pin and stored value are normalized like the client's source URLs (lower-cased scheme + authority, default port dropped, trailing `/`); the loopback refusal is server-only — "use this page's address" over an `ssh -L` tunnel would otherwise announce the admin's own machine. A write of the stored key raises `PublicDownloadsSource.Changed`, one of the `PushUpdate` triggers, and so does every mesh listener bind / rebind / stop (`WebServer.MeshListenerChanged` → `PublicDownloadsSource.MeshRootChanged`, skipped during shutdown), so live members get `update-notify` with the new `BaseUrl` without a restart (and move their server entry in place). Off-mesh updates need a pin or a stored public source; the mesh root works only while clients are connected. The startup banner names the origin: `updates    : announcing v… from <root>  (pinned by --public-downloads-url | set in the web ui | mesh address)`, or `updates    : v… ready, announced once the exit node is up …` while no root resolves. API: [web-api-contract](web-api-contract.md#get--put-apidownloadssource--public-update-source); operator how-to (save the standard proxy host's `https://<domain>/downloads/`): [web-admin-public-exposure](../guides/web-admin-public-exposure.md).
 
 ## Web UI (generated single-file pages)
 
@@ -273,7 +280,10 @@ node → TUN → MASQUERADE → WAN; return traffic re-enters via conntrack.
   is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the exit node's overlay
   IP (`WebServer.StartMeshListener`; the loopback host keeps its own bind) — any peer can open the admin UI at
-  **`http://<exit-ip>:8787`** ([mesh-access](../guides/mesh-access.md)). An overlay-IP reassignment rebinds it (see
+  **`http://<exit-ip>:8787`** ([mesh-access](../guides/mesh-access.md)) — and, with downloads on, the public
+  `/downloads/*` routes whose root `http://<exit-ip>:8787/downloads/` is the default announced update source
+  ([public update source](#public-update-source)); every bind / rebind / stop raises `WebServer.MeshListenerChanged`,
+  which re-announces it. An overlay-IP reassignment rebinds it (see
   IP reassignment below); status via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin).
 - **Host shape + NAT.** `GatewayIface` (`src/IdNet.Server/Net/GatewayIface.cs`) applies the exit variant's address +
   overlay-subnet route only — never a default route or DNS — and `ExitNode.SetupNat()` (idempotent `IDNET`/`IDFWD`

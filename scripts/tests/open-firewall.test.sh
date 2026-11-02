@@ -83,7 +83,7 @@ check() {
   if "$@"; then echo "PASS  $name"; else echo "FAIL  $name"; FAILS=$((FAILS + 1)); dump; fi
 }
 
-std_args=(--tcp 7443 --udp 7443 --dl 8789)
+std_args=(--tcp 7443 --udp 7443)
 
 # ---- (a) ufw: full sequence, SSH allow first, --force enable last ----------------------
 new_case; CASE_TUNS="idnetE0"
@@ -91,7 +91,6 @@ run_sut "${std_args[@]}" --trust-proxy 172.31.99.0/24
 expected_a="allow 22/tcp
 allow 7443/tcp
 allow 7443/udp
-allow 8789/tcp
 allow in on idnetE0
 allow proto tcp from 172.31.99.0/24 to any port 8787
 default deny incoming
@@ -157,7 +156,7 @@ check "e: no ufw calls"                          test "$(count '^ufw ')" -eq 0
 check "e: SSH port added permanently"            test "$(count '^firewall-cmd --permanent .*--add-port=22/tcp')" -eq 1
 check "e: tcp port added"                        test "$(count '^firewall-cmd --permanent .*--add-port=7443/tcp')" -eq 1
 check "e: udp port added"                        test "$(count '^firewall-cmd --permanent .*--add-port=7443/udp')" -eq 1
-check "e: downloads port added"                  test "$(count '^firewall-cmd --permanent .*--add-port=8789/tcp')" -eq 1
+check "e: exactly ssh + tcp + udp ports added"   test "$(fw_calls | head -n1)" = "--permanent --add-port=22/tcp --add-port=7443/tcp --add-port=7443/udp"
 check "e: TUN into the trusted zone"             test "$(count '^firewall-cmd --permanent --zone=trusted --add-interface=idnetE0$')" -eq 1
 check "e: rich rule for the proxy CIDR"          test "$(count '^firewall-cmd --permanent --add-rich-rule=.*172\.31\.99\.0/24.*8787')" -eq 1
 check "e: --reload is the last call"             test "$(fw_calls | tail -n1)" = "--reload"
@@ -172,7 +171,7 @@ run_sut "${std_args[@]}"
 check "f: exit 0"                                test "$RC" -eq 0
 check "f: nothing executed"                      test -z "$(calls)"
 check "f: manual note on stderr names the ports" grep -q '7443/tcp' "$ERR"
-check "f: note names the downloads port"         grep -q '8789/tcp' "$ERR"
+check "f: note names the udp port"               grep -q '7443/udp' "$ERR"
 
 # ---- (g) --dry-run --------------------------------------------------------------------
 new_case
@@ -182,30 +181,41 @@ check "g: no firewall binary executed"           test -z "$(calls)"
 check "g: prints the ufw ssh allow command"       grep -q 'ufw allow 22/tcp' "$OUT"
 check "g: prints the ufw enable command"         grep -q 'ufw --force enable' "$OUT"
 
-# ---- (h) bad invocations --------------------------------------------------------------
+# ---- (h) an older caller's --dl PORT: accepted, ignored with a note ------------------
 new_case
-run_sut --tcp 7443 --udp 7443
-check "h: missing --dl -> non-zero"              test "$RC" -ne 0
-check "h: missing --dl -> usage on stderr"       grep -qi 'usage' "$ERR"
-check "h: missing --dl -> nothing executed"      test -z "$(calls)"
+run_sut --tcp 7443 --udp 7443 --dl 8789
+check "h: old --dl PORT -> exit 0"               test "$RC" -eq 0
+check "h: old --dl PORT -> same rules as without --dl" test "$(ufw_calls)" = "$(printf '%s
+' 'allow 22/tcp' 'allow 7443/tcp' 'allow 7443/udp' 'allow in on idnetE0' 'default deny incoming' 'default allow outgoing' '--force enable')"
+check "h: old --dl PORT -> note on stderr"       grep -q 'note: --dl is ignored' "$ERR"
 
 new_case
-run_sut --udp 7443 --dl 8789
-check "h: missing --tcp -> non-zero"             test "$RC" -ne 0
+run_sut --tcp 7443 --udp 7443 --dl
+check "h: bare --dl at the end -> exit 0"        test "$RC" -eq 0
+check "h: bare --dl at the end -> note on stderr" grep -q 'note: --dl is ignored' "$ERR"
 
 new_case
-run_sut --tcp 7443 --udp abc --dl 8789
-check "h: non-numeric port -> non-zero"          test "$RC" -ne 0
-check "h: non-numeric port -> nothing executed"  test -z "$(calls)"
+run_sut "${std_args[@]}"
+check "h: works without --dl, no --dl note"      test "$RC" -eq 0 -a "$(grep -c -- '--dl' "$ERR")" -eq 0
+
+# ---- (i) bad invocations --------------------------------------------------------------
+new_case
+run_sut --udp 7443
+check "i: missing --tcp -> non-zero"             test "$RC" -ne 0
+
+new_case
+run_sut --tcp 7443 --udp abc
+check "i: non-numeric port -> non-zero"          test "$RC" -ne 0
+check "i: non-numeric port -> nothing executed"  test -z "$(calls)"
 
 new_case
 run_sut "${std_args[@]}" --bogus
-check "h: unknown option -> non-zero"            test "$RC" -ne 0
+check "i: unknown option -> non-zero"            test "$RC" -ne 0
 
 # ---- extra: sudo prefix + fail-fast ---------------------------------------------------
 new_case; CASE_TOOLS="ufw id sudo"; CASE_UID=1000
 run_sut "${std_args[@]}"
-check "sudo: non-root -> every ufw call via sudo" test "$(count '^ufw ')" -eq 0 -a "$(count '^sudo ufw ')" -eq 8
+check "sudo: non-root -> every ufw call via sudo" test "$(count '^ufw ')" -eq 0 -a "$(count '^sudo ufw ')" -eq 7
 check "sudo: first call is sudo ufw allow ssh"       test "$(calls | head -n1)" = "sudo ufw allow 22/tcp"
 
 new_case; CASE_FAIL="ufw allow 22/tcp"

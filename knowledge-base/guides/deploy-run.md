@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
 sources:
+  - id: plan-downloads-on-web-port
+    resource: https://github.com/idchrono/id-network/issues/40
+    title: Client updates 404 behind Nginx Proxy Manager
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -29,7 +32,7 @@ sources:
     title: --trust-proxy forwarded verbatim to the installer; --web-token stored in /etc/idnet/web.env on the target (kept when the flag is omitted); binary reuse only on a clean-HEAD marker (plan deploy-scripts-token-and-trust-proxy); --firewall streams open-firewall.sh over ssh stdin after the health wait, --ssh-port from the target's $SSH_CONNECTION (plan vps-external-security-hardening)
   - id: open-firewall-script
     resource: scripts/open-firewall.sh
-    title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, downloads port, in on idnetE*, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
+    title: default-deny host firewall run on the target — ufw (ssh plain allow first, idnet ports, in on idnetE* — no downloads port since #40, --trust-proxy → web port, default deny incoming / allow outgoing, enable last), else firewalld permanent rules + trusted zone + rich rules, else a manual note; --dry-run (plan vps-external-security-hardening)
   - id: installer-script
     resource: scripts/install-service-linux.sh
     title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
@@ -86,7 +89,7 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 ```bash
 ./scripts/deploy-server.sh root@1.2.3.4                      # server + desktop clients, one command (web UI on 127.0.0.1:8787)
 ./scripts/deploy-server.sh root@1.2.3.4 --no-clients         # server only (skip the client staging + publish)
-./scripts/deploy-server.sh vps --firewall                    # also enable a DEFAULT-DENY ufw/firewalld allowing only ssh, the idnet + downloads ports, the mesh TUN (see Host hardening)
+./scripts/deploy-server.sh vps --firewall                    # also enable a DEFAULT-DENY ufw/firewalld allowing only ssh, the idnet ports, the mesh TUN (see Host hardening)
 ```
 
 - **Server deploys publish desktop clients by default**: a plain `deploy-server.sh <host>` stages all desktop
@@ -101,10 +104,13 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
   (`scripts/build.sh` output or `deploy-server.sh --publish-clients DIR`), upload its whitelisted artifacts, and
   the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no
   restart. `--publish-clients DIR` remains a local-only staging mode (staging into the dir you pick, newest-3
-  retention + merged manifest there) — it never touches the server. `--dl [PORT]` / `--dl-dir DIR` set the
-  endpoint port/dir forwarded to the installer; the unit gets `IDNET_DL=1 IDNET_DL_PORT=<port> IDNET_DL_DIR=<dir>`
-  and serves artifacts publicly at `http://<host>:8789/downloads/` — **open `<dl-port>/tcp` in your cloud
-  provider's firewall too** (`--firewall` covers local ufw/firewalld only). The newest 3 version dirs are kept;
+  retention + merged manifest there) — it never touches the server. Downloads are always
+  forwarded to the installer as `--dl --dl-dir <dir>` (`--dl-dir DIR` picks the dir); the unit gets
+  `IDNET_DL=1 IDNET_DL_DIR=<dir>` (not with `--web off`: downloads live on the web host) and serves artifacts
+  unauthenticated under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and
+  publicly only through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
+  [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule; an old
+  `--dl PORT` is accepted and ignored with a note (both scripts). The newest 3 version dirs are kept;
   rollback = delete a release from the card (or publish an older retained folder again) — clients never
   auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 
@@ -154,9 +160,14 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   live over the control channel (`update-notify`) and at each new registration from the hot-reloaded catalog, and that
   announcement makes connected clients check their selected update source at once — the server's own root, which they
   add automatically on connect, unless the user picked another — so they pick it up without reconnecting
-  ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g. the
-  HTTPS `/downloads/` location behind a reverse proxy) is its public update source — set on the admin Downloads page or
-  pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
+  ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
+  `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
+  pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` (a loopback host is refused); with neither, it is
+  the mesh root `http://<overlay-ip>:8787/downloads/`, so clients update only while connected — **off-mesh updates need
+  the public source** ([downloads endpoint](../features/client-updates/downloads-endpoint.md#public-update-source)).
+  Upgrading a host deployed before issue #40: the separate downloads port is removed — delete the stale `ufw` rule for
+  it (`sudo ufw delete allow 8789/tcp`) and any NPM `location /downloads/` that proxied to it
+  ([web-admin-public-exposure](web-admin-public-exposure.md#npm-hardening-advanced-tab)).
 
   `--remove [--purge-data]` tears the unit down (+ optionally `/etc/idnet`, `/var/lib/idnet`).
 
@@ -406,7 +417,7 @@ The deploy scripts install idnet; they do not make the rest of the VPS safe. A f
 no firewall (`INPUT ACCEPT`), root + password SSH (cloud-init's `/etc/ssh/sshd_config.d/50-cloud-init.conf` sets
 `PasswordAuthentication yes`) and, on some providers, `unattended-upgrades` removed. Do the steps below once per host,
 in this order: patching first (later steps then run on a patched openssh/openssl), then SSH, then the firewall. The
-commands target Debian/Ubuntu (Ubuntu 24.04 tested); `<host>` is your server, the example values (`7443`, `8789`, web
+commands target Debian/Ubuntu (Ubuntu 24.04 tested); `<host>` is your server, the example values (`7443`, web
 port `8787`, NPM subnet `172.31.99.0/24`, mesh TUN `idnetE0`) are the defaults / a typical layout.
 Plan vps-external-security-hardening has the audit behind it.
 
@@ -516,14 +527,17 @@ ufw (preferred when installed) — the rules in the order they are applied:
 |---|---|---|
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
-| 3 | `ufw allow <dl-port>/tcp` | client downloads endpoint (default `8789`) |
-| 4 | `ufw allow in on idnetE0` | everything from mesh peers: admin web on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 5 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port, e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) |
-| 6 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
-| 7 | `ufw --force enable` | **last**, when every allow is in place |
+| 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
+| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) |
+| 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
+| 6 | `ufw --force enable` | **last**, when every allow is in place |
 
-- **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet +
-  downloads ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` (`ipv4`/`ipv6` by the value),
+There is no downloads-port rule (client downloads ride the web port since issue #40); an old caller's `--dl [PORT]` is
+accepted and ignored with a note. A rule for the removed downloads port left on an older host is not deleted by the
+script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
+
+- **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
+  ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` (`ipv4`/`ipv6` by the value),
   then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
 - **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
   A rule you added by hand stays.
@@ -534,14 +548,14 @@ ufw (preferred when installed) — the rules in the order they are applied:
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
 - **Embedded exit node**: its mesh socket's ephemeral UDP port needs no rule — the exit rides a loopback data-link, and
   every member reaches it through the server relay (the data plane is relay-only).
-- **Cloud firewall**: still open the idnet ports (and 80/443, the downloads port) in the provider's firewall if it
+- **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the provider's firewall if it
   has one — `--firewall` only manages the host.
 - **Preview** without changing anything — the deploy's dry run prints the exact remote command, and the script has
   its own `--dry-run` you can pipe to the host by hand (it prints every `ufw`/`firewall-cmd` call it would make):
 
 ```bash
 ./scripts/deploy-server.sh root@<host> --dry-run --no-clients --firewall --trust-proxy 172.31.99.0/24
-ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --dl 8789 --trust-proxy 172.31.99.0/24 --dry-run' < scripts/open-firewall.sh
+ssh root@<host> 'sh -s -- --tcp 7443 --udp 7443 --trust-proxy 172.31.99.0/24 --dry-run' < scripts/open-firewall.sh
 # drop --dry-run to apply it without a redeploy; --ssh-port N overrides the detected port, --web-port N the 8787 default
 ```
 

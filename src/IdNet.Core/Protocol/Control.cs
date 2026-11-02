@@ -92,7 +92,7 @@ public sealed record Register : ControlMessage
 public sealed record UpdateAnnouncement
 {
     public required string Version { get; init; }                    // release stamp of the published artifacts (YYYY.MM.DD.HHMMSS, lexicographically sortable)
-    public required string BaseUrl { get; init; }                    // root of the server's public /downloads endpoint (e.g. "http://<ip>:8789/downloads/")
+    public required string BaseUrl { get; init; }                    // downloads root clients fetch from: the public source (e.g. "https://vpn.example.com/downloads/") or the web port on the mesh ("http://<overlayIp>:<web>/downloads/")
     public required Dictionary<string, string> Artifacts { get; init; }  // platform ("linux-x64" | "linux-arm64" | "osx-arm64" | "win-x64", android later) -> SHA-256 hex of the artifact file
 }
 

@@ -11,15 +11,13 @@ namespace IdNet.Tests;
 
 /// <summary>GET/PUT /api/downloads/source (plan client-update-sources #38, task 08) over the real web host, wired the way
 /// Program.cs wires it: a <see cref="PublicDownloadsSource"/> over the server's <c>&lt;data&gt;/settings.json</c>
-/// <see cref="SettingsStore"/>, the detected public address and the download port. Covers the admin saving the NPM
-/// root (normalized, persisted, seen after a restart over the same data dir), clearing it back to the http default, bad
+/// <see cref="SettingsStore"/> and the mesh downloads root (issue #40). Covers the admin saving the NPM
+/// root (normalized, persisted, seen after a restart over the same data dir), clearing it back to the mesh root, bad
 /// input (400, nothing stored), no token (401), the deploy-time pin (GET pinned, PUT 409) and downloads off (503).</summary>
 public class DownloadsSourceWebApiTests : IAsyncLifetime
 {
     private const string Token = "downloads-source-test-token";
-    private const string PublicIp = "203.0.113.7";
-    private const int DlPort = 8789;
-    private const string HttpDefault = "http://203.0.113.7:8789/downloads/";
+    private const string HttpDefault = "http://100.64.0.1:8787/downloads/"; // the mesh root (overlay IP + web port) the source falls back to
 
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly StubClientAdmin _clients = new();
@@ -56,7 +54,7 @@ public class DownloadsSourceWebApiTests : IAsyncLifetime
     private (HttpClient Http, PublicDownloadsSource Source) StartServer(string? pin = null)
     {
         var settings = SettingsStore.Open(SettingsPath);
-        var source = new PublicDownloadsSource(pin, settings, () => PublicIp, DlPort);
+        var source = new PublicDownloadsSource(pin, settings, () => HttpDefault);
         return (Start(new WebOptions(0, Token, _registry, _clients, DownloadsEnabled: true, DownloadsDir: _dataDir, Settings: settings, DownloadsSource: source)), source);
     }
 
@@ -156,6 +154,32 @@ public class DownloadsSourceWebApiTests : IAsyncLifetime
             Assert.False(string.IsNullOrEmpty(err.RootElement.GetProperty("error").GetString()));
         }
 
+        Assert.Equal(before, File.ReadAllText(SettingsPath));
+        Assert.Equal(0, changes); // nothing pushed to clients
+        var (_, d) = await Send(http, HttpMethod.Get, "/api/downloads/source");
+        Assert.Equal("https://vpn.example.com/downloads/", d.GetProperty("effectiveBaseUrl").GetString());
+    }
+
+    [Theory]
+    [InlineData("http://localhost:8787/downloads/", "localhost")]
+    [InlineData("http://127.0.0.1:8787/downloads/", "127.0.0.1")]
+    [InlineData("http://[::1]:8787/downloads/", "[::1]")]
+    public async Task Use_This_Pages_Address_Over_An_Ssh_Tunnel_Is_400_Naming_The_Loopback_Host_And_Nothing_Is_Stored(string url, string host)
+    {
+        // The admin opened the web ui through `ssh -L 8787:localhost:8787` and pressed "use this page's address": that root
+        // would send every client to its own machine, so it is refused instead of announced.
+        var (http, source) = StartServer();
+        await Send(http, HttpMethod.Put, "/api/downloads/source", new { publicUrl = "https://vpn.example.com/downloads/" });
+        var before = File.ReadAllText(SettingsPath);
+        var changes = 0;
+        source.Changed += () => changes++;
+
+        var (status, err) = await Send(http, HttpMethod.Put, "/api/downloads/source", new { publicUrl = url });
+
+        Assert.Equal(HttpStatusCode.BadRequest, status);
+        var message = err.GetProperty("error").GetString()!;
+        Assert.Contains($"loopback host {host}", message);
+        Assert.DoesNotContain("is not an absolute http(s) URL", message); // told apart from a malformed URL
         Assert.Equal(before, File.ReadAllText(SettingsPath));
         Assert.Equal(0, changes); // nothing pushed to clients
         var (_, d) = await Send(http, HttpMethod.Get, "/api/downloads/source");

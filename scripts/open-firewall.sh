@@ -2,8 +2,8 @@
 # Default-deny host firewall for an idnet server — the TARGET side of scripts/deploy-server.sh --firewall,
 # which pipes this file to the target over ssh stdin (POSIX sh: no bash needed on the target).
 #
-#   sh scripts/open-firewall.sh --tcp PORT --udp PORT --dl PORT [options]
-#   ssh host 'sh -s -- --tcp 7443 --udp 7443 --dl 8789' < scripts/open-firewall.sh
+#   sh scripts/open-firewall.sh --tcp PORT --udp PORT [options]
+#   ssh host 'sh -s -- --tcp 7443 --udp 7443' < scripts/open-firewall.sh
 #
 # ufw (preferred): SSH is allowed FIRST — a plain allow, not `ufw limit`: a deploy opens dozens of short
 # ssh sessions and would trip the rate limit; brute force is handled by key-only auth + fail2ban (see
@@ -13,12 +13,13 @@
 # (FORWARD is already DROP with idnet/Docker jumps). firewalld: the same allow-set as permanent rules
 # (the public zone is already default-deny), then --reload. Neither: print what to open, exit 0.
 # Re-runs are idempotent (ufw/firewalld skip duplicate rules). Runs as root, else prefixes sudo.
+# Client downloads are served under the web port's /downloads/ (mesh TUN or a trusted proxy), so there
+# is no downloads-port rule; an old caller's --dl [PORT] is accepted and ignored with a note.
 
 set -eu
 
 TCP_PORT=""
 UDP_PORT=""
-DL_PORT=""
 WEB_PORT=8787                           # admin web UI port (reached by the trusted proxies)
 SSH_PORT=""                             # empty = server port of the current ssh connection, fallback 22
 TRUST_PROXY=""                          # space-separated --trust-proxy values (IP|CIDR; validated below)
@@ -28,14 +29,14 @@ DRY_RUN=false
 SUDO=""
 
 usage() {
-  printf '%s\n' "Usage: scripts/open-firewall.sh --tcp PORT --udp PORT --dl PORT [options]
+  printf '%s\n' "Usage: scripts/open-firewall.sh --tcp PORT --udp PORT [options]
 
 Default-deny host firewall for an idnet server (ufw, else firewalld, else a manual note).
 
 Options:
   --tcp PORT            idnet control TCP port (required)
   --udp PORT            idnet data UDP port (required)
-  --dl PORT             client downloads TCP port (required)
+  --dl [PORT]           ignored (old option): client downloads are served on the web port's /downloads/
   --web-port PORT       admin web UI port the trusted proxies reach (default 8787)
   --trust-proxy IP|CIDR allow this reverse proxy to the web port (repeatable), e.g. a dockerized
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
@@ -60,7 +61,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --tcp)         [ $# -ge 2 ] || die_usage "--tcp needs a value"; TCP_PORT="$2"; shift 2 ;;
     --udp)         [ $# -ge 2 ] || die_usage "--udp needs a value"; UDP_PORT="$2"; shift 2 ;;
-    --dl)          [ $# -ge 2 ] || die_usage "--dl needs a value"; DL_PORT="$2"; shift 2 ;;
+    --dl)          echo "note: --dl is ignored — client downloads are served on the web port's /downloads/, no separate port is opened." >&2
+                   case "${2:-}" in ''|*[!0-9]*) shift ;; *) shift 2 ;; esac ;;
     --web-port)    [ $# -ge 2 ] || die_usage "--web-port needs a value"; WEB_PORT="$2"; shift 2 ;;
     --ssh-port)    [ $# -ge 2 ] || die_usage "--ssh-port needs a value"; SSH_PORT="$2"; shift 2 ;;
     --trust-proxy) [ $# -ge 2 ] || die_usage "--trust-proxy needs an IP or CIDR value"
@@ -76,7 +78,6 @@ done
 
 [ -n "$TCP_PORT" ] || die_usage "--tcp is required"
 [ -n "$UDP_PORT" ] || die_usage "--udp is required"
-[ -n "$DL_PORT" ] || die_usage "--dl is required"
 if [ -z "$SSH_PORT" ]; then
   SSH_PORT="${SSH_CONNECTION:-}"
   SSH_PORT="${SSH_PORT##* }"            # last field = the server-side port of this ssh session
@@ -84,7 +85,6 @@ if [ -z "$SSH_PORT" ]; then
 fi
 need_port --tcp "$TCP_PORT"
 need_port --udp "$UDP_PORT"
-need_port --dl "$DL_PORT"
 need_port --web-port "$WEB_PORT"
 need_port --ssh-port "$SSH_PORT"
 
@@ -109,11 +109,10 @@ fi
 
 # ---- ufw ---------------------------------------------------------------------------
 if command -v ufw >/dev/null 2>&1; then
-  echo "-- ufw: default-deny incoming; allowing ssh ${SSH_PORT}/tcp, ${TCP_PORT}/tcp, ${UDP_PORT}/udp, ${DL_PORT}/tcp, the mesh TUN(s)"
+  echo "-- ufw: default-deny incoming; allowing ssh ${SSH_PORT}/tcp, ${TCP_PORT}/tcp, ${UDP_PORT}/udp, the mesh TUN(s)"
   as_root ufw allow "${SSH_PORT}/tcp"   # FIRST: never lock out the session running this
   as_root ufw allow "${TCP_PORT}/tcp"
   as_root ufw allow "${UDP_PORT}/udp"
-  as_root ufw allow "${DL_PORT}/tcp"
   for tun in $TUNS; do as_root ufw allow in on "$tun"; done
   for cidr in $TRUST_PROXY; do as_root ufw allow proto tcp from "$cidr" to any port "$WEB_PORT"; done
   as_root ufw default deny incoming
@@ -124,9 +123,8 @@ fi
 
 # ---- firewalld ---------------------------------------------------------------------
 if command -v firewall-cmd >/dev/null 2>&1; then
-  echo "-- firewalld: permanent rules for ssh ${SSH_PORT}/tcp, ${TCP_PORT}/tcp, ${UDP_PORT}/udp, ${DL_PORT}/tcp, the mesh TUN(s)"
-  as_root firewall-cmd --permanent --add-port="${SSH_PORT}/tcp" --add-port="${TCP_PORT}/tcp" \
-    --add-port="${UDP_PORT}/udp" --add-port="${DL_PORT}/tcp"
+  echo "-- firewalld: permanent rules for ssh ${SSH_PORT}/tcp, ${TCP_PORT}/tcp, ${UDP_PORT}/udp, the mesh TUN(s)"
+  as_root firewall-cmd --permanent --add-port="${SSH_PORT}/tcp" --add-port="${TCP_PORT}/tcp" --add-port="${UDP_PORT}/udp"
   for tun in $TUNS; do as_root firewall-cmd --permanent --zone=trusted --add-interface="$tun"; done
   for cidr in $TRUST_PROXY; do
     case "$cidr" in *:*) family=ipv6 ;; *) family=ipv4 ;; esac
@@ -140,7 +138,7 @@ fi
 # ---- neither -----------------------------------------------------------------------
 {
   echo "note: neither ufw nor firewalld on this host — open these manually (default-deny incoming):"
-  echo "  ${SSH_PORT}/tcp (ssh), ${TCP_PORT}/tcp, ${UDP_PORT}/udp, ${DL_PORT}/tcp"
+  echo "  ${SSH_PORT}/tcp (ssh), ${TCP_PORT}/tcp, ${UDP_PORT}/udp"
   echo "  all incoming on the mesh TUN interface(s): ${TUNS# }"
   for cidr in $TRUST_PROXY; do echo "  ${WEB_PORT}/tcp from $cidr (trusted reverse proxy)"; done
 } >&2

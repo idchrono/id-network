@@ -73,6 +73,7 @@ describe("downloads page", () => {
         expect(document.querySelectorAll("a[download]")).toHaveLength(0); // no download anchor anywhere in the document
         expect(document.querySelectorAll(".card.page a.ghost")).toHaveLength(0); // and none inside the page card itself
         expect(document.body.textContent).toContain("The download endpoint is off"); // the existing explainer paragraph renders instead
+        expect(document.body.textContent).toContain("--dl together with --web"); // it is switched on with the web host, no port of its own
     });
 });
 
@@ -83,6 +84,7 @@ describe("downloads page — update source for clients", () => {
     const urlInput = () => document.querySelector<HTMLInputElement>("#dl-source-url")!;
     const effective = () => document.querySelector("#dl-source-effective")?.textContent;
     const warning = () => document.querySelector("#dl-source-http-warning");
+    const meshHint = () => document.querySelector("#dl-source-default");
     const button = (label: string) => {
         const btn = [...document.querySelectorAll<HTMLButtonElement>("#dl-source button")].find((b) => b.textContent?.trim() === label);
         if (!btn) throw new Error(`no "${label}" button in the update-source section`);
@@ -109,11 +111,12 @@ describe("downloads page — update source for clients", () => {
         expect(warning()).toBeNull(); // https → no warning
     });
 
-    it("'use this page's address' fills origin + /downloads/, save PUTs it and clear reverts to the plain download port", async () => {
-        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn }); // nothing stored yet → the http default
+    it("'use this page's address' fills origin + /downloads/, save PUTs it and clear reverts to the mesh default", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn }); // nothing stored yet → the http mesh root
         await openSource();
         expect(effective()).toBe(DL_DEFAULT_BASE);
         expect(urlInput().value).toBe("");
+        expect(meshHint()?.textContent).toContain("reachable only by clients that are already connected"); // why to set a public one
 
         fireEvent.click(button("use this page's address"));
         const pageRoot = `${window.location.origin}/downloads/`;
@@ -124,12 +127,14 @@ describe("downloads page — update source for clients", () => {
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }]); // exactly the filled value goes out
         expect(effective()).toBe(pageRoot); // the server's answer becomes what the section shows clients get
         expect(document.querySelector("#dl-source-error")?.textContent).toBe("");
+        expect(meshHint()).toBeNull(); // a stored source replaces the mesh default, so its caveat goes
 
         fireEvent.click(button("clear"));
         await settle();
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }, { publicUrl: null }]); // clear sends an explicit null
         expect(effective()).toBe(DL_DEFAULT_BASE);
         expect(urlInput().value).toBe("");
+        expect(meshHint()).not.toBeNull();
     });
 
     it("an invalid URL is refused inline with the server's message and the announced source stays as it was", async () => {
@@ -164,7 +169,7 @@ describe("downloads page — update source for clients", () => {
     });
 
     it("warns while clients would fetch over plain http — the effective default or a typed http value — and not for https", async () => {
-        await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{ip}:{dl}/downloads/ default
+        await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{overlayIp}:{web}/downloads/ mesh default
         await openSource();
         expect(warning()?.textContent).toContain("plain http");
 
