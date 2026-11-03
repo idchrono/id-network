@@ -1,13 +1,15 @@
-// Log-management controls on the server Logs tab (plan sqlite-storage-and-server-dashboard task 11): the level bar loads the effective
-// level + source from GET /api/logs/level at mount and PUTs a JSON body on change (adopting the server's answer); while the source is a
-// startup override ("flag"/"env") a warning says it wins again next restart; "clean older than 7 days" previews with one bounded query,
-// asks through confirm() BEFORE any POST, and toasts the deleted count afterwards; the .gz button fetches /api/logs/archive carrying the
-// exact committed filters of its .log twin. Patterns follow dashboard-page.test.tsx / logs-modal.test.tsx over the shared fakeServer.
-import { cleanup, fireEvent } from "@testing-library/react";
+// Host wiring of the shared LogManagement strip on the server Logs tab (plan #42 task 03): the strip itself is proven in
+// log-management.test.tsx; these tests drive it through the real tab + useAdmin() wiring — the level bar talks through the token'd api(),
+// "clean older than 7 days" asks in the shared accessible dialog (never a native confirm) BEFORE any POST and toasts through the app's
+// toast, and both attachment buttons go through the host's fetchBlob (Bearer token, committed filters, a 401 bounces to the gate).
+import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOG_SEED_KEY, openLogs, renderAuthed, settle } from "./fakeServer";
 
 afterEach(() => {
+    vi.restoreAllMocks(); // anchor-click spy from the archive test
+    delete (URL as unknown as Record<string, unknown>).createObjectURL; // object-URL fakes are assigned, not spied — drop any leak
+    delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
     cleanup();
     vi.unstubAllGlobals();
 });
@@ -17,8 +19,9 @@ const callsTo = (fetchMock: { mock: { calls: unknown[][] } }, path: string, meth
     fetchMock.mock.calls.filter(([u, init]) => String(u).split("?")[0] === path && (method === undefined || (init as RequestInit | undefined)?.method === method));
 
 const levelSelect = () => document.querySelector<HTMLSelectElement>("#logs-level")!;
-const sourceBadge = () => document.querySelector("#logs-level-source");
 const cleanBtn = () => document.querySelector<HTMLButtonElement>("#logs-clean")!;
+// The mount-time GET /api/logs/level has landed once the bar is in the DOM.
+const levelBarIn = (): Promise<void> => waitFor(() => expect(document.querySelector("#logs-level-bar")).not.toBeNull());
 
 // The console's own controls (ids/labels live in LogConsole.tsx) — used to commit a filtered search like logs-modal.test.tsx does.
 const qInput = () => document.querySelector('input[aria-label="contains"]')!;
@@ -27,36 +30,22 @@ const searchBtn = () => document.querySelector(".log-console-search")!;
 const isoDaysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
 describe("logs page — level bar", () => {
-    it("loads the effective level and source at mount; changing the select PUTs JSON and adopts the server answer", async () => {
+    it("labels the bar for the server and PUTs a change through the token'd api(), adopting the server answer", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false }, "/api/logs/level": { level: "info", source: "settings" } });
         await openLogs();
+        await levelBarIn();
 
-        expect(levelSelect()).not.toBeNull(); // GET /api/logs/level answered → the bar renders
-        expect(levelSelect().value).toBe("info");
-        expect(sourceBadge()?.textContent).toBe("source: settings");
-        expect(callsTo(fetchMock, "/api/logs/level").length).toBe(1); // exactly one load GET on mount
+        expect(document.querySelector('label[for="logs-level"]')!.textContent).toContain("server log level"); // hostLabel="server"
+        expect(callsTo(fetchMock, "/api/logs/level")).toHaveLength(1); // exactly one load GET on mount
 
         fireEvent.change(levelSelect(), { target: { value: "debug" } });
-        await settle();
+        await waitFor(() => expect(levelSelect().value).toBe("debug")); // controlled from the server's answer
 
         const put = callsTo(fetchMock, "/api/logs/level", "PUT");
-        expect(put.length).toBe(1); // change fires exactly one PUT…
-        expect(JSON.parse(String((put[0][1] as RequestInit).body))).toEqual({ level: "debug" }); // …with the JSON body the endpoint parses
-        expect(levelSelect().value).toBe("debug"); // controlled from the server's answer (fake flips live state like LogsEndpoints)
-        expect(document.body.textContent).toContain("log level → debug"); // toast confirms the applied token
-    });
-
-    it("warns that a flag/env startup override wins again next restart — and stays quiet for settings/default sources", async () => {
-        await renderAuthed({ "/api/logs": { entries: [], truncated: false }, "/api/logs/level": { level: "warn", source: "env" } });
-        await openLogs();
-        expect(sourceBadge()?.textContent).toBe("source: env");
-        const warn = document.querySelector("#logs-level-warning");
-        expect(warn?.textContent).toContain("wins again at the next restart"); // the plan's required wording for hard overrides
-        cleanup();
-
-        await renderAuthed({ "/api/logs": { entries: [], truncated: false }, "/api/logs/level": { level: "info", source: "settings" } });
-        await openLogs();
-        expect(document.querySelector("#logs-level-warning")).toBeNull(); // no override in play → no warning line
+        expect(put).toHaveLength(1);
+        expect(((put[0][1] as RequestInit).headers as Record<string, string>).Authorization).toBe("Bearer t"); // api() carries the token
+        expect(JSON.parse(String((put[0][1] as RequestInit).body))).toEqual({ level: "debug" });
+        await waitFor(() => expect(document.body.textContent).toContain("log level → debug")); // the app's own toast
     });
 });
 
@@ -67,48 +56,41 @@ describe("logs page — clean older than 7 days", () => {
         { tsUtc: isoDaysAgo(1), level: "info" as const, message: "recent line" },
     ];
 
-    it("preview query goes out first, and a declined confirm means NO POST ever fires", async () => {
-        vi.stubGlobal("confirm", vi.fn(() => false));
+    it("cancel in the shared dialog means NO POST ever fires — and no native confirm is used", async () => {
+        const confirmSpy = vi.fn(() => true);
+        vi.stubGlobal("confirm", confirmSpy); // would let a stray native confirm() delete — it must never be called
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false }, [LOG_SEED_KEY]: seed });
         await openLogs();
+        await levelBarIn();
 
         fireEvent.click(cleanBtn());
-        await settle();
+        const dialog = await screen.findByRole("dialog", { name: "Clean logs" });
+        expect(dialog.textContent).toContain("2 persisted log lines"); // the preview's doomed count, shown BEFORE anything destructive
 
-        const preview = callsTo(fetchMock, "/api/logs").filter(([u]) => String(u).includes("to="));
-        expect(preview.length).toBe(1); // one bounded oldest-first preview query over the persisted window…
-        const p = paramsOf(String(preview[0][0]));
-        expect(Date.parse(p.get("to")!)).toBeCloseTo(Date.now() - 7 * 86_400_000, -3); // …cut at the endpoint's fixed 7-day horizon
-        expect(Number(p.get("limit"))).toBeLessThanOrEqual(500); // capped page — never an unbounded read for a dialog
+        fireEvent.click(screen.getByText("cancel"));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        await waitFor(() => expect(cleanBtn().disabled).toBe(false)); // round trip over
 
-        expect(confirm).toHaveBeenCalledTimes(1); // the operator saw the dialog BEFORE anything destructive could happen
-        expect(String((confirm as ReturnType<typeof vi.fn>).mock.calls[0][0])).toContain("2"); // doomed count from the preview…
-        expect(String((confirm as ReturnType<typeof vi.fn>).mock.calls[0][0])).toContain(seed[0].tsUtc); // …plus the oldest line's timestamp
-        expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0); // declined → nothing was deleted
+        expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0);
+        expect(confirmSpy).not.toHaveBeenCalled();
     });
 
-    it("an accepted confirm POSTs once and toasts the server's deleted count", async () => {
-        vi.stubGlobal("confirm", vi.fn(() => true));
+    it("confirm in the shared dialog POSTs once and toasts the server's deleted count", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false }, [LOG_SEED_KEY]: seed });
         await openLogs();
+        await levelBarIn();
 
         fireEvent.click(cleanBtn());
-        await settle();
+        await screen.findByRole("dialog", { name: "Clean logs" });
+        fireEvent.click(screen.getByText("delete lines"));
 
-        const posts = callsTo(fetchMock, "/api/logs/clean", "POST");
-        expect(posts.length).toBe(1); // exactly one clean after the yes…
-        expect(document.body.textContent).toContain("deleted 2 log lines older than 7 days"); // …and the fake mirrors the endpoint's count of >7-day rows
+        await waitFor(() => expect(document.body.textContent).toContain("deleted 2 log lines older than 7 days")); // the fake mirrors the endpoint's >7-day count
+        expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(1);
     });
 });
 
-describe("logs page — archive download", () => {
-    // jsdom ships no URL.createObjectURL/revokeObjectURL — same fakes + anchor-click capture as logs-modal.test.tsx.
-    afterEach(() => {
-        delete (URL as unknown as Record<string, unknown>).createObjectURL;
-        delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
-    });
-
-    it("fetches /api/logs/archive with auth and the exact committed filters, saving a .log.gz name", async () => {
+describe("logs page — attachments", () => {
+    it("download .gz fetches /api/logs/archive with the Bearer token and the committed filters, saving logs-<stamp>.log.gz", async () => {
         const rows = [
             { tsUtc: isoDaysAgo(3), level: "info" as const, message: "one" },
             { tsUtc: isoDaysAgo(2), level: "warn" as const, message: "two" },
@@ -124,22 +106,37 @@ describe("logs page — archive download", () => {
         vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
             downloadName = this.download;
         });
-        const createObjectURL = vi.fn(() => "blob:server-archive");
         const revokeObjectURL = vi.fn();
-        (URL as unknown as Record<string, unknown>).createObjectURL = createObjectURL;
+        (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => "blob:server-archive");
         (URL as unknown as Record<string, unknown>).revokeObjectURL = revokeObjectURL;
 
         fireEvent.click(document.querySelector("#logs-archive")!);
-        await settle();
+        await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith("blob:server-archive"));
 
         const ar = callsTo(fetchMock, "/api/logs/archive");
-        expect(ar.length).toBe(1); // plain <a href> can't carry auth — fetched with headers…
+        expect(ar).toHaveLength(1);
         expect(((ar[0][1] as RequestInit).headers as Record<string, string>).Authorization).toBe("Bearer t");
-        const p = paramsOf(String(ar[0][0]));
-        expect(p.get("q")).toBe("two"); // …carrying exactly the committed search's filters, like the .log button does
-        expect(p.has("sort")).toBe(false); // paging never rides on an attachment
-        expect(p.has("limit")).toBe(false);
-        expect(downloadName.endsWith(".log.gz")).toBe(true); // gzipped sibling naming per task 06
-        expect(revokeObjectURL).toHaveBeenCalledWith("blob:server-archive");
+        expect(paramsOf(String(ar[0][0])).get("q")).toBe("two");
+        expect(downloadName).toMatch(/^logs-.+\.log\.gz$/); // archiveFilePrefix="logs"
+    });
+
+    it("a 401 on an attachment bounces to the gate with the token-rejected reason and saves nothing", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
+        await openLogs();
+
+        const createObjectURL = vi.fn(() => "blob:never");
+        (URL as unknown as Record<string, unknown>).createObjectURL = createObjectURL;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (path: string | URL, init?: RequestInit) =>
+                String(path).startsWith("/api/logs/download") ? ({ status: 401, ok: false, json: async () => ({}) } as Response) : fetchMock(path, init),
+            ),
+        ); // the server rejects the stored token on the attachment route only
+
+        fireEvent.click(document.querySelector("#logs-download")!);
+
+        await waitFor(() => expect(document.querySelector("#gate-error")?.textContent).toBe("token rejected — enter a valid admin token"));
+        expect(document.querySelector("#app")?.className).toContain("hidden");
+        expect(createObjectURL).not.toHaveBeenCalled();
     });
 });

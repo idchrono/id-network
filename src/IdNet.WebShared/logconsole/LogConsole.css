@@ -53,3 +53,14 @@
 .log-console-detail .lc-ctx-row.lr-error { color: var(--err); }
 .log-console-detail .lc-ctx-row.lr-debug { color: var(--dim); }
 .log-console-detail .lc-ctx-current { text-decoration: underline; }
+
+/* LogManagement strip (plan #42 task 01) — level bar, downloads, clean. Buttons/badge/field keep each host's own generic classes
+   (both define .btns/.ghost/.danger/.badge/.field); only what must look identical everywhere lives here. */
+.log-mgmt { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.log-mgmt-warning { color: var(--warn); font-size: 12.5px; margin: 6px 0; }
+
+/* self-contained confirm dialog — independent of either host's modal stylesheet; z-index 40 like both hosts' modals, under their toasts (50) */
+.log-mgmt-backdrop { position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.55); }
+.log-mgmt-dialog { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 16px 20px; width: min(480px, calc(100vw - 32px)); color: var(--text); outline: none; }
+.log-mgmt-dialog h2 { margin: 0 0 8px; font-size: 15px; }
+.log-mgmt-dialog p { margin: 0; font-size: 13px; line-height: 1.5; }

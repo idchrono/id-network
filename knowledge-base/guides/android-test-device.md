@@ -4,7 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
 sources:
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
@@ -235,7 +235,7 @@ adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 
 Three logcat tags cover the app: `-s idnet:*` = the Droid shell/service/platform ring (notification texts double as
 lines, `tun interface up in N ms …`, DNS carrier ladder, allowlist bake), `-s DOTNET:*` = the shared Client.Core
-AppLog mirror — those are also the lines the SPA's **Logs page** tails live over the bridge — and `-s idnet-ui:*` =
+AppLog mirror — those are also the lines the SPA's **Logs page** console queries (and follows, ~2 s polling) over the bridge — and `-s idnet-ui:*` =
 dispatcher/event-bridge/page-console. The effective transport shows in the Engine `mesh up:` line (`· tcp`, or
 `· tcp→udp (server lacks data-link)` when the server has none); reconnect / pump-death / self-test lines are
 described in [android-client.md](../clients/android-client.md#in-session-auto-reconnect). For transient on-page UI

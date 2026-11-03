@@ -129,8 +129,7 @@ export default function LogConsole(props: LogConsoleProps) {
     try {
       const res = await fetchPage(buildParams(s, undefined, Date.now()));
       const rows = Array.isArray(res?.entries) ? res.entries : [];
-      // display is always newest-first: sort=newest answers that way already; legacy chronological pages are reversed.
-      setEntries(s.sort === "newest" ? [...rows] : [...rows].reverse());
+      setEntries([...rows]); // display order == wire order: buildParams always asks for sort=newest
       setCursor(res?.nextCursor ?? null);
       setTruncated(res?.truncated === true);
     } catch (e) {
@@ -165,9 +164,7 @@ export default function LogConsole(props: LogConsoleProps) {
     setLoadingOlder(true);
     setErr("");
     try {
-      const p = buildParams(committed, cursor, Date.now());
-      if (p.sort !== "newest") p.sort = "newest"; // the server only honors a cursor alongside sort=newest
-      const res = await fetchPage(p);
+      const res = await fetchPage(buildParams(committed, cursor, Date.now())); // already sort=newest — the only order a cursor is valid with
       const rows = Array.isArray(res?.entries) ? res.entries : [];
       setEntries((prev) => appendDedup(prev, rows)); // continuation pages are older → appended at the tail of newest-first
       setCursor(res?.nextCursor ?? null);

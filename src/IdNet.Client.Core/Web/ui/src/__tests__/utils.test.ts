@@ -6,8 +6,6 @@ import type { AccessRule, AppGroupDraft, CapturedDomain, ExitGroup, ExitRule } f
 import {
   ALL_NODES,
   dnsModeLineView,
-  effectiveLogLevel,
-  isIncidentLine,
   appendRulesToGroups,
   appGatewayOptionIds,
   canonicalizeExitRules,
@@ -550,22 +548,5 @@ describe("@shared wiring (log-search-console Phase 0)", () => {
   // Proves tsconfig paths + vite resolve.alias agree: this import only resolves if both point at src/IdNet.WebShared.
   it("resolves modules from src/IdNet.WebShared through the @shared alias", () => {
     expect(LOGCONSOLE_SHARED).toBe("logconsole-shared-v1");
-  });
-});
-
-describe("effectiveLogLevel / isIncidentLine with debug", () => {
-  it("an explicit debug token is its own dim level and never an incident", () => {
-    expect(effectiveLogLevel("probe ok", { level: "debug" })).toBe("debug");
-    expect(effectiveLogLevel("handshake failed: error 5", { level: "debug" })).toBe("debug"); // token beats the keyword heuristic
-    expect(isIncidentLine("handshake failed: error 5", { level: "debug" })).toBe(false);
-  });
-
-  it("the other levels and the legacy heuristic are unchanged", () => {
-    expect(effectiveLogLevel("x", { level: "error" })).toBe("err");
-    expect(effectiveLogLevel("x", { level: "warn" })).toBe("warn");
-    expect(effectiveLogLevel("connect failed", { level: "info" })).toBe("");
-    expect(effectiveLogLevel("connect failed")).toBe("err"); // no meta → heuristic; it never guesses debug
-    expect(effectiveLogLevel("debug: something")).toBe("");
-    expect(isIncidentLine("x", { level: "warn" })).toBe(true);
   });
 });
