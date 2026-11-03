@@ -1,9 +1,10 @@
 // Log-management controls on the client Logs page (plan sqlite-storage-and-server-dashboard task 14, mirroring the server admin UI's
 // task-11 tests): the level bar loads the effective level + source from GET /api/logs/level at mount and PUTs a JSON body on change
 // (adopting the endpoint's answer); while the source is a startup override ("flag"/"env") a warning says it wins again next restart;
-// "clean older than 7 days" previews with one bounded query, asks through the accessible useConfirm dialog BEFORE any POST (this SPA bans
-// native confirm — modal-confirm.test.tsx scans for it), and toasts the deleted count afterwards; the .gz button fetches /api/logs/archive
-// carrying the exact committed Search filters. Patterns follow logs-search-tab.test.tsx over the shared fakeServer.
+// "clean older than 7 days" previews with one bounded query, asks through the shared LogManagement's accessible confirm BEFORE any POST
+// (this SPA bans native confirm — modal-confirm.test.tsx scans for it), and toasts the deleted count afterwards; the .gz button fetches
+// /api/logs/archive carrying the exact committed console filters. Since plan #42 the strip is the shared LogManagement wired through this
+// host's api()/toast/fetch — these drive it through the real App to prove that wiring. Patterns follow logs-page.test.tsx.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOG_SEED_KEY, renderAuthed, settle, stubServer } from "./fakeServer";
@@ -20,11 +21,11 @@ type FetchMock = ReturnType<typeof stubServer>;
 const callsTo = (fetchMock: FetchMock, path: string, method?: string): unknown[][] =>
   fetchMock.mock.calls.filter(([u, init]) => String(u).split("?")[0] === path && (method === undefined || (init as RequestInit | undefined)?.method === method));
 
-const levelSelect = () => document.querySelector<HTMLSelectElement>("#log-level")!;
-const sourceBadge = () => document.querySelector("#log-level-source");
-const cleanBtn = () => document.querySelector<HTMLButtonElement>("#log-clean")!;
+const levelSelect = () => document.querySelector<HTMLSelectElement>("#logs-level")!;
+const sourceBadge = () => document.querySelector("#logs-level-source");
+const cleanBtn = () => document.querySelector<HTMLButtonElement>("#logs-clean")!;
 
-// The console's own controls (ids/labels live in the shared LogConsole.tsx) — used to commit a filtered search like logs-search-tab does.
+// The console's own controls (ids/labels live in the shared LogConsole.tsx) — used to commit a filtered search like logs-page does.
 const qInput = () => document.querySelector<HTMLInputElement>(".log-console-q")!;
 const searchBtn = () => document.querySelector(".log-console-search")!;
 
@@ -60,12 +61,12 @@ describe("client logs page — level bar", () => {
   it("warns that a flag/env startup override wins again next restart — and stays quiet for settings/default sources", async () => {
     await openLogs({ "/api/logs/level": { level: "warn", source: "env" } });
     expect(sourceBadge()?.textContent).toBe("source: env");
-    const warn = document.querySelector("#log-level-warning");
+    const warn = document.querySelector("#logs-level-warning");
     expect(warn?.textContent).toContain("wins again at the next restart"); // the plan's required wording for hard overrides
     cleanup();
 
     await openLogs({ "/api/logs/level": { level: "info", source: "settings" } });
-    expect(document.querySelector("#log-level-warning")).toBeNull(); // no override in play → no warning line
+    expect(document.querySelector("#logs-level-warning")).toBeNull(); // no override in play → no warning line
   });
 });
 
@@ -88,12 +89,12 @@ describe("client logs page — clean older than 7 days", () => {
     expect(Date.parse(p.get("to")!)).toBeCloseTo(Date.now() - 7 * 86_400_000, -3); // …cut at the endpoint's fixed 7-day horizon
     expect(Number(p.get("limit"))).toBeLessThanOrEqual(500); // capped page — never an unbounded read for a dialog
 
-    const msg = document.querySelector("#confirm-message"); // the accessible useConfirm dialog (native dialogs are banned)
+    const msg = document.querySelector("#logs-confirm-message"); // the shared accessible confirm dialog (native dialogs are banned)
     expect(msg).not.toBeNull(); // the operator saw the dialog BEFORE anything destructive could happen
     expect(msg!.textContent).toContain("2"); // doomed count from the preview…
     expect(msg!.textContent).toContain(seed[0].tsUtc); // …plus the oldest line's timestamp
     expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0); // declined → nothing was deleted yet
-    await act(async () => void document.querySelector<HTMLButtonElement>("#confirm-cancel")!.click());
+    await act(async () => void document.querySelector<HTMLButtonElement>("#logs-confirm-cancel")!.click());
     await settle();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0); // declined → still nothing was deleted
@@ -104,7 +105,7 @@ describe("client logs page — clean older than 7 days", () => {
 
     fireEvent.click(cleanBtn());
     await settle();
-    await act(async () => void document.querySelector<HTMLButtonElement>("#confirm-ok")!.click());
+    await act(async () => void document.querySelector<HTMLButtonElement>("#logs-confirm-ok")!.click());
     await settle();
 
     const posts = callsTo(fetchMock, "/api/logs/clean", "POST");
@@ -125,10 +126,7 @@ describe("client logs page — archive download", () => {
       { tsUtc: isoDaysAgo(3), level: "info" as const, message: "one" },
       { tsUtc: isoDaysAgo(2), level: "warn" as const, message: "two" },
     ];
-    const { fetchMock, view } = await openLogs({ [LOG_SEED_KEY]: rows });
-    act(() => (view.container.querySelector('[data-logs-sub="search"]') as HTMLButtonElement).click());
-    await settle();
-
+    const { fetchMock } = await openLogs({ [LOG_SEED_KEY]: rows });
     fireEvent.change(qInput(), { target: { value: "two" } }); // commit a filtered search so the carried filters are non-trivial
     fireEvent.click(searchBtn());
     await settle();
@@ -142,7 +140,7 @@ describe("client logs page — archive download", () => {
     (URL as unknown as Record<string, unknown>).createObjectURL = createObjectURL;
     (URL as unknown as Record<string, unknown>).revokeObjectURL = revokeObjectURL;
 
-    fireEvent.click(document.querySelector("#log-archive")!);
+    fireEvent.click(document.querySelector("#logs-archive")!);
     await settle();
 
     const ar = callsTo(fetchMock, "/api/logs/archive");

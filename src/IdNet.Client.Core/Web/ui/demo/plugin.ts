@@ -7,7 +7,8 @@
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
-// /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz and a `log` line every 5 s.
+// /api/* from demo/fixtures.ts and streams /api/events: one `state` frame, then `stats` at 1 Hz; every 5 s a
+// heartbeat entry lands in the log store, where the Logs page's follow poll (GET /api/logs) picks it up — no SSE `log` frame (plan #42).
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. The app groups (plan traffic-rules-app-groups) follow RoutingApi: GET /api/apps answers only on a
 // platform with an app list, PUT exitNodes.appGroups replaces (absent keeps) after the same validation;
@@ -294,7 +295,6 @@ export default function demoPlugin(): Plugin {
         if (tick % 5 === 0) {
           const e: DemoLogEntry = { tsUtc: new Date().toISOString(), level: tick % 15 === 0 ? "warn" : "info", message: `demo heartbeat #${tick / 5}: ${tick % 15 === 0 ? "peer camera-back flapping (warn)" : "keepalive ok"}` };
           s.logs.push(e);
-          frame(res, "log", { line: logText(e), level: e.level, tsUtc: e.tsUtc });
         }
       }, 1000);
       req.on("close", () => {

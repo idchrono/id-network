@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -349,7 +349,7 @@ see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
 `#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the selected update source, connected or not) and an **Update sources** section — the persisted source list with a radio to select one, an "HTTP — not protected by TLS" badge on `http://` entries, a manual/server kind badge, remove, and an add field (`POST /api/update/sources[/select|/remove]`, [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 
-and **Logs** (`pages/LogsPage.tsx`, split into **Live | Search** sub-tabs mirrored in the store/hash as `#/logs/search`; both panels stay mounted, Search lazy-mounts): Live keeps the old buffer view exactly (SSE tail with follow/pause on scroll, substring filter, warn/err line colouring, copy-all + local `.log` download — warn/error rows are clickable: activating one opens an ±50-line incident window with per-row UTC stamps + level markers, prev/next incident navigation and a copy button emitting the `from=`/`to=` block for the server admin UI); Search embeds the shared LogConsole component (`src/IdNet.WebShared/logconsole/`, alias `@shared`) against `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, load-older cursor paging and a pinned row-detail pane with ±20 context lines; above the sub-tabs a management strip carries the log-level selector (`GET /api/logs/level` at mount — hidden on hosts without the route; PUT on change adopts the answer; `#log-level-source` badge + flag/env re-assert warning), the clean-7-days flow (preview query → promise-based confirm dialog naming count + oldest doomed line → POST → deleted-count toast) and the archive button downloading the committed filters as `.log.gz` ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so log lines, stats and peer
+and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab): the shared management strip (`LogManagement`, `src/IdNet.WebShared/logconsole/`, alias `@shared`) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row
 (`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while Connection (hero, sticky
@@ -464,17 +464,15 @@ lifted with a leading `:root`, never `!important`) — plus an id-specific compa
   each row into a card of "LABEL … value" lines drawn from `data-label`. Group/family header rows (exit-rule groups, capture
   families) are `tr.rt-section` and render as bold section headings between the cards. Icon-only buttons carry a
   `.btn-label` text twin: screen-reader-only at every width, shown as text in the compact card's `td.row-actions` bar.
-  `src/__tests__/responsive-conventions.test.tsx` sweeps every page (and the Routing/Logs sub-tabs) with seeded data and
+  `src/__tests__/responsive-conventions.test.tsx` sweeps every page (and the Routing sub-tabs) with seeded data and
   fails on a table without `rt`/roles, a `td` whose `data-label` does not match its column header, or a button with no
   visible text and neither a `.btn-label` nor an `aria-label` — new tables and icon buttons must follow the convention.
 - **Modals / sheets.** At every width a modal card is capped at the viewport height (`100dvh`, `100vh` fallback) and
   scrolls inside, so a long form or an open soft keyboard never pushes it off-screen. In compact the card becomes a
-  full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom; the incident-log window follows
-  the same rule. The token gate and the restart overlay are not modals and keep their floating card.
+  full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom. The token gate and the restart overlay are not modals and keep their floating card.
 - **Compact Connect bar.** `#connect-bar` is `position: fixed` at the viewport bottom (`--connect-bar-h` 60 px + the
   safe-area inset; profile picker flexes, Connect keeps its width); `#page-connection` reserves that much bottom padding,
   and toasts stack above the bar while the Connection page is shown. Elsewhere it is hidden with its page.
-- `#log` heights use `dvh` (with a `vh` fallback) so mobile browser bars do not clip the log box.
 
 **Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+, `npm ci` once): `npm test` runs the Vitest suite
 (jsdom; `src/__tests__/*.test.ts(x)` — reducer/utils units plus component tests against a fake fetch/EventSource in

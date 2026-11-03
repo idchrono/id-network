@@ -26,7 +26,7 @@ import UnsavedDot from "./components/UnsavedDot";
 import PageMenu from "@shared/responsive/PageMenu";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, initStore, logsSubFromHash, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
 import type {
   AccessRule,
   AppGroupDraft,
@@ -78,7 +78,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, logsSub: x.logsSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, trafficDirty: isTrafficDirty(x) }), // trafficDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, trafficDirty: isTrafficDirty(x) }), // trafficDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -376,9 +376,6 @@ export default function App() {
     d({ type: "state-frame", st });
     await refreshProfiles();
     d({ type: "auth-ok" }); // (re)entry keeps the current tab
-    void api<{ lines?: string }>("/api/logs")
-      .then((dd) => d({ type: "logs-set", text: dd.lines || "" }))
-      .catch(() => {});
     void api<StatsFrame>("/api/stats")
       .then((dd) => d({ type: "stats", stats: dd }))
       .catch(() => {});
@@ -455,22 +452,24 @@ export default function App() {
   // the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The default sub keeps
   // the bare "#/routing" form — rules never rewrites it into "#/routing/rules".
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub, s.logsSub);
+    const h = pageHash(s.page, s.routingSub);
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    // Another spelling of THIS view (a retired "#/routing/apps" bookmark — plan traffic-rules-app-groups —, an explicit
-    // "#/routing/rules") is rewritten in place: a push would leave a dead Back step landing on the same view.
+    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups, #42 —,
+    // an explicit "#/routing/rules") is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
+    // tail (a legacy "#/logs/search?q=…" link's query) is kept, so the console's committed search survives the rewrite.
     const parsed = pageFromHash(location.hash);
-    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), logsSubFromHash(location.hash)) === h;
+    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash)) === h;
+    const cut = location.hash.indexOf("?");
     if (parsed && !sameView) location.hash = h;
-    else history.replaceState(null, "", location.pathname + location.search + h);
-  }, [s.page, s.routingSub, s.logsSub]);
+    else history.replaceState(null, "", location.pathname + location.search + h + (sameView && cut >= 0 ? location.hash.slice(cut) : ""));
+  }, [s.page, s.routingSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and Routing's or Logs' sub-tab; an unknown hash — including an
+  // Back/Forward (or a hand-edited hash) switches the tab and Routing's sub-tab; an unknown hash — including an
   // unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
-    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), logsSub: logsSubFromHash(location.hash) });
+    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);
@@ -498,11 +497,6 @@ export default function App() {
       api<StateFrame>("/api/state")
         .then((dd) => d({ type: "state-frame", st: dd }))
         .catch(() => {});
-    });
-    es.addEventListener("log", (e) => {
-      // the frame is additive: `line` always, `level` + `tsUtc` when the entry carries them (plan file-logging-incident-analysis)
-      const f = JSON.parse((e as MessageEvent).data);
-      d({ type: "log-line", line: f.line, tsUtc: typeof f.tsUtc === "string" ? f.tsUtc : null, level: f.level === "debug" || f.level === "info" || f.level === "warn" || f.level === "error" ? f.level : null });
     });
     es.addEventListener("update", () => d({ type: "update-changed" })); // plan update-push-on-publish: offer/error/reset landed — UpdatesCard refetches /api/update now instead of waiting for its 10 s poll
     es.addEventListener("diag-progress", (e) => {

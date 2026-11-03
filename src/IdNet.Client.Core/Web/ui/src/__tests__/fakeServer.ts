@@ -8,7 +8,8 @@
 // Since plan sqlite-storage-and-server-dashboard task 14 the log-management routes answer live like StatsLogApi: GET/PUT
 // /api/logs/level keeps state across calls (seeded from the override row; a valid PUT moves it and flips source to "settings",
 // anything else gets the endpoint's 400 wording), POST /api/logs/clean reports the seed's >7-day rows with their bounds, and
-// GET /api/logs/archive?<filters> streams those matches as rendered text typed application/gzip.
+// GET /api/logs/archive?<filters> streams those matches as rendered text typed application/gzip; GET /api/logs/download?<filters> (plan #42)
+// streams the same rendered text typed text/plain, like StatsLogApi's plain sibling.
 // Since plan import-only-profiles (#20) profiles come only from an import: POST /api/profiles is gone (the desktop host's 405), and
 // PUT /api/profiles/{id} is a rename like ProfilesApi — a JSON object whose ONLY key is a non-blank `name` (any other key, a blank name or
 // a non-object body → that endpoint's 400 wording; an unknown id → 404), which the next GET /api/profiles reads back. An empty profile list is
@@ -173,9 +174,9 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
         json: async () => ({ olderThanDays: 7, deleted: doomed.length, ...(doomed.length > 0 && { oldestUtc: new Date(doomed[0]).toISOString(), newestUtc: new Date(doomed[doomed.length - 1]).toISOString() }) }),
       };
     }
-    const ar = /^\/api\/logs\/archive(?:\?(.*))?$/.exec(path); // task-13's gzip sibling: same filters as the paged route, rendered content typed application/gzip
+    const ar = /^\/api\/logs\/(archive|download)(?:\?(.*))?$/.exec(path); // task-13's gzip sibling + the plain .log route: same filters as the paged route, rendered content
     if (ar) {
-      const pq = new URLSearchParams(ar[1] ?? "");
+      const pq = new URLSearchParams(ar[2] ?? "");
       pq.set("limit", "5000"); // attachment routes page by nothing — serve the whole filtered set chronologically
       pq.delete("cursor");
       pq.delete("sort");
@@ -183,7 +184,7 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
       if (res.status !== 200) return { status: res.status, ok: false, statusText: "Bad Request", json: async () => ({ error: res.error }) };
       const rows = (res.body?.entries ?? []) as SeedEntry[];
       const text = rows.map((e) => `${String(e.tsUtc ?? "")} ${e.level && e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`).join("\n") + "\n";
-      return { status: 200, ok: true, statusText: "OK", blob: async () => new Blob([text], { type: "application/gzip" }), json: async () => ({}) };
+      return { status: 200, ok: true, statusText: "OK", blob: async () => new Blob([text], { type: ar[1] === "archive" ? "application/gzip" : "text/plain" }), json: async () => ({}) };
     }
     if (!(path in table)) {
       const m = /^\/api\/logs\?(.*)$/.exec(path); // filtered console requests fall through to the seeded paged responder…
@@ -325,7 +326,7 @@ export const settle = () => act(async () => void (await new Promise((r) => setTi
 export async function renderAuthed() {
   const view = render(createElement(App));
   await waitFor(() => expect(view.container.querySelector("#app")).not.toBeNull());
-  await settle(); // the post-entry fetches (logs, stats, routing, access rules, update) land
+  await settle(); // the post-entry fetches (stats, routing, access rules, update) land
   expect(FakeEventSource.last).not.toBeNull();
   return { view, es: FakeEventSource.last! };
 }

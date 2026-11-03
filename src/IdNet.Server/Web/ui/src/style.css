@@ -191,11 +191,11 @@ pre.cfg {
 }
 
 /* ---- logs modal (plan file-logging-incident-analysis task 06) ---- */
-#logs-level, #logs-paste { /* match the global input box above — select/textarea were never styled in this SPA */
+#logs-level { /* match the global input box above — selects were never styled in this SPA */
   font: inherit; color: var(--text); background: var(--bg);
   border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
 }
-#logs-level:focus, #logs-paste:focus { outline: none; border-color: var(--accent); }
+#logs-level:focus { outline: none; border-color: var(--accent); }
 .logs-list { /* chronological lines in the pre.cfg idiom (mono on --bg), own scroll inside the modal */
   max-height: 46vh; overflow-y: auto; margin-top: 12px;
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 0;
@@ -258,5 +258,5 @@ canvas.qr {
 
 /* ---- touch (plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css coarse-pointer block ---- */
 @media (pointer: coarse) {
-  #logs-paste { font-size: 16px; } /* its `font: inherit` id rule outranks the shared 16 px input rule; < 16 px makes iOS Safari zoom on focus */
+  #logs-level { font-size: 16px; } /* its `font: inherit` id rule outranks the shared 16 px input rule; < 16 px makes iOS Safari zoom on focus */
 }
