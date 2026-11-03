@@ -2,7 +2,7 @@
 // the tab-bar entry mounts the page with exactly one default-view GET (only sort=newest, no filters); rows render newest-first with
 // warn/error colouring and verbatim UTC stamps, the shared management strip above it and no paste box (plan #42); submitting builds
 // exact requests (all-checked levels never ships, subsets do) while typing alone fires nothing — searches stay manual. Truncated answers
-// show the narrow-the-window banner, settled empties the friendly hint, endpoint errors pass their text through verbatim. New for this plan: the follow
+// show the narrow-the-window banner, settled empties leave the console blank (plan #49 dropped the hint), endpoint errors pass their text through verbatim. New: the follow
 // toggle polls newest-since every ~2 s and prepends deduped (fake timers), and download triggers an authorized blob fetch of
 // /api/logs/download carrying the current filters.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
@@ -132,10 +132,11 @@ describe("logs page (shared LogConsole host)", () => {
         expect(document.querySelector(".log-console-truncated")).toBeNull(); // …so this null is about the flag alone — no banner without truncation
     });
 
-    it("an empty result is friendly, and an endpoint error passes its text through into the console verbatim", async () => {
+    it("a settled empty answer renders no hint, and an endpoint error passes its text through into the console verbatim", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } }); // first run — settled empty answer…
         await openLogs();
-        expect(document.querySelector(".log-console-empty")?.textContent).toContain("no matching lines"); // …renders the friendly hint instead of a blank box
+        // …renders no paragraph text at all — only the always-present empty error slot (the hint is gone, plan #49)
+        expect([...document.querySelectorAll(".log-console p")].map((p) => p.textContent!.trim()).filter(Boolean)).toEqual([]);
 
         vi.stubGlobal(
             "fetch",
