@@ -1,6 +1,7 @@
 // The clients table — app.js renderClients (:146-189) incl. exit traffic rendering (:134), the empty-state line and
 // the +30 s relative-time refresh (app.js:189). All text goes through React's escaping, like vanilla's textContent.
 import { useEffect, useState } from "react";
+import { Button } from "@idnet/ui";
 import type { ClientRow, ExitTrafficStats } from "../types";
 import { formatBytes, relTime } from "../utils";
 import { useAdmin } from "../store";
@@ -80,13 +81,15 @@ function ClientRowView({ c }: { c: ClientRow }) {
             <td role="cell" data-label="" className="row-actions">
                 {!c.revoked && (
                     // app.js:163-165 — the revoke button opens confirmRevoke's action card.
-                    <button
-                        className="ghost danger"
+                    // plan #52 task 05 pilot: @idnet/ui Button — variant "ghost" + className "danger" render the very same class list.
+                    <Button
+                        variant="ghost"
+                        className="danger"
                         title="revoke this device — its config stops working immediately"
                         onClick={() => openModal("revoke-client", <RevokeClientCard c={c} />)}
                     >
                         revoke
-                    </button>
+                    </Button>
                 )}
             </td>
         </tr>

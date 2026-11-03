@@ -4,9 +4,10 @@
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
 import { useEffect, useRef, useState } from "react";
 import { toCanvas } from "qrcode";
+import { Field, Input } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive
 import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
-import ActionCard, { Field } from "./ActionCard";
+import ActionCard from "./ActionCard";
 
 export function AddDeviceCard() {
     const { api, loadClients, openModal, store } = useAdmin();
@@ -49,7 +50,7 @@ export function AddDeviceCard() {
             <p>Generates a one-time client config carrying this device's own private key and the server's public key — treat it like a password. It is shown only once.</p>
             <Field label="device name">
                 {/* app.js:368 placeholder, verbatim */}
-                <input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} />
+                <Input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} />
             </Field>
             {/* vanilla appended this field after the .btns row (:374-375); ActionCard renders children before them — same classes, one slot earlier */}
             <Field label="server host (auto)">

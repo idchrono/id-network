@@ -1,4 +1,6 @@
-import "@shared/responsive/responsive.css"; // first: the shared zones load before App's CSS (LogConsole.css) and style.css, so app rules win on equal specificity
+import "@idnet/ui/themes.css"; // first: the token home precedes the shared zones and the app stylesheet, matching the bundle order the apps rendered before (plan #52)
+import "@idnet/ui/ui.css"; // then the shared component rules (button/input/.field), still before the app stylesheet so its overrides win (plan #52 task 04)
+import "@shared/responsive/responsive.css"; // the shared zones load before App's CSS (LogConsole.css) and style.css, so app rules win on equal specificity
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";

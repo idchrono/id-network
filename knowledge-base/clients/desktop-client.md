@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T01:12:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T10:00:00Z }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -95,7 +95,13 @@ sources:
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: design tokens (--s*/--fs*), unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+    title: page-layout CSS + client overrides — design tokens moved to packages/ui/src/themes.css (#52); unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+  - id: plan-ui-kit
+    resource: https://github.com/idchrono/id-network/issues/52
+    title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
+  - id: idnet-ui-kit
+    resource: packages/ui/src/themes.css
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules + Button/Input/Field primitives'
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, page-menu and compact toast rules
@@ -361,6 +367,16 @@ width everything is single-column; `style.css` media block). Tablets and phones 
 
 ### SPA architecture (`Web/ui/src`)
 
+- **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52)).** The app is one of three
+  npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo
+  root (`npm ci`, single root lockfile). `packages/ui` (`@idnet/ui`, source-only) owns the design tokens
+  (`themes.css` — the one home: dark `:root` default, OS light via `prefers-color-scheme`, `data-theme` pins any
+  subtree) and the shared `button`/`input`/`.field` rules (`ui.css`) plus the `Button`/`Input`/`Field` primitives
+  (pilot-migrated call sites: the connect-bar toggle, the profile name field); `main.tsx` imports
+  `@idnet/ui/themes.css` → `@idnet/ui/ui.css` → `@shared` css → `style.css`, which keeps page layout + client
+  overrides; further components migrate incrementally (recipe in `packages/ui/README.md`). `@shared`
+  (`src/IdNet.WebShared`) is unchanged. One **local Storybook** renders the kit with a theme switch
+  (`npm run storybook` at the repo root, :6006) — not published, no CI.
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
@@ -398,7 +414,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   dismissed; `TableWrap`; collapsible `Hint`; `RestartOverlay` after `POST /api/update/run`). Exit-rule rows carry a
   client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Firewall peer list has
   search, all/online/blocked chips and an "online first" sort (kept in `localStorage`); a `prefers-color-scheme: light`
-  theme overrides the CSS variables.
+  theme overrides the CSS variables (the token home is `@idnet/ui`'s `themes.css` since #52).
 - **The ping badge (tiny subscriber).** `StatusHero`'s `HeroPing` subscribes to exactly the live session's ping slice
   (`x.stats?.session ? x.stats.ping ?? null : null`, `shallowEqual`) and lives in the hero's head next to the rates —
   the hero itself never reads it (isolation pinned by `__tests__/render-isolation.test.tsx` alongside the rates case).
@@ -476,7 +492,8 @@ lifted with a leading `:root`, never `!important`) — plus an id-specific compa
   safe-area inset; profile picker flexes, Connect keeps its width); `#page-connection` reserves that much bottom padding,
   and toasts stack above the bar while the Connection page is shown. Elsewhere it is hidden with its page.
 
-**Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+, `npm ci` once): `npm test` runs the Vitest suite
+**Developer workflow** (in `src/IdNet.Client.Core/Web/ui`, Node.js 20+; the app is an npm workspace of the root
+`package.json`, so dependencies install ONCE at the repo root — `npm ci` from the single root lockfile): `npm test` runs the Vitest suite
 (jsdom; `src/__tests__/*.test.ts(x)` — reducer/utils units plus component tests against a fake fetch/EventSource in
 `__tests__/fakeServer.ts`), `npm run lint` runs ESLint (`eslint.config.js`: `@eslint/js` + typescript-eslint + react-hooks
 recommended, unused disable directives are errors), `npm run build` type-checks (`tsc`) and bundles; `npm run dev` serves
@@ -499,10 +516,11 @@ one) and the server's `exitNodes.appGroups` 400s, plus the host checks (`local` 
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
 
-**The bundle** `Web/static/index.html` is generated from these sources by `scripts/ui-build.sh` (`npm ci` if needed +
-`npm run build`, for both the client and the server UI) as a **separate step** — source changes under `Web/ui` do not touch
+**The bundle** `Web/static/index.html` is generated from these sources by `scripts/ui-build.sh` (one root `npm ci`
+when `node_modules/` is missing + `npm run build --workspace @idnet/client-ui|@idnet/server-ui`) as a **separate step** — source changes under `Web/ui` do not touch
 it. dotnet builds never invoke Node and embed whatever bundle is in the tree, so binaries ship the UI as of the last
-regeneration. The build is deterministic (unchanged sources → byte-identical dist); `Web/ui/node_modules/` is git-ignored.
+regeneration. The build is deterministic (unchanged sources → byte-identical dist); deps hoist into the git-ignored
+root `node_modules/`.
 
 ## DNS (two client modes)
 

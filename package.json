@@ -1,0 +1,23 @@
+{
+  "//": "Root of the npm workspaces for the two web UIs (see scripts/ui-build.sh). No code lives here; the lockfile at the repo root covers both workspaces.",
+  "name": "idnet-ui",
+  "private": true,
+  "version": "0.0.0",
+  "workspaces": [
+    "packages/ui",
+    "src/IdNet.Client.Core/Web/ui",
+    "src/IdNet.Server/Web/ui"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build"
+  },
+  "devDependencies": {
+    "@storybook/react-vite": "^10.6.5",
+    "@vitejs/plugin-react": "^4.7.0",
+    "storybook": "^10.6.5"
+  }
+}

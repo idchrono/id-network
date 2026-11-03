@@ -1,0 +1,104 @@
+/* The design tokens for BOTH web SPAs (plan #52 — @idnet/ui). The single token home: the apps' own
+   style.css files start where the tokens end and just use them. Values migrated verbatim from the two
+   duplicated blocks (dark/light identical; --tx was client-only — the sparkline's ↑ line — and stays
+   with the palette so the light twin below is complete). */
+
+/* Dark is the default; the OS light setting flips the whole palette via the media block, and an
+   explicit data-theme attribute on ANY element (set on <html> app-wide or on a wrapper div, e.g. a
+   Storybook story) pins that subtree. Each block carries its own color-scheme so native widgets and
+   scrollbars follow the pinned theme, not the OS. */
+:root {
+  color-scheme: light dark;
+  --bg: #101418;
+  --panel: #171d24;
+  --panel-2: #1d252e;
+  --line: #2a3542;
+  --text: #d7e0e9;
+  --dim: #7d8b99;
+  --accent: #4cc38a;
+  --accent-dim: #2c5c46;
+  --warn: #e0b34c;
+  --err: #e06c5c;
+  --err-dim: #6e3230; /* the active Disconnect button */
+  --warn-dim: #6b5626; /* reconnect banner border (badges lost theirs in the calm palette pass) */
+  --on-accent: #08130d; /* text on a filled accent background */
+  --on-err: #140806; /* text on a filled err background */
+  --tx: #5ca7e0; /* the sparkline's ↑ line (↓ uses --accent) */
+  --backdrop: rgba(5, 8, 11, .7);
+  --shadow: rgba(0, 0, 0, .4);
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+
+  /* spacing / type / card metrics (plan client-web-ui-dashboard-redesign): scheme-independent — the light blocks below need no mirror of these */
+  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; /* spacing scale */
+  --fs-sm: 11px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px;            /* type ramp — today's 11/13/15/20 px usages */
+  --r-card: 8px;                                                          /* card corner radius (.card-block) */
+}
+
+/* the OS-default light theme: only when no explicit data-theme pins :root, so the switcher wins */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --bg: #f4f6f8;
+    --panel: #ffffff;
+    --panel-2: #edf1f5;
+    --line: #d3dbe3;
+    --text: #1b252f;
+    --dim: #5b6977;
+    --accent: #1d8a57;
+    --accent-dim: #b9e2cc;
+    --warn: #946400;
+    --err: #c0392b;
+    --err-dim: #efc2bc;
+    --warn-dim: #dcc58a;
+    --on-accent: #ffffff;
+    --on-err: #ffffff;
+    --tx: #2a6fb0;
+    --backdrop: rgba(20, 30, 40, .35);
+    --shadow: rgba(0, 0, 0, .15);
+  }
+}
+
+/* explicit themes: an attribute selector (not :root-qualified) so setting data-theme on any element
+   flips its subtree; children inherit the flipped tokens because custom properties inherit. Declares
+   every colour token — a wrapper under an OS-light document must override the light tokens it inherits. */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6f8;
+  --panel: #ffffff;
+  --panel-2: #edf1f5;
+  --line: #d3dbe3;
+  --text: #1b252f;
+  --dim: #5b6977;
+  --accent: #1d8a57;
+  --accent-dim: #b9e2cc;
+  --warn: #946400;
+  --err: #c0392b;
+  --err-dim: #efc2bc;
+  --warn-dim: #dcc58a;
+  --on-accent: #ffffff;
+  --on-err: #ffffff;
+  --tx: #2a6fb0;
+  --backdrop: rgba(20, 30, 40, .35);
+  --shadow: rgba(0, 0, 0, .15);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #101418;
+  --panel: #171d24;
+  --panel-2: #1d252e;
+  --line: #2a3542;
+  --text: #d7e0e9;
+  --dim: #7d8b99;
+  --accent: #4cc38a;
+  --accent-dim: #2c5c46;
+  --warn: #e0b34c;
+  --err: #e06c5c;
+  --err-dim: #6e3230;
+  --warn-dim: #6b5626;
+  --on-accent: #08130d;
+  --on-err: #140806;
+  --tx: #5ca7e0;
+  --backdrop: rgba(5, 8, 11, .7);
+  --shadow: rgba(0, 0, 0, .4);
+}

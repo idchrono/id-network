@@ -17,9 +17,12 @@ src/IdNet.Client.Windows/wintun.dll
 # server data dir (clients.json, networks.json, server-key.json — per-device keys + the server static key)
 data/
 
-# client web UI sources build into Web/static/index.html (committed); only the node_modules are local
-src/IdNet.Client.Core/Web/ui/node_modules/
+# npm workspaces (root package.json): deps hoist into the root node_modules; per-app node_modules
+# may still appear when npm nests a conflicting version — none of it is ever committed.
+node_modules/
 
-# server web UI: node_modules is local; ./dist is a scratch outDir until task 05 moves output to ../static
-src/IdNet.Server/Web/ui/node_modules/
+# server web UI: ./dist is a scratch outDir until task 05 moves output to ../static
 src/IdNet.Server/Web/ui/dist/
+
+# Storybook static build output (npm run build-storybook, local verification only)
+storybook-static/
