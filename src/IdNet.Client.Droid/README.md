@@ -22,6 +22,8 @@ dotnet publish src/IdNet.Client.Droid -c Release    # -> bin/Release/net10.0-and
 adb install -r <the .apk>                    # or: dotnet build ... -t:Run for a connected device/emulator
 ```
 
+Device soak / stress recipe (crash-signature monitor, text-only evidence): `scripts/android-shell-soak.sh --minutes N` — see its `--help`.
+
 Gotcha: incremental publishes can silently reuse a stale packaged APK after source edits — on "my code never runs", `rm -rf src/IdNet.Client.Droid/{bin,obj}` and re-publish, and md5-check the installed APK before believing anything. For test iterations also prefer `adb uninstall network.idnet.app` over `-r` (stale assemblies survive `-r`).
 
 No device yet? Emulator / real-phone setup, camera-less join and on-device diagnostics: `knowledge-base/guides/android-test-device.md`.

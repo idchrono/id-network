@@ -11,6 +11,9 @@
 //     service instance can Establish()/Protect(), and connect first walks the system tunnel-consent dialog via the shell.
 //   • JSON request bodies mirror into X-Idnet-Body-B64 from the injected fetch patch because WebResourceRequest
 //     .getBody() is not reachable via JNI on this WebView build (task-04 gotcha 3); getBody stays the primary channel.
+//   • Every request is copied into a plain-managed snapshot inside Handle's try at entry (plan #2 V3): the Java handles behind
+//     IWebResourceRequest die when the native interception callback returns — or mid-call under rapid recreation — so
+//     nothing downstream may touch them and no individual read may throw out of the callback.
 using System.Text;
 using System.Text.Json;
 using Android.Runtime;
@@ -63,30 +66,37 @@ internal static class ApiDispatcher
     /// <summary>Entry point from ShouldInterceptRequest. Runs on a WebView network thread — blocking is expected here.</summary>
     public static WebResourceResponse Handle(WebView owner, IWebResourceRequest request)
     {
-        var uri = request.Url!;
-        var path = uri.Path ?? "/";
-        var method = request.Method ?? "GET";
+        // Lifetime rule (plan #2 V3): the Java objects behind `request` (the request itself and its Uri) are only
+        // guaranteed valid while this native callback frame runs, so everything downstream needs is copied into a
+        // plain-managed snapshot HERE; no IWebResourceRequest reference may escape past this method. The `owner`
+        // WebView's lifetime is owned by the shell lifecycle (tasks 02/04), not by anything here.
+        // The snapshot sits INSIDE the try on purpose (task 04b): under rapid recreation Chromium delivers stale
+        // interceptions whose peers die mid-call, and ANY exception escaping this callback unwinds onto native
+        // Chromium's stack as an unhandled FATAL EXCEPTION → process death. Nothing between ShouldInterceptRequest
+        // and this catch may throw.
+        RequestSnapshot? req = null;
         try
         {
-            if (path.StartsWith("/api/", StringComparison.Ordinal))
+            req = Snapshot(request);
+            if (req.Path.StartsWith("/api/", StringComparison.Ordinal))
             {
                 // The bridge transport never fetches this URL; answering loudly beats silently 404-ing a stale page.
-                if (path == "/api/events")
+                if (req.Path == "/api/events")
                     return Json(501, JsonSerializer.SerializeToUtf8Bytes(new { error = "events are delivered over the native JS bridge" }, ApiJson.Options));
-                if (path == "/api/connect" && IsPost(method)) return Connect(request);
-                if (path == "/api/disconnect" && IsPost(method)) return Disconnect();
-                return Api(request, method, path, uri);
+                if (req.Path == "/api/connect" && IsPost(req.Method)) return Connect(req);
+                if (req.Path == "/api/disconnect" && IsPost(req.Method)) return Disconnect();
+                return Api(req);
             }
 
-            if (path == "/__idnet/es-open")
+            if (req.Path == "/__idnet/es-open")
             {
-                EventBridge.Open(owner, ParseId(uri.GetQueryParameter("id")), uri.GetQueryParameter("url") ?? "");
+                EventBridge.Open(owner, ParseId(req.Query.GetValueOrDefault("id")), req.Query.GetValueOrDefault("url") ?? "");
                 return Json(ApiStatus.Ok, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
             }
 
-            if (path == "/__idnet/es-close")
+            if (req.Path == "/__idnet/es-close")
             {
-                EventBridge.Close(owner, ParseId(uri.GetQueryParameter("id"))); // dispose the subscription — the disconnect contract
+                EventBridge.Close(owner, ParseId(req.Query.GetValueOrDefault("id"))); // dispose the subscription — the disconnect contract
                 return Json(ApiStatus.Ok, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
             }
 
@@ -94,8 +104,79 @@ internal static class ApiDispatcher
         }
         catch (Exception e)
         {
-            Log($"!! {method} {path}: {e.GetType().Name}: {e.Message}");
+            // "?" fallbacks: when the snapshot itself died with an already-disposed peer there is no method/path to name.
+            Log($"!! {req?.Method ?? "?"} {req?.Path ?? "?"}: {e.GetType().Name}: {e.Message}");
             return Json(ApiStatus.InternalServerError, JsonSerializer.SerializeToUtf8Bytes(new { error = e.Message }, ApiJson.Options));
+        }
+    }
+
+    /// <summary>Plain-managed copy of an intercepted request (plan #2 V3): url/path/query, method, headers and body,
+    /// all read synchronously while the Java handles are still alive. Downstream handlers consume only this.</summary>
+    private sealed record RequestSnapshot(
+        string Method,
+        string Path,
+        Dictionary<string, string> Query,
+        IDictionary<string, string> Headers,
+        string? Body);
+
+    /// <summary>Copies everything downstream needs out of `request` before any dispatch hop: Uri accessors, the header
+    /// map (marshaled to a plain-managed dictionary at call time) and the body via JNI getBody()/base64 mirror — each one a
+    /// live-Java-handle operation that must not run after the interceptor callback returns. Every read is individually
+    /// guarded (task 04b): during rapid recreation Chromium delivers stale interceptions whose peers die mid-call, so a
+    /// dead-peer read degrades to missing/empty data instead of throwing, and even a half-dead request still dispatches
+    /// or lands in the ordinary JSON error path.</summary>
+    private static RequestSnapshot Snapshot(IWebResourceRequest request)
+    {
+        var uri = Peek("url", () => request.Url);
+        var method = Peek("method", () => request.Method) ?? "GET";
+        var path = uri is null ? "/" : Peek("path", () => uri.Path) ?? "/";
+
+        // The whole read sits in ONE try, not just the getter: QueryParameterNames hands back a Java-backed lazy
+        // collection whose iterator crosses JNI during enumeration itself (IIteratorInvoker.get_HasNext — task 04b
+        // caught this escaping a getter-only guard), so enumerating it needs protection too. Partial results stay.
+        var query = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (uri is not null)
+        {
+            try
+            {
+                foreach (var key in uri.QueryParameterNames ?? Enumerable.Empty<string>())
+                    query[key] = uri.GetQueryParameter(key) ?? "";
+            }
+            catch (Exception e)
+            {
+                Log($"~ snapshot: query read died after {query.Count} params ({e.GetType().Name}) — stale interception?");
+            }
+        }
+
+        // The Java-backed map's enumerator is where task 04's ObjectDisposedException fired (IIteratorInvoker.get_HasNext);
+        // copying into a managed dictionary here means downstream consumers never touch that peer again. A mid-enumeration
+        // death keeps whatever was copied so far — partial headers beat a crashed process.
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var h in request.RequestHeaders ?? new Dictionary<string, string>())
+                headers[h.Key] = h.Value;
+        }
+        catch (Exception e)
+        {
+            Log($"~ snapshot: header enumeration died after {headers.Count} entries ({e.GetType().Name}) — stale interception?");
+        }
+
+        return new RequestSnapshot(method, path, query, headers, ReadBody(request, method, headers));
+    }
+
+    /// <summary>Runs one live-Java-handle read against a possibly-dying peer: any marshalling failure yields null
+    /// instead of escaping the interceptor callback (see the entry comment on Handle).</summary>
+    private static T? Peek<T>(string what, Func<T?> read)
+    {
+        try
+        {
+            return read();
+        }
+        catch (Exception e)
+        {
+            Log($"~ snapshot: {what} unavailable ({e.GetType().Name}) — stale interception?");
+            return default;
         }
     }
 
@@ -108,10 +189,10 @@ internal static class ApiDispatcher
      /// here a missing system consent is surfaced as the VpnService.Prepare dialog BEFORE the request resolves, and an
      /// accepted dialog proceeds to start the service — one user action end to end. Denied/timed-out → an ordinary API
      /// error the page toasts, so no bespoke failure UI exists.</summary>
-    private static WebResourceResponse Connect(IWebResourceRequest request)
+    private static WebResourceResponse Connect(RequestSnapshot req)
     {
         string? profileId = null;
-        try { profileId = JsonSerializer.Deserialize<ConnectBody>(ReadBody(request) ?? "", ApiJson.Options)?.ProfileId; }
+        try { profileId = JsonSerializer.Deserialize<ConnectBody>(req.Body ?? "", ApiJson.Options)?.ProfileId; }
         catch (JsonException) { /* absent/garbage body → connect with the persisted selection, like RequestConnect(null) */ }
         bool granted;
         try
@@ -155,36 +236,31 @@ internal static class ApiDispatcher
 
     // ---- registry dispatch ------------------------------------------------------------------------------------
 
-    private static WebResourceResponse Api(IWebResourceRequest request, string method, string path, Android.Net.Uri uri)
+    private static WebResourceResponse Api(RequestSnapshot req)
     {
-        if (!ClientApiRegistry.TryFind(method, path, out var route, out var idPath) || route is null)
-            return Json(ApiStatus.NotFound, JsonSerializer.SerializeToUtf8Bytes(new { error = $"no route {method} {path}" }, ApiJson.Options));
+        if (!ClientApiRegistry.TryFind(req.Method, req.Path, out var route, out var idPath) || route is null)
+            return Json(ApiStatus.NotFound, JsonSerializer.SerializeToUtf8Bytes(new { error = $"no route {req.Method} {req.Path}" }, ApiJson.Options));
 
-        var query = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var key in uri.QueryParameterNames ?? Enumerable.Empty<string>())
-            query[key] = uri.GetQueryParameter(key) ?? "";
-
-        var headers = request.RequestHeaders ?? new Dictionary<string, string>();
-        if (route.ConsumesJson && !ContentTypeIs(headers, "application/json"))
+        if (route.ConsumesJson && !ContentTypeIs(req.Headers, "application/json"))
             return Json(415, JsonSerializer.SerializeToUtf8Bytes(new { error = "Content-Type must be application/json" }, ApiJson.Options));
 
-        var body = ReadBody(request, method);
-        var req = new ApiRequest(method, path, query, body, idPath);
-        var resp = route.Handler(req, _app).GetAwaiter().GetResult(); // interceptor thread may block — handlers are quick and in-process
-        return Render(method, path, resp);
+        var apiReq = new ApiRequest(req.Method, req.Path, req.Query, req.Body, idPath);
+        var resp = route.Handler(apiReq, _app).GetAwaiter().GetResult(); // interceptor thread may block — handlers are quick and in-process
+        return Render(req.Method, req.Path, resp);
     }
 
-    /// <summary>Reads the intercepted request body: JNI getBody() first (the real channel), base64 header mirror as fallback.</summary>
-    private static string? ReadBody(IWebResourceRequest request, string? method = null)
+    /// <summary>Reads the intercepted request body at snapshot time: JNI getBody() first (the real channel), base64 header
+    /// mirror as fallback. The mirror reads the already-copied managed headers — no second trip across the JNI boundary.</summary>
+    private static string? ReadBody(IWebResourceRequest request, string method, IDictionary<string, string> headers)
     {
-        if (method is not null && (IsGet(method) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase)))
+        if (IsGet(method) || string.Equals(method, "HEAD", StringComparison.OrdinalIgnoreCase))
             return null;
 
         var raw = GetBodyViaJni(request);
         if (raw is { Length: > 0 })
             return Encoding.UTF8.GetString(raw);
 
-        foreach (var h in request.RequestHeaders ?? new Dictionary<string, string>())
+        foreach (var h in headers)
         {
             if (string.Equals(h.Key, BodyHeader, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(h.Value))
                 return Encoding.UTF8.GetString(Convert.FromBase64String(h.Value));
@@ -195,19 +271,37 @@ internal static class ApiDispatcher
 
     private static byte[]? GetBodyViaJni(IWebResourceRequest request)
     {
+        var clazz = IntPtr.Zero;
+        var result = IntPtr.Zero;
         try
         {
             var handle = ((IJavaObject)request).Handle;
-            var clazz = JNIEnv.GetObjectClass(handle);
+            clazz = JNIEnv.GetObjectClass(handle);
             var mid = JNIEnv.GetMethodID(clazz, "getBody", "()[B");
             if (mid == IntPtr.Zero) return null;
-            var result = JNIEnv.CallObjectMethod(handle, mid);
+            result = JNIEnv.CallObjectMethod(handle, mid);
             return result == IntPtr.Zero ? null : JNIEnv.GetArray<byte>(result);
         }
         catch (Exception e)
         {
             Log($"   getBody() JNI unavailable ({e.GetType().Name}) — using the header mirror when present");
             return null;
+        }
+        finally
+        {
+            // Raw locals from the JNIEnv calls above are NOT reclaimed until this native callback frame unwinds,
+            // and leaking them across repeated interceptions is what corrupted the reference table (plan #2 V3):
+            // release every local we took, on all paths including the exception ones. The deletes themselves cross
+            // JNI too — with a peer dying mid-call they must not throw out of the interceptor either (task 04b).
+            try
+            {
+                if (result != IntPtr.Zero) JNIEnv.DeleteLocalRef(result);
+                if (clazz != IntPtr.Zero) JNIEnv.DeleteLocalRef(clazz);
+            }
+            catch (Exception e)
+            {
+                Log($"   getBody() local-ref cleanup failed ({e.GetType().Name}) — dying peer?");
+            }
         }
     }
 

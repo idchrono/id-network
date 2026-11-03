@@ -22,11 +22,17 @@ namespace IdNet.Client.Droid;
 ///   • the one-shot startup toast channel from JoinActivity's deep-link import (ExtraStartupToast).</summary>
 // Shell theme comes from res (values + values-night) so prefers-color-scheme follows the system; UiMode is declared
 // handled so a dark/light flip updates the page's media queries live instead of recreating (reloading) the shell.
+// The ordinary display-config churn (rotation, keyboard, nav bars, size/layout reflow) is declared handled too: an
+// Activity recreation while interception callbacks run on pool threads was the exact trigger of tombstones #1/#2
+// (plan #2 V2), so the shell survives those changes via OnConfigurationChanged instead of dying into the race.
 // SingleTask: one shell instance, period — deep links and notification taps reuse it (onNewIntent) rather than
 // stacking WebViews whose bridge streams would keep pumping in the background.
 [Activity(Name = "network.idnet.app.MainActivity", Label = "idnet", MainLauncher = true, Theme = "@style/Shell",
           LaunchMode = Android.Content.PM.LaunchMode.SingleTask,
-          ConfigurationChanges = Android.Content.PM.ConfigChanges.UiMode)]
+          ConfigurationChanges = Android.Content.PM.ConfigChanges.UiMode | Android.Content.PM.ConfigChanges.Orientation
+                                 | Android.Content.PM.ConfigChanges.ScreenSize | Android.Content.PM.ConfigChanges.SmallestScreenSize
+                                 | Android.Content.PM.ConfigChanges.ScreenLayout | Android.Content.PM.ConfigChanges.Keyboard
+                                 | Android.Content.PM.ConfigChanges.KeyboardHidden | Android.Content.PM.ConfigChanges.Navigation)]
 public sealed class MainActivity : Activity
 {
     /// <summary>JoinActivity hands its "profile imported" message to the SPA through this extra + the injected script.</summary>
@@ -36,6 +42,8 @@ public sealed class MainActivity : Activity
     private TaskCompletionSource<bool>? _consentTcs;      // guarded by ConsentGate: the in-flight Prepare() dialog, if any
     private CancellationTokenSource? _consentDeadline;    // …and its answer-me grace period
     private WebView _web = null!;
+    private Interceptor _interceptor = null!;      // rooted peers (plan #2 V1): Java-side registrations must never outlive their Mono bridge peer
+    private ConsoleToLogcat _consoleToLogcat = null!; // …so both live in fields for exactly as long as the WebView holds them
     private Android.Widget.FrameLayout _shell = null!;    // the content view: holds _web, padded by the window insets
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -62,8 +70,10 @@ public sealed class MainActivity : Activity
         _web = new WebView(this);
         _web.Settings!.JavaScriptEnabled = true;  // the SPA needs JS; every response still comes from interception only
         _web.Settings.DomStorageEnabled = true;   // localStorage exists for parity even though native mode keeps no token
-        _web.SetWebChromeClient(new ConsoleToLogcat());
-        _web.SetWebViewClient(new Interceptor());
+        _consoleToLogcat = new ConsoleToLogcat();   // rooted in fields — see V1 note on the declarations above
+        _interceptor = new Interceptor();
+        _web.SetWebChromeClient(_consoleToLogcat);
+        _web.SetWebViewClient(_interceptor);
         // Edge-to-edge is enforced from Android 15 (target 36 here) and adjustResize is ignored there, while inside the
         // WebView env(safe-area-inset-*) is always 0 — so the native side keeps the page clear of the bars, the cutout
         // and the keyboard by padding the WebView's container (InsetsAsPadding); the strips it leaves wear the page's --bg.
@@ -111,14 +121,45 @@ public sealed class MainActivity : Activity
         else base.OnBackPressed();
     }
 
+    /// <summary>Shell going away (task swipe, finish, a config change we did NOT declare): tear it down HERE rather than
+    /// letting Android reclaim the WebView behind our back (plan #2 V2). Order matters — close every bridge session
+    /// first so no pump posts into a dying view; cancel an in-flight consent so its TCS can't hang a dead activity;
+    /// then stop loading, detach from the hierarchy and destroy. The log line is the scenario tasks' teardown marker.</summary>
+    protected override void OnDestroy()
+    {
+        Android.Util.Log.Info(ApiDispatcher.LogTag, "shell destroy: closing bridge sessions, tearing down the webview");
+        EventBridge.CloseAll(_web);
+        Complete(Volatile.Read(ref _consentTcs), granted: false, "shell destroyed before an answer");
+        _web.StopLoading();
+        _shell.RemoveView(_web);
+        GC.KeepAlive(_interceptor);  // peers stay rooted through the last native dispatch Destroy() may flush
+        GC.KeepAlive(_consoleToLogcat);
+        // Deregister the client wrappers BEFORE destroying the view (plan #2 discriminator bisect, task 10): Chromium
+        // holds JNI globals on these Java-side wrappers and hands callbacks to their Mono trampolines from pool threads.
+        // While those interceptions are in flight, Destroy()/reclaim makes Chromium drop the wrapper globals from the UI
+        // thread — trampoline marshalling and that delete race inside ART's global table and abort under CheckJNI
+        // ("accessed deleted Global" / "attempt to remove stale Global", tombstones of tasks 06/07/10). Setting null
+        // first stops all callback routing into the dying shell and moves the wrapper-global releases onto this quiesced
+        // UI thread (StopLoading already ran), closing the window the race lived in; both teardown-variant controls in
+        // task 10 came up clean against reproducing fix-set controls.
+        _web.SetWebViewClient(null);
+        _web.SetWebChromeClient(null);
+        _web.Destroy();
+        base.OnDestroy();
+    }
+
     // ─────────────────────────── edge-to-edge shell ───────────────────────────
 
-    /// <summary>uiMode is declared handled (see the attribute), so a dark/light flip lands here instead of recreating the
-    /// shell: the page re-themes itself through its media query, the native strips around it follow here.</summary>
+    /// <summary>uiMode and the ordinary display-config churn are declared handled (see the attribute), so a dark/light
+    /// flip or a rotation lands here instead of recreating the shell: the page re-themes itself through its media query,
+    /// the native strips around it follow here.</summary>
     public override void OnConfigurationChanged(Configuration? newConfig)
     {
         base.OnConfigurationChanged(newConfig!);
         ApplyBarScheme(newConfig);
+        // Rotation moves bars/cutout to other edges without necessarily re-dispatching insets — ask explicitly so the
+        // InsetsAsPadding listener reruns on the config that actually arrived.
+        _shell.RequestApplyInsets();
     }
 
     /// <summary>Paints the shell in the page's --bg for the active scheme (client Web/ui/src/style.css: dark #101418,
