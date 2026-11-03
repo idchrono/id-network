@@ -1,6 +1,7 @@
-// The client Logs page on the shared LogConsole + LogManagement (plan #42) — the same shape as the server admin UI's logs tab: a management
-// strip (level bar, .log / .gz downloads of the committed filters, "clean older than 7 days" behind the shared accessible confirm) above ONE
-// console. Every query control, page cursor, highlight, row-click detail pane and the follow poll live in the console; this file only wires
+// The client Logs page on the shared LogConsole + LogManagement (plan #42) — in the server admin UI's logs-tab card geometry (plan #49): the
+// page root IS the card (.page.card, mirroring the server's div.card.page) and holds the management strip (level bar, .log / .gz downloads of
+// the committed filters, "clean older than 7 days" behind the shared accessible confirm) above ONE console as its direct children. Every query
+// control, page cursor, highlight, row-click detail pane and the follow poll live in the console; this file only wires
 // auth'd fetchers around useClient().api against the client's own GET /api/logs (task-02 shape).
 //
 // fetchPage maps PageParams → GET /api/logs?<buildParams output keys> (the console always sends sort=newest, so even an unfiltered load gets
@@ -81,9 +82,9 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
   }, [getState, d]);
 
   return (
-    <div id="page-logs" className={"single page" + (hidden ? " hidden" : "")}>
+    <div id="page-logs" className={"page card" + (hidden ? " hidden" : "")}>
       {bootHash !== null && (
-        <section className="card-block">
+        <>
           <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" />
 
           {/* one console, mounted on the first visit — it restores state from the boot-time hash snapshot */}
@@ -95,7 +96,7 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
             hashBase={HASH_BASE}
             storageKeyPrefix="client-logs"
           />
-        </section>
+        </>
       )}
     </div>
   );

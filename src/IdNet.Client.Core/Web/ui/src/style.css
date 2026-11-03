@@ -323,6 +323,12 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
   font-family: var(--mono); font-size: 12px; width: 100%; min-height: 130px;
   background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px;
 }
+/* page-level card variant (plan #49) — only the Logs page root carries it: the page renders IN the card with the server tab's geometry
+   (the server wraps its tab in the same panel inside main's 18 px padding). Modal/overlay cards stay bare .card, so the modal sizing is untouched. */
+.card.page { width: auto; max-width: none; }
+#page-logs.page { margin: 18px; }        /* the position the server's main padding gives its card (the client has no padded main) */
+.card.page p { max-width: 70ch; }        /* mirrors the server: prose in the strip (.log-mgmt-warning) stays readable on wide screens */
+.card.page .field { max-width: 560px; }  /* mirrors the server: form controls (#logs-level-bar) stay compact inside the full-width panel */
 .btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .btns .error { flex: 1; margin: 0; }
 
@@ -385,6 +391,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   .stats-speed { gap: var(--s2) var(--s4); }
   #peer-search { min-width: 0; flex-basis: 100%; } /* search on its own row, the filter chips below it */
   #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
+  #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */
   #modal-card:has(#incident-lines) { width: 100%; } /* the incident window becomes a sheet like every modal (its 940 px rule outranks the shared one) */
   /* header ≈ 48 px only (the nav moves into the ☰ menu) + page/card padding + sub-tabs + the wrapped Log head ≈ 240 px above and below the box */
   #log { height: calc(100vh - 240px); height: calc(100dvh - 240px); }

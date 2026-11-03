@@ -58,14 +58,20 @@ describe("client logs page — one view", () => {
     await settle();
     expect(location.hash).toBe("#/logs");
     const root = page(view.container);
+    expect(root.classList.contains("page")).toBe(true);   // the root IS the card (plan #49): server-tab geometry, no .single column…
+    expect(root.classList.contains("card")).toBe(true);   // …the .page.card pair the server's div.card.page carries
+    expect(root.querySelector(".card-block")).toBeNull(); // no card-block wrapper — strip and console sit directly in the card
     expect(root.querySelectorAll(".log-console")).toHaveLength(1); // ONE console…
     expect(root.querySelector("#logs-management")).not.toBeNull(); // …under the shared strip
+    expect(root.querySelector("#logs-management")!.parentElement).toBe(root); // both are direct children of the card, like on the server
+    expect(root.querySelector(".log-console")!.parentElement).toBe(root);
     for (const sel of ["[role=tablist]", "#subtab-live", "#subtab-search", "[data-logs-sub]", "[data-logs-panel]"]) expect(root.querySelector(sel), sel).toBeNull();
 
     const calls = logCalls(fetchMock);
     expect(calls.length).toBe(before + 1); // exactly ONE boot load…
     expect(calls[calls.length - 1]).toBe("/api/logs?sort=newest"); // …carrying only the constant page order (the entries-shape answer, not legacy {lines})
-    await waitFor(() => expect(root.querySelector(".log-console-empty")?.textContent).toContain("no matching lines"));
+    const consoleParas = [...root.querySelectorAll(".log-console p")].map((p) => p.textContent!.trim()).filter(Boolean);
+    expect(consoleParas).toEqual([]); // the settled empty answer renders no hint paragraph — just the empty list (plan #49)
 
     act(() => (view.container.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
     act(() => (view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());

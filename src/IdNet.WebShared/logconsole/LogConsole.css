@@ -21,7 +21,6 @@
 
 .log-console-error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 0; }
 .log-console-truncated { color: var(--warn); font-size: 12.5px; margin: 0; }
-.log-console-empty { color: var(--dim); font-size: 12.5px; margin: 0; }
 
 /* match counter + prev/next (Enter / Shift+Enter while the list has focus do the same) */
 .log-console-matches { display: flex; align-items: center; gap: 6px; font-family: var(--mono); font-size: 12px; color: var(--dim); }

@@ -4,11 +4,14 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T14:13:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T20:40:00Z }
 sources:
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
     title: Unify server & client web-UI log viewers into one shared console page
+  - id: plan-logs-tab-parity
+    resource: https://github.com/idchrono/id-network/issues/49
+    title: Remove the console's empty-state hint and render the client Logs page in the server's card geometry
   - id: plan-logs-tab-copy-removal
     resource: https://github.com/idchrono/id-network/issues/47
     title: Remove the server Logs tab's heading and intro text so it matches the client Logs page
@@ -92,7 +95,7 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page (#/logs) — shared LogManagement strip + ONE shared LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
+    title: Client Logs page (#/logs) — the page root IS the card (.page.card, the server tab's geometry, plan #49); shared LogManagement strip + ONE shared LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
     title: Admin SPA Logs tab — the same shape as the client page (shared LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box
