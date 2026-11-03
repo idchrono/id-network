@@ -139,7 +139,7 @@ Both default to port `7443` in `idnet-server`; open both protocols in the firewa
 
 ### Public update source
 
-The `BaseUrl` of that announcement — the downloads root every connected client registers as its `server` update source and, when selected, reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when downloads are on (`--web --dl`). Effective value, re-read per registration and per push:
+The `BaseUrl` of that announcement — the downloads root every connected client stores as its ONE update source and reads `manifest.json` from ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)) — is the server's **public update source** (`PublicDownloadsSource`, `src/IdNet.Server/Web/PublicDownloadsSource.cs`, plan #38), built by `Program.cs` only when downloads are on (`--web --dl`). Effective value, re-read per registration and per push:
 
 | precedence | where it comes from |
 |---|---|

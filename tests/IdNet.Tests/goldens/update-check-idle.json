@@ -6,7 +6,6 @@
   "body": {
     "currentVersion": "@build-version@",
     "state": "up-to-date",
-    "autoUpdate": false,
-    "sources": []
+    "autoUpdate": false
   }
 }

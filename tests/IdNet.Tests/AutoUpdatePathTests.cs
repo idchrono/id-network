@@ -13,7 +13,7 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>The unattended auto-update path (plan client-auto-update, task 12): with autoUpdate ON and a live offer, the full
-/// pipeline runs by itself — download → verify against the offer's hash (from the selected source's manifest) → install through the platform seam — logging every
+/// pipeline runs by itself — download → verify against the offer's hash (from the update source's manifest) → install through the platform seam — logging every
 /// step to AppLog; with it OFF nothing moves. A hash mismatch under auto mode lands in Error state + log without touching the
 /// tunnel or exiting. The update path writes no reconnect flag at all (plan client-desired-state-reconnect): restart restoration
 /// is desired state's job, asserted here on the persisted settings file. Same fixture style as UpdateWebApiTests: seamed
@@ -56,14 +56,14 @@ public class AutoUpdatePathTests
             App.Updates.TempDirectory = Dir;             // staging + cleanup assertions land in this fixture's dir
         }
 
-        /// <summary>Lands an offer the production way (plan #38): <paramref name="baseUrl"/> becomes the selected source (its manifest,
-        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the selection change wakes the
+        /// <summary>Lands an offer the production way (plan #53): <paramref name="baseUrl"/> becomes the update source (its manifest,
+        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the source change wakes the
         /// app's own check, which lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
                 ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
-            App.UpdateSettings.Add(baseUrl);
+            App.UpdateSettings.SetSource(baseUrl);
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
 
@@ -176,7 +176,9 @@ public class AutoUpdatePathTests
         Assert.Equal(UpdateService.Status.UpdateAvailable, fx.App.Updates.State); // state stays UpdateAvailable — waiting for the manual button
         Assert.Empty(fx.Restarts);                                                // nothing reached the install seam…
         Assert.Equal(new byte[] { 0 }, File.ReadAllBytes(fx.ExePath));            // …and the installed binary is untouched
-        Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)")); // and no unattended run logged a single step
+        // and no unattended run of THIS offer logged a step — matched on this fixture's own download URL, since the ring buffer also
+        // carries parallel classes' update(auto) lines (cf. NewLogLines)
+        Assert.DoesNotContain(NewLogLines(baseline), l => l.Contains("update(auto)") && l.Contains(server.BaseUrl));
     }
 
     [Fact]
@@ -225,10 +227,10 @@ public class AutoUpdatePathTests
         Assert.Single(fx.Restarts); // the update applied and triggered its restart — the exit path ran
 
         // The update path must not write ANY reconnect flag (plan client-desired-state-reconnect: restart restoration is
-        // connection-state.json's job): the persisted update-settings.json carries ONLY the toggle and the update sources (plan #38).
+        // connection-state.json's job): the persisted update-settings.json carries ONLY the toggle and the update source (plan #53).
         using (var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fx.SettingsPath)))
         {
-            Assert.Equal(["autoUpdate", "selectedSource", "sources"], doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList());
+            Assert.Equal(["autoUpdate", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).Order().ToList());
             Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
         }
 

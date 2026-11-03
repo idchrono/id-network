@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using IdNet.Core.Coordination;
 
 namespace IdNet.Client.Storage;
@@ -34,11 +33,6 @@ public sealed record Profile
 
     /// <summary>The device's DNS label from the config — sent as the register hostname. Empty = OS hostname.</summary>
     public string DeviceName { get; init; } = "";
-
-    /// <summary>LEGACY, read for the one-time update-source migration only (plan #38): the downloads root v1 configs carried
-    /// (plan #28). Nothing sets it any more — imports no longer copy it — and DesktopApp seeds the update-source list from it once.</summary>
-    // Omitted when null so stores without it stay byte-identical; a value already in a v1 store is simply carried along (read once, then inert).
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DownloadsUrl { get; init; }
 
     // No local-subnet field either: LAN bypass is machine-local routing state, not server configuration — it lives in
     // RoutingSettings (~/.config/idnet/routing.json) and applies to every profile.

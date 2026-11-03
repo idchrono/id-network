@@ -14,10 +14,8 @@
 // PUT /api/profiles/{id} is a rename like ProfilesApi — a JSON object whose ONLY key is a non-blank `name` (any other key, a blank name or
 // a non-object body → that endpoint's 400 wording; an unknown id → 404), which the next GET /api/profiles reads back. An empty profile list is
 // the override `{ "/api/profiles": NO_PROFILES }` (the host's answer with nothing imported yet); with it POST /api/connect answers TunnelApi's 400.
-// Since plan client-update-sources (#38) GET /api/update keeps state across calls like UpdatesApi: POST /api/update/sources { url } adds a
-// manual source (normalized; the first one auto-selects), /api/update/sources/select picks one, /api/update/sources/remove deletes one
-// (removing the selected one clears the selection and its offer); each answers the snapshot, an invalid / duplicate / unknown url the
-// route's 400. Seeded from the "/api/update" row.
+// Since plan single-update-source (#53) the update routes are plain table rows: GET /api/update answers its seeded row read-only (the snapshot carries the ONE
+// announced source as source / sourceInsecure — no source-editing routes exist anymore; the desktop host answers the old ones with 405).
 import { act, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { expect, vi } from "vitest";
@@ -141,10 +139,7 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   const logLevel = { level: lvlSeed.level ?? "info", source: lvlSeed.source ?? "default" };
   FakeEventSource.last = null;
   FakeEventSource.constructed = 0;
-  const update = { ...((table["/api/update"] ?? {}) as Record<string, unknown>) }; // live GET /api/update state, mutated by the source routes
   const fetchMock = vi.fn(async (path: string, _init?: RequestInit) => {
-    if (path === "/api/update" && (_init?.method ?? "GET") === "GET") return { status: 200, ok: true, statusText: "OK", json: async () => ({ ...update }) };
-    if (/^\/api\/update\/sources(\/select|\/remove)?$/.test(path) && _init?.method === "POST") return editUpdateSources(update, path, _init.body);
     if (path === "/api/logs/level") {
       if (_init?.method === "PUT") {
         let want = "";
@@ -206,61 +201,6 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
-}
-
-interface FakeUpdateSource {
-  url: string;
-  kind: "manual" | "server";
-  insecure: boolean;
-}
-
-// UpdateSettings.NormalizeSourceUrl's rule: absolute http(s) without user info / query / fragment; scheme + host lower-cased (URL does that),
-// the path forced to end in "/". Anything else → null (the route's 400).
-function normalizeSourceUrl(raw: unknown): string | null {
-  if (typeof raw !== "string" || !raw.trim()) return null;
-  let u: URL;
-  try {
-    u = new URL(raw.trim());
-  } catch {
-    return null;
-  }
-  if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password || u.search || u.hash) return null;
-  return `${u.protocol}//${u.host}${u.pathname.endsWith("/") ? u.pathname : u.pathname + "/"}`;
-}
-
-// POST /api/update/sources[/select|/remove] { url } as UpdatesApi answers it, over the live `update` snapshot.
-function editUpdateSources(update: Record<string, unknown>, path: string, raw: BodyInit | null | undefined) {
-  const fail = (error: string) => ({ status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error }) });
-  let body: unknown;
-  try {
-    body = JSON.parse(String(raw ?? ""));
-  } catch {
-    return fail("body is not JSON");
-  }
-  const rawUrl = (body as { url?: unknown } | null)?.url;
-  if (typeof rawUrl !== "string") return fail("url must be a string");
-  const url = normalizeSourceUrl(rawUrl);
-  if (!url) return fail(`update source '${rawUrl}' is not an absolute http(s) URL`);
-  const list = [...((update.sources ?? []) as FakeUpdateSource[])];
-  const known = list.some((e) => e.url === url);
-  if (path.endsWith("/select")) {
-    if (!known) return fail(`update source '${url}' is not in the list`);
-    update.selectedSource = url;
-  } else if (path.endsWith("/remove")) {
-    if (!known) return fail(`update source '${url}' is not in the list`);
-    update.sources = list.filter((e) => e.url !== url);
-    if (update.selectedSource === url) {
-      delete update.selectedSource; // null is omitted on the wire
-      Object.assign(update, { state: "up-to-date" });
-      delete update.version;
-      delete update.url;
-    }
-  } else {
-    if (known) return fail(`update source '${url}' is already in the list`);
-    update.sources = [...list, { url, kind: "manual", insecure: url.startsWith("http://") }];
-    update.selectedSource ??= url; // the first source auto-selects
-  }
-  return { status: 200, ok: true, statusText: "OK", json: async () => ({ ...update }) };
 }
 
 // PUT /api/profiles/{id} as ProfilesApi answers it (plan import-only-profiles): the body is validated before the id lookup; a rename

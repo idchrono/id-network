@@ -25,9 +25,9 @@ internal static class TestManifests
     }.ToJson();
 }
 
-/// <summary>The update check in UpdateService (plan #28, single selected source since plan client-update-sources #38): offers land
-/// only from the selected source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
-/// seams, no fetch without a selected source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
+/// <summary>The update check in UpdateService (plan #28, single update source since plan #53): offers land
+/// only from the update source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
+/// seams, no fetch without a source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
 /// silently UpToDate, never Error), snapshot dedup on repeated checks, a selection change mid-fetch dropping the result, and
 /// end-to-end flow through the download/auto-apply pipelines against a local cleartext HttpListener (http sources are accepted).</summary>
 public class UpdateServiceOffMeshTests
@@ -40,12 +40,12 @@ public class UpdateServiceOffMeshTests
 
     private static string ManifestJson(string version, params (string Platform, string File, string Sha)[] artifacts) => TestManifests.Json(version, artifacts);
 
-    // ---- landing an offer from the selected source's manifest ----------------------------------------------------
+    // ---- landing an offer from the update source's manifest ------------------------------------------------------
 
     [Fact]
     public async Task Newer_Manifest_Release_Lands_Update_Available_With_The_Manifest_Hash_And_Url()
     {
-        const string source = "https://dl.example.test/downloads/"; // the selected source (normalized: ends with /)
+        const string source = "https://dl.example.test/downloads/"; // the update source (normalized: ends with /)
         const string linuxSha = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
         var fetched = new List<string>();
         var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source };
@@ -64,14 +64,14 @@ public class UpdateServiceOffMeshTests
         Assert.Equal(linuxSha, u.Sha256); // THIS machine's RID entry — not another platform's hash
         Assert.Equal($"https://dl.example.test/downloads/{Newer}/idnet-client-linux-x64", u.Url);
         Assert.Null(svc.Error);
-        Assert.Equal(Newer, svc.LatestVersion); // the UI's "latest" is what the selected source publishes
+        Assert.Equal(Newer, svc.LatestVersion); // the UI's "latest" is what the update source publishes
     }
 
     [Fact]
-    public async Task No_Selected_Source_Fetches_Nothing()
+    public async Task No_Update_Source_Fetches_Nothing()
     {
         var fetched = new List<string>();
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => null }; // the list is empty or nothing is selected
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => null }; // no update source yet
         svc.ManifestFetcher = url => { fetched.Add(url); return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa"))); };
 
         await svc.CheckAsync();
@@ -132,14 +132,14 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
-    public async Task A_Selection_Change_While_The_Fetch_Runs_Drops_The_Old_Sources_Offer()
+    public async Task A_Source_Change_While_The_Fetch_Runs_Drops_The_Old_Sources_Offer()
     {
-        // The user selects source B while A's manifest is still in flight: A's answer must not land an offer that B never published.
-        var selected = "https://a.example.test/downloads/";
-        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => selected };
+        // The update source moves to B (a new server's announcement) while A's manifest is still in flight: A's answer must not land an offer that B never published.
+        var source = "https://a.example.test/downloads/";
+        var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => source };
         svc.ManifestFetcher = _ =>
         {
-            selected = "https://b.example.test/downloads/"; // the selection moves mid-fetch
+            source = "https://b.example.test/downloads/"; // the source moves mid-fetch
             return Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", "aa")));
         };
 

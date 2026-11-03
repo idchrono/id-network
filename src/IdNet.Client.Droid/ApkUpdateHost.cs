@@ -1,6 +1,5 @@
 using Android.Content;
 using IdNet.Client.App;
-using IdNet.Client.Storage;
 using IdNet.Client.Web.Api;
 
 namespace IdNet.Client.Droid;
@@ -19,6 +18,7 @@ public sealed class ApkUpdateHost : IClientUpdateHost
     public object GetSnapshot(DesktopApp app)
     {
         var s = UpdateFlow.Current();
+        var source = app.UpdateSettings.Source; // the single announcement-fed update source (plan #53) — same projection as desktop's UpdatesApi.Snapshot
         return new
         {
             currentVersion = app.Updates.CurrentVersion,   // same build stamp desktop reports (ApkUpdate compares offers against it)
@@ -28,13 +28,8 @@ public sealed class ApkUpdateHost : IClientUpdateHost
             url = s.Offer?.Url,
             error = s.Error,                               // includes install-session failures reported through ReportInstall
             autoUpdate = app.IsAutoUpdateEnabled,          // the file/CLI/env precedence is shared; on Android "auto" means pre-download + persistent prompt
-            sources = app.UpdateSettings.Sources.Select(e => new // the shared update-source list (plan #38) — same fields as desktop's UpdatesApi.Snapshot
-            {
-                url = e.Url,
-                kind = e.Kind == UpdateSourceKind.Server ? "server" : "manual",
-                insecure = e.Url.StartsWith("http://", StringComparison.Ordinal),
-            }),
-            selectedSource = app.UpdateSettings.SelectedSource,
+            source,                                        // the single update source (omitted with none) — same projection as desktop's UpdatesApi.Snapshot (plan #53)
+            sourceInsecure = source?.StartsWith("http://", StringComparison.Ordinal), // nullable on purpose: only rides with a source
         };
     }
 

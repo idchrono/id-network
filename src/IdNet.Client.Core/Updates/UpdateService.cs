@@ -87,8 +87,8 @@ public sealed class UpdateService
     /// <summary>The manifest fetch seam (<see cref="CheckAsync"/>): given a manifest URL, return its JSON text or null on ANY failure (HTTP error, TLS failure, timeout). Unset = the production bounded http(s) GET default.</summary>
     internal Func<string, Task<string?>>? ManifestFetcher { get; set; }
 
-    /// <summary>The selected update source (a downloads root ending in <c>/</c>) — read at every <see cref="CheckAsync"/>; DesktopApp
-    /// wires it to <c>UpdateSettings.SelectedSource</c>. Unset or a null answer = no source selected → no fetch at all.</summary>
+    /// <summary>The update source (a downloads root ending in <c>/</c>) — read at every <see cref="CheckAsync"/>; DesktopApp
+    /// wires it to <c>UpdateSettings.Source</c>. Unset or a null answer = no update source → no fetch at all.</summary>
     internal Func<string?>? SourceProvider { get; set; }
 
     // Where tests stage downloads so cleanup assertions are deterministic against a known dir instead of the shared OS temp.
