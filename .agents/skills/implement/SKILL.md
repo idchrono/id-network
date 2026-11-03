@@ -58,7 +58,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - Minimal-diff rule: unless the plan or the task itself is explicitly about refactoring/cleanup, change only what the criterion requires — no incidental renames, reformatting, or restructuring of existing code while passing through it.
    - Order by dependency; record `Depends on` explicitly.
    - Every plan acceptance criterion is covered by at least one task's acceptance criteria; every task criterion is checkable (a command, a test, an observable behaviour, a file state).
-   - Tests ship inside the task that changes behaviour, not in a separate trailing task, and follow the rule in [`CLAUDE.md`](../../../CLAUDE.md) §Testing.
+   - Tests ship inside the task that changes behaviour, not in a separate trailing task, and follow the rule in [`AGENTS.md`](../../../AGENTS.md) §Testing.
    - A task that changes behaviour names the use cases of the code it touches — real entry point, realistic input, observable outcome — and covers each with a test or a manual check carrying the reason it cannot run here.
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill".
@@ -92,7 +92,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
 ## Testing Rules
 
 The repo-wide rule — no tests for the sake of tests, and every test a real use case of the code it exercises — lives
-in [`CLAUDE.md`](../../../CLAUDE.md) §Testing. Read it before writing any test; this skill does not restate it.
+in [`AGENTS.md`](../../../AGENTS.md) §Testing. Read it before writing any test; this skill does not restate it.
 
 ## Subagent brief
 
@@ -112,9 +112,9 @@ WORKING-STYLE RULES (violations have killed previous runs of this plan):
 - All other commands (tests, linters, format checks, git operations): use a **10 minute** timeout. If a command exceeds its timeout, treat it as FAILED and report what was attempted.
 
 Then implement:
-1. Read CLAUDE.md and follow it: before editing a symbol, classify the change per `knowledge-base/guides/change-risk.md` (risk area, ripgrep blast radius, test protection, churn); state MEDIUM/HIGH in your report with the callers named.
+1. Read AGENTS.md and follow it: before editing a symbol, classify the change per `knowledge-base/guides/change-risk.md` (risk area, ripgrep blast radius, test protection, churn); state MEDIUM/HIGH in your report with the callers named.
 2. Read the plan (issue body and comments) and your task file. Implement exactly the task's Description, matching the surrounding code's style. Keep the diff minimal: touch only what your criteria require and refactor existing code only when the task says to.
-3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests, and run any command a criterion names. Where behaviour changes, add tests that follow the rule in CLAUDE.md §Testing — no tests for the sake of tests, and each test a real use case of the code through its production entry point with realistic inputs and an observable outcome; a case that cannot run here goes into your Result as a manual check with the reason.
+3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests, and run any command a criterion names. Where behaviour changes, add tests that follow the rule in AGENTS.md §Testing — no tests for the sake of tests, and each test a real use case of the code through its production entry point with realistic inputs and an observable outcome; a case that cannot run here goes into your Result as a manual check with the reason.
 4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted: do not commit, push, switch branches or create git worktrees.
 5. Reply with: VERDICT: DONE or VERDICT: FAILED; one line per acceptance criterion (met / not met + evidence); the exact verification commands to re-run; for FAILED, the root cause and what a retry or the user would need.
 ```

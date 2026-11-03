@@ -82,7 +82,7 @@ Anything unresolved that could block progress.
 ```
 
 The `## Acceptance Criteria` entries are use cases of the code — the real entry point, the input and the observable
-outcome — so each one can be proved by a single test, per [`CLAUDE.md`](../../../CLAUDE.md) §Testing.
+outcome — so each one can be proved by a single test, per [`AGENTS.md`](../../../AGENTS.md) §Testing.
 
 ## Completion criterion
 

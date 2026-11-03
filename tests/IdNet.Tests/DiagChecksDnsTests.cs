@@ -255,7 +255,7 @@ public class DiagChecksDnsTests
         Assert.Equal([DohProviders.DefaultUrl], handler.RequestedUrls);
     }
 
-    /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (CLAUDE.md convention), located by walking up to the
+    /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (AGENTS.md convention), located by walking up to the
     /// solution file from the test binaries.</summary>
     private static string RepoTmpFile(string name)
     {

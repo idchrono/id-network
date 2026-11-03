@@ -6,8 +6,8 @@ tags: [process, quality, guide]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T11:59:31Z }
 sources:
-  - id: claude-md
-    resource: CLAUDE.md
+  - id: agents-md
+    resource: AGENTS.md
     title: repo rules — Testing, code style, work tracking
   - id: protocol
     resource: knowledge-base/core/PROTOCOL.md
@@ -40,7 +40,7 @@ What the change touches decides the starting level; the later factors only move 
 | MEDIUM | Shared cross-project APIs — public surface of `IdNet.Core`, `IdNet.Client.Core`, `IdNet.WebShared` consumed by ≥2 other projects | One edit fans out to all clients/server |
 | LOW | Code private to one project with no persisted/wire shape | Local breakage the compiler and suite catch |
 
-`CLAUDE.md` §Breaking changes (commit skill) is the same line viewed from the message side: wire /
+`AGENTS.md` §Breaking changes (commit skill) is the same line viewed from the message side: wire /
 config / API shape changes get `type(scope)!:`.
 
 ### 2. Blast radius — measure, don't feel
@@ -65,7 +65,7 @@ count as radius — every implementation and every call through the interface is
 - A test names the changed behaviour (or an existing suite exercises it through its production
   entry point) → +0
 - Nothing reaches it → **+1 — unprotected change.** Before HIGH-risk edits on unprotected code,
-  first add a characterization test per `CLAUDE.md` §Testing, then change the code.
+  first add a characterization test per `AGENTS.md` §Testing, then change the code.
 
 ### 4. Churn — does this file fight back?
 
