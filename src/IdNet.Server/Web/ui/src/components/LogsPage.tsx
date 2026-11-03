@@ -1,8 +1,7 @@
 // Server logs tab on the shared LogConsole + LogManagement (plan #42): every query control, page cursor, highlight and the follow poll
 // lives in the console — this file only wires auth'd fetchers around useAdmin().api against admin GET /api/logs (log-search-console
-// task-03 contract). Cross-device incidents need no paste box: note the UTC window in a client's Logs console and search the same window
-// here. LogConsole restores state at MOUNT from a hash snapshot taken once ("#/logs?…" links survive a reload) and writes each committed
-// search back via replaceState (this SPA has no router to disturb).
+// task-03 contract). LogConsole restores state at MOUNT from a hash snapshot taken once ("#/logs?…" links survive a reload) and writes
+// each committed search back via replaceState (this SPA has no router to disturb).
 // The management strip above it (level bar, .log / .gz downloads of the committed filters, "clean older than 7 days" behind the shared
 // accessible confirm) is the shared LogManagement; the host supplies api() as its JSON wrapper and a token-auth raw fetch for the
 // attachments (a plain link cannot carry the Bearer header) that bounces a 401 to the gate like every other route.
@@ -76,9 +75,6 @@ export default function LogsPage() {
 
     return (
         <div className="card page">
-            <h2>server logs</h2>
-            <p>{"Day files + live ring, queried in UTC. To follow an incident across devices, note its UTC window in a client's Logs console and search the same window here; the console filters, pages and follows below."}</p>
-
             <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="server" logFilePrefix="server-logs" archiveFilePrefix="logs" />
 
             {/* one console per tab visit — it restores state from the mount-time hash snapshot */}
