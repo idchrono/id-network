@@ -1,74 +1,13 @@
-// Logs page (follow/pause, filter, level colouring) and the toast stack (dedup counter, sticky errors, aria-live).
+// The toast stack (dedup counter, sticky errors, aria-live). The Logs page itself is the shared console since plan #42
+// (logs-page.test.tsx); the Live panel's follow/filter/colouring helpers and their tests went with it.
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Toasts, { TOAST_MS, addToast, useToasts } from "../components/Toasts";
-import { filterLogLines, isAtBottom, logLevel } from "../utils";
-import { renderAuthed, stubServer } from "./fakeServer";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-});
-
-describe("log helpers", () => {
-  it("classifies by keyword, error/fail before warn, case-insensitively", () => {
-    expect(logLevel("12:00:00.000 initial connect FAILED: timeout")).toBe("err");
-    expect(logLevel("12:00:00.000 dns: Error resolving")).toBe("err");
-    expect(logLevel("12:00:00.000 Warning: clock skew")).toBe("warn");
-    expect(logLevel("12:00:00.000 connected")).toBe("");
-  });
-
-  it("filters by substring, case-insensitively; blank keeps everything", () => {
-    const lines = ["a Connected", "b failed", "c connecting"];
-    expect(filterLogLines(lines, "CONNECT")).toEqual(["a Connected", "c connecting"]);
-    expect(filterLogLines(lines, "  ")).toBe(lines);
-  });
-
-  it("is at the bottom only within the 8 px slack", () => {
-    expect(isAtBottom({ scrollTop: 800, scrollHeight: 1000, clientHeight: 200 })).toBe(true);
-    expect(isAtBottom({ scrollTop: 792, scrollHeight: 1000, clientHeight: 200 })).toBe(true);
-    expect(isAtBottom({ scrollTop: 791, scrollHeight: 1000, clientHeight: 200 })).toBe(false);
-  });
-});
-
-describe("Logs page", () => {
-  async function openLogs() {
-    stubServer({ "/api/logs": { lines: "10:00:00.000 starting\n10:00:01.000 initial connect failed: x\n10:00:02.000 warn: slow" } });
-    const r = await renderAuthed();
-    act(() => (r.view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
-    const box = r.view.container.querySelector("#log") as HTMLDivElement;
-    // jsdom has no layout: give the box a fixed geometry and a writable scrollTop
-    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 1000 });
-    Object.defineProperty(box, "clientHeight", { configurable: true, value: 200 });
-    Object.defineProperty(box, "scrollTop", { configurable: true, writable: true, value: 800 });
-    return { ...r, box };
-  }
-
-  it("follows the tail, pauses when scrolled up, and resumes via ↓ follow", async () => {
-    const { view, es, box } = await openLogs();
-    act(() => es.emit("log", { line: "one" }));
-    expect(box.scrollTop).toBe(1000); // following: snapped to the bottom
-
-    box.scrollTop = 100;
-    fireEvent.scroll(box);
-    const follow = () => view.container.querySelector("#log-follow") as HTMLButtonElement | null;
-    expect(follow()).not.toBeNull();
-    act(() => es.emit("log", { line: "two" }));
-    expect(box.scrollTop).toBe(100); // paused: history stays where the user put it
-
-    act(() => follow()!.click());
-    expect(box.scrollTop).toBe(1000);
-    expect(follow()).toBeNull();
-  });
-
-  it("filters lines and colours warn/error lines", async () => {
-    const { view } = await openLogs();
-    const lines = () => [...view.container.querySelectorAll("#log .log-line")];
-    expect(lines().map((l) => l.className)).toEqual(["log-line", "log-line err", "log-line warn"]);
-    fireEvent.change(view.container.querySelector("#log-filter")!, { target: { value: "FAILED" } });
-    expect(lines().map((l) => l.textContent)).toEqual(["10:00:01.000 initial connect failed: x"]);
-  });
 });
 
 describe("toasts", () => {

@@ -31,12 +31,14 @@ function scrollTo(container: HTMLElement, top: number): void {
 }
 
 describe("LogConsole mount + commit semantics", () => {
-  it("mounts with exactly one minimal-params load", async () => {
-    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(3)]));
-    render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-mount" />);
-    await screen.findByText("line-3"); // newest-first head of the reversed legacy page
+  it("mounts with exactly one minimal-params load and renders the page in wire order", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(3), row(2), row(1)])); // sort=newest answer: newest-first
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-mount" />);
+    await screen.findByText("line-3");
     expect(fetchPage).toHaveBeenCalledTimes(1);
-    expect(fetchPage).toHaveBeenCalledWith({}); // default state → buildParams emits NO keys at all
+    expect(fetchPage).toHaveBeenCalledWith({ sort: "newest" }); // default state → only the constant page order, no filter keys
+    const shown = Array.from(container.querySelectorAll(".log-console-row")).map((el) => el.textContent ?? "");
+    expect(shown.map((t) => /line-\d+/.exec(t)?.[0])).toEqual(["line-3", "line-2", "line-1"]); // display order == wire order, no reversal
   });
 
   it("restores draft from initialHashState and still loads once on mount", async () => {
@@ -51,8 +53,11 @@ describe("LogConsole mount + commit semantics", () => {
 
   it("search commits draft→hash (replaceState) and refetches with built params; custom chip reveals datetime pair", async () => {
     const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([]));
-    const { container } = render(<LogConsole fetchPage={fetchPage} hashBase="#/logs" storageKeyPrefix="lc-commit" />);
+    // A stale `sort=oldest` from an old bookmarked hash is ignored — and never written back.
+    const { container } = render(
+      <LogConsole fetchPage={fetchPage} initialHashState="#/logs?sort=oldest" hashBase="#/logs" storageKeyPrefix="lc-commit" />);
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
+    expect(fetchPage.mock.calls[0][0]).toEqual({ sort: "newest" });
 
     fireEvent.click(container.querySelector('[data-preset="custom"]') as HTMLElement);
     expect(container.querySelectorAll('input[type="datetime-local"]').length).toBe(2); // custom shows from/to
@@ -63,14 +68,15 @@ describe("LogConsole mount + commit semantics", () => {
     fireEvent.click(screen.getByLabelText("case insensitive")); // checkboxes flip via click — React derives change from it
     fireEvent.click(screen.getByText("search"));
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "err", qnot: "noise", ci: true }); // wire names, defaults omitted
-    expect(window.location.hash).toBe("#/logs?q=err&exclude=noise&ci=1"); // serializeQuery's names under the host-provided base
+    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "err", qnot: "noise", ci: true, sort: "newest" }); // wire names, defaults omitted
+    expect(window.location.hash).toBe("#/logs?q=err&exclude=noise&ci=1"); // serializeQuery's names under the host-provided base — no sort
+    expect(localStorage.getItem("lc-commit:logconsole")).toBe("q=err&exclude=noise&ci=1"); // persisted search carries no sort either
   });
 });
 
 describe("LogConsole windowing", () => {
   it("renders < 200 rows of a 5000-row dataset and programmatic scroll reveals later rows", async () => {
-    const rows = Array.from({ length: 5000 }, (_, i) => row(i)); // chronological; display reverses → line-4999 at top
+    const rows = Array.from({ length: 5000 }, (_, i) => row(4999 - i)); // sort=newest page; displayed as-is → line-4999 at top
     const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok(rows));
     const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-window" />);
     await screen.findByText("line-4999");
@@ -122,7 +128,7 @@ describe("LogConsole paging + matches", () => {
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(3));
     const cursorCall = fetchPage.mock.calls[2][0] as PageParams;
     expect(cursorCall.cursor).toBe("c1");
-    expect(cursorCall.sort).toBe("newest"); // cursors are only valid with sort=newest — enforced even for oldest-mode states
+    expect(cursorCall.sort).toBe("newest"); // cursors are only valid with sort=newest — every page request carries it
     await waitFor(() => expect(screen.getByText("1/3")).toBeTruthy()); // the appended match joins the cycle total
     expect(rowsWith(container, "needle alpha").length).toBe(1); // overlapping row deduped on ts|level|message
     fireEvent.click(container.querySelector(".log-console-prev") as HTMLElement); // prev button walks back across pages too
@@ -135,7 +141,7 @@ describe("LogConsole follow polling", () => {
     const A: WireLogEntry = { tsUtc: T(10), level: "info", message: "old A" };
     const B: WireLogEntry = { tsUtc: T(20), level: "warn", message: "late B" };
     const C: WireLogEntry = { tsUtc: T(30), level: "error", message: "new C" };
-    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([A, B])); // chronological → display [B, A], lastTs = T(20)
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([B, A])); // sort=newest page → display [B, A], lastTs = T(20)
     const pollNewer = vi.fn(async (_since: string): Promise<WireLogEntry[]> => [B, C]); // chronological; B is a known dupe
     const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} storageKeyPrefix="lc-follow" />);
     await screen.findByText("late B");

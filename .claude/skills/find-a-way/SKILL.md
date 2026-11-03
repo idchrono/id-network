@@ -12,7 +12,7 @@ The user describes what they want; you lay out the realistic **options** for get
 
 1. **Restate the goal** in one or two sentences, and classify it as feature, task or bug. If the goal itself is unclear, ask before exploring.
 
-2. **Ground it in the codebase.** Find where the goal touches the system — GitNexus `query` for flows, `context` for named symbols, `impact` (upstream) on the symbols an option would change, per `CLAUDE.md`. Read the relevant `knowledge-base/` pages and check for overlap or conflict with tracked work: `gh issue list` over the open issues of `idchrono/id-network`, with `gh issue list --search` as a keyword supplement (and, when useful, the Project #1 board items) — recipes in [`github-tracker.md`](../to-plan/github-tracker.md); mention any match up front by issue link. Done when you can name the concrete files, symbols, protocols and configs each option would touch.
+2. **Ground it in the codebase.** Find where the goal touches the system — search and read the flows, named symbols and the call sites of what an option would change. Read the relevant `knowledge-base/` pages and check for overlap or conflict with tracked work: `gh issue list` over the open issues of `idchrono/id-network`, with `gh issue list --search` as a keyword supplement (and, when useful, the Project #1 board items) — recipes in [`github-tracker.md`](../to-plan/github-tracker.md); mention any match up front by issue link. Done when you can name the concrete files, symbols, protocols and configs each option would touch.
 
 3. **Ask what only the user knows.** Collect the questions whose answers change which options exist or which one wins (constraints, compatibility with old builds, platforms in scope, acceptable effort, UX expectations). Ask them in one grouped message, each with a short "why it matters", and wait for answers. Anything the code or docs answer, look up instead of asking. Skip this step when nothing is missing.
 
@@ -45,7 +45,7 @@ The user describes what they want; you lay out the realistic **options** for get
 **Cons**
 - …
 
-**Effort / risk:** <S/M/L> / <low/medium/high> — <one line; cite impact-analysis risk for the touched symbols>
+**Effort / risk:** <S/M/L> / <low/medium/high> — <one line; cite the change-risk classification (`knowledge-base/guides/change-risk.md`) for the touched symbols>
 ```
 
 ## Diagrams

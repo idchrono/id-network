@@ -2,7 +2,7 @@
 // are pushed through the real App wiring. Every page is wrapped in a <Profiler> that counts its commits (the page AND
 // everything under it); the heavy routing cards count their OWN render calls (a card's children, e.g. the capture
 // table's live counter badge, are not the card). A `stats` frame must not re-render pages or cards that don't render
-// stats (the rule editor and the capture table included); a `log` line must re-render only the Logs page. Plan
+// stats (the rule editor and the capture table included). Plan
 // exit-node-picker-in-connection-card mounted the exit-node picker (ExitNodeSetting) INSIDE the Connection card: the card's DNS line
 // must not drag the picker into its renders, and a state frame the picker follows must not re-render the card.
 import { act, cleanup } from "@testing-library/react";
@@ -169,23 +169,9 @@ describe("render isolation", () => {
     expect(count("profiles")).toBe(0);
   });
 
-  it("a log line re-renders Logs but not Routing, Connection or Firewall", async () => {
-    const { view, es } = await renderAuthed();
-    reset();
-    act(() => es.emit("log", { line: "third" }));
-    expect(count("logs")).toBeGreaterThan(0);
-    expect(count("routing")).toBe(0);
-    expect(count("connection")).toBe(0);
-    expect(count("firewall")).toBe(0);
-    expect(count("dns")).toBe(0); // …same for the pages split out in plan web-ui-dns-updates-pages
-    expect(count("updates")).toBe(0);
-    expect([...view.container.querySelectorAll("#log .log-line")].map((l) => l.textContent)).toEqual(["first", "second", "third"]);
-  });
-
   it("the ClientCtx value is referentially stable across entry, SSE frames and navigation", async () => {
     const { view, es } = await renderAuthed();
     act(() => es.emit("stats", { rxBps: 1 }));
-    act(() => es.emit("log", { line: "x" }));
     act(() => es.emit("peers", { peers: [] }));
     act(() => (view.container.querySelector('[data-page="firewall"]') as HTMLButtonElement).click()); // re-renders the shell → every wrapper
     await settle();

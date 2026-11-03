@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// every page (+ Routing's and Logs' sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
+// every page (+ Routing's sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
@@ -108,7 +108,7 @@ function checkButtons(root: HTMLElement, where: string) {
   }
 }
 
-/** Signs in on SEED and visits every page (+ Routing's and Logs' sub-tabs), running `check` at each stop; returns the root. */
+/** Signs in on SEED and visits every page (+ Routing's sub-tabs), running `check` at each stop; returns the root. */
 async function sweep(check: (root: HTMLElement, where: string) => void): Promise<HTMLElement> {
   stubServer(SEED);
   const { view } = await renderAuthed();
@@ -120,7 +120,7 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
       click(root, "#exit-rules tr.er-group button[aria-expanded]"); // unfold the group so its member rows (and their actions) render
       click(root, "#app-groups tr.er-group button[aria-expanded]"); // …and the app group (plan traffic-rules-app-groups)
     }
-    const subs = page === "routing" ? ["rules", "dns", "capture"] : page === "logs" ? ["live", "search"] : [];
+    const subs = page === "routing" ? ["rules", "dns", "capture"] : [];
     for (const sub of subs) {
       click(root, `[data-${page}-sub="${sub}"]`);
       await settle();

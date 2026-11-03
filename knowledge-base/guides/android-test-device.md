@@ -241,7 +241,7 @@ adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 
 Three logcat tags cover the app: `-s idnet:*` = the Droid shell/service/platform ring (notification texts double as
 lines, `tun interface up in N ms …`, DNS carrier ladder, allowlist bake), `-s DOTNET:*` = the shared Client.Core
-AppLog mirror — those are also the lines the SPA's **Logs page** tails live over the bridge — and `-s idnet-ui:*` =
+AppLog mirror — those are also the lines the SPA's **Logs page** console queries (and follows, ~2 s polling) over the bridge — and `-s idnet-ui:*` =
 dispatcher/event-bridge/page-console. The effective transport shows in the Engine `mesh up:` line (`· tcp`, or
 `· tcp→udp (server lacks data-link)` when the server has none); reconnect / pump-death / self-test lines are
 described in [android-client.md](../clients/android-client.md#in-session-auto-reconnect). For transient on-page UI

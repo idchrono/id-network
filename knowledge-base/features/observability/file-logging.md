@@ -4,8 +4,14 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T14:13:25Z }
 sources:
+  - id: plan-unify-log-viewer
+    resource: https://github.com/idchrono/id-network/issues/42
+    title: Unify server & client web-UI log viewers into one shared console page
+  - id: plan-logs-tab-copy-removal
+    resource: https://github.com/idchrono/id-network/issues/47
+    title: Remove the server Logs tab's heading and intro text so it matches the client Logs page
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -86,13 +92,13 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page — Live | Search sub-tabs (#/logs/search); Live keeps SSE tail + clickable warn/error rows → incident modal (±50 lines, prev/next, copy block); Search lazy-mounts the shared LogConsole; management strip — level selector w/ source badge, clean-7-days confirm flow, .log.gz archive download of the committed filters
+    title: Client Logs page (#/logs) — shared LogManagement strip + ONE shared LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
-    title: 'Admin SPA Logs tab rebuilt on the shared LogConsole — paste box kept above the controls (copy blocks still land), authorized blob download of the current filters, ~2 s follow poll via sort=newest pages; level selector with `source:` badge + flag/env override warning, #logs-clean preview→confirm→POST flow, #logs-archive .log.gz button'
+    title: Admin SPA Logs tab — the same shape as the client page (shared LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box
   - id: webshared-logconsole
     resource: src/IdNet.WebShared/logconsole/
-    title: Shared console modules (@shared alias wired into BOTH SPAs via tsconfig paths + vite resolve.alias) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows, highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle)
+    title: Shared console modules (@shared alias wired into BOTH SPAs via tsconfig paths + vite resolve.alias) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads, clean >7 days behind an accessible confirm)
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
@@ -112,9 +118,11 @@ of it both hosts gained realtime level management (`GET/PUT /api/logs/level` per
 `SettingsStore`), an explicit clean action (`POST /api/logs/clean`) and a gzip archive download
 (`GET /api/logs/archive`).
 
-The operator flow is unchanged: see a warn/error line in the client's Logs page → click it for the ±50-line context
-window → copy the parseable `from=`/`to=` block into the server admin UI's Logs tab → refine with facets/filters/preset
-windows over paged newest-first queries → download any filtered slice (plain `.log` or gzipped).
+Since plan #42 both web UIs show the **same Logs page** — the shared management strip above one shared console — so
+the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console, click
+it for the pinned detail pane (±20 context lines) and note its UTC time window → search the same window on the server
+admin UI's Logs page → refine with facets/filters/preset windows over paged newest-first queries → download any
+filtered slice (plain `.log` or gzipped). There is no incident modal, copy block or paste box any more.
 
 # Levels
 
@@ -341,9 +349,10 @@ Identical shapes and wordings on server and desktop clients (Android answers too
 exactly like the filtered view, over `ILogStore.Enumerate` lazily under the byte budget. `sort`/`limit`/`cursor` are
 paging and ignored here. The stream stops at **~64 MiB** with a final `[truncated at 64 MiB]` marker line. Attachment
 names: `idnet-client-<stamp>.log` (client) / `server-logs-<stamp>.log` (server). Auth and param validation identical to
-the query route; errors before streaming answer plain `{ error }` JSON. In the admin UI the download button carries the
-console's last committed filters via an authorized fetch-blob → object-URL click; the client SPA wires both the archive
-(.gz, committed Search filters) and keeps the Live tab's local `.log` buffer dump.
+the query route; errors before streaming answer plain `{ error }` JSON. In both web UIs the shared management strip's
+**download .log** / **download .gz** buttons carry the console's last committed filters via an authorized fetch-blob →
+object-URL click (saved as `idnet-client-<stamp>.log` / `.log.gz` on the client, `server-logs-<stamp>.log` /
+`logs-<stamp>.log.gz` on the server).
 
 ## Web-UI tools — shared LogConsole (`src/IdNet.WebShared/logconsole/`)
 
@@ -351,10 +360,11 @@ One console component serves **both** SPAs via a `@shared/logconsole` alias wire
 vite resolve.alias: `types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
 round-trip, preset-window math, param building — the control field `exclude` maps to wire name `qnot`),
 `highlight.ts` (match ranges for `<mark>`s, mirroring the endpoints' text predicate; invalid regex yields no ranges
-instead of throwing) and `LogConsole.tsx` (virtualized fixed-height row strip). Each host injects its own auth'd
-fetcher plus optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
-fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. The display is
-always newest-first (chronological answers are reversed client-side); committed queries persist to localStorage per
+instead of throwing), `LogConsole.tsx` (virtualized fixed-height row strip) and `LogManagement.tsx` (the management
+strip, below). Each host injects its own auth'd fetcher plus optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
+fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Sort is not console state: every page request carries
+`sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
+hash or stored search is ignored; committed queries persist to localStorage per
 host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
 
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
@@ -367,22 +377,29 @@ Clicking a row opens a pinned detail pane below the list: full message plus ±20
 host's contextFetcher. When the last paged answer carried `nextCursor`, a **load older** button appends the next older
 page (deduped) without disturbing scroll position.
 
-* **Client Logs page** — split into **Live | Search** sub-tabs (active sub mirrored in the store as `#/logs/search`;
-  bare `#/logs` = live; both panels stay mounted, Search lazy-mounts on first visit). Live is exactly the old buffer
-  view: SSE tail (debug lines included, dimmed), follow/pause on scroll, substring filter, copy-all + local `.log`
-  download; warn/error rows remain clickable → incident modal of ±50 lines around the clicked line (**copy** emits the
-  `from=<ISO>` / `to=<ISO>` block). Search embeds the shared LogConsole against `/api/logs`. A management strip above
-  the sub-tabs carries the level selector (`GET` at mount — hidden on hosts too old to answer — PUT on change adopting
-  the server answer, `source:` badge `#log-level-source`, flag/env override warning `#log-level-warning`), the clean
-  flow (bounded preview query → confirm dialog naming count + oldest doomed line → POST → deleted-count toast) and an
-  archive button downloading the committed filters as `idnet-client-<stamp>.log.gz`.
-* **Server admin SPA Logs tab** — rebuilt on the shared LogConsole (`components/LogsPage.tsx`). The **paste box stays
-  above the controls**: a client copy block or a lone ISO timestamp (±30 min fallback window unchanged) seeds the
-  console's custom window through a remount. Follow polls newest-first pages ~ every 2 s while toggled; the
-  **download .log** button sends the current committed filters to `/api/logs/download` as an authorized blob fetch. The
-  same three management controls live here: level select with source badge + override warning, `#logs-clean`
-  (preview→confirm→POST, native confirm like the Backups delete idiom) and `#logs-archive` (.log.gz of the committed
-  filters).
+**Management strip** (`LogManagement.tsx`, rendered above the console by both hosts; host-specific bits — JSON
+wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive as props):
+
+* **Level bar** — `GET /api/logs/level` at mount (a failed read hides the bar rather than guessing); the select PUTs on
+  change and adopts the answer; `source:` badge `#logs-level-source`; while the source is `flag`/`env` a warning
+  (`#logs-level-warning`) says the startup override wins again at the next restart.
+* **download .log / download .gz** — `/api/logs/download` / `/api/logs/archive` with the committed search's filters
+  only (resolved from the URL hash at click time, so preset chips become concrete bounds; paging params never ride
+  along).
+* **clean older than 7 days** — one bounded oldest-first preview (`to` = now − 7 d, 500-row page) → nothing to delete
+  is toasted, otherwise an accessible confirm dialog (`role="dialog"` + `aria-modal`, labelled by its title, focus on
+  cancel, Tab trapped inside, Escape/backdrop cancel, focus returns to the button) names the count (`N+` when the page
+  is full or `truncated`) and the oldest doomed line → `POST /api/logs/clean` → deleted-count toast.
+
+Both hosts render **one page shape**: the strip above one LogConsole with a follow source that polls
+`from=<lastTs>&sort=newest&limit=200` every ~2 s while the toggle is on (the console dedupes and prepends):
+
+* **Client Logs page** (`pages/LogsPage.tsx`, `#/logs`) — against the client's own `/api/logs`; the page body
+  lazy-mounts on first visit and stays mounted, so drafts and loaded pages survive tab switches. A legacy
+  `#/logs/search` link still opens it (its `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
+  hosts still emit them).
+* **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
+  + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47).
 
 # Dependencies
 

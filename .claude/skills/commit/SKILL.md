@@ -60,6 +60,7 @@ for the message.
   file changed is the tell). Style is `.editorconfig`; the pre-commit hook runs `dotnet format` and re-stages the
   files it fixed — if `core.hooksPath` is not `.githooks`, say so and offer to enable it rather than skipping
   formatting silently.
+- **Risk.** Classify the diff per [`change-risk`](../../../knowledge-base/guides/change-risk.md) (CLAUDE.md §Change risk): ripgrep the blast radius of each changed public or shared symbol, check test protection; a HIGH change is stated in the report and named in the body, not buried.
 - **Knowledge base.** If the change alters behavior documented in `knowledge-base/` (protocol, config/API shapes,
   CLI flags, routing/DNS rules, deploy steps, UI behavior), the doc must be updated in the same commit. When the
   change touches code, run the [knowledge-base](../knowledge-base/SKILL.md) skill on the uncommitted diff before
