@@ -7,7 +7,7 @@ disable-model-invocation: false
 
 # Commit
 
-Shared by Claude Code and OpenCode (both read `.claude/skills/`), so it uses no tool-specific syntax: "ask the user"
+Shared by the repo agents — DeepSeek Harness and other AGENTS.md-standard tools read `.agents/skills/` — so it uses no tool-specific syntax: "ask the user"
 means the question tool your agent has, or a plain question in chat. Talk to the user in their language; commit
 messages and PR texts are in English.
 
@@ -21,7 +21,7 @@ git status --short
 git diff HEAD --stat
 git log --no-merges --format='%h %s' -15
 git config user.name; git config user.email
-git config core.hooksPath          # should print .githooks (CLAUDE.md → Code style)
+git config core.hooksPath          # should print .githooks (AGENTS.md → Code style)
 ```
 
 Read the full diff (`git diff HEAD`, plus untracked files) before writing anything. If there are no changes at all,
@@ -47,8 +47,8 @@ for the message.
   - build output and IDE state (`bin/`, `obj/`, `artifacts/`, `TestResults/`, `.vs/`, `.idea/`, `*.user`,
     `node_modules/`, `src/IdNet.Server/Web/ui/dist/`, `src/IdNet.Client.Windows/wintun.dll`);
   - scratch and runtime data (`.tmp/`, `data/` — it holds per-device keys and PSKs);
-  - secrets and local settings (tokens, keys, `.claude/settings.local.json`, and anything under `.claude/` other
-    than `.claude/skills/` and the shared `.claude/settings.json`);
+  - secrets and local settings (tokens, keys, `.agents/settings.local.json`, and anything under `.agents/` other
+    than `.agents/skills/` and the shared `.agents/settings.json`);
   - unrelated changes the user did not make in this task — mention them instead of committing them. If unsure
     which files belong, ask before staging.
   - The built web UIs are the exception: `src/IdNet.Client.Core/Web/static/index.html` and
@@ -60,7 +60,7 @@ for the message.
   file changed is the tell). Style is `.editorconfig`; the pre-commit hook runs `dotnet format` and re-stages the
   files it fixed — if `core.hooksPath` is not `.githooks`, say so and offer to enable it rather than skipping
   formatting silently.
-- **Risk.** Classify the diff per [`change-risk`](../../../knowledge-base/guides/change-risk.md) (CLAUDE.md §Change risk): ripgrep the blast radius of each changed public or shared symbol, check test protection; a HIGH change is stated in the report and named in the body, not buried.
+- **Risk.** Classify the diff per [`change-risk`](../../../knowledge-base/guides/change-risk.md) (AGENTS.md §Change risk): ripgrep the blast radius of each changed public or shared symbol, check test protection; a HIGH change is stated in the report and named in the body, not buried.
 - **Knowledge base.** If the change alters behavior documented in `knowledge-base/` (protocol, config/API shapes,
   CLI flags, routing/DNS rules, deploy steps, UI behavior), the doc must be updated in the same commit. When the
   change touches code, run the [knowledge-base](../knowledge-base/SKILL.md) skill on the uncommitted diff before
@@ -72,7 +72,7 @@ for the message.
   `git worktree remove .tmp/baseline`), never with `git stash` (the stash stack is shared across worktrees). Never
   commit with new failures without the user's explicit OK. If tests cannot run here (e.g. the Android project, a
   platform-only path), say so in the body. A docs/skills-only change needs no test run. What a change must test is
-  the rule in [`CLAUDE.md`](../../../CLAUDE.md) §Testing; this section only covers running the suite.
+  the rule in [`AGENTS.md`](../../../AGENTS.md) §Testing; this section only covers running the suite.
 
 ## 2. Issues this commit completes
 

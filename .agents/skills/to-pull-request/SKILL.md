@@ -7,8 +7,8 @@ argument-hint: "[notes for the title or description]"
 # To-Pull-Request
 
 Open a pull request from the current branch into `master` on GitHub (`idchrono/id-network`). Nothing is pushed or
-created until the user has seen a summary and said "create". Shared by Claude Code and OpenCode (both read
-`.claude/skills/`), so it uses no tool-specific syntax: "ask the user" means the question tool your agent has, or a
+created until the user has seen a summary and said "create". Shared by the repo agents — DeepSeek Harness and other
+AGENTS.md-standard tools read `.agents/skills/` — so it uses no tool-specific syntax: "ask the user" means the question tool your agent has, or a
 plain question in chat.
 
 Talk to the user in their language. The PR title and description are written in English, like the commits.
@@ -62,7 +62,7 @@ git rev-list --left-right --count origin/master...HEAD        # behind / ahead o
 git log --no-merges --reverse --format='%h %s' origin/master..HEAD
 git log --no-merges --reverse --format='--- %h %s%n%n%b' origin/master..HEAD   # bodies, for the description
 git diff --stat origin/master...HEAD
-git diff --name-only origin/master...HEAD -- knowledge-base/ .claude/skills/
+git diff --name-only origin/master...HEAD -- knowledge-base/ .agents/skills/
 git ls-remote --exit-code --heads origin <branch>             # exit 2 = the branch is not on origin yet
 git rev-list --left-right --count origin/<branch>...HEAD      # behind / ahead of its remote copy, if on origin
 git merge-tree --write-tree origin/master HEAD                # non-zero exit = conflicts, files listed
@@ -179,7 +179,7 @@ would be lost.
   - **Tests** carries only numbers that appear in the commit bodies or that you ran yourself on this branch; never
     estimate a count. If nothing was tested, say so (a docs/skills-only branch: "docs only, no tests run"). Name the
     use cases the run covers, and list a case that could not run here as a manual check
-    ([`CLAUDE.md`](../../../CLAUDE.md) §Testing).
+    ([`AGENTS.md`](../../../AGENTS.md) §Testing).
   - If `master` was merged in, counts from the commit bodies predate the merge; say which results were taken after it
     ([Merge master in](#merge-master-in), step 4).
   - Drop **Docs** when the branch changes no docs or skills, and **Issues** when there are none. Each `Closes` line
