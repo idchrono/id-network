@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T10:00:00Z }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -56,7 +56,13 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: admin-ui-style
     resource: src/IdNet.Server/Web/ui/src/style.css
-    title: admin SPA styles — client-aligned tokens, prefers-color-scheme light theme, .table-wrap, compact/coarse-pointer id fixes
+    title: admin SPA page-layout CSS + app overrides (server-only button.wide, .card .field twin) — tokens moved to packages/ui/src/themes.css and shared button/input/.field rules to ui.css (#52)
+  - id: plan-ui-kit
+    resource: https://github.com/idchrono/id-network/issues/52
+    title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
+  - id: idnet-ui-kit
+    resource: packages/ui/src/themes.css
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules'
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer (compact/medium zones, touch sizing, sheets, card tables, page menu) imported first by both SPAs
@@ -151,14 +157,23 @@ sources in `src/IdNet.Server/Web/ui/`, generated trio committed into `src/IdNet.
 (JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`. C# no longer substitutes templates:
 the join route serves its bytes verbatim after the dead-link 404 check (the page reads its token client-side from
 `location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
-browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — dotnet builds never
-invoke Node, so commit the regenerated files together with any `Web/ui` change or binaries keep shipping the old UI.
+browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
+apps and `packages/ui` are npm workspaces of the root `package.json` (single root `package-lock.json`; the per-app
+lockfiles are gone), so the script runs one `npm ci` at the repo root plus `npm run build --workspace
+@idnet/server-ui|@idnet/client-ui`; dotnet builds never invoke Node, so commit the regenerated files together with any
+`Web/ui` change or binaries keep shipping the old UI. Known quirk: the committed `join.html`/`downloads.html` carry
+stray double-CR bytes — a Linux rebuild shows a 1-line-per-file CR-only diff there; expected, don't "fix".
 
-**Theme.** `Web/ui/src/style.css` defines the same token names and values as the client SPA: colour tokens (`--bg`,
-`--panel`, `--panel-2`, `--line`, `--text`, `--dim`, `--accent(-dim)`, `--warn(-dim)`, `--err(-dim)`, `--on-accent`,
-`--on-err`, `--backdrop`, `--shadow`) plus the scheme-independent spacing/type/card metrics (`--s1…--s6`, `--fs-sm…--fs-xl`,
-`--r-card`). Dark is the default (`color-scheme: dark`); a `@media (prefers-color-scheme: light)` block swaps the colour
-tokens, so the admin SPA follows the OS setting. The join-link QR stays a literal white square in both themes so phones can
+**Theme.** The token set lives in `packages/ui/src/themes.css` (`@idnet/ui`, the one home shared with the client SPA
+since [#52](https://github.com/idchrono/id-network/issues/52)): colour tokens (`--bg`, `--panel`, `--panel-2`,
+`--line`, `--text`, `--dim`, `--accent(-dim)`, `--warn(-dim)`, `--err(-dim)`, `--on-accent`, `--on-err`, `--tx`,
+`--backdrop`, `--shadow`) plus the scheme-independent spacing/type/card metrics (`--s1…--s6`, `--fs-sm…--fs-xl`,
+`--r-card`). Dark is the default (`:root`); a `@media (prefers-color-scheme: light)` block on
+`:root:not([data-theme])` swaps the colour tokens, so the admin SPA follows the OS setting, and a
+`data-theme="light"|"dark"` attribute pins any subtree (the local Storybook's theme switch uses it; the apps set
+none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` and the entry imports
+`themes.css` → `ui.css` → `@shared` css → `style.css`, which now holds page layout plus the server's overrides
+(`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes so phones can
 scan it. The join and downloads pages keep their own self-contained styling.
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `src/IdNet.WebShared/responsive/responsive.css`
@@ -176,7 +191,8 @@ first in `index.tsx` (the same file the client uses; full description in
 - **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts (incl. `#logs-paste`).
 - **wide (≥1200 px)**: unchanged.
 
-`npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (open `http://localhost:5173/`, token
+`npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (deps install once at the repo
+root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, token
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
 artifact uploads and backup archives answer stub payloads).
 

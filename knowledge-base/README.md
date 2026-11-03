@@ -17,6 +17,9 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 ## Source layout (ground truth)
 
 ```
+package.json · package-lock.json # npm workspaces root of the web UIs (idnet-ui, private): workspaces = packages/ui + the two Web/ui apps — one lockfile, `npm ci` once at the root; scripts run Storybook (local only)
+packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules, src/components/ = Button/Input/Field primitives; source-only (exports → src), stories + README (the "add a primitive" recipe)
+.storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; not published, no CI
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs ServerKeyStore.cs   # ServerKeyStore: <data>/server-key.json
@@ -42,7 +45,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
   Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
- ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+ ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
@@ -57,7 +60,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the selected update source's manifest, plan #38) + verified download, atomic replace/restart helpers
-  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
@@ -65,11 +68,11 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, APK update flow) — see its README.md
-src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only
+src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only; unchanged by the @idnet/ui kit (#52), which is the destination for new shared UI
 src/IdNet.WebShared/responsive/        # responsive.css (compact/medium zones, coarse-pointer sizing, sheets, card tables) + PageMenu.tsx (compact ☰ menu) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
-  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh
+  build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI
   deploy-client-node.sh url-scheme.sh open-firewall.sh   # open-firewall.sh: default-deny host firewall for the server VPS
   tests/open-firewall.test.sh
   build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
