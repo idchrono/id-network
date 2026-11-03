@@ -52,7 +52,7 @@ Statuses: `todo` · `in-progress` · `done` · `failed` · `blocked` (a dependen
    - If the tree carries unrelated uncommitted changes, ask the user before switching.
    - Record the branch: the `Branch:` line of `PROGRESS.md`, the `Implementation started` comment and the Implementation Result all name it, so a later run and the reviewer know where the work is.
 
-3. **Split the plan into tasks.** Explore the code the plan names (GitNexus `query`/`context` first, per `CLAUDE.md`) so tasks are grounded in real files and symbols. Rules for a good split:
+3. **Split the plan into tasks.** Explore the code the plan names (search and read the real files and symbols) so tasks are grounded in it. Rules for a good split:
    - One task = one subagent run that leaves the tree building and its tests green. Prefer vertical slices over layer-by-layer cuts.
    - Split into as many small tasks as dependencies allow — smaller is better than fewer. Each task gets few, simple acceptance criteria, each provable by a single command, test, or observation; if a task accumulates several or compound criteria, split it further.
    - Minimal-diff rule: unless the plan or the task itself is explicitly about refactoring/cleanup, change only what the criterion requires — no incidental renames, reformatting, or restructuring of existing code while passing through it.
@@ -112,7 +112,7 @@ WORKING-STYLE RULES (violations have killed previous runs of this plan):
 - All other commands (tests, linters, format checks, git operations): use a **10 minute** timeout. If a command exceeds its timeout, treat it as FAILED and report what was attempted.
 
 Then implement:
-1. Read CLAUDE.md and follow it: GitNexus impact analysis before editing any symbol; warn about HIGH/CRITICAL risk in your report.
+1. Read CLAUDE.md and follow it: before editing a symbol, classify the change per `knowledge-base/guides/change-risk.md` (risk area, ripgrep blast radius, test protection, churn); state MEDIUM/HIGH in your report with the callers named.
 2. Read the plan (issue body and comments) and your task file. Implement exactly the task's Description, matching the surrounding code's style. Keep the diff minimal: touch only what your criteria require and refactor existing code only when the task says to.
 3. Make every Acceptance Criterion true and demonstrate each one: build, run the relevant tests, and run any command a criterion names. Where behaviour changes, add tests that follow the rule in CLAUDE.md §Testing — no tests for the sake of tests, and each test a real use case of the code through its production entry point with realistic inputs and an observable outcome; a case that cannot run here goes into your Result as a manual check with the reason.
 4. Replace your checkpoint log with the final Result in YOUR task file only: what changed (files + one line each), the verification commands you ran with their outcome, and any deviation from the description and why. Leave the Status line and every other file under the task folder as they are. Leave the changes uncommitted: do not commit, push, switch branches or create git worktrees.
