@@ -4,8 +4,14 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T14:16:01Z }
 sources:
+  - id: plan-jni-sigabrt
+    resource: https://github.com/idchrono/id-network/issues/2
+    title: 'Android: JNI SIGABRT in WebView request interceptor — this guide carries its regression stress recipe'
+  - id: shell-soak-script
+    resource: scripts/android-shell-soak.sh
+    title: On-device crash-soak harness for network.idnet.app (churn families + detector + pid-death tracking)
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -252,6 +258,26 @@ Scenario knobs:
 | Doze | `adb shell dumpsys deviceidle force-idle`, later `dumpsys deviceidle unforce` |
 | Fresh install state | `adb shell pm clear network.idnet.app` (wipes profiles + settings) |
 | Server-side view | the server admin UI's Logs tab — see [incident-log-analysis.md](incident-log-analysis.md) |
+| WebView-shell crash regression | `scripts/android-shell-soak.sh --minutes N` ×3 + idle gaps — the soak recipe below |
+
+**Shell-crash soak (regression recipe for [#2])** — the Android shell keeps strict JNI reference-lifetime rules
+([android-client.md](../clients/android-client.md#the-webview-shell-mainactivity)); changes around `MainActivity` /
+`ApiDispatcher` / `EventBridge` should pass an on-device soak before shipping. The repeatable harness is
+[`scripts/android-shell-soak.sh`](../../scripts/android-shell-soak.sh):
+
+```bash
+adb logcat -c -b main -b crash
+scripts/android-shell-soak.sh --minutes 10        # ≥3 consecutive rounds, each followed by a ~5-min screen-off gap:
+                                                  #   adb shell input keyevent 26 … sleep 300 … input keyevent 224 && input keyevent 82
+adb logcat -d -b crash                            # tombstones after any death
+scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detector over a saved capture; exit 1 on hit
+```
+
+- It interleaves random UI-churn families (focus-walks, taps, navigations, Routing saves, rotations, recreates, fg/bg flips; pin one with `SOAK_FORCE_FAMILY=<family>`) while watching logcat and tracking pid deaths. Exit 0 = clean; 1 = abort hits or process deaths, each listed. Settings it touches are restored on exit.
+- Detector pattern: `JNI DETECTED ERROR|A/libc.*abort|Fatal signal 6|FATAL EXCEPTION`. For the interceptor race specifically also grep captures for `accessed deleted Global`, `attempt to use stale Global` and `attempt to remove stale Global` — all fired on pool threads (`ThreadPoolForeg`) pre-fix.
+- **Recreate trick**: font-scale changes stay undeclared in the shell's `ConfigurationChanges` (everything else churn-related is declared), so `adb shell settings put system font_scale <alt>` forces a real Activity recreation — back-to-back toggles *without* settle delays were the pre-fix killer sequence ([#2](https://github.com/idchrono/id-network/issues/2)'s discriminator bisect used exactly this).
+- Idle/screen-off gaps between rounds matter: one crash shape only fired at idle or during Doze.
+- Teardown/session markers under tag `idnet-ui`: every recreation logs `shell destroy:` once and `bridge close-all drained=N remaining-sessions=0`; `bridge session open` / `bridge session closed` counts must stay balanced, with zero frames delivered to a dead view.
 
 ## Troubleshooting
 
