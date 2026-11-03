@@ -378,9 +378,6 @@ export default function LogConsole(props: LogConsoleProps) {
         {end < n && <div aria-hidden="true" style={{ height: (n - end) * LOG_ROW_HEIGHT }} />}
       </div>
 
-      {!loading && !errText && n === 0 && (
-        <p className="log-console-empty">{"no matching lines — widen the window or clear the search."}</p>
-      )}
       {cursor && (
         <button type="button" className="log-console-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? "loading…" : "load older"}</button>
       )}
