@@ -4,11 +4,14 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T14:13:25Z }
 sources:
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
     title: Unify server & client web-UI log viewers into one shared console page
+  - id: plan-logs-tab-copy-removal
+    resource: https://github.com/idchrono/id-network/issues/47
+    title: Remove the server Logs tab's heading and intro text so it matches the client Logs page
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -395,8 +398,8 @@ Both hosts render **one page shape**: the strip above one LogConsole with a foll
   lazy-mounts on first visit and stays mounted, so drafts and loaded pages survive tab switches. A legacy
   `#/logs/search` link still opens it (its `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
   hosts still emit them).
-* **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; the page copy explains the
-  cross-device workflow (note the UTC window in a client's Logs console, search the same window here).
+* **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
+  + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47).
 
 # Dependencies
 
