@@ -18,7 +18,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type LogLineMeta, type RateSample } from "./utils";
+import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the route mode
@@ -36,7 +36,6 @@ export interface Store {
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
   routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
-  logsSub: LogsSub; // the Logs page's visible sub-tab (live | search, mirrored as "#/logs/search") — plan log-search-console task 07
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[];
@@ -44,8 +43,6 @@ export interface Store {
   st: StateFrame;
   stats: StatsFrame | null;
   rateHistory: RateSample[]; // the sparkline's ring: one {rx,tx} per stats frame of a live session, RATE_HISTORY_CAP newest; [] when no session
-  logLines: string[]; // SSE tail, capped at LOG_CAP (vanilla's appendLog cap)
-  logMeta: LogLineMeta[]; // per-line {tsUtc, level} from the SSE frame — parallel to logLines after every reducer step ([] for seed lines)
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   localSubnets: string[];
@@ -95,8 +92,6 @@ export interface Store {
   diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
 }
 
-export const LOG_CAP = 400; // app.js kept the last 400 lines
-
 export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
@@ -114,24 +109,21 @@ const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "
 const routingSubOf = (sub: string): RoutingSub | null =>
   (ROUTING_SUBS as readonly string[]).includes(sub) ? (sub as RoutingSub) : (ROUTING_SUB_ALIASES.get(sub) ?? null);
 
-// The Logs page's sub-tabs (plan log-search-console task 07), same mechanism as Routing: mirrored as "#/logs/search",
-// a bare "#/logs" means live. LogConsole serializes its committed query INTO that segment ("#/logs/search?q=…") via
-// replaceState, so the matchers below strip a "?…" tail before matching — Back/Forward onto such a URL still lands right.
-export type LogsSub = "live" | "search";
-
-export const LOGS_SUBS: readonly LogsSub[] = ["live", "search"];
+// The Logs page has no sub-tabs any more (plan #42 merged Live and Search into one console), but the retired "#/logs/search"
+// segment still parses so an old bookmark or pasted link keeps landing on Logs. LogConsole serializes its committed query
+// after the route ("#/logs?q=…") via replaceState, so the matchers below strip a "?…" tail before matching.
+const LEGACY_LOGS_SUB = "search";
 
 // The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it), and Routing carries its
-// sub-tab as "#/routing/<sub>" (Logs its own as "#/logs/search"). Anything else — no hash, a typo, an old bookmark,
-// a bad or misplaced sub — is null and the caller falls back to the connection page. A trailing "?…" (the console's
-// committed params) is ignored for routing purposes.
+// sub-tab as "#/routing/<sub>". Anything else — no hash, a typo, an old bookmark, a bad or misplaced sub — is null and
+// the caller falls back to the connection page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
-  const cut = hash.indexOf("?"); // "#/logs/search?q=err" routes exactly like "#/logs/search"
+  const cut = hash.indexOf("?"); // "#/logs?q=err" routes exactly like "#/logs"
   const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
   if (!m || !(PAGES as readonly string[]).includes(m[1].slice(2))) return null;
   const page = m[1].slice(2);
-  const subsOk = m[2] === undefined || (m[1] === "#/routing" && routingSubOf(m[2]) !== null) || (m[1] === "#/logs" && (LOGS_SUBS as readonly string[]).includes(m[2]));
-  if (!subsOk) return null; // only routing and logs carry subs, and only the known ones parse
+  const subsOk = m[2] === undefined || (m[1] === "#/routing" && routingSubOf(m[2]) !== null) || (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB);
+  if (!subsOk) return null; // only routing carries subs (plus the retired logs one), and only the known ones parse
   return page as PageName;
 }
 
@@ -144,21 +136,10 @@ export function routingSubFromHash(hash: string): RoutingSub {
   return (m && m[1] === "routing" && routingSubOf(m[2])) || "rules";
 }
 
-// …and the Logs twin: an explicit "#/logs/search" wins, anything else means live.
-export function logsSubFromHash(hash: string): LogsSub {
-  const cut = hash.indexOf("?");
-  const m = /^#\/([a-z]+)\/([a-z]+)$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
-  return m && m[1] === "logs" && (LOGS_SUBS as readonly string[]).includes(m[2]) ? (m[2] as LogsSub) : "live";
-}
-
 // The canonical hash for a view: a sub is written only when it differs from its default, so "#/routing/rules", bare
-// "#/routing" and "#/logs" round-trip to the same URL instead of rewriting each other.
-export const pageHash = (page: PageName, routingSub?: RoutingSub, logsSub?: LogsSub): string =>
-  page === "routing" && routingSub && routingSub !== "rules"
-    ? `#/routing/${routingSub}`
-    : page === "logs" && logsSub === "search"
-      ? "#/logs/search"
-      : "#/" + page;
+// "#/routing" round-trip to the same URL instead of rewriting each other.
+export const pageHash = (page: PageName, routingSub?: RoutingSub): string =>
+  page === "routing" && routingSub && routingSub !== "rules" ? `#/routing/${routingSub}` : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -169,15 +150,12 @@ export function initStore(): Store {
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
-    logsSub: logsSubFromHash(location.hash), // …"#/logs/search" reopens the Search console (plan log-search-console)
     connLive: "init",
     profiles: [],
     activeId: null,
     st: { state: "idle", status: "idle", peers: [] },
     stats: null,
     rateHistory: [],
-    logLines: [],
-    logMeta: [],
     localSubnets: [],
     advertisedSubnets: [],
     observeDns: false,
@@ -215,14 +193,12 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName; routingSub?: RoutingSub; logsSub?: LogsSub } // the hash sync passes the parsed subs explicitly; a nav click omits them and keeps the last picks
+  | { type: "page"; page: PageName; routingSub?: RoutingSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
   | { type: "conn-live"; live: boolean }
-  // live state / stats / log
+  // live state / stats
   | { type: "state-frame"; st: StateFrame }
   | { type: "peers"; peers: PeerInfo[] }
   | { type: "stats"; stats: StatsFrame }
-  | { type: "logs-set"; text: string } // the initial /api/logs blob — NOT capped until the next line arrives, like app.js; seed lines carry no ts/level meta (utils.logLevel heuristic colours them)
-  | { type: "log-line"; line: string; tsUtc?: string | null; level?: LogLineMeta["level"] } // tsUtc/level come from the SSE frame when present
   // profiles
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
@@ -290,10 +266,9 @@ export function reducer(s: Store, a: Action): Store {
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page": {
-      // same tab AND subs (e.g. the hashchange echo of our own write) is silent; a nav click without explicit subs keeps the last picks
+      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last pick
       const routingSub = a.routingSub ?? s.routingSub;
-      const logsSub = a.logsSub ?? s.logsSub;
-      return a.page === s.page && routingSub === s.routingSub && logsSub === s.logsSub ? s : { ...s, page: a.page, routingSub, logsSub };
+      return a.page === s.page && routingSub === s.routingSub ? s : { ...s, page: a.page, routingSub };
     }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…
@@ -318,16 +293,6 @@ export function reducer(s: Store, a: Action): Store {
       // the sparkline samples only a live session; a frame without one (idle / just disconnected) clears the ring
       if (!a.stats.session) return { ...s, stats: a.stats, rateHistory: s.rateHistory.length ? [] : s.rateHistory };
       return { ...s, stats: a.stats, rateHistory: pushRateSample(s.rateHistory, { rx: a.stats.rxBps || 0, tx: a.stats.txBps || 0 }) };
-    case "logs-set": {
-      const logLines = a.text ? a.text.split("\n") : []; // seed path: no per-entry ts/level — meta resets so the arrays stay aligned
-      return { ...s, logLines, logMeta: [] };
-    }
-    case "log-line": {
-      const lines = [...s.logLines, a.line];
-      const metas = [...s.logMeta, { tsUtc: a.tsUtc ?? null, level: a.level ?? null }]; // appended before the cap slice — alignment survives trimming
-      if (lines.length > LOG_CAP) return { ...s, logLines: lines.slice(-LOG_CAP), logMeta: metas.slice(-LOG_CAP) };
-      return { ...s, logLines: lines, logMeta: metas };
-    }
 
     case "profiles":
       return { ...s, profiles: a.profiles, activeId: a.activeId, routingRev: s.routingRev + 1 }; // app.js's refreshProfiles re-rendered the routing page too

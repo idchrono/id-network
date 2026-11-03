@@ -1,7 +1,9 @@
 // Console control state + URL-hash round-trip + preset time-window math (plan log-search-console, Phase 3 core). Param names/values mirror
 // the GET /api/logs contract of both hosts exactly (LogsEndpoints.cs / StatsLogEndpoints.cs): inclusive UTC ISO from/to, `levels` as a
-// comma set over debug|info|warn|error, q/qnot substring-or-regex text predicates under ci/re flags, sort newest|oldest defaulting to oldest.
-// Defaults are omitted everywhere — serializeQuery keeps plain searches minimal, buildParams never sends a param the server would default.
+// comma set over debug|info|warn|error, q/qnot substring-or-regex text predicates under ci/re flags. Sort is not console state: display order == wire order, so every page
+// request carries the constant sort=newest (the wire param stays — the endpoint's oldest default serves legacy callers) and a stale
+// `sort=` in an old hash or stored search is ignored. Every other default is omitted — serializeQuery keeps plain searches minimal and
+// buildParams never sends a filter param the server would default.
 import type { LogLevelToken, PageParams } from "./types";
 
 /** Canonical level order; serialization always emits subsets in this order so hashes stay stable/copy-pasteable. */
@@ -11,9 +13,6 @@ const PRESETS = new Set<string>(["15m", "1h", "6h", "today", "custom"]);
 
 /** Time-chip ids; relative chips resolve against fetch-time `now`, custom passes the datetime-local fields through. */
 export type TimePreset = "15m" | "1h" | "6h" | "today" | "custom";
-
-/** Page order on the wire ("oldest" is the endpoint default and stays out of requests/hashes). */
-export type SortOrder = "newest" | "oldest";
 
 /** Everything the console's controls hold — one source of truth for URL state, request building and (later) the LogConsole component. */
 export interface ConsoleQueryState {
@@ -32,13 +31,11 @@ export interface ConsoleQueryState {
   /** datetime-local values used when preset === "custom"; naive values are treated as UTC, mirroring both endpoints' parse contract. */
   customFrom: string;
   customTo: string;
-  /** Wire sort order; "oldest" is the server default → omitted from requests and hashes. */
-  sort: SortOrder;
 }
 
-/** Fresh default state: every facet checked, no text filters, all-time window, oldest-first — serializes to "". */
+/** Fresh default state: every facet checked, no text filters, all-time window — serializes to "". */
 export function defaultQueryState(): ConsoleQueryState {
-  return { levels: [...ALL_LEVELS], q: "", exclude: "", ci: false, re: false, preset: null, customFrom: "", customTo: "", sort: "oldest" };
+  return { levels: [...ALL_LEVELS], q: "", exclude: "", ci: false, re: false, preset: null, customFrom: "", customTo: "" };
 }
 
 /** Dedupe + canonical-order a level selection; invalid tokens drop, an empty result normalizes to "all levels". */
@@ -63,7 +60,6 @@ export function serializeQuery(s: ConsoleQueryState): string {
       if (s.customTo) p.set("to", s.customTo);
     }
   }
-  if (s.sort !== "oldest") p.set("sort", s.sort);
   return p.toString();
 }
 
@@ -84,7 +80,6 @@ export function parseQuery(hashString: string): ConsoleQueryState {
   s.preset = preset !== null && PRESETS.has(preset) ? (preset as TimePreset) : null;
   s.customFrom = p.get("from") ?? "";
   s.customTo = p.get("to") ?? "";
-  s.sort = p.get("sort") === "newest" ? "newest" : "oldest";
   return s;
 }
 
@@ -126,8 +121,9 @@ function iso(ms: number): string {
   return new Date(ms).toISOString();
 }
 
-/** Build one page request's params at `nowMs` (injectable for tests), omitting every default so an unfiltered search sends NO query string,
- *  and mapping the control field names onto the wire (`exclude` → `qnot`). `cursor` is only ever set by the load-older flow. */
+/** Build one page request's params at `nowMs` (injectable for tests): always `sort=newest` (rows display in wire order, and the server only
+ *  honors a cursor alongside it), every filter default omitted so an unfiltered search sends just that sort, mapping the control field
+ *  names onto the wire (`exclude` → `qnot`). `cursor` is only ever set by the load-older flow. */
 export function buildParams(s: ConsoleQueryState, cursor?: string, nowMs: number = Date.now()): PageParams {
   const p: PageParams = {};
   const w = resolveWindow(s, nowMs);
@@ -139,7 +135,7 @@ export function buildParams(s: ConsoleQueryState, cursor?: string, nowMs: number
   if (s.exclude) p.qnot = s.exclude; // wire name differs from the control-state field on purpose
   if (s.ci) p.ci = true;
   if (s.re) p.re = true;
-  if (s.sort !== "oldest") p.sort = s.sort;
+  p.sort = "newest"; // constant: newest-first is the only display order, and cursors are valid only with it
   if (cursor) p.cursor = cursor;
   return p; // limit intentionally never set — the endpoint's own cap keeps legacy requests byte-shaped
 }

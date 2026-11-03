@@ -22,16 +22,16 @@ describe("LogConsole smoke (server host)", () => {
       p.q ? { entries: [entry(1, "boom matched")] } : { entries: [entry(2), entry(1)], truncated: true });
     const { container } = render(<LogConsole fetchPage={fetchPage} hashBase="#/logs" storageKeyPrefix="srv-smoke" />);
 
-    await screen.findByText("row 2"); // newest-first head after reversing the chronological page
+    await screen.findByText("row 2"); // newest-first head — the sort=newest page renders in wire order
     expect(fetchPage).toHaveBeenCalledTimes(1);
-    expect(fetchPage).toHaveBeenCalledWith({});
+    expect(fetchPage).toHaveBeenCalledWith({ sort: "newest" });
     expect(container.querySelector(".log-console-truncated")?.textContent).toContain("narrow the window"); // banner like today's card
     expect(container.querySelectorAll(".lr-error").length).toBeGreaterThan(0); // level colouring rides the host tokens
 
     fireEvent.change(screen.getByLabelText("contains"), { target: { value: "boom" } });
     fireEvent.click(screen.getByText("search"));
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "boom" });
+    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "boom", sort: "newest" });
     // "boom matched" arrives split across <mark>+text by highlighting — match on the row's combined text, not an exact node
     await waitFor(() => expect(rowsWith(container, "boom matched").length).toBe(1));
     expect(window.location.hash).toBe("#/logs?q=boom");
@@ -53,7 +53,7 @@ describe("LogConsole smoke (server host)", () => {
     fireEvent.click(facet);
     fireEvent.click(screen.getByText("search"));
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-    expect(fetchPage.mock.calls[1][0]).toEqual({ levels: ["info", "warn", "error"] });
+    expect(fetchPage.mock.calls[1][0]).toEqual({ levels: ["info", "warn", "error"], sort: "newest" });
   });
 });
 

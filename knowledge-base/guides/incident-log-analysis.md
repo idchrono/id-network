@@ -1,11 +1,14 @@
 ---
 type: Guide
 title: Incident log analysis (client ↔ server)
-description: 'Operator post-mortem workflow: find a warn/error in the client Logs page, open its ±50-line window, paste its time slice into the server admin Logs tab; the shared search console and where logs are stored.'
+description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
 sources:
+  - id: plan-unify-log-viewer
+    resource: https://github.com/idchrono/id-network/issues/42
+    title: Unify server & client web-UI log viewers into one shared console page
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -22,7 +25,7 @@ sources:
 
 # Incident log analysis (client ↔ server)
 
-The incident workflow both sides were built around ([logging](../features/observability/file-logging.md)): an error or warning shows up in the client's log panel → click it to see its context window → carry that exact UTC time slice over to the server admin UI and read what happened there at the same moment. **Every timestamp used for cross-machine matching is UTC** — line format `[2026-10-19T12:33:05.123Z] [warn] message`, ISO-8601 with milliseconds, on both sides and in every wire shape (`tsUtc`). Logs are stored in **SQLite databases now**, not files — everything below reflects that (plan sqlite-storage-and-server-dashboard).
+Both web UIs show the same Logs page — a management strip above one shared search console ([logging](../features/observability/file-logging.md)) — so an incident is followed across devices by **time window**: an error or warning shows up in the client's Logs console → click it for its context → note its UTC time window → search that same window on the server admin UI's Logs page and read what happened there at the same moment. **Every timestamp used for cross-machine matching is UTC** — line format `[2026-10-19T12:33:05.123Z] [warn] message`, ISO-8601 with milliseconds, on both sides and in every wire shape (`tsUtc`). Logs are stored in **SQLite databases now**, not files — everything below reflects that (plan sqlite-storage-and-server-dashboard).
 
 ## Where the logs live (and how long they stay)
 
@@ -33,24 +36,20 @@ The incident workflow both sides were built around ([logging](../features/observ
 
 Retention is fixed at **7 whole UTC days**: rows strictly older than that are deleted at process start and once per day rollover — no config UI, but each web UI's Logs view has a **clean** button (`POST /api/logs/clean`, same 7-day horizon) that runs the prune on demand and reports what it deleted. There is no daily size cap anymore. Writes go through an async Serilog pipeline into the WAL database — very recent lines may still sit in the write-ahead log or the ring until flushed, so during a live incident use the Logs UI (it merges the ring) rather than reading the DB file directly. The console/journal mirrors keep their legacy renderings (`HH:mm:ss.fff msg` client-side via stderr, raw text server-side via stdout) and carry **info and above only** — for cross-machine correlation, and for any debug line, use the **Logs UIs**; only those carry full timestamps.
 
-## 1. Client side: find and open the incident
+## 1. Client side: find the incident and note its window
 
-Open the client's local web UI → **Logs** page, split into two sub-tabs (**Live | Search**, `#/logs/search` for the latter), with a management strip above them (level selector + source badge, clean-7-days, archive download):
+Open the client's local web UI → **Logs** page (`#/logs`): the management strip (level selector + source badge, **download .log** / **download .gz**, **clean older than 7 days**) above the shared console (see "Using the search console" below).
 
-* **Live** — exactly the old buffer view: the SSE-tailed tail (follow pauses when you scroll up, resumes via ↓ follow), substring filter, copy-all and a `.log` dump of what's on screen. Lines whose level is warn/error are coloured — click one (or Tab to it + Enter/Space): an **incident modal** opens with ±50 lines of context around it. Each row shows its UTC timestamp and a `[warn]`/`[error]` marker; `← prev` / `next →` walk the loaded warn/error occurrences; if the window sits at an edge of what is buffered, deeper store-backed context loads in automatically (the page's own `/api/logs?from=&to=`).
-* **Search** — the shared log console over the stored rows + ring (see "Using the search console" below) for structured queries instead of eyeballing the tail.
+* Narrow to the problem: uncheck `debug`/`info` in the level facet (or type a *contains* term), pick a preset window (`15m | 1h | 6h | today`) and press **search**; turn **follow** on to watch new lines arrive (~2 s polling).
+* Click the warn/error row (or Tab to it + Enter/Space): a **detail pane** pins below the list with the full message and ±20 context lines from the store, each with its UTC timestamp.
+* Note the **UTC window** around it — the row's `tsUtc` give or take the minutes you care about. The committed query also sits in the URL hash (`#/logs?…`), so a client-side search is shareable as a link.
 
-## 2. Copy the time slice
+## 2. Server side: search the same window
 
-Press **copy** in the modal: it emits a parseable block — `from=<ISO>` and `to=<ISO>` bounding the window's earliest/latest known stamps, then a blank line, then all window lines (`from`/`to` are inclusive server-side). That is exactly what step 3 consumes.
+Open the admin UI (loopback on the host or `ssh -L`, and via the mesh overlay IP once up — see [mesh-access](mesh-access.md)) → **Logs** page (`GET /api/logs` contract in [web-api-contract](../server/web-api-contract.md)) — the same strip and console:
 
-## 3. Server side: pull the same slice
-
-Open the admin UI (loopback on the host or `ssh -L`, and via the mesh overlay IP once up — see [mesh-access](mesh-access.md)) → **Logs** tab (`GET /api/logs` contract in [web-api-contract](../server/web-api-contract.md)):
-
-- Paste the copy block into the paste box above the controls: it fills the console's custom-window fields AND immediately loads that slice. A **single ISO timestamp** (no block) also works — you get a ±30 min fallback window around it, adjust if needed. Copy blocks from any client land verbatim.
-- Refine with the console's facets and press **search** — opening the tab runs one default-view load (the newest ~500), everything after that is manual.
-- Press **download .log** to save exactly the currently filtered view as a text file (~64 MiB cap, `[truncated at 64 MiB]` marker when cut); **download .gz** saves the same filtered content gzipped (`logs-<stamp>.log.gz`) — handy for attaching a whole retained window to a ticket.
+- Choose the **custom** time chip and enter the noted window (`from`/`to` are naive UTC and inclusive server-side), then press **search** — opening the page runs one default-view load (the newest page), everything after that is manual. Facets and filters work the same as on the client.
+- Press **download .log** to save exactly the committed search as a text file (~64 MiB cap, `[truncated at 64 MiB]` marker when cut); **download .gz** saves the same filtered content gzipped (`logs-<stamp>.log.gz`) — handy for attaching a whole retained window to a ticket. The client's strip does the same against its own store (`idnet-client-<stamp>.log[.gz]`).
 - If the incident happened while the node ran at a too-quiet level, flip the **level selector** to `debug` right there (applies instantly, persists across restarts via settings.json) — unless a startup flag/env overrides it, which the badge + warning spell out. See [deploy-run](deploy-run.md#log-level).
 
 ## Reading diagnostics (debug lines)
@@ -68,9 +67,10 @@ Diagnostics are the **`debug`** level (the old `[diag]` prefix is gone). While a
 * **Facets & filters**: level checkboxes debug/info/warn/error (all checked by default, debug included and dimmed; all-checked = no filter), a *contains* field (`q`) and an *exclude* field (`qnot`, substring exclusion under the same compare), plus `ci` (case-insensitive) and `re` (*contains* becomes a regex over the message only) toggles.
 * **Preset windows**: chips `15m | 1h | 6h | today | custom` resolve against UTC now; `custom` opens naive-UTC datetime fields. The committed query lands in the URL hash (`#/logs?…`) — copy-pasteable, shareable links.
 * **Highlighting & navigation**: every match of *contains* is marked; a `n/m` counter with prev/next buttons walks matches across loaded pages (Enter / Shift+Enter while the results list has focus does the same). Exclusions never highlight.
-* **Newest-first paging + load older**: results display newest-first; when more history exists the server hands back an opaque cursor and the console shows **load older**, appending the next older page deduped without disturbing your scroll. Pages are stable snapshots: lines appended to the log after a page was fetched appear above it, never inside already-seen content. Very large scans stop at ~500 000 rows scanned or ~1 s per page and stay resumable via the same button.
-* **Follow toggle** (server tab): polls for newer entries every ~2 s while on, prepending them live; transient poll failures self-recover on the next tick. On the client, live tailing lives in the SSE-backed Live sub-tab instead.
+* **Newest-first paging + load older**: every page request carries `sort=newest` and results display newest-first; when more history exists the server hands back an opaque cursor and the console shows **load older**, appending the next older page deduped without disturbing your scroll. Pages are stable snapshots: lines appended to the log after a page was fetched appear above it, never inside already-seen content. Very large scans stop at ~500 000 rows scanned or ~1 s per page and stay resumable via the same button.
+* **Follow toggle** (both pages): polls for newer entries every ~2 s while on, prepending them live; transient poll failures self-recover on the next tick.
 * A row click pins a detail pane below the list: full message plus ±20 context lines from the store.
+* **Clean older than 7 days** (strip): previews what would go (count + oldest line) in a confirm dialog before deleting anything.
 
 ## Raw access and scripting
 

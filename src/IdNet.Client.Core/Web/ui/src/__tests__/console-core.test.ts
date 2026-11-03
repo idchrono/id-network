@@ -13,12 +13,12 @@ describe("queryState hash round-trip", () => {
   it("defaults serialize to an empty query string and minimal params", () => {
     const s = defaultQueryState();
     expect(serializeQuery(s)).toBe("");
-    expect(buildParams(s, undefined, NOW)).toEqual({}); // no keys at all → plain search is a bare GET /api/logs
+    expect(buildParams(s, undefined, NOW)).toEqual({ sort: "newest" }); // only the constant page order → GET /api/logs?sort=newest
   });
 
   it("serialize -> parse is lossless for non-default states", () => {
     const states: ConsoleQueryState[] = [
-      { ...defaultQueryState(), q: "timeout retry", levels: ["warn", "error"], ci: true, preset: "15m", sort: "newest" },
+      { ...defaultQueryState(), q: "timeout retry", levels: ["warn", "error"], ci: true, preset: "15m" },
       { ...defaultQueryState(), exclude: "noise & spaces=here", re: true, preset: "custom", customFrom: "2026-10-18T08:30", customTo: "2026-10-18T09:00" },
       { ...defaultQueryState(), q: "a&b=c d", levels: ["info"], preset: "today" },
     ];
@@ -27,11 +27,12 @@ describe("queryState hash round-trip", () => {
 
   it("parses hand-written Back/Forward-style hashes; bad values fall back to defaults", () => {
     const want: ConsoleQueryState = {
-      levels: ["warn", "error"], q: "err", exclude: "dns", ci: true, re: false, preset: "6h", customFrom: "", customTo: "", sort: "newest",
+      levels: ["warn", "error"], q: "err", exclude: "dns", ci: true, re: false, preset: "6h", customFrom: "", customTo: "",
     };
-    expect(parseQuery("#/logs?q=err&levels=warn,error&ci=1&re=0&exclude=dns&preset=6h&sort=newest")).toEqual(want);
+    expect(parseQuery("#/logs?q=err&levels=warn,error&ci=1&re=0&exclude=dns&preset=6h&sort=newest")).toEqual(want); // stale sort= ignored
     expect(parseQuery("q=err&levels=warn,error&ci=1&re=0&exclude=dns&preset=6h&sort=newest")).toEqual(want); // bare query string too
     expect(parseQuery("#/logs?preset=nope&sort=sideways&levels=bogus")).toEqual(defaultQueryState()); // junk never throws or sticks
+    expect(serializeQuery(parseQuery("#/logs?q=err&sort=oldest"))).toBe("q=err"); // an old hash's sort never survives a re-serialize
     const flags = parseQuery("ci=0&re=yes"); // endpoints' FlagOn mirror: only "" and "0" are off
     expect([flags.ci, flags.re]).toEqual([false, true]);
   });
@@ -62,9 +63,9 @@ describe("resolveWindow presets (fixed fake now)", () => {
 });
 
 describe("buildParams omission rules", () => {
-  it("only non-default controls reach the wire; exclude maps to qnot; cursor rides when given", () => {
+  it("only non-default controls (plus the constant sort=newest) reach the wire; exclude maps to qnot; cursor rides when given", () => {
     const p: PageParams = buildParams(
-      { ...defaultQueryState(), levels: ["warn", "error"], q: "err", exclude: "dns", ci: true, re: true, sort: "newest", preset: "1h" },
+      { ...defaultQueryState(), levels: ["warn", "error"], q: "err", exclude: "dns", ci: true, re: true, preset: "1h" },
       "CURSOR", NOW);
     expect(p).toEqual({
       from: "2026-10-19T11:34:56.789Z", to: "2026-10-19T12:34:56.789Z", levels: ["warn", "error"],
@@ -74,19 +75,19 @@ describe("buildParams omission rules", () => {
 
   it("all-checked levels normalize away (no explicit-set param)", () => {
     const shuffled = [ALL_LEVELS[2], ALL_LEVELS[0], ALL_LEVELS[3], ALL_LEVELS[1]]; // any order covering all four must omit `levels`
-    expect(buildParams({ ...defaultQueryState(), levels: shuffled }, undefined, NOW)).toEqual({});
+    expect(buildParams({ ...defaultQueryState(), levels: shuffled }, undefined, NOW)).toEqual({ sort: "newest" });
   });
 
   it("debug is a first-class level: canonical order, default set, hash round-trip", () => {
     expect(ALL_LEVELS).toEqual(["debug", "info", "warn", "error"]); // lowest first, the server's ordering
     expect(defaultQueryState().levels).toEqual(["debug", "info", "warn", "error"]); // all checked by default…
     expect(serializeQuery(defaultQueryState())).toBe(""); // …and the default never travels in the hash…
-    expect(buildParams(defaultQueryState(), undefined, NOW)).toEqual({}); // …nor as a `levels` param
+    expect(buildParams(defaultQueryState(), undefined, NOW)).toEqual({ sort: "newest" }); // …nor as a `levels` param
     const s = { ...defaultQueryState(), levels: ["debug", "error"] as typeof ALL_LEVELS[number][] };
     expect(parseQuery(serializeQuery(s))).toEqual(s); // a subset with debug round-trips
     expect(parseQuery("#/logs?levels=error,DEBUG").levels).toEqual(["debug", "error"]); // case-insensitive, re-ordered canonically
-    expect(buildParams(s, undefined, NOW)).toEqual({ levels: ["debug", "error"] });
-    expect(buildParams({ ...defaultQueryState(), levels: ["info", "warn", "error"] }, undefined, NOW)).toEqual({ levels: ["info", "warn", "error"] }); // unchecking debug IS a subset now
+    expect(buildParams(s, undefined, NOW)).toEqual({ levels: ["debug", "error"], sort: "newest" });
+    expect(buildParams({ ...defaultQueryState(), levels: ["info", "warn", "error"] }, undefined, NOW)).toEqual({ levels: ["info", "warn", "error"], sort: "newest" }); // unchecking debug IS a subset now
   });
 });
 

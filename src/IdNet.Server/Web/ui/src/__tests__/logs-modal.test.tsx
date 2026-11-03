@@ -1,16 +1,14 @@
 // Logs tab on the admin SPA, rebuilt on shared LogConsole (plan log-search-console task 08 migrating the task-06 modal tests):
-// the tab-bar entry mounts the page with exactly one default-view GET (zero params = newest ~500); rows render newest-first with
-// warn/error colouring and verbatim UTC stamps; submitting builds exact requests (all-checked levels never ships, subsets do) while
-// typing alone fires nothing — searches stay manual. The paste box keeps its old contract: a `from=`/`to=` copy block or lone ISO
-// stamp (±30 min fallback) lands in the console's custom window and searching ships those values. Truncated answers show the narrow-the-
-// window banner, settled empties the friendly hint, endpoint errors pass their text through verbatim. New for this plan: the follow
+// the tab-bar entry mounts the page with exactly one default-view GET (only sort=newest, no filters); rows render newest-first with
+// warn/error colouring and verbatim UTC stamps, the shared management strip above it and no paste box (plan #42); submitting builds
+// exact requests (all-checked levels never ships, subsets do) while typing alone fires nothing — searches stay manual. Truncated answers
+// show the narrow-the-window banner, settled empties the friendly hint, endpoint errors pass their text through verbatim. New for this plan: the follow
 // toggle polls newest-since every ~2 s and prepends deduped (fake timers), and download triggers an authorized blob fetch of
 // /api/logs/download carrying the current filters.
-import { act, cleanup, fireEvent } from "@testing-library/react";
+import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LOGCONSOLE_SHARED } from "@shared/logconsole/version";
 import type { LogEntryRow } from "../types";
-import { isoToField, parseLogPaste } from "../utils";
 import { openLogs, renderAuthed, settle, stubServer, LOG_SEED_KEY } from "./fakeServer";
 
 afterEach(() => {
@@ -28,11 +26,9 @@ const logUrls = (fetchMock: ReturnType<typeof stubServer>): string[] =>
     fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u === "/api/logs" || u.startsWith("/api/logs?"));
 const paramsOf = (url: string): URLSearchParams => new URLSearchParams(url.includes("?") ? url.slice(url.indexOf("?") + 1) : "");
 
-// The console's own controls (aria-labels/classes come from LogConsole.tsx; ids stay only for this page's paste box and download button).
+// The console's own controls (aria-labels/classes come from LogConsole.tsx; ids belong to the shared management strip).
 const qInput = () => document.querySelector('input[aria-label="contains"]')!;
 const searchBtn = () => document.querySelector(".log-console-search")!;
-// The custom-window pair renders inside the form among other inputs — index the class list, :nth-of-type would count every sibling input.
-const dtVal = (i: number): string => ((document.querySelectorAll(".log-console-dt")[i] as HTMLInputElement).value.replace(/\.0+$/, ""));
 // jsdom's Blob has neither .text() nor async iteration — read blobs the old synchronous-API way.
 const blobText = (b: Blob): Promise<string> =>
     new Promise((resolve, reject) => {
@@ -50,39 +46,34 @@ const entry = (secOfNoonUtc: number, level: LogEntryRow["level"], message: strin
     message,
 });
 
-describe("logs paste/window helpers", () => {
-    it("isoToField is the datetime-local projection of any parseable UTC instant", () => {
-        expect(isoToField("2026-10-19T14:05:23.777Z")).toBe("2026-10-19T14:05:23"); // ms dropped — the field's second precision (step=1)
-        expect(isoToField("garbage")).toBeNull();
-    });
-
-    it("paste contract: from/to block verbatim, lone timestamp ±30 min, anything else rejected", () => {
-        const block = parseLogPaste("from=2026-10-19T14:05:23.777Z\nto=2026-10-19T14:08:41.100Z\n\nline a\nline b"); // task-05 copy format
-        expect(block).toEqual({ from: "2026-10-19T14:05:23", to: "2026-10-19T14:08:41" });
-
-        const lone = parseLogPaste("  2026-10-19T14:05:23.777Z "); // documented fallback: ±30 min around a single stamp
-        expect(lone).toEqual({ from: "2026-10-19T13:35:23", to: "2026-10-19T14:35:23" });
-
-        expect(parseLogPaste("handshake")).toBeNull(); // not a timestamp…
-        expect(parseLogPaste("from=not-a-date\nto=nor-this\n\nx")).toBeNull(); // …and labeled garbage is no window either
-    });
-});
-
 describe("logs page (shared LogConsole host)", () => {
-    it("the Logs tab is rendered in the tab bar and clicking it mounts the console with a default-view GET — URL with zero params", async () => {
+    it("the Logs tab is rendered in the tab bar and clicking it mounts the console with a default-view GET — URL carrying only sort=newest", async () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
         const tabs = [...document.querySelectorAll(".tab-bar .tab")];
         expect(tabs.some((b) => b.textContent === "Logs")).toBe(true); // logs lives in the tab bar, not the header
 
         await openLogs();
-        expect(logUrls(fetchMock)).toEqual(["/api/logs"]); // exactly one mount fetch, no query — endpoint default = newest ~500
+        expect(logUrls(fetchMock)).toEqual(["/api/logs?sort=newest"]); // exactly one mount fetch, no filter keys — just the constant page order
+    });
+
+    it("the page renders the shared management strip above the console and no paste box", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false }, "/api/logs/level": { level: "warn", source: "flag" } });
+        await openLogs();
+
+        await waitFor(() => expect(document.querySelector("#logs-level-bar")).not.toBeNull()); // GET /api/logs/level answered → the bar renders
+        expect(document.querySelector("#logs-level-source")!.textContent).toBe("source: flag"); // …with its source badge
+        for (const id of ["#logs-download", "#logs-archive", "#logs-clean"]) expect(document.querySelector(id)).not.toBeNull();
+        const mgmt = document.querySelector("#logs-management")!;
+        expect(mgmt.compareDocumentPosition(document.querySelector(".log-console-search")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // strip sits above the console
+        expect(document.querySelector("textarea")).toBeNull(); // the incident paste box is gone
+        expect(logUrls(fetchMock)).toEqual(["/api/logs?sort=newest"]); // the strip adds no page query — still exactly one mount GET
     });
 
     it("seeded fixture renders rows newest-first with warn/error colouring and verbatim UTC stamps", async () => {
         const rows: LogEntryRow[] = [entry(0, "info", "starting up"), entry(1, "warn", "slow handshake"), entry(2, "error", "connect failed")];
-        await renderAuthed({ "/api/logs": { entries: rows, truncated: false } });
+        await renderAuthed({ [LOG_SEED_KEY]: rows }); // seeded chronologically; the fake endpoint pages them like the real one
 
-        await openLogs(); // the mount GET answers chronologically (endpoint contract) — the console displays newest-first
+        await openLogs(); // the mount GET asks sort=newest, so the page arrives newest-first and the console shows it in wire order
         const rendered = [...document.querySelectorAll(".log-console-row")];
         expect(rendered.map((r) => r.querySelector(".lr-msg")!.textContent)).toEqual(["connect failed", "slow handshake", "starting up"]);
 
@@ -115,7 +106,7 @@ describe("logs page (shared LogConsole host)", () => {
         expect(p.get("q")).toBe("handshake fail");
         expect((document.querySelector('input[aria-label="level debug"]') as HTMLInputElement).checked).toBe(true); // debug is a facet too, checked by default
         expect(p.has("levels")).toBe(false); // all four checked is the default → never ships (like the UI-only "all" before it)
-        expect(p.has("sort")).toBe(false); // oldest is the server default and stays out of requests
+        expect(p.get("sort")).toBe("newest"); // every page request carries the constant newest-first order
 
         fireEvent.click(document.querySelector('input[aria-label="level info"]')!); // drop info from the facet set…
         fireEvent.click(searchBtn());
@@ -123,38 +114,6 @@ describe("logs page (shared LogConsole host)", () => {
         expect(logUrls(fetchMock)).toHaveLength(3); // mount + two submitted searches — submits are the only fetch triggers, one GET each
         const p2 = paramsOf(logUrls(fetchMock)[2]);
         expect(p2.get("levels")).toBe("debug,warn,error"); // …and the explicit subset travels in canonical order (debug lowest)
-    });
-
-    it("pasting an incident copy block fills the console's custom window and searching ships those exact values", async () => {
-        const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } }); // the client's task-05 clipboard format verbatim…
-        const pasted = "from=2026-10-19T14:05:23.777Z\nto=2026-10-19T14:08:41.100Z\n\nline a\nline b"; // …labeled lines then the window body
-
-        await openLogs();
-        fireEvent.change(document.querySelector("#logs-paste")!, { target: { value: pasted } });
-        expect(document.querySelector("#logs-paste-hint")!.textContent).toContain("window filled from the pasted timestamps"); // hint wording kept
-        expect(dtVal(0)).toBe("2026-10-19T14:05:23"); // ms → the field's second precision…
-        expect(dtVal(1)).toBe("2026-10-19T14:08:41"); // …both custom fields filled from the block
-
-        fireEvent.click(searchBtn());
-        await settle();
-        const p = paramsOf(logUrls(fetchMock)[logUrls(fetchMock).length - 1]);
-        expect(p.get("from")).toBe("2026-10-19T14:05:23.000Z"); // …and searched with exactly those values (± the ms the field cannot hold)
-        expect(p.get("to")).toBe("2026-10-19T14:08:41.000Z");
-    });
-
-    it("pasting a single timestamp falls back to ±30 minutes around it", async () => {
-        const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
-        await openLogs();
-
-        fireEvent.change(document.querySelector("#logs-paste")!, { target: { value: "2026-10-19T14:05:23.777Z" } }); // one lone instant…
-        expect(dtVal(0)).toBe("2026-10-19T13:35:23"); // …→ half an hour each way, UTC…
-        expect(dtVal(1)).toBe("2026-10-19T14:35:23");
-
-        fireEvent.click(searchBtn());
-        await settle();
-        const p = paramsOf(logUrls(fetchMock)[logUrls(fetchMock).length - 1]);
-        expect(p.get("from")).toBe("2026-10-19T13:35:23.000Z"); // …and those are the window params that go on the wire…
-        expect(p.get("to")).toBe("2026-10-19T14:35:23.000Z");
     });
 
     it("truncated answers show the narrow-the-window banner with the shown count; settled non-truncated shows none", async () => {
@@ -195,7 +154,8 @@ describe("logs page (shared LogConsole host)", () => {
     it("follow toggle polls newest-since every ~2 s and prepends without dupes; toggling off stops polling", async () => {
         const e1 = entry(0, "info", "boot done");
         const e2 = entry(5, "warn", "peer slow");
-        const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [e1], truncated: false }, [LOG_SEED_KEY]: [e1, e2] });
+        // the mount page (exact key wins) predates e2; the follow polls are answered from the seed, which already holds it
+        const { fetchMock } = await renderAuthed({ "/api/logs?sort=newest": { entries: [e1], truncated: false }, [LOG_SEED_KEY]: [e1, e2] });
         await openLogs();
         expect(rowMsgs()).toEqual(["boot done"]);
 
@@ -204,7 +164,7 @@ describe("logs page (shared LogConsole host)", () => {
 
         for (let tick = 0; tick < 3; tick++) await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
 
-        const pollUrls = logUrls(fetchMock).filter((u) => u.includes("sort=newest"));
+        const pollUrls = logUrls(fetchMock).filter((u) => u.includes("limit=")); // follow polls are the only limited page requests
         expect(pollUrls.length).toBe(3); // one request per ~2 s tick while toggled on…
         const p = paramsOf(pollUrls[0]);
         expect(p.get("from")).toBe(e1.tsUtc!); // …newest-since the newest loaded stamp (inclusive → server re-answers the anchor)…
@@ -214,7 +174,7 @@ describe("logs page (shared LogConsole host)", () => {
 
         fireEvent.click(document.querySelector('input[aria-label="follow"]')!); // toggle off
         await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
-        expect(logUrls(fetchMock).filter((u) => u.includes("sort=newest"))).toHaveLength(3); // no requests after the switch flipped
+        expect(logUrls(fetchMock).filter((u) => u.includes("limit="))).toHaveLength(3); // no requests after the switch flipped
     });
 
     it("download fetches /api/logs/download with an Authorization header and the current filters, handing the blob to an object URL", async () => {

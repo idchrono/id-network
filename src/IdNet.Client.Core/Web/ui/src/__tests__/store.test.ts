@@ -1,6 +1,6 @@
 // Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
 import { beforeEach, describe, expect, it } from "vitest";
-import { initStore, LOG_CAP, reducer, routingSubFromHash, type Store } from "../store";
+import { initStore, reducer, routingSubFromHash, type Store } from "../store";
 import type { AppGroupDraft, ExitGroup, ExitRule, PeerInfo, StateFrame } from "../types";
 import { canonicalizeExitRules, isAppGroupsDirty, isTrafficDirty, wireExitNodes } from "../utils";
 
@@ -29,21 +29,6 @@ describe("auth / shell", () => {
   it("gate returns to the gate with a message and keeps the token", () => {
     const s = reducer(store({ token: "t", authed: true }), { type: "gate", message: "token rejected" });
     expect(s).toMatchObject({ token: "t", authed: false, gateError: "token rejected" });
-  });
-});
-
-describe("log-line", () => {
-  it("appends under the cap", () => {
-    const s = reducer(store({ logLines: ["a"] }), { type: "log-line", line: "b" });
-    expect(s.logLines).toEqual(["a", "b"]);
-  });
-
-  it("keeps only the last LOG_CAP lines", () => {
-    const full = Array.from({ length: LOG_CAP }, (_, i) => String(i));
-    const s = reducer(store({ logLines: full }), { type: "log-line", line: "new" });
-    expect(s.logLines).toHaveLength(LOG_CAP);
-    expect(s.logLines[0]).toBe("1");
-    expect(s.logLines[LOG_CAP - 1]).toBe("new");
   });
 });
 

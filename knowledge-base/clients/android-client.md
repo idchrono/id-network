@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-02T16:08:20Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -183,7 +183,7 @@ The phone **consumes** exit-nodes advertised by other members (the server's embe
 
 Buffer-only by design — no database and no day files on Android (`IdNet.Storage` is never referenced from this app, so no native `libe_sqlite3` ever enters the APK). Two rings feed three logcat tags:
 
-- **Client.Core `AppLog`** carries everything Engine/DesktopApp/DNS-side logs; those lines ARE the SPA experience — they fan out as SSE `log` frames over the bridge and fill the Logs page (Live | Search) with copy/download (`GET /api/logs` answers from the ring only — no store attached is the documented buffer-only posture, exactly like a desktop run whose DB failed to open; `/api/logs/archive` answers a valid gzip of the ring slice, `POST /api/logs/clean` reports zero without creating any file, and `PUT /api/logs/level` moves the level switch for the current run but persists nothing — there is no settings.json on Android). On logcat this ring appears under tag `DOTNET` (the console mirror).
+- **Client.Core `AppLog`** carries everything Engine/DesktopApp/DNS-side logs; those lines ARE the SPA experience — the SPA's Logs page console queries them over the bridge (follow polls `GET /api/logs` every ~2 s) with .log/.gz downloads (`GET /api/logs` answers from the ring only — no store attached is the documented buffer-only posture, exactly like a desktop run whose DB failed to open; `/api/logs/archive` answers a valid gzip of the ring slice, `POST /api/logs/clean` reports zero without creating any file, and `PUT /api/logs/level` moves the level switch for the current run but persists nothing — there is no settings.json on Android). On logcat this ring appears under tag `DOTNET` (the console mirror).
 - **The Droid-side `AppLog`** ([AppLog.cs](../../src/IdNet.Client.Droid/AppLog.cs)) — 500-line ring + Serilog logcat sink, tag `idnet`, priorities d/i/w/e — holds shell/service/platform lines (notification texts double as log lines, DNS carrier ladder, the tunnel membership bake lines `app allowlist baked: …` / `app groups baked: …`). The old native Log screen is gone; read it with `adb logcat -s idnet`.
 - Per-frame UI-stack lines (dispatcher/event bridge/page console) go to their own tag `idnet-ui` ON PURPOSE — logging them into an AppLog that fans out as SSE `log` frames would feed itself.
 
