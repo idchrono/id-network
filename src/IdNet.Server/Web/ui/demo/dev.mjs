@@ -2,4 +2,10 @@
 // vite.config.ts load demo/plugin.ts (fixture-backed /api/*). An env var, not --mode: mode already selects the page here.
 // Set in-process so it works the same in cmd, PowerShell and sh without a cross-env dependency.
 process.env.IDNET_UI_DEMO = "1";
-await import(new URL("../node_modules/vite/bin/vite.js", import.meta.url).href);
+// vite's bin is not in its exports map, and workspace hoisting (plan #52 task 01) moved vite out of any
+// ./node_modules near here — resolve the package via its exported package.json, then take bin/ beside it.
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+const viteBin = join(dirname(createRequire(import.meta.url).resolve("vite/package.json")), "bin", "vite.js");
+await import(pathToFileURL(viteBin).href);

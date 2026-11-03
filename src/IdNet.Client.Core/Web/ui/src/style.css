@@ -1,53 +1,6 @@
-:root {
-  color-scheme: dark;
-  --bg: #101418;
-  --panel: #171d24;
-  --panel-2: #1d252e;
-  --line: #2a3542;
-  --text: #d7e0e9;
-  --dim: #7d8b99;
-  --accent: #4cc38a;
-  --accent-dim: #2c5c46;
-  --warn: #e0b34c;
-  --err: #e06c5c;
-  --err-dim: #6e3230; /* the active Disconnect button */
-  --warn-dim: #6b5626; /* reconnect banner border (badges lost theirs in the calm palette pass) */
-  --on-accent: #08130d; /* text on a filled accent background */
-  --on-err: #140806; /* text on a filled err background */
-  --tx: #5ca7e0; /* the sparkline's ↑ line (↓ uses --accent) */
-  --backdrop: rgba(5, 8, 11, .7);
-  --shadow: rgba(0, 0, 0, .4);
-  --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-
-  /* spacing / type / card metrics (plan client-web-ui-dashboard-redesign): scheme-independent — the light block below needs no mirror of these */
-  --s1: 4px; --s2: 8px; --s3: 12px; --s4: 16px; --s5: 20px; --s6: 24px; /* spacing scale */
-  --fs-sm: 11px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px;            /* type ramp — today's 11/13/15/20 px usages */
-  --r-card: 8px;                                                          /* card corner radius (.card-block) */
-}
-
-/* the light theme: the same variables, so every rule below follows the OS setting */
-@media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
-    --bg: #f4f6f8;
-    --panel: #ffffff;
-    --panel-2: #edf1f5;
-    --line: #d3dbe3;
-    --text: #1b252f;
-    --dim: #5b6977;
-    --accent: #1d8a57;
-    --accent-dim: #b9e2cc;
-    --warn: #946400;
-    --err: #c0392b;
-    --err-dim: #efc2bc;
-    --warn-dim: #dcc58a;
-    --on-accent: #ffffff;
-    --on-err: #ffffff;
-    --tx: #2a6fb0;
-    --backdrop: rgba(20, 30, 40, .35);
-    --shadow: rgba(0, 0, 0, .15);
-  }
-}
+/* design tokens (:root colours + dark/light themes + spacing/type/radius scales, --tx included) live
+   in @idnet/ui's themes.css, imported before this file in the entry (plan #52) — rules below just use
+   them. Layout-only :root vars (e.g. --connect-bar-h in the coarse-pointer block) stay here. */
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; }
@@ -66,27 +19,21 @@ h1 { font-size: 17px; margin: 0; font-weight: 600; }
 h1 .dim { font-weight: 400; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
 
-button {
-  font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
-  background: var(--panel-2); color: var(--text); padding: 6px 12px;
-}
-button:hover { border-color: var(--dim); }
-button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
-button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-button.ghost { background: transparent; }
-button.danger { color: var(--err); }
-button.danger:hover { border-color: var(--err); }
+/* button/input shared rules live in @idnet/ui's ui.css (imported in the entry before this file);
+   everything below is client-only override */
 button.big { font-size: 15px; padding: 9px 22px; }
 button.big.active { background: var(--err-dim); border-color: var(--err-dim); }
 button.big.active:hover { background: var(--err); border-color: var(--err); color: var(--on-err); }
 
-input, select {
+/* the client twin of ui.css's `input` box (the shared rule had been `input, select` — only this
+   SPA styles native selects, cf. the server's #logs-level one-off): same box, width from the old
+   second select rule */
+select {
   font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+  width: auto; min-width: 220px; max-width: 340px;
 }
-select { width: auto; min-width: 220px; max-width: 340px; }
-input:focus, select:focus { outline: none; border-color: var(--accent); }
-input.check { width: auto; }
+select:focus { outline: none; border-color: var(--accent); }
 
 /* ---- token gate ---- */
 .gate { height: 100%; display: flex; align-items: center; justify-content: center; }
@@ -313,10 +260,9 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 480px; max-width: calc(100vw - 40px); }
 .card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
 .card p { margin: 6px 0; font-size: 13px; }
-.card .field { margin: 12px 0 0; }
-.card .field label, .card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
-.card .check { margin: 12px 0 0; }
+/* .card .field / label / label.inline / .check moved to @idnet/ui's ui.css; the ProfileModal's
+   span twin of the label (.field-label) is client-only */
+.card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
 .card .field-row { display: flex; gap: 10px; }
 .card .field-row > div { flex: 1; }
 .card textarea {
@@ -328,7 +274,7 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 .card.page { width: auto; max-width: none; }
 #page-logs.page { margin: 18px; }        /* the position the server's main padding gives its card (the client has no padded main) */
 .card.page p { max-width: 70ch; }        /* mirrors the server: prose in the strip (.log-mgmt-warning) stays readable on wide screens */
-.card.page .field { max-width: 560px; }  /* mirrors the server: form controls (#logs-level-bar) stay compact inside the full-width panel */
+                                          /* .card.page .field moved to @idnet/ui's ui.css */
 .btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
 .btns .error { flex: 1; margin: 0; }
 

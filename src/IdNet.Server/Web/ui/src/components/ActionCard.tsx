@@ -3,6 +3,7 @@
 // function that keeps the modal open (the add-device link display — task 03), otherwise closes; rejection shows e.message.
 import { useState } from "react";
 import type { ReactNode } from "react";
+import { Button } from "@idnet/ui";
 import { useAdmin } from "../store";
 
 export default function ActionCard({
@@ -22,8 +23,9 @@ export default function ActionCard({
             <h2>{title}</h2>
             {children}
             <div className="btns">
-                <button
-                    className="primary"
+                {/* plan #52 task 05 pilot: the OK/cancel pair on @idnet/ui Button — variants render the same primary/ghost classes. */}
+                <Button
+                    variant="primary"
                     onClick={() => {
                         if (!onOk) return; // vanilla: card.run() never called → OK is inert
                         setErr("");
@@ -36,22 +38,16 @@ export default function ActionCard({
                     }}
                 >
                     OK
-                </button>
-                <button className="ghost" onClick={closeModal}>
+                </Button>
+                <Button variant="ghost" onClick={closeModal}>
                     cancel
-                </button>
+                </Button>
                 <p className="error">{errText}</p>
             </div>
         </div>
     );
 }
 
-// app.js:26 field(label, input) — the label/input pair inside cards.
-export function Field({ label, children }: { label: string; children: ReactNode }) {
-    return (
-        <div className="field">
-            <label>{label}</label>
-            {children}
-        </div>
-    );
-}
+// app.js:26 field(label, input) — the label/input pair inside cards. Lifted to @idnet/ui
+// (plan #52 task 04); this re-export keeps every `import { Field } from "./ActionCard"` working.
+export { Field } from "@idnet/ui";

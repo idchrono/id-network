@@ -1,0 +1,35 @@
+/* Shared component styles for BOTH web SPAs (plan #52 task 04) — the button / input / .field rule
+   blocks that were byte-identical in the two apps' style.css, moved verbatim. Anything that
+   diverged stays in the OWNING app's style.css as an override: server-only button.wide; client-only
+   the `select` twin of the input rule, button.big/.active, `.card .field .field-label`, the
+   `.card-block .field`/`.check` page-card twins and `.card .field-row`.
+   Consumers import this file explicitly — never from index.ts (the apps' tsc/vitest consume that
+   module) — right after @idnet/ui/themes.css and BEFORE the app stylesheet, matching the apps'
+   bundle order (themes → ui → app css) so app rules win on equal specificity. */
+
+button {
+  font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--text); padding: 6px 12px;
+}
+button:hover { border-color: var(--dim); }
+button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
+button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.ghost { background: transparent; }
+button.danger { color: var(--err); }
+button.danger:hover { border-color: var(--err); }
+
+input {
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
+}
+input:focus { outline: none; border-color: var(--accent); }
+input.check { width: auto; }
+
+/* Fields live inside a .card in both apps (modals + the .card.page tab cards), so the hooks keep
+   that scope; label.inline is the checkbox/radio row variant Field renders with `inline`. The
+   client's .card-block page cards have their own twin rules. */
+.card .field { margin: 12px 0 0; }
+.card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+.card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
+.card .check { margin: 12px 0 0; }
+.card.page .field { max-width: 560px; } /* form controls stay compact inside the full-width panel */

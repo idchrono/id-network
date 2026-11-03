@@ -4,6 +4,7 @@
 // the device's private key never reaches the UI (plan per-client-keys). Changing any of those means importing a new config. Save sends PUT /api/profiles/{id} with exactly {name}
 // (the endpoint 400s on any other key) and selects the renamed profile, as editing always did.
 import { useState } from "react";
+import { Input } from "@idnet/ui"; // plan #52 task 05 pilot: the one editable control of the modal on the shared primitive — bare input, no class, identical markup
 import Modal from "../../components/Modal";
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
@@ -42,7 +43,7 @@ export default function ProfileModal({ profile, onClose }: { profile: Profile; o
     <Modal title="Edit profile" onClose={onClose}>
       <div className="field">
         <label htmlFor="f-name">name</label>
-        <input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
       </div>
       <ReadOnlyRow id="f-host" label="server host" value={profile.host} />
       <div className="field-row">

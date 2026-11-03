@@ -1,4 +1,9 @@
 # Knowledge Base Update Log
+## 2026-11-04
+
+* **Update** (npm workspaces + @idnet/ui kit): [README](README.md), [server](server/server.md), [desktop-client](clients/desktop-client.md) — for [#52 Storybook + @idnet/ui shared component kit for both web UIs](https://github.com/idchrono/id-network/issues/52): the two `Web/ui` apps and the new `packages/ui` are npm workspaces of a root `package.json` (`idnet-ui`) with a single root `package-lock.json` — per-app lockfiles and per-app `npm ci` are gone, `scripts/ui-build.sh` stays the entry point (one root `npm ci` + `npm run build --workspace @idnet/client-ui|@idnet/server-ui`; dotnet builds still never need Node); `@idnet/ui` (source-only) owns `themes.css` (the one token home — dark `:root` default, OS light via `prefers-color-scheme`, `[data-theme]` pins any subtree), `ui.css` (shared button/input/.field rules, divergences stay as app overrides) and the `Button`/`Input`/`Field` primitives, migrating incrementally per the recipe in `packages/ui/README.md`; `@shared` (`src/IdNet.WebShared`) unchanged.
+* **Note** (Storybook): one **local** Storybook 10 at the repo root (`.storybook/`) renders the kit and both apps with a toolbar theme switch — `npm ci && npm run storybook` (:6006); nothing published, no CI (#52).
+
 ## 2026-11-03
 
 * **Update** (Logs tab parity): [file-logging](features/observability/file-logging.md) — for [#49 Remove the console's empty-state hint and render the client Logs page in the server's card geometry](https://github.com/idchrono/id-network/issues/49): the shared LogConsole no longer renders the "no matching lines — widen the window or clear the search." hint (a settled empty answer shows just the empty list), and the client Logs page root is now the card itself (`.page.card` mirroring the server tab's `div.card.page`, `.card-block` wrapper dropped) so both tabs are pixel-identical.
