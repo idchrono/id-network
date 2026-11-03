@@ -67,7 +67,7 @@ public sealed class DesktopApp
     /// live and reconciles through <see cref="PortForwardStore.Changed"/>. Null path = <c>~/.config/idnet/port-forwards.json</c>.</summary>
     public PortForwardStore PortForwards { get; }
 
-    /// <summary>The client self-update service (plan client-auto-update): offers come only from the selected update source's manifest
+    /// <summary>The client self-update service (plan client-auto-update): offers come only from the update source's manifest
     /// (plan client-update-sources #38), checked by this app's update-check loop. The web UI layer reads its state and runs downloads through it.</summary>
     public UpdateService Updates { get; }
 
@@ -170,13 +170,12 @@ public sealed class DesktopApp
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);
         Engine.LinkRestored += d => Stats.RecordLinkRestored(d.At, d.Downtime.TotalSeconds);
 
-        Updates = new UpdateService(); // plan client-auto-update; plan #38: the selected source's manifest is its only offer feed
-        UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #38: + the update sources
-        SeedUpdateSourcesFromProfiles();                          // plan #38: one-time v1 migration — BEFORE the selection is read below, so the first check already uses it
-        Updates.SourceProvider = () => UpdateSettings.SelectedSource; // every check reads the CURRENT selection — no host fallback leg
-        _checkedSource = UpdateSettings.SelectedSource;
-        UpdateSettings.SourcesChanged += OnUpdateSourcesChanged;  // a changed selection drops the old source's offer and checks the new one at once
-        Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = upsert the server's source + an immediate check (never an offer)
+        Updates = new UpdateService(); // plan client-auto-update; plan #53: the announced update source's manifest is its only offer feed
+        UpdateSettings = new UpdateSettings(updateSettingsPath);  // plan client-auto-update: persisted autoUpdate switch, default OFF (file absent); plan #53: + the single announcement-fed update source
+        Updates.SourceProvider = () => UpdateSettings.Source;     // every check reads the CURRENT source — no host fallback leg
+        _checkedSource = UpdateSettings.Source;
+        UpdateSettings.SourceChanged += OnUpdateSourceChanged;    // a replaced source drops the old one's offer and checks the new one at once
+        Engine.UpdateChanged += OnUpdateAnnouncement;             // an announcement = store its root as the source + an immediate check (never an offer)
         Updates.AutoUpdateEnabled = () => IsAutoUpdateEnabled;    // the service's auto-enable decision reads the EFFECTIVE value — CLI/env override > file (task 12 consumes it for the unattended path)
         Updates.Installer = ApplyStagedUpdateAsync;               // task 12: the unattended pipeline installs through THIS step too — platform install, identical to the manual button's path (no reconnect bookkeeping: restart restoration is desired state's job, plan client-desired-state-reconnect)
 
@@ -575,7 +574,6 @@ public sealed class DesktopApp
             PersistSelection(p.Id);
             ConnectionState.MarkConnected(p.Id); // plan client-desired-state-reconnect: record "wanted connected with THIS profile" — a synchronous write at REQUEST time, deliberately independent of Engine.SessionStarted, so a connect that passed validation but fails later during the handshake still leaves the desire standing (retry on the next restart)
             BumpDesireGeneration();              // plan startup-connect-self-heal: this request IS the first attempt of a fresh generation — any pending retry for an older one is superseded intent and dies, backoff paces from its first second again. Interactive restore, manual Connect and service-mode --config all funnel through here, so ONE condition covers every entry point
-            Volatile.Write(ref _sessionServerKey, p.ServerPubHex); // plan #38: the server this session registers with — its announcements upsert the source keyed by this key
         }
 
         return err;
@@ -846,10 +844,10 @@ public sealed class DesktopApp
         }
     }
 
-    // ---- the update-check trigger loop (plan #28; single selected source since plan client-update-sources #38) -------------
+    // ---- the update-check trigger loop (plan #28; single announcement-fed source since plan #53) ----------------------------
     // A second long-lived task drives UpdateService.CheckAsync (or the platform's OffMeshChecker override, task 06): once at start,
-    // on a periodic cadence, and right away when woken — by every announcement from the connected server (after its source was
-    // upserted) and by a change of the selected source. Checks run whether or not a session is live. They never stack — they run
+    // on a periodic cadence, and right away when woken — by every announcement from the connected server (after its root was stored
+    // as the update source) and by a change of that source. Checks run whether or not a session is live. They never stack — they run
     // sequentially on this one task, and _updateCheckRun also serializes manual POST /api/update/check presses against them.
     // Silence is the contract: CheckAsync swallows its own failures.
 
@@ -862,59 +860,24 @@ public sealed class DesktopApp
     private readonly object _updateCheckGate = new();     // guards the wake fields + _checkedSource: engine/settings threads write them from event handlers, the trigger task reads/writes them
     private TaskCompletionSource? _updateWakeTcs;         // this cycle's one-shot wake-up — RunContinuationsAsynchronously like the supervisor's: continuations must never run inside an engine event handler
     private bool _updatePendingWake;                      // delivery-loss cover across cycles, same flag trick as _pendingWake above: a wake landing while the loop was between waits still triggers exactly one check on the next take
-    private string? _checkedSource;                       // the selection the standing offer belongs to — a SourcesChanged that moves it resets the offer
-    private string? _sessionServerKey;                    // ServerPubHex of the profile the current/last session was requested with (Volatile) — keys the server's source on announcements
+    private string? _checkedSource;                       // the source the standing offer belongs to — a SourceChanged that moves it resets the offer
     private UpdateCheckRun? _updateCheckRun;              // the latest check (guarded by _updateCheckGate) — never two in flight (trigger task vs manual press); repeats are skipped, not queued behind each other
-    private long _updateCheckSeq;                         // start counter of checks (guarded by _updateCheckGate) — lets a source selection tell a check of the NEW selection from an older one
 
-    /// <summary>One started check: its start number and a completion a source selection can wait on.</summary>
-    private sealed class UpdateCheckRun(long seq)
+    /// <summary>One started check: its completion is the in-flight guard — TryRunUpdateCheckAsync checks it before starting and completes it on every exit.</summary>
+    private sealed class UpdateCheckRun
     {
-        public long Seq { get; } = seq;
         public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The manual "check now" entry (POST /api/update/check): runs one immediate check of the selected source unless one is
+    /// <summary>The manual "check now" entry (POST /api/update/check): runs one immediate check of the update source unless one is
     /// already running (no stacking — then this is a no-op, NOT an error: callers answer with the current snapshot either way).
     /// Completes once the check (if any) finished, so the caller's snapshot already reflects its offer.</summary>
     public Task CheckForUpdatesNowAsync() => TryRunUpdateCheckAsync();
 
-    /// <summary>The Updates card's source pick (POST /api/update/sources/select): selects <paramref name="url"/> (a moved selection
-    /// resets the standing offer and wakes the loop) and completes once a check that STARTED after the selection finished — its own,
-    /// or the woken loop's when that one won the race — so the caller's snapshot already reflects the new source. A check of the old
-    /// selection still running is waited out first (its result is dropped by UpdateService). Bounded: after a few lost races it
-    /// returns anyway. Invalid or unknown URL → <see cref="ArgumentException"/>, nothing changed.</summary>
-    public async Task SelectUpdateSourceAsync(string url)
-    {
-        long before;
-        lock (_updateCheckGate) { before = _updateCheckSeq; }
-        UpdateSettings.Select(url);
-        for (var attempt = 0; attempt < 4; attempt++)
-        {
-            if (await TryRunUpdateCheckAsync().ConfigureAwait(false))
-            {
-                return; // our own check read the new selection
-            }
-
-            UpdateCheckRun? running;
-            lock (_updateCheckGate) { running = _updateCheckRun; }
-            if (running is null)
-            {
-                continue;
-            }
-
-            await running.Done.Task.ConfigureAwait(false);
-            if (running.Seq > before)
-            {
-                return; // the loop's woken check started after the selection — it checked the new source
-            }
-        }
-    }
-
     /// <summary>The engine's announcement (registration / update-notify of the live session): recorded by UpdateService (never an
-    /// offer, plan #38), the announcing server's downloads root upserted as its source (keyed by the session profile's server key),
-    /// then the loop is woken for an immediate check of whatever is selected. A root another entry already holds (e.g. a manual one)
-    /// or an unusable URL is logged at debug — the check still runs. Null (the server publishes nothing) adds nothing.</summary>
+    /// offer, plan #38); its downloads root becomes THE persisted update source (plan #53 — every announcement replaces the last
+    /// root), then the loop is woken for an immediate check. An unusable root is logged at debug and never clears the standing
+    /// source; the check still runs. Null (the server publishes nothing) adds nothing.</summary>
     private void OnUpdateAnnouncement(UpdateAnnouncement? announcement)
     {
         Updates.OnAnnouncement(announcement);
@@ -923,65 +886,32 @@ public sealed class DesktopApp
             return;
         }
 
-        var serverKey = Volatile.Read(ref _sessionServerKey);
-        if (!string.IsNullOrWhiteSpace(serverKey))
+        try
         {
-            try
-            {
-                UpdateSettings.UpsertServer(serverKey, announcement.BaseUrl); // a selection change raised from here resets + wakes on its own; the wake below coalesces with it
-            }
-            catch (ArgumentException e)
-            {
-                AppLog.Debug($"update: announced source '{announcement.BaseUrl}' not stored — {e.Message}");
-            }
+            UpdateSettings.NormalizeSourceUrl(announcement.BaseUrl); // usability check first: only a truly unusable root gets the debug line below
+            UpdateSettings.SetSource(announcement.BaseUrl);          // the same root again stays quiet; a real change raised SourceChanged, which reset + woke on its own — the wake below coalesces with it
+        }
+        catch (ArgumentException e)
+        {
+            AppLog.Debug($"update: announced source '{announcement.BaseUrl}' not stored — {e.Message}");
         }
 
         WakeUpdateCheck();
     }
 
-    /// <summary>The one-time v1 migration (plan #38): while update-settings.json has never held a source list, each distinct legacy
-    /// <see cref="Profile.DownloadsUrl"/> becomes a <c>server</c> source keyed by that profile's raw <see cref="Profile.ServerPubHex"/>
-    /// (the same key announcements upsert by), the active profile's root is selected (else the first), and the list is persisted —
-    /// an empty one too, so this never runs again. <c>autoUpdate</c> is kept as it is in the file.</summary>
-    private void SeedUpdateSourcesFromProfiles()
+    /// <summary>The update source changed: the standing offer (and any staged artifact) belonged to the old root — reset it and
+    /// check the new one right away. Announcements naming the already-stored root never reach this (SetSource stayed quiet).</summary>
+    private void OnUpdateSourceChanged()
     {
-        if (UpdateSettings.SourcesInitialized)
-        {
-            return;
-        }
-
-        List<UpdateSource> entries;
-        string? selected;
-        lock (_gate)
-        {
-            entries = _profiles.Where(p => !string.IsNullOrWhiteSpace(p.DownloadsUrl))
-                .Select(p => new UpdateSource(p.DownloadsUrl!, UpdateSourceKind.Server, p.ServerPubHex)).ToList(); // InitializeSources drops invalid + duplicate roots
-            selected = _profiles.FirstOrDefault(p => p.Id == _activeId)?.DownloadsUrl;
-        }
-
-        UpdateSettings.InitializeSources(entries, selected);
-        if (UpdateSettings.SelectedSource is null && UpdateSettings.Sources.Count > 0)
-        {
-            UpdateSettings.Select(UpdateSettings.Sources[0].Url); // the active profile had no (usable) root — the first one stands in
-        }
-
-        AppLog.Info($"update: sources initialized from {entries.Count} legacy profile downloads url(s), selected '{UpdateSettings.SelectedSource ?? "none"}'");
-    }
-
-    /// <summary>The source list changed: when the SELECTION moved, the standing offer (and any staged artifact) belonged to the old
-    /// source — reset it and check the new one right away. Edits that keep the selection (another server added, a non-selected entry
-    /// removed) change nothing here.</summary>
-    private void OnUpdateSourcesChanged()
-    {
-        var selected = UpdateSettings.SelectedSource;
+        var source = UpdateSettings.Source;
         lock (_updateCheckGate)
         {
-            if (string.Equals(selected, _checkedSource, StringComparison.Ordinal))
+            if (string.Equals(source, _checkedSource, StringComparison.Ordinal))
             {
                 return;
             }
 
-            _checkedSource = selected;
+            _checkedSource = source;
         }
 
         Updates.Reset();
@@ -1022,7 +952,7 @@ public sealed class DesktopApp
                 return false; // one in flight — skipped, not queued
             }
 
-            run = _updateCheckRun = new UpdateCheckRun(++_updateCheckSeq);
+            run = _updateCheckRun = new UpdateCheckRun();
         }
 
         try
@@ -1043,7 +973,7 @@ public sealed class DesktopApp
         }
         finally
         {
-            run.Done.TrySetResult(); // frees the slot for the next check and releases a waiting source selection
+            run.Done.TrySetResult(); // frees the slot for the next check
         }
 
         return true;

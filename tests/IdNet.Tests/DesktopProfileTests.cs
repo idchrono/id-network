@@ -328,96 +328,17 @@ public class DesktopProfileTests
         finally { File.Delete(path); }
     }
 
-    // ---- plan #38: downloadsUrl is gone from configs; v1 profiles seed the update-source list once ------------------------
-
-    private const string KeyA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    private const string KeyB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-    /// <summary>A profiles.json exactly as a v1 (#28) client wrote it: PascalCase profiles, the legacy DownloadsUrl key where the
-    /// imported config carried one.</summary>
-    private static string V1Profile(string id, string serverPub, string? downloadsUrl) =>
-        $$"""{"Id":"{{id}}","Name":"{{id}}","Host":"192.0.2.4","TcpPort":7443,"UdpPort":7443,"ServerPubHex":"{{serverPub}}","NodeKeyHex":"{{new string('0', 64)}}","ClientId":"c-{{id}}","Network":"work","DeviceName":"{{id}}"{{(downloadsUrl is null ? "" : $",\"DownloadsUrl\":\"{downloadsUrl}\"")}}}""";
+    // ---- plan #53: downloadsUrl is gone from configs AND from profiles — imports ignore it, announcements feed the source ---------
 
     private static DesktopApp UpgradedApp(string profiles, string updates) =>
         new(profiles, accessRulesPath: TempPath(), connectionStatePath: TempPath(), updateSettingsPath: updates,
             manifestFetcher: _ => Task.FromResult<string?>(null)); // the start-of-life check must not leave the machine
 
     [Fact]
-    public void Upgrade_Seeds_Each_Profiles_Downloads_Root_As_A_Server_Source_Once_And_Keeps_AutoUpdate()
-    {
-        var (profiles, updates) = (TempPath(), TempPath());
-        try
-        {
-            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, "https://a.example/downloads/")}},{{V1Profile("p2", KeyB, "https://B.example/downloads")}}],"Active":"p2"}""");
-            File.WriteAllText(updates, """{ "autoUpdate": true }"""); // v1 update-settings.json: no sources key
-
-            var app = UpgradedApp(profiles, updates);
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(updates));
-                var root = doc.RootElement;
-                Assert.True(root.GetProperty("autoUpdate").GetBoolean());
-                var sources = root.GetProperty("sources").EnumerateArray()
-                    .Select(e => (e.GetProperty("url").GetString(), e.GetProperty("kind").GetString(), e.GetProperty("serverKey").GetString())).ToList();
-                Assert.Equal([("https://a.example/downloads/", "server", KeyA), ("https://b.example/downloads/", "server", KeyB)], sources);
-                Assert.Equal("https://b.example/downloads/", root.GetProperty("selectedSource").GetString()); // the ACTIVE profile's root, not the first
-
-                app.UpdateSettings.Remove("https://a.example/downloads/"); // the user prunes the list after the upgrade
-            }
-            finally { app.Dispose(); }
-
-            var restarted = UpgradedApp(profiles, updates); // the legacy roots are still in profiles.json — they must not come back
-            try
-            {
-                Assert.Equal(["https://b.example/downloads/"], restarted.UpdateSettings.Sources.Select(x => x.Url));
-                Assert.Equal("https://b.example/downloads/", restarted.UpdateSettings.SelectedSource);
-            }
-            finally { restarted.Dispose(); }
-        }
-        finally { File.Delete(profiles); File.Delete(updates); }
-    }
-
-    [Fact]
-    public void Upgrade_Selects_The_First_Root_When_The_Active_Profile_Has_None()
-    {
-        var (profiles, updates) = (TempPath(), TempPath());
-        try
-        {
-            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, "https://a.example/downloads/")}},{{V1Profile("p2", KeyB, null)}}],"Active":"p2"}""");
-            var app = UpgradedApp(profiles, updates); // no update-settings.json at all: a v1 machine that never touched the switch
-            try
-            {
-                Assert.Equal([new UpdateSource("https://a.example/downloads/", UpdateSourceKind.Server, KeyA)], app.UpdateSettings.Sources);
-                Assert.Equal("https://a.example/downloads/", app.UpdateSettings.SelectedSource);
-                Assert.False(app.UpdateSettings.AutoUpdate);
-            }
-            finally { app.Dispose(); }
-        }
-        finally { File.Delete(profiles); File.Delete(updates); }
-    }
-
-    [Fact]
-    public void Upgrade_Without_Legacy_Roots_Persists_An_Empty_Initialized_List()
-    {
-        var (profiles, updates) = (TempPath(), TempPath());
-        try
-        {
-            File.WriteAllText(profiles, $$"""{"Profiles":[{{V1Profile("p1", KeyA, null)}}],"Active":"p1"}""");
-            File.WriteAllText(updates, """{ "autoUpdate": true }""");
-            UpgradedApp(profiles, updates).Dispose();
-
-            using var doc = JsonDocument.Parse(File.ReadAllText(updates));
-            Assert.Empty(doc.RootElement.GetProperty("sources").EnumerateArray()); // "initialized, empty" — the migration is spent
-            Assert.True(doc.RootElement.GetProperty("autoUpdate").GetBoolean());
-        }
-        finally { File.Delete(profiles); File.Delete(updates); }
-    }
-
-    [Fact]
     public void A_V1_Config_Carrying_DownloadsUrl_Imports_And_The_Root_Is_Not_Kept()
     {
         // Configs minted by a #28 server still carry downloadsUrl: the import must succeed, and the value must reach neither the
-        // profile store nor the update-source list (the server's root arrives through its announcement instead).
+        // profile store nor the update source (the server's root arrives through its announcement instead).
         var (profiles, updates) = (TempPath(), TempPath());
         try
         {
@@ -428,9 +349,9 @@ public class DesktopProfileTests
                 Assert.Contains("downloadsUrl", v1);
                 var imported = app.ImportConfig(v1);
                 Assert.Equal("office-pc", imported.Name);
-                Assert.Null(imported.DownloadsUrl);
-                Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(profiles));
-                Assert.Empty(app.UpdateSettings.Sources);
+                Assert.DoesNotContain("downloadsUrl", File.ReadAllText(profiles)); // ignored on read…
+                Assert.DoesNotContain("DownloadsUrl", File.ReadAllText(profiles)); // …and not persisted either — the Profile record has no such field any more
+                Assert.Null(app.UpdateSettings.Source);                            // and it seeds no update source
             }
             finally { app.Dispose(); }
         }

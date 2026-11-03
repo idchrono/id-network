@@ -49,7 +49,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 ## Feature: client updates (`features/client-updates/`)
 
 * [Public downloads endpoint (server artifact hosting)](features/client-updates/downloads-endpoint.md) — The server's one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate; no own port since #40) serving client artifacts + manifest.json (shared wire model with clients since plan #28), with releases published and rolled back from the admin UI; the root it announces to clients is the configurable public update source (plan #38).
-* [Client self-update & auto update](features/client-updates/client-self-update.md) — How desktop and Android clients keep a persisted list of update sources and take new versions ONLY from the selected source's manifest.json (connected server's root auto-added; its announcement triggers checks + a hash cross-check), verify against the offer's SHA-256
+* [Client self-update & auto update](features/client-updates/client-self-update.md) — How desktop and Android clients read new versions ONLY from the ONE persisted update source — the connected server's announced downloads root, refreshed by every announcement (it triggers checks + a hash cross-check) — verify against the offer's SHA-256
  and atomically install new builds; manual Update vs opt-in auto update; desired-state reconnect across restarts.
 * [Windows service self-update restart follow-up](features/client-updates/windows-service-self-update-restart-followup.md) *(draft)* — Live 2026-10-18 verification of the Windows service self-update restart: install and self-stop work, SCM recovery needed `sc failureflag` (implemented, live retest pending).
 

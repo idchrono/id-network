@@ -56,7 +56,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
                  CapturedDomainsFile.cs UpdateSettings.cs ConnectionStateStore.cs   # ConnectionStateStore: persisted desired connection state
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
-  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the selected update source's manifest, plan #38) + verified download, atomic replace/restart helpers
+  Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)

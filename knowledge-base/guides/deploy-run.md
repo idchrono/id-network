@@ -158,8 +158,8 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   reproducible stamps; rollback is a re-run built from the older source state (data — the server key included — and web token survive).
   Clients can update themselves independently of server deploys: a release published through the admin UI is announced
   live over the control channel (`update-notify`) and at each new registration from the hot-reloaded catalog, and that
-  announcement makes connected clients check their selected update source at once — the server's own root, which they
-  add automatically on connect, unless the user picked another — so they pick it up without reconnecting
+  announcement makes connected clients check their update source at once — the server's own root, which every connect
+  stores as that ONE source — so they pick it up without reconnecting
   ([client self-update](../features/client-updates/client-self-update.md)). Which root the server announces (e.g.
   `https://<domain>/downloads/` behind a reverse proxy) is its public update source — set on the admin Downloads page or
   pinned with `--public-downloads-url` / `IDNET_PUBLIC_DOWNLOADS_URL` (a loopback host is refused); with neither, it is

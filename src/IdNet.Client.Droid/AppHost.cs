@@ -83,10 +83,10 @@ public static class AppHost
         app.Apps = new PackageManagerAppInventory(context);
         app.UpdateHost = new ApkUpdateHost();
         // Plan #28 task 06: point DesktopApp's shared update-check loop at the APK flow instead of desktop's RID-based UpdateService check —
-        // RidForThisMachine() is null on Android, so without this override manifest offers would never reach the installer path. Plan #38:
-        // the selected update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
-        // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), upserts the server's source and wakes this loop;
-        // the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
-        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.SelectedSource, app.Updates.LastAnnouncement);
+        // RidForThisMachine() is null on Android, so without this override manifest offers would never reach the installer path. Plan #53:
+        // the announced update source is the only origin of offers. Registration announcements are NOT wired here: DesktopApp's own
+        // Engine.UpdateChanged handler records them (UpdateService.LastAnnouncement), stores the announced root as the source and wakes
+        // this loop; the recorded announcement is handed over for the hash cross-check of an offer from the connected server's own root.
+        app.OffMeshChecker = () => UpdateFlow.CheckAsync(app.UpdateSettings.Source, app.Updates.LastAnnouncement);
     }
 }

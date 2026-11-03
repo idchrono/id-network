@@ -6,7 +6,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The Android offer surface (plan #28 task 06, plan #38): UpdateFlow.CheckAsync fetches the SELECTED update source's manifest.json and
+/// <summary>The Android offer surface (plan #28 task 06, plans #38/#53): UpdateFlow.CheckAsync fetches the update source's manifest.json and
 /// decides through the pure ApkUpdate.SelectOfferFromManifest + ApkUpdate.AnnouncedHashConflict, which live in the linked
 /// src/IdNet.Client.Droid/ApkUpdate.cs and so run on the host runner. Every no-offer case answers null WITHOUT throwing; an offer is the
 /// strictly-newer android artifact of that source, verified later against the manifest's own hash — unless the connected server's announcement
@@ -16,7 +16,7 @@ public class ApkUpdateOffMeshTests
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
     private const string Newer = "2099.12.31.235959";   // strictly newer than any real stamp (and than a dev build's "dev")
     private const string Older = "2025.12.31.235959";
-    private const string Base = "https://dl.example.test/downloads"; // a selected https update source, trailing slash variants tested below
+    private const string Base = "https://dl.example.test/downloads"; // an https update source, trailing slash variants tested below
     private const string ServerRoot = "http://203.0.113.7:8789/downloads/"; // the connected server's own (cleartext) downloads root, as its announcement carries it
 
     private static readonly byte[] ApkBytes = [1, 2, 3, 4, 5, 6, 7, 8]; // stand-in APK payload — the hash checks are content-agnostic
@@ -108,7 +108,7 @@ public class ApkUpdateOffMeshTests
             BaseUrl = ServerRoot,
             Artifacts = new Dictionary<string, string> { ["linux-x64"] = tampered, ["android"] = real },
         };
-        var selected = ServerRoot.TrimEnd('/'); // UpdateFlow.CheckAsync hands the selected source over without its trailing slash
+        var selected = ServerRoot.TrimEnd('/'); // UpdateFlow.CheckAsync hands the update source over without its trailing slash
 
         var honest = ApkUpdate.SelectOfferFromManifest(Manifest(Newer, (Newer, [Android(Newer, real)])), selected, Current)!;
         Assert.Equal($"{selected}/{Newer}/idnet-android.apk", honest.Url);                 // an http source is a source like any other

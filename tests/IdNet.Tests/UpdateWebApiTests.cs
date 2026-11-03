@@ -61,14 +61,14 @@ public class UpdateWebApiTests
             Http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(30) }; // a run includes the loopback download
         }
 
-        /// <summary>Lands an offer the production way (plan #38): <paramref name="baseUrl"/> becomes the selected source (its manifest,
-        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the selection change wakes the
+        /// <summary>Lands an offer the production way (plan #53): <paramref name="baseUrl"/> becomes the update source (its manifest,
+        /// answered through the fetcher seam, lists <see cref="Newer"/> with <paramref name="sha256"/>); the source change wakes the
         /// app's own check, which lands the offer. Returns once it stands.</summary>
         public async Task SeedOfferAsync(string baseUrl, string sha256)
         {
             App.Updates.ManifestFetcher = url => Task.FromResult<string?>(url == baseUrl + "manifest.json"
                 ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", sha256)) : null);
-            App.UpdateSettings.Add(baseUrl);
+            App.UpdateSettings.SetSource(baseUrl);
             await ControlClient.WaitUntilAsync(() => App.Updates.Update is not null, CancellationToken.None, 10_000);
         }
 
@@ -160,6 +160,10 @@ public class UpdateWebApiTests
         Assert.False(root.TryGetProperty("version", out _));
         Assert.False(root.TryGetProperty("url", out _));
         Assert.False(root.TryGetProperty("error", out _));
+        Assert.False(root.TryGetProperty("sources", out _));        // the list projection is gone (plan #53)…
+        Assert.False(root.TryGetProperty("selectedSource", out _)); // …and with no source the source pair is absent too
+        Assert.False(root.TryGetProperty("source", out _));
+        Assert.False(root.TryGetProperty("sourceInsecure", out _));
 
         var res = await fx.UnauthAsync("/api/update"); // and the run endpoint shares the gate
         Assert.Equal(HttpStatusCode.Unauthorized, res.StatusCode);
@@ -168,7 +172,7 @@ public class UpdateWebApiTests
     }
 
     [Fact]
-    public async Task Get_Update_Reflects_The_Selected_Sources_Offer()
+    public async Task Get_Update_Reflects_The_Update_Sources_Offer()
     {
         await using var fx = new Fixture();
         await fx.SeedOfferAsync("http://203.0.113.7:8789/downloads/", Sha(new byte[] { 1 })); // no download needed to read state
@@ -178,6 +182,10 @@ public class UpdateWebApiTests
         Assert.Equal(Newer, root.GetProperty("version").GetString());
         Assert.Equal(Newer, root.GetProperty("latestVersion").GetString());
         Assert.Equal($"http://203.0.113.7:8789/downloads/{Newer}/idnet-client-linux-x64", root.GetProperty("url").GetString()); // the manifest's file name appended to the source root + stamp dir
+        Assert.Equal("http://203.0.113.7:8789/downloads/", root.GetProperty("source").GetString()); // the ONE source rides the snapshot (plan #53)…
+        Assert.True(root.GetProperty("sourceInsecure").GetBoolean()); // …http:// → the card's "not protected by TLS" badge
+        Assert.False(root.TryGetProperty("sources", out _));
+        Assert.False(root.TryGetProperty("selectedSource", out _)); // the list keys are gone
         Assert.False(root.TryGetProperty("error", out _));
 
         // without a token even the trigger is closed
@@ -322,7 +330,7 @@ public class UpdateWebApiTests
     public async Task Post_Settings_Rejects_Bad_Bodies_Cleanly_And_Persists_Nothing()
     {
         await using var fx = new Fixture();
-        var before = File.ReadAllText(fx.UpdateSettingsPath); // start-up wrote the initialized (empty) source list (plan #38 migration)
+        Assert.False(File.Exists(fx.UpdateSettingsPath)); // start-up writes no file any more (plan #53: no seeding) — and nothing below may create one
 
         foreach (var bad in new[] { "{}", """{ "autoUpdate": "yes" }""", """{ "autoUpdate": null }""", "{ not json" })
         {
@@ -332,124 +340,25 @@ public class UpdateWebApiTests
             Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString())); // a clean { error } message every time
         }
 
-        Assert.Equal(before, File.ReadAllText(fx.UpdateSettingsPath)); // no rejected body reached disk…
+        Assert.False(File.Exists(fx.UpdateSettingsPath)); // no rejected body reached disk — not even a file was created…
         var root = await fx.GetUpdateAsync();
         Assert.False(root.GetProperty("autoUpdate").GetBoolean()); // …and the switch still reads OFF
     }
 
-    // ---- POST /api/update/sources[/select|/remove] — the update-source list (plan client-update-sources #38) ------------------
-
-    private static async Task<JsonElement> OkSnapshotAsync(HttpResponseMessage res)
-    {
-        var text = await res.Content.ReadAsStringAsync();
-        Assert.True(res.StatusCode == HttpStatusCode.OK, $"{(int)res.StatusCode}: {text}");
-        return JsonDocument.Parse(text).RootElement.Clone();
-    }
-
-    private static string[] SourceUrls(JsonElement snapshot) => [.. snapshot.GetProperty("sources").EnumerateArray().Select(s => s.GetProperty("url").GetString()!)];
+    // ---- source-editing routes gone (plan #53): the update source is the connected server's announcement — read-only, nothing to edit --
 
     [Fact]
-    public async Task Add_Lists_The_Source_As_Selected_Persists_It_And_Marks_Http_Insecure()
+    public async Task Post_Source_Editing_Routes_Answer_Method_Not_Allowed_And_Nothing_Is_Edited()
     {
+        // Yesterday's add/select/remove presses hit unregistered routes. The SPA catch-all makes every path "known", so the desktop
+        // adapter's unknown-route answer is the 405 the profile-create-gone golden pins for POST /api/profiles (the plan's "404" is the
+        // Android dispatcher's answer — this host cannot produce it without redesigning the fallback); no snapshot rides back.
         await using var fx = new Fixture();
-        var fresh = await fx.GetUpdateAsync();
-        Assert.Empty(fresh.GetProperty("sources").EnumerateArray()); // fresh client: an empty list, nothing selected
-        Assert.False(fresh.TryGetProperty("selectedSource", out _));
-
-        var root = await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", """{ "url": "HTTPS://Vpn.Example.com/downloads" }"""));
-        var first = Assert.Single(root.GetProperty("sources").EnumerateArray());
-        Assert.Equal("https://vpn.example.com/downloads/", first.GetProperty("url").GetString()); // normalized: scheme/host lower-cased, trailing slash
-        Assert.Equal("manual", first.GetProperty("kind").GetString());
-        Assert.False(first.GetProperty("insecure").GetBoolean());
-        Assert.Equal("https://vpn.example.com/downloads/", root.GetProperty("selectedSource").GetString()); // the first source auto-selects
-
-        root = await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", """{ "url": "http://203.0.113.7:8789/downloads/" }"""));
-        var http = root.GetProperty("sources").EnumerateArray().Single(s => s.GetProperty("url").GetString() == "http://203.0.113.7:8789/downloads/");
-        Assert.True(http.GetProperty("insecure").GetBoolean()); // the card's "HTTP — not protected by TLS" badge
-        Assert.Equal("https://vpn.example.com/downloads/", root.GetProperty("selectedSource").GetString()); // a second add keeps the selection
-
-        var reloaded = new IdNet.Client.Storage.UpdateSettings(fx.UpdateSettingsPath); // what the next client start reads
-        Assert.Equal(["https://vpn.example.com/downloads/", "http://203.0.113.7:8789/downloads/"], reloaded.Sources.Select(s => s.Url));
-        Assert.Equal("https://vpn.example.com/downloads/", reloaded.SelectedSource);
-    }
-
-    [Fact]
-    public async Task Invalid_Duplicate_Or_Unknown_Urls_Are_Rejected_And_Nothing_Is_Persisted()
-    {
-        await using var fx = new Fixture();
-        await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", """{ "url": "https://vpn.example.com/downloads/" }"""));
-        var before = File.ReadAllText(fx.UpdateSettingsPath);
-
-        var rejected = new (string Path, string Body)[]
+        foreach (var path in new[] { "/api/update/sources", "/api/update/sources/select", "/api/update/sources/remove" })
         {
-            ("/api/update/sources", """{ "url": "ftp://vpn.example.com/downloads/" }"""),   // not http(s)
-            ("/api/update/sources", """{ "url": "downloads/" }"""),                         // relative
-            ("/api/update/sources", """{ "url": "" }"""),
-            ("/api/update/sources", """{ "url": 5 }"""),                                    // wrong type
-            ("/api/update/sources", "{}"),                                                  // missing key
-            ("/api/update/sources", "{ not json"),                                          // garbage
-            ("/api/update/sources", """{ "url": "HTTPS://VPN.example.com/downloads" }"""),  // duplicate after normalization
-            ("/api/update/sources/select", """{ "url": "https://other.example.com/downloads/" }"""), // unknown
-            ("/api/update/sources/remove", """{ "url": "https://other.example.com/downloads/" }"""), // unknown
-            ("/api/update/sources/select", """{ "url": "not a url" }"""),
-        };
-        foreach (var (path, body) in rejected)
-        {
-            var res = await fx.PostJsonAsync(path, body);
-            Assert.True(res.StatusCode == HttpStatusCode.BadRequest, $"{path} {body} → {(int)res.StatusCode}");
-            using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
-            Assert.False(string.IsNullOrEmpty(doc.RootElement.GetProperty("error").GetString())); // a clean { error } message every time
+            var res = await fx.PostJsonAsync(path, """{ "url": "https://vpn.example.com/downloads/" }""");
+            Assert.True(res.StatusCode == HttpStatusCode.MethodNotAllowed, $"{path} → {(int)res.StatusCode}");
+            Assert.Empty(await res.Content.ReadAsStringAsync()); // nothing ran, nothing persisted, no snapshot in the body
         }
-
-        Assert.Equal(before, File.ReadAllText(fx.UpdateSettingsPath)); // no rejected request reached disk…
-        var root = await fx.GetUpdateAsync();
-        Assert.Equal(["https://vpn.example.com/downloads/"], SourceUrls(root)); // …and the list is as it was
-        Assert.Equal("https://vpn.example.com/downloads/", root.GetProperty("selectedSource").GetString());
-    }
-
-    [Fact]
-    public async Task Select_Answers_After_A_Check_Of_The_New_Source()
-    {
-        await using var fx = new Fixture();
-        const string a = "https://a.example.com/downloads/";
-        const string b = "http://203.0.113.7:8789/downloads/";
-        var fetched = new System.Collections.Concurrent.ConcurrentQueue<string>();
-        fx.App.Updates.ManifestFetcher = url =>
-        {
-            fetched.Enqueue(url);
-            return Task.FromResult<string?>(url == b + "manifest.json" ? TestManifests.Json(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(new byte[] { 2 }))) : null); // A publishes nothing newer, B does
-        };
-        await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", $$"""{ "url": "{{a}}" }"""));
-        await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", $$"""{ "url": "{{b}}" }"""));
-
-        var root = await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources/select", $$"""{ "url": "{{b}}" }"""));
-        Assert.Equal(b, root.GetProperty("selectedSource").GetString());
-        Assert.Contains(b + "manifest.json", fetched); // the new source was fetched before the answer…
-        Assert.Equal("update-available", root.GetProperty("state").GetString()); // …so the reply already carries its offer
-        Assert.Equal($"{b}{Newer}/idnet-client-linux-x64", root.GetProperty("url").GetString());
-
-        using var file = JsonDocument.Parse(File.ReadAllText(fx.UpdateSettingsPath));
-        Assert.Equal(b, file.RootElement.GetProperty("selectedSource").GetString()); // the selection is persisted
-    }
-
-    [Fact]
-    public async Task Removing_The_Selected_Source_Leaves_No_Selection_And_No_Check_Fetches_Anything()
-    {
-        await using var fx = new Fixture();
-        const string kept = "https://kept.example.com/downloads/";
-        const string stub = "http://203.0.113.7:8789/downloads/";
-        await fx.SeedOfferAsync(stub, Sha(new byte[] { 3 })); // stub becomes the selected source and its offer stands
-        await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources", $$"""{ "url": "{{kept}}" }"""));
-
-        var root = await OkSnapshotAsync(await fx.PostJsonAsync("/api/update/sources/remove", $$"""{ "url": "{{stub}}" }"""));
-        Assert.Equal([kept], SourceUrls(root));
-        Assert.False(root.TryGetProperty("selectedSource", out _)); // null → omitted: nothing is selected
-        Assert.Equal("up-to-date", root.GetProperty("state").GetString()); // the removed source's offer went with it
-        Assert.False(root.TryGetProperty("version", out _));
-
-        var fetches = 0;
-        fx.App.Updates.ManifestFetcher = _ => { Interlocked.Increment(ref fetches); return Task.FromResult<string?>(null); };
-        await OkSnapshotAsync(await fx.SendAsync(HttpMethod.Post, "/api/update/check"));
-        Assert.Equal(0, fetches); // with no selection a check fetches nothing
     }
 }

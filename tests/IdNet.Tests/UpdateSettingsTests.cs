@@ -4,9 +4,10 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The update-settings.json store (plan client-auto-update task 11): default OFF everywhere, atomic + 0600 writes
-/// like its siblings, corrupt-file safe fallback — and the CLI/env half of the precedence chain (--auto-update flag &gt;
-/// IDNET_AUTO_UPDATE env &gt; this file), asserted at CliOptions level: Parse carries only the first two slots, null = "the file decides".</summary>
+/// <summary>The update-settings.json store (plan client-auto-update task 11; single announcement-fed source since plan #53):
+/// default OFF everywhere, the one normalized + persisted source, atomic + 0600 writes like its siblings, corrupt-file safe
+/// fallback — and the CLI/env half of the precedence chain (--auto-update flag &gt; IDNET_AUTO_UPDATE env &gt; this file),
+/// asserted at CliOptions level: Parse carries only the first two slots, null = "the file decides".</summary>
 public class UpdateSettingsTests
 {
     private static string TempPath() => Path.Combine(Directory.CreateTempSubdirectory("idnet-update-settings-").FullName, "update-settings.json");
@@ -14,10 +15,12 @@ public class UpdateSettingsTests
     // ---- store ---------------------------------------------------------------------------------------------
 
     [Fact]
-    public void Absent_File_Defaults_To_Off()
+    public void Absent_File_Defaults_To_Off_And_No_Source()
     {
         var path = TempPath(); // never written — fresh machine
-        Assert.False(new UpdateSettings(path).AutoUpdate);
+        var store = new UpdateSettings(path);
+        Assert.False(store.AutoUpdate);
+        Assert.Null(store.Source); // nothing has ever been announced → checks fetch nothing
         Assert.Equal("update-settings.json", Path.GetFileName(UpdateSettings.DefaultPath)); // the plan's file name, resolved through ConfigPaths like every sibling store
     }
 
@@ -46,14 +49,15 @@ public class UpdateSettingsTests
     }
 
     [Fact]
-    public void Corrupt_File_Falls_Back_To_Off_And_The_Next_Save_Repairs_It()
+    public void Corrupt_File_Falls_Back_To_Defaults_And_The_Next_Save_Repairs_It()
     {
-        // Documented behaviour: a corrupt/unreadable file reads as OFF (the safe default — auto update must never survive garbage), and the next save rewrites valid JSON over it.
+        // Documented behaviour: a corrupt/unreadable file reads as OFF with no source (the safe default — auto update must never survive garbage), and the next save rewrites valid JSON over it.
         var path = TempPath();
         File.WriteAllText(path, "{ this is not json ]");
 
         var store = new UpdateSettings(path);
         Assert.False(store.AutoUpdate);
+        Assert.Null(store.Source);
 
         store.SetAutoUpdate(true); // the repair write: memory was authoritative, disk gets a fresh valid file
         using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
@@ -70,126 +74,107 @@ public class UpdateSettingsTests
         Assert.False(new UpdateSettings(path).AutoUpdate);
     }
 
-    // ---- update sources (plan client-update-sources) -------------------------------------------------------------------
-
-    private const string ServerA = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
-    private const string ServerB = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2";
+    // ---- the single announcement-fed update source (plan #53) --------------------------------------------------
 
     [Fact]
-    public void Added_Source_Auto_Selects_And_Survives_A_Restart_With_AutoUpdate_Kept()
+    public void SetSource_Normalizes_Persists_And_Survives_A_Reload_With_AutoUpdate_Kept()
     {
         var path = TempPath();
         var store = new UpdateSettings(path);
         store.SetAutoUpdate(true);
         var changes = 0;
-        store.SourcesChanged += () => changes++;
+        store.SourceChanged += () => changes++;
 
-        var added = store.Add("HTTPS://Vpn.Example.com/downloads"); // what a user types: odd case, no trailing slash
+        Assert.True(store.SetSource("HTTPS://VPN.Example.com/downloads")); // what a server announces: odd case, no trailing slash
 
-        Assert.Equal("https://vpn.example.com/downloads/", added.Url);
-        Assert.Equal("https://vpn.example.com/downloads/", store.SelectedSource); // the first source auto-selects
+        Assert.Equal("https://vpn.example.com/downloads/", store.Source);
         Assert.Equal(1, changes);
 
-        var reloaded = new UpdateSettings(path); // client restart
-        Assert.True(reloaded.SourcesInitialized);
-        Assert.True(reloaded.AutoUpdate);
-        Assert.Equal([new UpdateSource("https://vpn.example.com/downloads/", UpdateSourceKind.Manual, null)], reloaded.Sources);
-        Assert.Equal("https://vpn.example.com/downloads/", reloaded.SelectedSource);
+        using (var doc = JsonDocument.Parse(File.ReadAllText(path))) // the plan's file shape
+        {
+            Assert.Equal("https://vpn.example.com/downloads/", doc.RootElement.GetProperty("source").GetString());
+        }
 
-        using var doc = JsonDocument.Parse(File.ReadAllText(path)); // the plan's file shape
-        Assert.Equal("manual", doc.RootElement.GetProperty("sources")[0].GetProperty("kind").GetString());
-        Assert.Equal("https://vpn.example.com/downloads/", doc.RootElement.GetProperty("selectedSource").GetString());
+        var reloaded = new UpdateSettings(path); // client restart
+        Assert.Equal("https://vpn.example.com/downloads/", reloaded.Source);
+        Assert.True(reloaded.AutoUpdate);
+    }
+
+    [Fact]
+    public void Setting_The_Same_Root_Again_Changes_Nothing()
+    {
+        var path = TempPath();
+        var store = new UpdateSettings(path);
+        store.SetSource("https://vpn.example.com/downloads/");
+        var before = File.ReadAllText(path);
+        var changes = 0;
+        store.SourceChanged += () => changes++;
+
+        Assert.False(store.SetSource("HTTPS://vpn.example.COM/downloads")); // one root, typed the other way — no write, no event
+
+        Assert.Equal(before, File.ReadAllText(path));
+        Assert.Equal(0, changes);
     }
 
     [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
     [InlineData("ftp://vpn.example.com/downloads/")]
     [InlineData("vpn.example.com/downloads/")]
-    [InlineData("")]
-    [InlineData("HTTPS://VPN.EXAMPLE.COM/downloads")] // the existing source after normalization (scheme/host case, trailing slash)
-    public void Invalid_Or_Duplicate_Url_Is_Rejected_And_Nothing_Is_Persisted(string candidate)
+    [InlineData("https://user:pw@vpn.example.com/downloads/")]
+    public void An_Unusable_Announced_Root_Never_Clears_The_Source(string? candidate)
     {
         var path = TempPath();
-        new UpdateSettings(path).Add("https://vpn.example.com/downloads/");
-        var before = File.ReadAllText(path);
         var store = new UpdateSettings(path);
+        store.SetSource("https://vpn.example.com/downloads/"); // a known root stands
+        var before = File.ReadAllText(path);
         var changes = 0;
-        store.SourcesChanged += () => changes++;
+        store.SourceChanged += () => changes++;
 
-        Assert.Throws<ArgumentException>(() => store.Add(candidate));
+        Assert.False(store.SetSource(candidate)); // the announcement the operator meant "off" — the learned root survives (plan #53 decision)
 
+        Assert.Equal("https://vpn.example.com/downloads/", store.Source);
         Assert.Equal(before, File.ReadAllText(path));
-        Assert.Single(store.Sources);
         Assert.Equal(0, changes);
     }
 
     [Fact]
-    public void Server_Moving_Its_Root_Updates_Its_Entry_In_Place_And_The_Selection_Follows()
+    public void A_New_Root_Replaces_The_Old_One_And_Fires_The_Event()
     {
         var path = TempPath();
         var store = new UpdateSettings(path);
-        store.Add("https://mirror.example.org/idnet/");
-        Assert.True(store.UpsertServer(ServerA, "http://203.0.113.7:8789/downloads/")); // connect: the announced root
-        store.Select("http://203.0.113.7:8789/downloads/");
+        store.SetSource("https://dl-a.example.com/downloads/"); // connected to server A
+        var changes = 0;
+        store.SourceChanged += () => changes++;
 
-        Assert.True(store.UpsertServer(ServerA, "https://vpn.example.com/downloads/")); // the operator set a public update source
-        Assert.False(store.UpsertServer(ServerA, "https://vpn.example.com/downloads/")); // the same announcement again changes nothing
+        Assert.True(store.SetSource("http://203.0.113.7:8789/downloads")); // connected on to server B — its cleartext root is THE source now
 
-        var reloaded = new UpdateSettings(path);
-        Assert.Equal(
-            [
-                new UpdateSource("https://mirror.example.org/idnet/", UpdateSourceKind.Manual, null),
-                new UpdateSource("https://vpn.example.com/downloads/", UpdateSourceKind.Server, ServerA),
-            ],
-            reloaded.Sources);
-        Assert.Equal("https://vpn.example.com/downloads/", reloaded.SelectedSource);
+        Assert.Equal("http://203.0.113.7:8789/downloads/", store.Source);
+        Assert.Equal(1, changes);
+        Assert.Equal("http://203.0.113.7:8789/downloads/", new UpdateSettings(path).Source); // and that is what restarts read
     }
 
     [Fact]
-    public void A_Second_Server_Is_Added_Without_Changing_The_Existing_Selection()
+    public void Legacy_List_Keys_Load_As_No_Source_And_The_Next_Save_Writes_The_New_Shape_Only()
     {
+        // The pre-#53 file shape carried a source list + selection. Decision: no migration — both keys are ignored on read
+        // (source stays null; the first connect announcement refreshes it) and dropped by the next save.
         var path = TempPath();
-        var store = new UpdateSettings(path);
-        store.UpsertServer(ServerA, "https://a.example.com/downloads/"); // first server: becomes selected
-
-        store.UpsertServer(ServerB, "https://b.example.com/downloads/");
-
-        var reloaded = new UpdateSettings(path);
-        Assert.Equal(2, reloaded.Sources.Count);
-        Assert.Equal(new UpdateSource("https://b.example.com/downloads/", UpdateSourceKind.Server, ServerB), reloaded.Sources[1]);
-        Assert.Equal("https://a.example.com/downloads/", reloaded.SelectedSource);
-    }
-
-    [Fact]
-    public void Removing_The_Selected_Source_Leaves_No_Selection()
-    {
-        var path = TempPath();
-        var store = new UpdateSettings(path);
-        store.Add("https://a.example.com/downloads/");
-        store.Add("https://b.example.com/downloads/");
-
-        store.Remove("https://a.example.com/downloads"); // the selected one, typed without the slash
-
-        var reloaded = new UpdateSettings(path);
-        Assert.Equal([new UpdateSource("https://b.example.com/downloads/", UpdateSourceKind.Manual, null)], reloaded.Sources);
-        Assert.Null(reloaded.SelectedSource);
-        Assert.Throws<ArgumentException>(() => store.Remove("https://a.example.com/downloads/")); // gone — unknown now
-        Assert.Throws<ArgumentException>(() => store.Select("https://c.example.com/downloads/"));
-    }
-
-    [Fact]
-    public void V1_File_Reads_As_Uninitialized_Sources_With_AutoUpdate_Kept()
-    {
-        var path = TempPath();
-        File.WriteAllText(path, """{ "autoUpdate": true }"""); // a client upgraded from v1 — the migration trigger
+        File.WriteAllText(path, """
+            { "autoUpdate": true, "sources": [ { "url": "https://a.example/downloads/", "kind": "server", "serverKey": "a1a1" }, { "url": "https://b.example/downloads/", "kind": "manual" } ], "selectedSource": "https://a.example/downloads/" }
+            """);
 
         var store = new UpdateSettings(path);
-        Assert.False(store.SourcesInitialized);
+        Assert.Null(store.Source); // the legacy list is ignored — neither entry becomes the source
         Assert.True(store.AutoUpdate);
-        Assert.Empty(store.Sources);
-        Assert.Null(store.SelectedSource);
 
-        store.SetAutoUpdate(true); // a toggle before the migration ran must not mark the list initialized
-        Assert.False(new UpdateSettings(path).SourcesInitialized);
+        store.SetSource("https://vpn.example.com/downloads/"); // the next save (the first announcement's path) emits the new shape only
+        using (var doc = JsonDocument.Parse(File.ReadAllText(path)))
+        {
+            Assert.Equal(["autoUpdate", "source"], doc.RootElement.EnumerateObject().Select(p => p.Name).ToList());
+            Assert.Equal("https://vpn.example.com/downloads/", doc.RootElement.GetProperty("source").GetString());
+        }
     }
 
     // ---- old-format file tolerance (plan client-desired-state-reconnect) -----------------------------------------------

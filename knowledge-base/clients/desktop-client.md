@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T01:12:00+05:00 }
 sources:
+  - id: plan-single-update-source
+    resource: https://github.com/idchrono/id-network/issues/53
+    title: "Single read-only update source: the connected server's announcement replaces the per-client source list (desktop + Android)"
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -14,10 +17,10 @@ sources:
     title: "Client updates without a mesh session"
   - id: profile-downloads-url
     resource: src/IdNet.Client.Core/Storage/ProfileStore.cs
-    title: 'Profile.DownloadsUrl — legacy, read once by the one-time update-source migration; no longer copied from imported configs'
+    title: 'Profile has no DownloadsUrl — plan #53 removed the legacy field and its migration; the key may stand in an old profile file, ignored on load and dropped on the next save'
   - id: update-settings
     resource: src/IdNet.Client.Core/Storage/UpdateSettings.cs
-    title: update-settings.json — autoUpdate + the update-source list (sources / selectedSource)
+    title: update-settings.json — autoUpdate + the ONE announcement-fed update source (source, omitted until the first connect)
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -271,12 +274,11 @@ Routing → Traffic rules):
   or network cannot connect — Connect refuses it with a hint to re-import a fresh config; a missing or malformed
   `ServerPubHex` (a profile imported before #17) is refused with `profile '<name>': missing or malformed server key — import a
   fresh config from the server's web ui`.
-- **Legacy `DownloadsUrl` (plan #28 → #38)**: the update origin is no longer part of a profile or a config — update
-  sources live in `update-settings.json` ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)).
-  A profile stored by a plan-#28 build may still carry a null-omitted `DownloadsUrl`; it is read once by the one-time
-  migration (each distinct root becomes a `server` update source keyed by the profile's `ServerPubHex`, the active
-  profile's selected) and is otherwise inert. Imports no longer copy a config's `downloadsUrl` (the key is ignored, and
-  servers no longer stamp it). Not exposed through `ProfileView`.
+- **No update origin (plan #28 → #38 → #53)**: the update origin is not part of a profile or a config — the single
+  update source lives in `update-settings.json` ([client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)).
+  Plan #53 removed the legacy `Profile.DownloadsUrl` and its one-time migration; a profile stored by a pre-#53 build
+  may still carry the key — it is unknown, ignored on load and dropped on the next save. Imports no longer copy a
+  config's `downloadsUrl` (the key is ignored, and servers no longer stamp it). Not exposed through `ProfileView`.
 
 The **only hand edit is the display name**: `DesktopApp.RenameProfile(id, name)` trims the name and makes it unique
 among the other profiles; it touches nothing else. The server address, ports, server key and identity all come from an
@@ -347,7 +349,7 @@ forward each, managed through a `PortForwardModal` with client-side validation m
 see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
-`#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the selected update source, connected or not) and an **Update sources** section — the persisted source list with a radio to select one, an "HTTP — not protected by TLS" badge on `http://` entries, a manual/server kind badge, remove, and an add field (`POST /api/update/sources[/select|/remove]`, [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
+`#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the update source, connected or not) and an **Update sources** section — the single announcement-fed source as one read-only row (`#update-source`, mono URL) with an "HTTP — not protected by TLS" badge on an `http://` root and a no-source hint until the first connect (plan #53: the source list and its `POST /api/update/sources[/select|/remove]` editing routes are gone), [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 
 and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab): the shared management strip (`LogManagement`, `src/IdNet.WebShared/logconsole/`, alias `@shared`) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
