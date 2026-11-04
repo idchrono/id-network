@@ -18,7 +18,7 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 
 ```
 package.json · package-lock.json # npm workspaces root of the web UIs (idnet-ui, private): workspaces = packages/ui + the two Web/ui apps — one lockfile, `npm ci` once at the root; scripts run Storybook (local only)
-packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules incl. the ONE client-look .tab-bar nav strip + compact ☰ menu (#57, unified #60), src/components/ = Button/Input/Field/NavBar primitives (#60: NavBar unified TabBar + PageMenu); source-only (exports → src), stories + README (the "add a primitive" recipe)
+packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules incl. the ONE client-look .tab-bar nav strip + compact ☰ menu (#57, unified #60), src/components/ = Button/Input/Field/NavBar/Sparkline primitives (#60: NavBar unified TabBar + PageMenu; #61: Sparkline chart, its two .sparkline rules live in ui.css — both apps still render their own sparklines until a follow-up migrates them); source-only (exports → src), stories + README (the "add a primitive" recipe)
 .storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; not published, no CI
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs

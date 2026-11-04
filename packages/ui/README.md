@@ -11,8 +11,13 @@ The package owns:
   spacing/type/card metrics). The apps' `style.css` files start where the tokens end and just use them.
 - `src/ui.css` — the shared component rules (button / input / `.field`): what was identical in the two
   legacy `style.css` files, moved verbatim. Anything that diverged stays in the owning app as an override.
-- `src/components/` — the shared primitives: `Button`, `Input`, `Field` (the first extractions) and
-  `TabBar` (the nav strips, plan #57).
+  The two `.sparkline` rules ([plan #61](https://github.com/idchrono/id-network/issues/61)) live here too —
+  byte-identical to what both apps' `style.css` still declare for their own charts, so nothing changes
+  until those migrate.
+- `src/components/` — the shared primitives: `Button`, `Input`, `Field` (the first extractions),
+  `TabBar` (the nav strips, plan #57) and `Sparkline` (the universal presentational chart, plan #61 —
+  props in, inline SVG out; the two apps' hand-rolled rate/history sparklines are not migrated onto it
+  yet, a follow-up candidate).
 
 ## Source-only package
 

@@ -13,3 +13,5 @@ export { Input } from "./components/Input";
 export type { InputProps, InputVariant } from "./components/Input";
 export { NavBar } from "./components/NavBar";
 export type { NavBarItem, NavBarProps } from "./components/NavBar";
+export { Sparkline } from "./components/Sparkline";
+export type { SparklineProps, SparklineSeries } from "./components/Sparkline";
