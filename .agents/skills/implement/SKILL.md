@@ -1,12 +1,14 @@
 ---
 name: implement
-description: Implement a plan tracked as a GitHub issue on Project #1 (made by to-plan) with subagents dispatched by dependency readiness — provably independent tasks run in parallel, at most K at a time — tracking progress in local markdown and reporting on the issue. Use when the user says "implement", or asks to execute, build or carry out a feature, task or bug plan.
+description: Implement a plan tracked as a GitHub issue on Project #1 (made by to-plan) with subagents dispatched by dependency readiness — provably independent tasks run in parallel, at most K at a time — tracking progress in local markdown and reporting on the issue. Use when the user says "implement", or asks to execute, build or carry out a feature, task or bug plan. Starts only on that explicit user request — never automatically after to-plan.
 disable-model-invocation: false
 ---
 
 # Implement
 
 Turn one plan — a **GitHub issue** in `idchrono/id-network` on Project #1 (the issue body is the plan) — into a **dependency graph of tasks** grouped into **waves**, run each task in its own subagent — the provably independent ones concurrently, at most `K` at a time — and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, order, dispatch, verify and keep the books — subagents write the code.
+
+Start a run only on the user's explicit request — they invoke this skill or explicitly tell you to implement the plan (e.g. "implement this plan" / "реализовать этот план"). A plan just created or updated by [`to-plan`](../to-plan/SKILL.md) is not such a request; never start implementing on your own.
 
 Constants, Status meanings, the `blocked` label and every `gh` CLI call (command + flags) live in [`github-tracker.md`](../to-plan/github-tracker.md) — use its recipes, don't improvise flags. GitHub writes in this skill run on a **single upfront OK** ([`github-tracker.md`](../to-plan/github-tracker.md) → *Exception — `implement` has one upfront approval*): before dispatching the first task the run shows the start package together with one blanket line stating that the same OK also covers the run's start, failure and result packages. That one answer is the only approval question — after it the run goes to the end, posting each package at its stage without asking again; the user reviews the posted packages on the issue.
 

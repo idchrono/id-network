@@ -1,6 +1,6 @@
 ---
 name: to-plan
-description: Create or update a feature, task, or bug plan as a GitHub issue on Project #1 (idchrono/id-network). Use when the user wants to plan work, create a plan, describe a feature, report a bug, edit an existing plan, or says "plan", "to-plan", "create a task", "update plan".
+description: Create or update a feature, task, or bug plan as a GitHub issue on Project #1 (idchrono/id-network). Use when the user wants to plan work, create a plan, describe a feature, report a bug, edit an existing plan, or says "plan", "to-plan", "create a task", "update plan". Creates the plan only — never starts implementing it.
 disable-model-invocation: false
 ---
 
@@ -9,6 +9,10 @@ disable-model-invocation: false
 Create or update a structured plan as a **GitHub issue** in `idchrono/id-network`, tracked on Project #1 `id-network`. The issue body is the plan; the kind is a label; the board's `Status` / `Priority` fields say where it stands. Before creating anything new, always check for existing issues that overlap.
 
 Constants, Status/Priority meanings, the plan-as-issue format and every `gh` CLI call (command + flags) live in [`github-tracker.md`](github-tracker.md) — use its recipes, don't improvise flags. Every write to GitHub also goes through its **Approval gate**: show the draft or the field diff, then write only after an explicit OK.
+
+## Planning only — never implementation
+
+This skill stops at the plan. Creating or updating a plan is not a licence to start it: no code edits, no branches, no scaffolding for the planned work, nothing beyond the issue and its board card. Implementation begins only when the user invokes the [`implement`](../implement/SKILL.md) skill or explicitly tells you to implement this plan (e.g. "implement this plan" / "реализовать этот план") — never on its own and never automatically after this skill finishes.
 
 ## Input from find-a-way
 
@@ -86,4 +90,4 @@ outcome — so each one can be proved by a single test, per [`AGENTS.md`](../../
 
 ## Completion criterion
 
-For creates: an issue exists in `idchrono/id-network` with every template section filled and the kind label, it is on Project #1 with `Status` (Backlog/Ready per the rule) and the user-confirmed `Priority`, no duplicate or conflicting issue was missed, and its URL was reported. For updates: the target issue's body reflects the requested changes and its `Status` / `Priority` are still consistent with it. Neither happened before the user's OK on the latest shown draft — `Issue draft` for creates, `Issue update diff` for updates.
+For creates: an issue exists in `idchrono/id-network` with every template section filled and the kind label, it is on Project #1 with `Status` (Backlog/Ready per the rule) and the user-confirmed `Priority`, no duplicate or conflicting issue was missed, and its URL was reported. For updates: the target issue's body reflects the requested changes and its `Status` / `Priority` are still consistent with it. Neither happened before the user's OK on the latest shown draft — `Issue draft` for creates, `Issue update diff` for updates. And in both cases no implementation of the plan has started: the run ends at the reported issue and waits for the user to invoke `implement` or explicitly say to implement the plan.
