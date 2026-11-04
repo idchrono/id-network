@@ -12,7 +12,7 @@ Shared constants and `gh` CLI recipes for the skills that track work in GitHub (
 
 **Closing.** A close the agent starts (`gh issue close`) is gated. A close that happens because the PR carrying `Closes #N` is merged into `master` is not the agent's doing and needs no separate confirmation — but the `Closes #N` set is shown in the `PR summary`, since it is part of the PR body.
 
-**Batching.** One show and one question per stage, not per call: when a stage touches several fields, or posts a comment together with a board move, it presents them as one package and the single answer covers it. `implement` therefore gates three times — the start package (comment + `Status`), a failure package (label `blocked` + `### Failed` comment), and the result package (`## Implementation Result` + acceptance-criteria boxes + `Status`) — while `to-pull-request` gates once, on the `PR summary`, which also covers the push and the per-issue comments.
+**Batching.** One show and one question per stage, not per call: when a stage touches several fields, or posts a comment together with a board move, it presents them as one package and the single answer covers it. `implement` therefore gates three times — the start package (comment + `Status`), a failure package (label `blocked` + one `### Failed` comment per failed task — a wave can fail several at once, and they travel as one package), and the result package (`## Implementation Result` + acceptance-criteria boxes + `Status`) — while `to-pull-request` gates once, on the `PR summary`, which also covers the push and the per-issue comments.
 
 The question is asked in the user's language; the content shown (issue bodies, PR texts, commit messages) stays English.
 
@@ -94,7 +94,7 @@ Follow the scheme: `feature/17-per-client-keys`, `refactor/15-relay-only-data-pl
 | Board | Project #1 `id-network`, user-owned — `gh project … 1 --owner idchrono` — <https://github.com/users/idchrono/projects/1> |
 | Issue URL | `https://github.com/idchrono/id-network/issues/N` |
 | Kind labels | `feature` · `task` · `bug` (Issue Types are org-only — not available here; never set an issue type) |
-| State label | `blocked` — implement stopped on a failure or a missing decision; the reason is in a comment |
+| State label | `blocked` — at least one `implement` task failed, or the run stopped on a missing decision; the reason is in a comment. Run-level: the other waves keep running and finish normally |
 
 ## Project fields
 
@@ -104,7 +104,7 @@ Only `Status` and `Priority` are used; leave every other project field (`Size`, 
 |---|---|
 | Backlog | Draft — *Risks & Open Questions* still hold unresolved decisions |
 | Ready | Ready to implement |
-| In progress | `implement` running. A partial result stays here with label `blocked` + a reason comment |
+| In progress | `implement` running — a wave plan may have several tasks running at once. A partial result stays here with label `blocked` + a reason comment per failed task |
 | In review | `implement` finished; awaiting the user's review, the commit on a work branch and the merge of its PR into `master` |
 | Done | Issue closed — by the `Closes #N` in a commit when its PR is merged into `master`; set by the project workflow `Item closed` (if it is off, set `Done` yourself) |
 
