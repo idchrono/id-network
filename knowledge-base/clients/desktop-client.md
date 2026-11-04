@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T15:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T18:03:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -101,7 +101,7 @@ sources:
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set, .subtabs and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives'
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set, .subtabs and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives + Sparkline and its two .sparkline rules (#61)'
   - id: plan-nav-tabs-kit
     resource: https://github.com/idchrono/id-network/issues/57
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
@@ -111,6 +111,12 @@ sources:
   - id: ui-navbar
     resource: packages/ui/src/components/NavBar.tsx
     title: unified kit NavBar (#60, git mv from TabBar; PageMenu folded into it) — canonical nav.tab-bar > button.tab[.active] strip with aria-current="page" on the active button, role="tablist" sub-tab mode (aria-selected, no aria-current), and the compact ☰ toggle + sheet via menu {footer, dirty} + menuInto portal into the host's <header>; dumb — host owns page/history
+  - id: plan-sparkline-kit
+    resource: https://github.com/idchrono/id-network/issues/61
+    title: "Universal Sparkline chart primitive in @idnet/ui with Storybook stories (kit Sparkline + .sparkline rules in ui.css; the apps' own sparklines not migrated yet)"
+  - id: ui-sparkline
+    resource: packages/ui/src/components/Sparkline.tsx
+    title: 'kit Sparkline (#61) — presentational inline-SVG sparkline: data | series on ONE shared [min, max], optional area fill, timestamps/from/to time axis with gap polyline breaks + flat tick for isolated points, null holes never interpolated, renders nothing without a valid sample; the two .sparkline rules live in ui.css'
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, compact toast rules (page-menu + nav-hiding CSS moved to ui.css, #57)
@@ -392,6 +398,10 @@ width everything is single-column; `style.css` media block). Tablets and phones 
   (`src/IdNet.WebShared`) now holds `logconsole/` + `responsive/responsive.css` only. One **local Storybook** renders
   the kit with a theme switch (`npm run storybook` at the repo root, :6006), one `ui/NavBar` story family
   (`Default`/`Dirty`/`Focus`, `SubTabs`/`SubTabsFocus`, `CompactClosed`/`CompactOpen`/`CompactDirty`) — not published, no CI.
+  Plan [#61](https://github.com/idchrono/id-network/issues/61) added the pure presentational `Sparkline` primitive
+  (`ui/Sparkline`: `Default` with live Controls, `AreaFill`, `TwoSeries`, `Tones`, `Gaps`, `TimeAxis`, `Empty`,
+  `DashboardCards`) plus its two `.sparkline` rules in `ui.css`; the app's own `components/Sparkline.tsx` stays the
+  store-bound hero rate chart — not migrated onto the primitive (follow-up candidate).
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it

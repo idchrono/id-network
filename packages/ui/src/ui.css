@@ -100,3 +100,9 @@ input.check { width: auto; }
 }
 
 .page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */
+
+/* ---- Sparkline (plan #61) — the two rules byte-identical to the shared declarations in BOTH apps'
+   style.css sparkline blocks; the host-side modifiers (client `margin: 8px 0 12px` + .spark-rx/.spark-tx
+   colours, server `margin-top: 6px` + polyline `stroke`) stay app-side, so the apps' rendering is unchanged ---- */
+.sparkline { display: block; width: 100%; height: 40px; }
+.sparkline polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }

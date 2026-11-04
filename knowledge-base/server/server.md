@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T15:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T18:03:00+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -65,7 +65,10 @@ sources:
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives'
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives + Sparkline and its two .sparkline rules (#61)'
+  - id: plan-sparkline-kit
+    resource: https://github.com/idchrono/id-network/issues/61
+    title: "Universal Sparkline chart primitive in @idnet/ui with Storybook stories (kit Sparkline + .sparkline rules in ui.css; the apps' own sparklines not migrated yet)"
   - id: plan-navbar-unify
     resource: https://github.com/idchrono/id-network/issues/60
     title: "Unify the nav strips and PageMenu into one NavBar — single DOM dialect + compact ☰ form, no Client/Server duplicates in Storybook"
@@ -182,7 +185,9 @@ none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` an
 well; [#60](https://github.com/idchrono/id-network/issues/60) collapsed the client's `#navbar` rules and the server's
 legacy raw-px `.tab-bar`/`.tab` block into one client-look token-based rule set there (inset `::after` accent
 underline, `.tab-bar .dirty-dot`; no `#navbar` rule remains, the compact-hide rule is `:root .tab-bar, header > h1,
-header #ver, header #logout`). The entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now
+header #ver, header #logout`). Plan [#61](https://github.com/idchrono/id-network/issues/61) added the `.sparkline`
+box + polyline rules there — byte-identical to the dashboard's own declarations, which stay until its `Spark`
+migrates onto the kit's new `Sparkline` primitive (a follow-up candidate). The entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now
 holds page layout plus the
 server's overrides (`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes
 so phones can scan it. The join and downloads pages keep their own self-contained styling.
@@ -274,7 +279,9 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
   only widening past the cached range triggers one more full request. The tab polls every **5 s**, only while it is
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
-  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`.
+  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`. The chart is still the page's
+  hand-rolled `Spark`; the kit now ships an equivalent presentational `Sparkline`
+  ([#61](https://github.com/idchrono/id-network/issues/61)) — migrating onto it is a follow-up candidate.
 * **Swap card (SPA).** The host row's `#dash-swap` card (`<h2>swap</h2>`, plan
   [#8](https://github.com/idchrono/id-network/issues/8)) sits right after `#dash-ram` (memory) and is cloned from it,
   branching on `host.swapTotalBytes`: **> 0** → `used / total` (`formatBytes`) plus a time-axis sparkline of
