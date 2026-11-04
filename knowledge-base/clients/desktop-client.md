@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T04:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T15:20:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -95,25 +95,25 @@ sources:
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: page-layout CSS + client overrides — design tokens moved to packages/ui/src/themes.css (#52); #navbar/.subtabs strips and the navbar .dirty-dot colour moved to packages/ui/src/ui.css (#57); unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+    title: page-layout CSS + client overrides — design tokens moved to packages/ui/src/themes.css (#52); the nav strip rules left style.css for packages/ui/src/ui.css (#57) and collapsed into one .tab-bar/.tab set there (#60); unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. the nav strips (#navbar/.subtabs/.tab-bar) and compact ☰ page menu CSS (#57) + Button/Input/Field/TabBar/PageMenu primitives'
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set, .subtabs and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives'
   - id: plan-nav-tabs-kit
     resource: https://github.com/idchrono/id-network/issues/57
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
-  - id: ui-tabbar
-    resource: packages/ui/src/components/TabBar.tsx
-    title: presentational kit tab strip behind the client navbar (#navbar, aria-current) + Routing sub-tabs (.subtabs, role=tablist) and the server admin bar (.tab-bar) — vocabulary props reproduce each DOM, host owns page/history
+  - id: plan-navbar-unify
+    resource: https://github.com/idchrono/id-network/issues/60
+    title: "Unify the nav strips and PageMenu into one NavBar — single DOM dialect + compact ☰ form, no Client/Server duplicates in Storybook"
+  - id: ui-navbar
+    resource: packages/ui/src/components/NavBar.tsx
+    title: unified kit NavBar (#60, git mv from TabBar; PageMenu folded into it) — canonical nav.tab-bar > button.tab[.active] strip with aria-current="page" on the active button, role="tablist" sub-tab mode (aria-selected, no aria-current), and the compact ☰ toggle + sheet via menu {footer, dirty} + menuInto portal into the host's <header>; dumb — host owns page/history
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, compact toast rules (page-menu + nav-hiding CSS moved to ui.css, #57)
-  - id: page-menu
-    resource: packages/ui/src/components/PageMenu.tsx
-    title: shared compact ☰ page menu (@idnet/ui, both headers; named export since #57) — items render only while open, closes on select/backdrop/Escape/page change, no history entry of its own
   - id: responsive-conventions-test
     resource: src/IdNet.Client.Core/Web/ui/src/__tests__/responsive-conventions.test.tsx
     title: markup-convention sweep over every page — table.rt + ARIA roles, td[data-label] = column header, icon buttons named by .btn-label / aria-label
@@ -373,20 +373,25 @@ width everything is single-column; `style.css` media block). Tablets and phones 
 
 ### SPA architecture (`Web/ui/src`)
 
-- **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57)).** The app is one of three
+- **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57), unified `NavBar` [#60](https://github.com/idchrono/id-network/issues/60)).** The app is one of three
   npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo
   root (`npm ci`, single root lockfile). `packages/ui` (`@idnet/ui`, source-only) owns the design tokens
   (`themes.css` — the one home: dark `:root` default, OS light via `prefers-color-scheme`, `data-theme` pins any
-  subtree) and the shared `button`/`input`/`.field` rules plus — since #57 — the three nav strips' and the compact ☰
-  page menu's CSS (`ui.css`), plus the `Button`/`Input`/`Field` primitives (pilot-migrated call sites: the connect-bar
-  toggle, the profile name field) and the `TabBar`/`PageMenu` components (#57: `PageMenu` moved here from `@shared`,
-  named export; the shell's `nav#navbar`, the Routing `.subtabs` strip and the server's `.tab-bar` all render through
-  the presentational kit `TabBar`, DOM/ARIA byte-identical, hosts keep page + hash wiring); `main.tsx` imports
+  subtree) and the shared `button`/`input`/`.field` rules plus — since #57 — the nav strip and compact ☰ menu CSS
+  (`ui.css`), plus the `Button`/`Input`/`Field` primitives (pilot-migrated call sites: the connect-bar
+  toggle, the profile name field) and the `NavBar` component (#60, `git mv` from `TabBar`, with `PageMenu` folded into
+  it as its compact form): one dumb presentational component — `App.tsx` renders the single `<NavBar items={NAV} …
+  menu menuInto={headerEl}>` whose canonical strip is `nav.tab-bar > button.tab[.active][aria-current=page]` (the old
+  `nav#navbar` markup and the `TabBar` vocabulary props are gone, the class names stay as styling/test hooks, the
+  `data-page` attrs ride via per-item `attrs`, the Routing `UnsavedDot` badge via `badge`), the Routing sub-tab strip
+  is the same component in `role="tablist"` mode (`tag="div" className="subtabs"`, buttons `role="tab"` +
+  `aria-selected`, no `aria-current`), and `menu`/`menuInto` add the compact ☰ toggle + backdrop + sheet portaled into
+  the `<header>`; the host keeps page + hash wiring); `main.tsx` imports
   `@idnet/ui/themes.css` → `@idnet/ui/ui.css` → `@shared` css → `style.css`, which keeps page layout + client
   overrides; further components migrate incrementally (recipe in `packages/ui/README.md`). `@shared`
   (`src/IdNet.WebShared`) now holds `logconsole/` + `responsive/responsive.css` only. One **local Storybook** renders
-  the kit with a theme switch (`npm run storybook` at the repo root, :6006), `ui/TabBar` + `ui/PageMenu` stories
-  included — not published, no CI.
+  the kit with a theme switch (`npm run storybook` at the repo root, :6006), one `ui/NavBar` story family
+  (`Default`/`Dirty`/`Focus`, `SubTabs`/`SubTabsFocus`, `CompactClosed`/`CompactOpen`/`CompactDirty`) — not published, no CI.
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
@@ -467,12 +472,13 @@ The same bundle serves desktop browsers, phone/tablet browsers on the LAN and th
 width-dependent rules live in a layer **shared with the server admin SPA** — `src/IdNet.WebShared/responsive/responsive.css`
 (aliased as `@shared`, imported FIRST in `main.tsx` so an app rule of equal specificity wins; overrides of app base rules are
 lifted with a leading `:root`, never `!important`) — plus an id-specific compact block at the end of the client's `style.css`.
-Since #57 the compact ☰ page menu and the compact nav-bar hiding rules are no longer in that layer but in the kit's
-`packages/ui/src/ui.css`, next to the components they style.
+Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no longer in that layer but in the kit's
+`packages/ui/src/ui.css`, next to the components they style; #60 reduced the hiding rule to
+`:root .tab-bar, header > h1, header #ver, header #logout { display: none }` (one strip class for both apps' navbars).
 
 | Zone | Media query | What changes |
 | --- | --- | --- |
-| compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ page menu instead of the navbar; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom; full-width toasts |
+| compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ NavBar compact form instead of the nav strip; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom; full-width toasts |
 | medium | `600px … 1199.98px` (tablets, narrow windows) | tables stay tables with tighter cell padding (wide ones scroll inside `TableWrap`); everything else as on desktop, single column |
 | wide | `≥1200px` | untouched by the shared layer — the Firewall two-column grid and sticky top Connect bar above |
 
@@ -480,17 +486,21 @@ Since #57 the compact ☰ page menu and the compact nav-bar hiding rules are no 
   inputs and selects get ≥40 px tap targets (primary/big actions such as Connect and Save ≥44 px, icon-only row actions
   40×40), inputs/selects/textareas a 16 px font (smaller makes iOS Safari zoom on focus), and `details.hint` summaries a
   taller row. Mouse users keep the desktop sizes at every width.
-- **☰ page menu.** `PageMenu` from `@idnet/ui` (`packages/ui/src/components/PageMenu.tsx`, moved out of `@shared` by
-  #57) renders at the left of the `<header>`; in medium/wide all its parts are `display:none` (that line and the whole
-  `.page-menu*` CSS live in the kit's `ui.css` since #57), in compact it replaces `#navbar`, the `<h1>`, `#ver` and
-  `#logout` (the compact hiding rule for the bars moved with it; the sticky header stays in `responsive.css`), and the
-  header turns sticky (z 30:
-  under modals 40, toasts 50, the restart overlay 60). The toggle names the current page; the open panel lists the seven
-  pages (`data-menu-page`, the current one `aria-current="page"`) with a footer holding the version string and, outside
+- **☰ compact NavBar form (#60).** The ☰ toggle + backdrop + sheet are no longer a separate component (`PageMenu` is
+  gone, folded into `NavBar` at `packages/ui/src/components/NavBar.tsx`): the app's single `<NavBar menu
+  menuInto={headerEl}>` call renders them through `createPortal` into the `<header>` — at the DOM position the old
+  `PageMenu` had — while `headerEl` (a `ref` callback on `<header>`) is its portal target; until it resolves, only the
+  strip renders, so the compact parts never appear at the wrong DOM position. In medium/wide all its parts are
+  `display:none` (that line and the whole `.page-menu*` CSS live in the kit's `ui.css` since #57), in compact the strip
+  itself is hidden (`:root .tab-bar` in the rule above) and the header turns sticky (z 30:
+  under modals 40, toasts 50, the restart overlay 60). The toggle names the current page; the open panel lists the eight
+  pages (`data-menu-page` — never `data-page`/`.tab`, those belong to the strip — the current one `aria-current="page"`)
+  with a footer holding the version string and, outside
   native mode, the **change token** button. Selecting an item only dispatches the page change — the menu adds no history
   entry of its own (the page's `#/<page>` hash still does). It closes on select, backdrop tap, Escape and whenever the page
   changes from elsewhere (Back/Forward); focus moves to the current item on open and back to the toggle on close. Unsaved
-  traffic rules show the `•` on the Routing item and, while another page is open, on the toggle itself.
+  traffic rules show the `•` on the Routing item (the `NAV` badge) and, while another page is open, on the toggle itself
+  (`menu.dirty`).
 - **Card tables.** Every `<table>` is a `table.rt` with explicit ARIA roles (`table`/`rowgroup`/`row`/`columnheader`/`cell` —
   compact sets `display:block`, which drops native table semantics). Each `td` carries `data-label` = its column's header
   text (`""` for header-less action/checkbox columns); compact hides the `thead` visually (kept for assistive tech) and turns

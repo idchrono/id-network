@@ -23,8 +23,7 @@ import { ConfirmProvider } from "./components/Confirm";
 import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
-import { TabBar } from "@idnet/ui";
-import { PageMenu } from "@idnet/ui";
+import { NavBar, type NavBarItem } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
@@ -61,20 +60,22 @@ import {
   type WireExitGroup,
 } from "./utils";
 
-const NAV: { page: PageName; label: string }[] = [
-  { page: "connection", label: "Connection" },
-  { page: "dns", label: "DNS" }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
-  { page: "routing", label: "Routing" },
-  { page: "firewall", label: "Firewall" },
-  { page: "statistics", label: "Statistics" },
-  { page: "updates", label: "Updates" },
-  { page: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
-  { page: "logs", label: "Logs" },
-];
-const MENU_ITEMS = NAV.map((n) => ({ id: n.page, label: n.label, badge: n.page === "routing" ? <UnsavedDot /> : undefined })); // the compact ☰ menu's items (task 05)
+// ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
+// label + badge and never the attrs. The unsaved-traffic dot rides on Routing in both.
+const NAV: NavBarItem[] = [
+  { id: "connection", label: "Connection" },
+  { id: "dns", label: "DNS" }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
+  { id: "routing", label: "Routing", badge: <UnsavedDot /> },
+  { id: "firewall", label: "Firewall" },
+  { id: "statistics", label: "Statistics" },
+  { id: "updates", label: "Updates" },
+  { id: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
+  { id: "logs", label: "Logs" },
+].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
 export default function App() {
   const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
+  const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null); // NavBar's portal target (plan #60): the ☰ compact form renders into the header, byte-identical to the old PageMenu position
   const { dispatch: d, getState } = store; // thunks read the LATEST store via getState() at every await point, like vanilla read its global `state`
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
@@ -580,23 +581,7 @@ export default function App() {
           {!s.authed && <Gate error={s.gateError} onSubmit={onGateSubmit} />}
           {s.authed && (
             <div id="app">
-              <header>
-                <PageMenu
-                  items={MENU_ITEMS}
-                  current={s.page}
-                  onSelect={(p) => d({ type: "page", page: p as PageName })}
-                  dirty={s.trafficDirty && s.page !== "routing"} // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere
-                  footer={
-                    <>
-                      <span>{version}</span>
-                      {!native && (
-                        <button className="ghost" title="forget the token and sign in again" onClick={logout}>
-                          change token
-                        </button>
-                      )}
-                    </>
-                  }
-                />
+              <header ref={setHeaderEl}>
                 <h1>
                   idnet <span className="dim">client</span>
                 </h1>
@@ -615,13 +600,25 @@ export default function App() {
                 </div>
               </header>
 
-              <TabBar
-                tag="nav"
-                id="navbar"
-                ariaCurrent
-                items={NAV.map((n) => ({ id: n.page, label: n.label, badge: n.page === "routing" ? <UnsavedDot /> : undefined, attrs: { "data-page": n.page } }))}
+              <NavBar
+                items={NAV}
                 current={s.page}
                 onSelect={(id) => d({ type: "page", page: id as PageName })}
+                ariaLabel="pages"
+                menu={{
+                  dirty: s.trafficDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere
+                  footer: (
+                    <>
+                      <span>{version}</span>
+                      {!native && (
+                        <button className="ghost" title="forget the token and sign in again" onClick={logout}>
+                          change token
+                        </button>
+                      )}
+                    </>
+                  ),
+                }}
+                menuInto={headerEl}
               />
 
               <ReconnectBanner />

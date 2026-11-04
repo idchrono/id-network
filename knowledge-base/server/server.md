@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T04:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T15:20:00+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -65,16 +65,16 @@ sources:
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. the .tab-bar strip and compact ☰ page menu CSS (#57) + Button/Input/Field/TabBar/PageMenu primitives'
-  - id: admin-ui-tabbar
-    resource: src/IdNet.Server/Web/ui/src/components/TabBar.tsx
-    title: admin tab bar — thin wrapper rendering the kit TabBar (nav.tab-bar > button.tab.active, vocabulary props; no ARIA); still exports TABS, which the compact PageMenu lists
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives'
+  - id: plan-navbar-unify
+    resource: https://github.com/idchrono/id-network/issues/60
+    title: "Unify the nav strips and PageMenu into one NavBar — single DOM dialect + compact ☰ form, no Client/Server duplicates in Storybook"
+  - id: admin-ui-navbar
+    resource: src/IdNet.Server/Web/ui/src/components/NavBar.tsx
+    title: admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer "change token", menuInto portal into App's <header>); still exports TABS, which feeds both representations
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
     title: shared responsive layer (compact/medium zones, touch sizing, sticky compact header, sheets, card tables) imported first by both SPAs; page-menu + compact nav-hiding CSS moved to ui.css (#57)
-  - id: page-menu
-    resource: packages/ui/src/components/PageMenu.tsx
-    title: shared compact ☰ page menu (@idnet/ui, named export since #57), rendered in the admin header over TabBar's exported TABS
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo`
@@ -178,8 +178,12 @@ since [#52](https://github.com/idchrono/id-network/issues/52)): colour tokens (`
 `:root:not([data-theme])` swaps the colour tokens, so the admin SPA follows the OS setting, and a
 `data-theme="light"|"dark"` attribute pins any subtree (the local Storybook's theme switch uses it; the apps set
 none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` and — since
-[#57](https://github.com/idchrono/id-network/issues/57) — the `.tab-bar` strip and the compact ☰ page menu CSS as
-well; the entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now holds page layout plus the
+[#57](https://github.com/idchrono/id-network/issues/57) — the `.tab-bar` strip and the compact ☰ menu CSS as
+well; [#60](https://github.com/idchrono/id-network/issues/60) collapsed the client's `#navbar` rules and the server's
+legacy raw-px `.tab-bar`/`.tab` block into one client-look token-based rule set there (inset `::after` accent
+underline, `.tab-bar .dirty-dot`; no `#navbar` rule remains, the compact-hide rule is `:root .tab-bar, header > h1,
+header #ver, header #logout`). The entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now
+holds page layout plus the
 server's overrides (`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes
 so phones can scan it. The join and downloads pages keep their own self-contained styling.
 
@@ -187,8 +191,9 @@ so phones can scan it. The join and downloads pages keep their own self-containe
 first in `index.tsx` (the same file the client uses; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
 
-- **compact (<600 px)**: the `.tab-bar` (a thin wrapper around the kit `TabBar` since #57), `<h1>` and the token
-  button give way to the `@idnet/ui` ☰ `PageMenu` (items = the
+- **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
+  is a thin wrapper that still exports `TABS`), `<h1>` and the token
+  button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
   exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs, Security; footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);

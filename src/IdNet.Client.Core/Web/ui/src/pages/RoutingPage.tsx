@@ -14,7 +14,7 @@ import CaptureTable from "./routing/CaptureTable";
 import DnsObservationPanel from "./routing/DnsObservationPanel";
 import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
-import { TabBar } from "@idnet/ui";
+import { NavBar } from "@idnet/ui";
 import { useClient } from "../client";
 import { type RoutingSub, useStore } from "../store";
 
@@ -34,7 +34,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
       <AdvertisedLansCard />
 
       <section className="card-block">
-        <TabBar
+        <NavBar
           tag="div"
           className="subtabs"
           role="tablist"

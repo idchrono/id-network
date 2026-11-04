@@ -156,4 +156,19 @@ describe("responsive conventions", () => {
         const rows = await sweep(() => {});
         expect(rows).toMatchObject({ Dashboard: 2, Devices: 2, Backups: 1, Downloads: 2 }); // the sweep is only meaningful if the tables had rows to check
     });
+
+    it("aria-current=\"page\" sits on exactly the active .tab-bar .tab and follows a click (plan #60)", async () => {
+        await renderAuthed(SEED); // renders through the fakeServer harness, Dashboard being the landing tab
+        const check = (active: string): void => {
+            const tabs = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")];
+            const marked = tabs.filter((b) => b.hasAttribute("aria-current")); // exactly one aria-current in the whole strip…
+            expect(marked.map((b) => [b.textContent, b.getAttribute("aria-current")])).toEqual([[active, "page"]]); // …on the active tab, with value "page" — every other .tab has none
+        };
+        check("Dashboard");
+        const devices = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
+        if (!devices) throw new Error("the Devices tab is missing from the tab bar");
+        fireEvent.click(devices); // the real entry point: switching through the strip
+        await settle();
+        check("Devices");
+    });
 });
