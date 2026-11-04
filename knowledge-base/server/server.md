@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T10:00:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T04:45:00+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -35,7 +35,7 @@ sources:
     title: NetworkStore — networks.json id / name / subnet only; an older-shaped file is rewritten at boot
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
-    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
+    title: 'Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead'
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -56,19 +56,25 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: admin-ui-style
     resource: src/IdNet.Server/Web/ui/src/style.css
-    title: admin SPA page-layout CSS + app overrides (server-only button.wide, .card .field twin) — tokens moved to packages/ui/src/themes.css and shared button/input/.field rules to ui.css (#52)
+    title: admin SPA page-layout CSS + app overrides (server-only button.wide, .card .field twin) — tokens moved to packages/ui/src/themes.css and shared button/input/.field rules to ui.css (#52); the .tab-bar/.tab rules moved to ui.css too (#57)
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
+  - id: plan-nav-tabs-kit
+    resource: https://github.com/idchrono/id-network/issues/57
+    title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules'
+    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. the .tab-bar strip and compact ☰ page menu CSS (#57) + Button/Input/Field/TabBar/PageMenu primitives'
+  - id: admin-ui-tabbar
+    resource: src/IdNet.Server/Web/ui/src/components/TabBar.tsx
+    title: admin tab bar — thin wrapper rendering the kit TabBar (nav.tab-bar > button.tab.active, vocabulary props; no ARIA); still exports TABS, which the compact PageMenu lists
   - id: responsive-css
     resource: src/IdNet.WebShared/responsive/responsive.css
-    title: shared responsive layer (compact/medium zones, touch sizing, sheets, card tables, page menu) imported first by both SPAs
+    title: shared responsive layer (compact/medium zones, touch sizing, sticky compact header, sheets, card tables) imported first by both SPAs; page-menu + compact nav-hiding CSS moved to ui.css (#57)
   - id: page-menu
-    resource: src/IdNet.WebShared/responsive/PageMenu.tsx
-    title: shared compact ☰ page menu, rendered in the admin header over TabBar's exported TABS
+    resource: packages/ui/src/components/PageMenu.tsx
+    title: shared compact ☰ page menu (@idnet/ui, named export since #57), rendered in the admin header over TabBar's exported TABS
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo`
@@ -171,17 +177,19 @@ since [#52](https://github.com/idchrono/id-network/issues/52)): colour tokens (`
 `--r-card`). Dark is the default (`:root`); a `@media (prefers-color-scheme: light)` block on
 `:root:not([data-theme])` swaps the colour tokens, so the admin SPA follows the OS setting, and a
 `data-theme="light"|"dark"` attribute pins any subtree (the local Storybook's theme switch uses it; the apps set
-none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` and the entry imports
-`themes.css` → `ui.css` → `@shared` css → `style.css`, which now holds page layout plus the server's overrides
-(`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes so phones can
-scan it. The join and downloads pages keep their own self-contained styling.
+none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` and — since
+[#57](https://github.com/idchrono/id-network/issues/57) — the `.tab-bar` strip and the compact ☰ page menu CSS as
+well; the entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now holds page layout plus the
+server's overrides (`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes
+so phones can scan it. The join and downloads pages keep their own self-contained styling.
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `src/IdNet.WebShared/responsive/responsive.css`
 first in `index.tsx` (the same file the client uses; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
 
-- **compact (<600 px)**: the `.tab-bar`, `<h1>` and the token button give way to the shared ☰ `PageMenu` (items = the
-  exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs; footer = **change token**) in a sticky header; every table
+- **compact (<600 px)**: the `.tab-bar` (a thin wrapper around the kit `TabBar` since #57), `<h1>` and the token
+  button give way to the `@idnet/ui` ☰ `PageMenu` (items = the
+  exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs, Security; footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
   modals are full-screen sheets with a sticky action bar (the inner `.card` of an action/device-added modal is flattened

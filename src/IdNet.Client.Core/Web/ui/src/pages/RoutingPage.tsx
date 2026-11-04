@@ -14,6 +14,7 @@ import CaptureTable from "./routing/CaptureTable";
 import DnsObservationPanel from "./routing/DnsObservationPanel";
 import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
+import { TabBar } from "@idnet/ui";
 import { useClient } from "../client";
 import { type RoutingSub, useStore } from "../store";
 
@@ -33,21 +34,15 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
       <AdvertisedLansCard />
 
       <section className="card-block">
-        <div className="subtabs" role="tablist" aria-label="routing sections">
-          {SUB_TABS.map((t) => (
-            <button
-              key={t.sub}
-              id={"subtab-" + t.sub}
-              data-routing-sub={t.sub}
-              role="tab"
-              className={routingSub === t.sub ? "active" : undefined}
-              aria-selected={routingSub === t.sub}
-              onClick={() => d({ type: "page", page: "routing", routingSub: t.sub })} // the hash effect mirrors it into "#/routing/<sub>" (bare for rules)
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
+        <TabBar
+          tag="div"
+          className="subtabs"
+          role="tablist"
+          ariaLabel="routing sections"
+          items={SUB_TABS.map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-routing-sub": t.sub } }))}
+          current={routingSub}
+          onSelect={(id) => d({ type: "page", page: "routing", routingSub: id as RoutingSub })} // the hash effect mirrors it into "#/routing/<sub>" (bare for rules)
+        />
 
         {/* all three panels stay mounted; only .hidden moves — drafts and DOM identity survive every switch. Traffic rules: the one
             Save / Discard bar, the unmatched-traffic line, App rules (the app groups, whose /api/apps fetch waits for this panel's

@@ -1,4 +1,4 @@
-// The shared compact page menu (@shared/responsive/PageMenu, plan mobile-responsive-web-ui task 05): a ☰ toggle in the header that opens
+// The shared compact page menu (@idnet/ui PageMenu, plan mobile-responsive-web-ui task 05): a ☰ toggle in the header that opens
 // a panel of page buttons. Covered here: open/close via the toggle, item select (onSelect + close), backdrop / Escape / `current` change
 // closing it, aria-expanded + aria-current, focus to the current item on open and back to the toggle on close, the toggle's dirty dot and
 // an item's badge, and the guarantee that the menu never renders [data-page] / .tab elements (the real navbars' test hooks). The last
@@ -6,7 +6,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import PageMenu from "@shared/responsive/PageMenu";
+import { PageMenu } from "@idnet/ui";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {

@@ -18,7 +18,7 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 
 ```
 package.json · package-lock.json # npm workspaces root of the web UIs (idnet-ui, private): workspaces = packages/ui + the two Web/ui apps — one lockfile, `npm ci` once at the root; scripts run Storybook (local only)
-packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules, src/components/ = Button/Input/Field primitives; source-only (exports → src), stories + README (the "add a primitive" recipe)
+packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules incl. the nav strips + compact ☰ page menu (#57), src/components/ = Button/Input/Field/TabBar/PageMenu primitives; source-only (exports → src), stories + README (the "add a primitive" recipe)
 .storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; not published, no CI
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
@@ -69,7 +69,7 @@ src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, APK update flow) — see its README.md
 src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only; unchanged by the @idnet/ui kit (#52), which is the destination for new shared UI
-src/IdNet.WebShared/responsive/        # responsive.css (compact/medium zones, coarse-pointer sizing, sheets, card tables) + PageMenu.tsx (compact ☰ menu) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only
+src/IdNet.WebShared/responsive/        # responsive.css only (compact/medium zones, coarse-pointer sizing, sticky compact header, sheets, card tables) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only (PageMenu.tsx moved to @idnet/ui, #57)
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
   build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI
