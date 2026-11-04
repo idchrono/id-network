@@ -34,3 +34,12 @@ Features, tasks and bugs are GitHub issues in **`idchrono/id-network`** (private
 - `Status`: Backlog = draft with open decisions · Ready = ready to implement · In progress = `implement` running · In review = finished, awaiting review / commit / PR merge into `master` · Done = issue closed. `Priority`: `P0` · `P1` · `P2`.
 - Managed only by the `to-plan` / `implement` / `commit` / `to-pull-request` skills through the **`gh` CLI** (no GitHub MCP server), logged in as `idchrono` with a classic token holding scopes `repo, project, read:org` (`gh auth status`; user env `GH_TOKEN` or `gh auth login`). Bodies are passed with `--body-file .tmp/gh/<name>.md`, never inline.
 - Constants, field meanings and `gh` recipes: `.agents/skills/to-plan/github-tracker.md`.
+
+# Subagent dispatch
+
+The harness never balances subagents across LLM providers on its own — a child without an explicit route inherits the parent's, so every child piles onto one provider. This rule is the single source for every dispatch of subagents by any agent of this repo — a one-off `subagent` call, any skill run (including [implement](.agents/skills/implement/SKILL.md)), `agent()` calls in a workflow script:
+
+- **Discover, never hardcode.** Before the session's first children, list the subagent LLM routes the runtime offers (`list_subagent_models`) and route children by the ids discovery returns; the set differs per machine and session.
+- **Spread.** Children starting together go to *different* providers; successive dispatches rotate through the providers round-robin rather than piling onto one. A running child keeps the route it started on.
+- **Forks are exempt.** A forked child inherits the parent's route for context reuse and cannot be re-routed; use a fresh child when spreading matters.
+- **Degradation is stated once.** If the runtime offers a single provider or rejects a per-child route, say so once and continue with the defaults — never re-probe the rejected route per dispatch.
