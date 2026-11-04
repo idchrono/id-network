@@ -1,12 +1,12 @@
-// The shared compact page menu (@idnet/ui PageMenu, plan mobile-responsive-web-ui task 05): a ☰ toggle in the header that opens
-// a panel of page buttons. Covered here: open/close via the toggle, item select (onSelect + close), backdrop / Escape / `current` change
+// The compact ☰ form of the shared kit NavBar (@idnet/ui, plan #60 — this file predates it as the PageMenu test it was merged into): a ☰ toggle
+// in the header (the portal target) that opens a panel of page buttons. Covered here: open/close via the toggle, item select (onSelect + close), backdrop / Escape / `current` change
 // closing it, aria-expanded + aria-current, focus to the current item on open and back to the toggle on close, the toggle's dirty dot and
-// an item's badge, and the guarantee that the menu never renders [data-page] / .tab elements (the real navbars' test hooks). The last
-// block checks the client App wiring: the toggle sits in the header, an item switches the page, the footer carries version + change token.
+// an item's badge, and the guarantee that the ☰ form never renders [data-page] / .tab elements (the real navbar's test hooks — the strip beside it
+// is exactly where those live). The last block checks the client App wiring: the toggle sits in the header, an item switches the page, the footer carries version + change token.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PageMenu } from "@idnet/ui";
+import { NavBar } from "@idnet/ui";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
@@ -24,17 +24,19 @@ const ITEMS = [
 /** A host that owns `current` like the apps do: onSelect is recorded and (optionally) applied, so the menu sees the change. */
 function Host({ onSelect, apply = true, dirty }: { onSelect: (id: string) => void; apply?: boolean; dirty?: boolean }) {
   const [current, setCurrent] = useState("a");
+  const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null); // the ☰ portal target, like the apps' <header>
   return (
     <>
-      <PageMenu
+      <header ref={setHeaderEl} />
+      <NavBar
         items={ITEMS}
         current={current}
-        dirty={dirty}
+        menu={{ dirty, footer: <span className="test-footer">v1.2.3</span> }}
+        menuInto={headerEl}
         onSelect={(id) => {
           onSelect(id);
           if (apply) setCurrent(id);
         }}
-        footer={<span className="test-footer">v1.2.3</span>}
       />
       {/* an outside control that changes the page without the menu (the client's Back / hashchange path) */}
       <button className="outside" onClick={() => setCurrent("c")}>
@@ -48,7 +50,7 @@ const toggle = (c: HTMLElement) => c.querySelector(".page-menu-toggle") as HTMLB
 const panel = (c: HTMLElement) => c.querySelector("#page-menu");
 const item = (c: HTMLElement, id: string) => c.querySelector(`[data-menu-page="${id}"]`) as HTMLButtonElement;
 
-describe("PageMenu", () => {
+describe("NavBar compact ☰ form", () => {
   it("the toggle names the menu, shows the current page and opens/closes the panel; items render only while open", () => {
     const { container: c } = render(<Host onSelect={() => {}} />);
     const t = toggle(c);
@@ -162,7 +164,8 @@ describe("PageMenu", () => {
   it("never renders [data-page] or .tab elements and pushes no history entries", () => {
     const before = history.length;
     const { container: c } = render(<Host onSelect={() => {}} />);
-    const none = () => expect(c.querySelectorAll("[data-page], .tab").length).toBe(0);
+    const sheet = () => c.querySelector("header") as HTMLElement; // the ☰ portal target — the strip beside it is .tab by design, the sheet must stay clean
+    const none = () => expect(sheet().querySelectorAll("[data-page], .tab").length).toBe(0);
     none();
     fireEvent.click(toggle(c));
     none();
@@ -174,7 +177,7 @@ describe("PageMenu", () => {
   });
 });
 
-describe("PageMenu in the client App", () => {
+describe("NavBar in the client App", () => {
   it("sits in the header, switches pages through the store (hash follows), and its footer carries version + change token", async () => {
     stubServer();
     const { view } = await renderAuthed();
@@ -182,7 +185,7 @@ describe("PageMenu in the client App", () => {
     const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
     expect(t).not.toBeNull();
     expect(t.textContent).toContain("Connection");
-    expect(root.querySelector("#navbar .page-menu-toggle, #navbar [data-menu-page]")).toBeNull();
+    expect(root.querySelector(".tab-bar .page-menu-toggle, .tab-bar [data-menu-page]")).toBeNull();
 
     act(() => t.click());
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([

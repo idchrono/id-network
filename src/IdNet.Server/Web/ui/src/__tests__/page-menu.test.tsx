@@ -1,6 +1,7 @@
-// The server SPA's wiring of the shared compact page menu (plan mobile-responsive-web-ui task 05; the component itself is covered by the
-// client's page-menu.test.tsx): the ☰ toggle sits in the header, its items are the TabBar's tabs, an item switches the tab, the footer's
-// "change token" returns to the gate, and the real .tab-bar keeps rendering unchanged next to it.
+// The server SPA's wiring of the unified kit NavBar's compact form (plan mobile-responsive-web-ui task 05, unified in plan #60; the component
+// itself is covered by the client's page-menu.test.tsx): the ☰ toggle sits in the header (portaled there via menuInto), its items are the
+// NavBar's tabs, an item switches the tab, the footer's "change token" returns to the gate, and the real .tab-bar strip keeps rendering
+// unchanged below the header.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle } from "./fakeServer";
@@ -10,11 +11,11 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-describe("PageMenu in the server App", () => {
+describe("NavBar's compact ☰ menu in the server App", () => {
     it("sits in the header, lists the tabs, switches the active tab and offers change token in its footer", async () => {
         const { view } = await renderAuthed({ "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] } }); // Backups is the tab it opens
         const root = view.container;
-        const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
+        const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement; // found in <header> — the menu form is portaled into the portal target (plan #60)
         expect(t).not.toBeNull();
         expect(t.textContent).toContain("Dashboard"); // the toggle names the current tab — Dashboard is the landing tab now
         expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Dashboard", "Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]);

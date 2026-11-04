@@ -75,7 +75,7 @@ describe("hash routing", () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
-    expect([...root.querySelectorAll("#navbar button")].map((b) => b.getAttribute("data-page"))).toEqual([
+    expect([...root.querySelectorAll(".tab-bar button")].map((b) => b.getAttribute("data-page"))).toEqual([
       "connection",
       "dns",
       "routing",

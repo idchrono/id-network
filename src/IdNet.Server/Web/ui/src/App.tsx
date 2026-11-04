@@ -1,16 +1,14 @@
 // The app shell from index.html: the token gate (#gate) always mounted next to the authed view (#app), toggled with
 // .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged. Tabbed UI:
-// the header keeps only title + connection indicator + logout; a TabBar below it switches between Dashboard / Devices
+// the header keeps only title + connection indicator + logout; a NavBar below it switches between Dashboard / Devices
 // / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. ModalHost stays mounted for AddDeviceFlow.
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { TOKEN_KEY, useAdmin } from "./store";
-import type { TabId } from "./store";
 import { authStatus, login } from "./api";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
-import TabBar, { TABS } from "./components/TabBar";
-import { PageMenu } from "@idnet/ui";
+import NavBar from "./components/NavBar";
 import DashboardPage from "./components/DashboardPage";
 import DevicesPage from "./components/DevicesPage";
 import BackupsPage from "./components/BackupsPage";
@@ -23,6 +21,9 @@ export default function App() {
     const a = useAdmin();
     const store = a.store;
     const tokenInputRef = useRef<HTMLInputElement>(null);
+    // plan #60 task 04: the header element is the NavBar's portal target — its compact ☰ form (menu/menuInto)
+    // lands inside <header> at the DOM position the old PageMenu had; the strip renders below the header.
+    const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
 
     // app.js:58 — showGate focuses the input on next tick (the gate stays mounted, so autoFocus alone would not re-fire).
     useEffect(() => {
@@ -123,17 +124,7 @@ export default function App() {
             </div>
 
             <div id="app" className={store.authed ? undefined : "hidden"}>
-                <header>
-                    <PageMenu
-                        items={TABS}
-                        current={store.activeTab}
-                        onSelect={(id) => a.setTab(id as TabId)}
-                        footer={
-                            <button className="ghost" title="forget the token and sign in again" onClick={() => a.showGate()}>
-                                change token
-                            </button>
-                        }
-                    />
+                <header ref={setHeaderEl}>
                     <h1>
                         idnet <span className="dim">mesh control</span>
                     </h1>
@@ -147,7 +138,7 @@ export default function App() {
                     </div>
                 </header>
 
-                <TabBar />
+                <NavBar menuInto={headerEl} />
 
                 <main>
                     {store.activeTab === "dashboard" && <DashboardPage />}
