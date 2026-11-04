@@ -10,7 +10,7 @@ import { authStatus, login } from "./api";
 import Toasts from "./components/Toasts";
 import ModalHost from "./components/ModalHost";
 import TabBar, { TABS } from "./components/TabBar";
-import PageMenu from "@shared/responsive/PageMenu";
+import { PageMenu } from "@idnet/ui";
 import DashboardPage from "./components/DashboardPage";
 import DevicesPage from "./components/DevicesPage";
 import BackupsPage from "./components/BackupsPage";

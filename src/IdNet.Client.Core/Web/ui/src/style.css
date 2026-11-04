@@ -52,19 +52,6 @@ header {
 .conn.ok { color: var(--accent); }
 .conn.bad { color: var(--warn); }
 
-#navbar { display: flex; gap: var(--s1); padding: 0 var(--s4); background: var(--panel); border-bottom: 1px solid var(--line); }
-#navbar button { position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
-#navbar button:hover { color: var(--text); }
-#navbar button.active { color: var(--accent); }
-#navbar button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
-
-/* Routing sub-tabs — segmented control inside the card, same visual language as #navbar buttons (active = accent + underline) */
-.subtabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); margin-bottom: var(--s3); }
-.subtabs button { position: relative; border: none; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
-.subtabs button:hover { color: var(--text); }
-.subtabs button.active { color: var(--accent); }
-.subtabs button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
-
 .single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 1480px; margin: 0 auto; }
 .card-block { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s3) var(--s4); min-width: 0; }
 
@@ -290,8 +277,6 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
   padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
 }
-#navbar .dirty-dot { color: var(--warn); margin-left: 4px; }
-.page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
 /* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */

@@ -11,3 +11,7 @@ export { Field } from "./components/Field";
 export type { FieldProps } from "./components/Field";
 export { Input } from "./components/Input";
 export type { InputProps, InputVariant } from "./components/Input";
+export { TabBar } from "./components/TabBar";
+export type { TabBarItem, TabBarProps } from "./components/TabBar";
+export { PageMenu } from "./components/PageMenu";
+export type { PageMenuItem, PageMenuProps } from "./components/PageMenu";

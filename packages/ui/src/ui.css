@@ -1,6 +1,9 @@
 /* Shared component styles for BOTH web SPAs (plan #52 task 04) — the button / input / .field rule
-   blocks that were byte-identical in the two apps' style.css, moved verbatim. Anything that
-   diverged stays in the OWNING app's style.css as an override: server-only button.wide; client-only
+   blocks that were byte-identical in the two apps' style.css, moved verbatim. The nav strips —
+   #navbar, .subtabs (+ the #navbar .dirty-dot badge colour) from the client, .tab-bar/.tab from
+   the server — joined from plan #57 task 01, plus the compact page menu (.page-menu*) moved
+   verbatim from @shared/responsive/responsive.css in task 05. Anything that diverged stays in
+   the OWNING app's style.css as an override: server-only button.wide; client-only
    the `select` twin of the input rule, button.big/.active, `.card .field .field-label`, the
    `.card-block .field`/`.check` page-card twins and `.card .field-row`.
    Consumers import this file explicitly — never from index.ts (the apps' tsc/vitest consume that
@@ -33,3 +36,92 @@ input.check { width: auto; }
 .card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .card .check { margin: 12px 0 0; }
 .card.page .field { max-width: 560px; } /* form controls stay compact inside the full-width panel */
+
+/* ---- nav strips (plan #57 task 01) — moved verbatim out of the two apps' style.css: the client's
+   #navbar + .subtabs strips, the server's .tab-bar / .tab. App-keyed selectors during the
+   transition; each rule still styles only its own app's markup ---- */
+#navbar { display: flex; gap: var(--s1); padding: 0 var(--s4); background: var(--panel); border-bottom: 1px solid var(--line); }
+#navbar button { position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
+#navbar button:hover { color: var(--text); }
+#navbar button.active { color: var(--accent); }
+#navbar button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
+
+/* Routing sub-tabs — segmented control inside the card, same visual language as #navbar buttons (active = accent + underline) */
+.subtabs { display: flex; gap: var(--s1); border-bottom: 1px solid var(--line); margin-bottom: var(--s3); }
+.subtabs button { position: relative; border: none; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
+.subtabs button:hover { color: var(--text); }
+.subtabs button.active { color: var(--accent); }
+.subtabs button.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
+
+/* the Routing tab's unsaved-changes dot (UnsavedDot) inside the navbar button — its colour belongs
+   where the strip is styled (its compact-menu twin .page-menu-panel .dirty-dot joined below, plan #57 task 04) */
+#navbar .dirty-dot { color: var(--warn); margin-left: 4px; }
+
+/* ---- tab bar (plan server-web-ui-tabs task 01) ---- */
+.tab-bar {
+    display: flex;
+    gap: 0;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+    padding: 0 18px;
+}
+.tab {
+    padding: 10px 18px;
+    cursor: pointer;
+    color: var(--dim);
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    font: inherit;
+    font-size: 13px;
+    transition: color .15s, border-color .15s;
+}
+.tab:hover {
+    color: var(--text);
+}
+.tab.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+}
+
+/* ---- compact page menu (.page-menu*) — plan task 05 — moved verbatim out of @shared/responsive/responsive.css
+   (plan #57 task 04): the all-widths display:none line, the ☰ sheet in its media query and the compact rule hiding
+   the nav bars move as one unit — header selectors not split off, byte-identical cascade; the client style.css twin
+   of .page-menu-panel .dirty-dot joined from the same task, like #navbar .dirty-dot above ---- */
+/* all widths: the shared PageMenu (PageMenu.tsx) renders into both headers, but only compact shows it — medium/wide keep their navbars */
+.page-menu-toggle, .page-menu-backdrop, .page-menu-panel { display: none; }
+@media (max-width: 599.98px) {
+  /* the ☰ toggle (which names the current page) replaces the nav bars; the version and "change token" move to the menu footer */
+  :root #navbar, :root .tab-bar, header > h1, header #ver, header #logout { display: none; } /* :root: over the bars' own `display: flex` */
+  .page-menu-toggle {
+    display: inline-flex; align-items: center; gap: var(--s2); min-width: 0;
+    position: relative; z-index: 1; /* painted over the backdrop: a tap on it closes the menu like any other toggle */
+    margin-left: calc(-1 * var(--s2)); padding: var(--s1) var(--s2); border: none; background: transparent;
+    color: var(--text); font-size: var(--fs-lg); font-weight: 600;
+  }
+  .page-menu-toggle .page-menu-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .page-menu-dot { color: var(--warn); }
+  .page-menu-backdrop { display: block; position: fixed; inset: 0; background: var(--backdrop); }
+  /* a full-width sheet hanging from the header's bottom edge: absolute against the sticky header (which IS the positioned ancestor),
+     so it needs no measured header height; its max-height is the rest of the viewport (an abs-pos % height = the header's height) */
+  .page-menu-panel {
+    display: block; position: absolute; top: 100%; left: 0; right: 0; z-index: 1;
+    max-height: calc(100vh - 100%); max-height: calc(100dvh - 100%); overflow-y: auto;
+    background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
+  }
+  .page-menu-panel ul { list-style: none; margin: 0; padding: var(--s1) 0; }
+  /* li button (0,1,2) beats the apps' `button` / `button:hover` base rules */
+  .page-menu-panel li button {
+    display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 44px;
+    padding: 0 var(--s4); border: none; border-left: 3px solid transparent; border-radius: 0;
+    background: transparent; color: var(--text); font-size: var(--fs-lg); text-align: left;
+  }
+  .page-menu-panel li button:hover { background: var(--panel-2); }
+  .page-menu-panel li button[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); background: var(--panel-2); }
+  .page-menu-footer {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2);
+    padding: var(--s2) var(--s4) var(--s3); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--fs-sm);
+  }
+}
+
+.page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */

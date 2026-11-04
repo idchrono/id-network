@@ -1,3 +1,4 @@
+import { TabBar as KitTabBar } from "@idnet/ui";
 import { useAdmin } from "../store";
 import type { TabId } from "../store";
 
@@ -15,17 +16,15 @@ export const TABS: { id: TabId; label: string }[] = [
 export default function TabBar() {
     const { store, setTab } = useAdmin();
 
+    // plan #57 task 03: the markup moved to the kit TabBar (task 01). No ARIA mode here — the admin
+    // bar keeps its class-only DOM (nav.tab-bar > button.tab.active), reproduced by the vocabulary props.
     return (
-        <nav className="tab-bar">
-            {TABS.map((t) => (
-                <button
-                    key={t.id}
-                    className={`tab${store.activeTab === t.id ? " active" : ""}`}
-                    onClick={() => setTab(t.id)}
-                >
-                    {t.label}
-                </button>
-            ))}
-        </nav>
+        <KitTabBar
+            className="tab-bar"
+            itemClassName="tab"
+            items={TABS.map((t) => ({ id: t.id, label: t.label }))}
+            current={store.activeTab}
+            onSelect={(id) => setTab(id as TabId)}
+        />
     );
 }

@@ -5,11 +5,11 @@
             medium   @media (min-width: 600px) and (max-width: 1199.98px)  tablets / narrow windows
             wide     ≥ 1200 px                                             untouched: nothing here applies there
      touch sizing is orthogonal to the zones: @media (pointer: coarse) only, so mouse users keep today's sizes at every width.
-     Three rules sit outside these blocks: the modal max-height/overflow, which only changes anything when a modal is taller than the viewport,
-     the sr-only .btn-label, invisible at every width until a compact card action row reveals it, and the .page-menu* display:none, which
-     keeps the compact-only ☰ menu out of medium/wide entirely.
+     Two rules sit outside these blocks: the modal max-height/overflow, which only changes anything when a modal is taller than the viewport,
+     and the sr-only .btn-label, invisible at every width until a compact card action row reveals it (the compact-only ☰ page menu and its
+     all-widths display:none line now live in @idnet/ui/ui.css — plan #57 task 04).
    - selectors: generic elements (header, main, button, input, select, textarea, table/th/td) and the convention classes both apps share
-     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt, .page-menu*), plus the known control rows
+     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt), plus the known control rows
      and nav bars named below. Id- or page-specific fixes belong in the app's own style.css, inside its own zone block.
    - variables: only tokens BOTH apps define in :root (--s*, --fs-*, --r-card, the colour tokens; not the client-only --tx).
    - cascade: this file loads first, so an app rule of equal specificity wins. A rule here that must override an app BASE rule
@@ -96,46 +96,13 @@
   table.rt tr.rt-section > td[colspan] { flex-basis: 100%; } /* a spanning header cell (the exit-rule group band) takes the whole line */
 }
 
-/* ---- compact page menu (.page-menu*) — plan task 05 ---- */
-/* all widths: the shared PageMenu (PageMenu.tsx) renders into both headers, but only compact shows it — medium/wide keep their navbars */
-.page-menu-toggle, .page-menu-backdrop, .page-menu-panel { display: none; }
+/* ---- compact page menu (.page-menu*) — its rules and the compact nav-bar hiding moved to @idnet/ui/ui.css (plan #57 task 04); the sticky header stays ---- */
 @media (max-width: 599.98px) {
-  /* the ☰ toggle (which names the current page) replaces the nav bars; the version and "change token" move to the menu footer */
-  :root #navbar, :root .tab-bar, header > h1, header #ver, header #logout { display: none; } /* :root: over the bars' own `display: flex` */
   /* the header stays reachable while scrolling — under modals (40), toasts (50) and the restart overlay (60); the notch inset is
      additive (env() is 0 where not provided). :root lifts the padding over each app's base `header { padding }`. */
   :root header {
     position: sticky; top: 0; z-index: 30;
     padding: calc(var(--s2) + env(safe-area-inset-top, 0px)) var(--s3) var(--s2);
-  }
-  .page-menu-toggle {
-    display: inline-flex; align-items: center; gap: var(--s2); min-width: 0;
-    position: relative; z-index: 1; /* painted over the backdrop: a tap on it closes the menu like any other toggle */
-    margin-left: calc(-1 * var(--s2)); padding: var(--s1) var(--s2); border: none; background: transparent;
-    color: var(--text); font-size: var(--fs-lg); font-weight: 600;
-  }
-  .page-menu-toggle .page-menu-current { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .page-menu-dot { color: var(--warn); }
-  .page-menu-backdrop { display: block; position: fixed; inset: 0; background: var(--backdrop); }
-  /* a full-width sheet hanging from the header's bottom edge: absolute against the sticky header (which IS the positioned ancestor),
-     so it needs no measured header height; its max-height is the rest of the viewport (an abs-pos % height = the header's height) */
-  .page-menu-panel {
-    display: block; position: absolute; top: 100%; left: 0; right: 0; z-index: 1;
-    max-height: calc(100vh - 100%); max-height: calc(100dvh - 100%); overflow-y: auto;
-    background: var(--panel); border-bottom: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, .25);
-  }
-  .page-menu-panel ul { list-style: none; margin: 0; padding: var(--s1) 0; }
-  /* li button (0,1,2) beats the apps' `button` / `button:hover` base rules */
-  .page-menu-panel li button {
-    display: flex; align-items: center; gap: var(--s2); width: 100%; min-height: 44px;
-    padding: 0 var(--s4); border: none; border-left: 3px solid transparent; border-radius: 0;
-    background: transparent; color: var(--text); font-size: var(--fs-lg); text-align: left;
-  }
-  .page-menu-panel li button:hover { background: var(--panel-2); }
-  .page-menu-panel li button[aria-current="page"] { color: var(--accent); border-left-color: var(--accent); background: var(--panel-2); }
-  .page-menu-footer {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2);
-    padding: var(--s2) var(--s4) var(--s3); border-top: 1px solid var(--line); color: var(--dim); font-size: var(--fs-sm);
   }
 }
 
