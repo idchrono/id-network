@@ -1,5 +1,5 @@
 // Compact page menu (plan mobile-responsive-web-ui task 05), rendered by BOTH host SPAs at the left of their <header>. Below 600 px the
-// real navbars (client #navbar, server .tab-bar) are hidden by responsive.css and this ☰ toggle — which also names the current page —
+// real navbars (client #navbar, server .tab-bar) are hidden by the kit's ui.css and this ☰ toggle — which also names the current page —
 // replaces them; at every other width the toggle is display:none, so nothing changes there.
 //
 // Deliberately NOT a second navbar: items render only while open, carry data-menu-page (never data-page / .tab — the hosts' tests and
@@ -26,7 +26,7 @@ export interface PageMenuProps {
     dirty?: boolean;
 }
 
-export default function PageMenu({ items, current, onSelect, footer, dirty }: PageMenuProps) {
+export function PageMenu({ items, current, onSelect, footer, dirty }: PageMenuProps) {
     const [open, setOpen] = useState(false);
     const toggleRef = useRef<HTMLButtonElement>(null);
     const panelRef = useRef<HTMLElement>(null);

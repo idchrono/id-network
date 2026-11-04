@@ -11,7 +11,8 @@ The package owns:
   spacing/type/card metrics). The apps' `style.css` files start where the tokens end and just use them.
 - `src/ui.css` — the shared component rules (button / input / `.field`): what was identical in the two
   legacy `style.css` files, moved verbatim. Anything that diverged stays in the owning app as an override.
-- `src/components/` — the shared primitives: `Button`, `Input`, `Field` (the first extractions).
+- `src/components/` — the shared primitives: `Button`, `Input`, `Field` (the first extractions) and
+  `TabBar` (the nav strips, plan #57).
 
 ## Source-only package
 

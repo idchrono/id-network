@@ -23,7 +23,8 @@ import { ConfirmProvider } from "./components/Confirm";
 import ReconnectBanner from "./components/ReconnectBanner";
 import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
-import PageMenu from "@shared/responsive/PageMenu";
+import { TabBar } from "@idnet/ui";
+import { PageMenu } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
@@ -614,20 +615,14 @@ export default function App() {
                 </div>
               </header>
 
-              <nav id="navbar">
-                {NAV.map((n) => (
-                  <button
-                    key={n.page}
-                    data-page={n.page}
-                    className={s.page === n.page ? "active" : undefined}
-                    aria-current={s.page === n.page ? "page" : undefined}
-                    onClick={() => d({ type: "page", page: n.page })}
-                  >
-                    {n.label}
-                    {n.page === "routing" && <UnsavedDot />}
-                  </button>
-                ))}
-              </nav>
+              <TabBar
+                tag="nav"
+                id="navbar"
+                ariaCurrent
+                items={NAV.map((n) => ({ id: n.page, label: n.label, badge: n.page === "routing" ? <UnsavedDot /> : undefined, attrs: { "data-page": n.page } }))}
+                current={s.page}
+                onSelect={(id) => d({ type: "page", page: id as PageName })}
+              />
 
               <ReconnectBanner />
 
