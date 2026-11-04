@@ -12,7 +12,9 @@ Shared constants and `gh` CLI recipes for the skills that track work in GitHub (
 
 **Closing.** A close the agent starts (`gh issue close`) is gated. A close that happens because the PR carrying `Closes #N` is merged into `master` is not the agent's doing and needs no separate confirmation — but the `Closes #N` set is shown in the `PR summary`, since it is part of the PR body.
 
-**Batching.** One show and one question per stage, not per call: when a stage touches several fields, or posts a comment together with a board move, it presents them as one package and the single answer covers it. `implement` therefore gates three times — the start package (comment + `Status`), a failure package (label `blocked` + one `### Failed` comment per failed task — a wave can fail several at once, and they travel as one package), and the result package (`## Implementation Result` + acceptance-criteria boxes + `Status`) — while `to-pull-request` gates once, on the `PR summary`, which also covers the push and the per-issue comments.
+**Batching.** One show and one question per stage, not per call: when a stage touches several fields, or posts a comment together with a board move, it presents them as one package and the single answer covers it. `to-pull-request` gates once, on the `PR summary`, which also covers the push and the per-issue comments.
+
+**Exception — `implement` has one upfront approval.** `implement` asks a single approval question: before dispatching its first task it shows the start package (issue comment + `Status` → `In progress`) together with one blanket line stating that the same OK also covers the run's failure package (label `blocked` + one `### Failed:` comment per failed task; a wave can fail several at once and they travel as one package) and result package (`## Implementation Result` + acceptance-criteria boxes + `Status`). After that one OK it asks nothing further — each package is posted itself as its stage is reached, and the user reviews the posted packages on the issue. No OK means no run start. Everything else, in every skill, stays gated per stage.
 
 The question is asked in the user's language; the content shown (issue bodies, PR texts, commit messages) stays English.
 
@@ -21,7 +23,7 @@ The question is asked in the user's language; the content shown (issue bodies, P
 | Operation | Show | Then ask |
 |---|---|---|
 | Create issue (`to-plan`) | `Issue draft` | create it, or change something? |
-| Update issue / labels (`to-plan`, `implement`) | `Issue update diff`, incl. `Status` / `Priority` when they move | apply it, or change something? |
+| Update issue / labels (`to-plan`) | `Issue update diff`, incl. `Status` / `Priority` when they move | apply it, or change something? |
 | Close / reopen issue | `Close` | close it like this, or change something? |
 | Comment | the comment body, verbatim | as part of its package |
 | Board `Status` / `Priority` / add / remove | old → new | as part of its package |
