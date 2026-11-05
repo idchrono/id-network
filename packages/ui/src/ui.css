@@ -73,6 +73,8 @@ input {
 }
 input:focus { outline: none; border-color: var(--accent); }
 input.check { width: auto; }
+/* the global input{width:100%} stretches bare checkbox/radio across their flex rows (.toggle-line name/description); the one-off patches for tables/section switches now just add margins (plan #69) */
+input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 
 /* ---- table — the client's frameless look wins (plan #66 decision 3): no table border/background,
    no th background, th,td on the 8/12 spacing tokens (server loses its frame until task 13 gives

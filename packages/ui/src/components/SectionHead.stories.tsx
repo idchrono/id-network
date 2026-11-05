@@ -7,6 +7,8 @@ import { Sample } from "../story-support";
 // The one card-head pattern (plan #66 P4, decision 4): ui.css's .net-head with the title h2, an
 // optional dim note between title and actions, and `actions` pushed right by the .spacer the
 // component renders. Check all states under both toolbar themes.
+// `className` merges after "net-head" — the client's mid-card `sub` spacing stays a className.
+// `title` omitted renders no heading at all (the updates card's second head: info line + actions).
 const meta = {
   title: "ui/SectionHead",
   component: SectionHead,
@@ -15,38 +17,18 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-export const TitleOnly: Story = {
-  render: () => (
-    <Sample>
-      <SectionHead id="devices-head" title="devices" />
-    </Sample>
-  ),
-};
-
-export const TitleWithBadge: Story = {
-  // the h2 carries inline badges — apply-pending next to the title, as on the routing cards
+export const Default: Story = {
+  // the full canonical head — title with an inline apply badge in the h2, dim note, .spacer,
+  // ghost + primary actions right (wraps under 480 px, compact) — above the plain title-only head
   render: () => (
     <Sample>
       <SectionHead
-        id="local-subnets-head"
+        id="captured-domains-head"
         title={
           <>
-            Local subnets <ApplyBadge kind="next-connect" />
+            captured domains <ApplyBadge kind="next-connect" />
           </>
         }
-      >
-        <span className="dim">CIDRs that stay on the physical interface</span>
-      </SectionHead>
-    </Sample>
-  ),
-};
-
-export const WithActions: Story = {
-  // the full pattern: title left, note, .spacer, actions right; wraps under 480 px (compact)
-  render: () => (
-    <Sample>
-      <SectionHead
-        title="captured domains"
         actions={
           <>
             <Button variant="ghost">clear list</Button>
@@ -56,15 +38,7 @@ export const WithActions: Story = {
       >
         <span className="dim">12 domains</span>
       </SectionHead>
-    </Sample>
-  ),
-};
-
-export const SubModifier: Story = {
-  // the client's mid-card spacing stays a className
-  render: () => (
-    <Sample>
-      <SectionHead title="Traffic rules" className="sub" />
+      <SectionHead id="devices-head" title="devices" />
     </Sample>
   ),
 };
@@ -80,17 +54,6 @@ export const Level3: Story = {
         actions={<Button variant="ghost">add app</Button>}
       >
         <span className="dim">per-application routing</span>
-      </SectionHead>
-    </Sample>
-  ),
-};
-
-export const TitleLess: Story = {
-  // no title → no heading at all (the updates card's second head: an info line + actions)
-  render: () => (
-    <Sample>
-      <SectionHead actions={<Button variant="ghost">check now</Button>}>
-        <span className="dim mono">INFO up to date — last checked 2 min ago</span>
       </SectionHead>
     </Sample>
   ),
