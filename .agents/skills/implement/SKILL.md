@@ -1,12 +1,12 @@
 ---
 name: implement
-description: Implement a plan tracked as a GitHub issue on Project #1 (made by to-plan) with subagents dispatched by dependency readiness — provably independent tasks run in parallel, at most K at a time — tracking progress in local markdown and reporting on the issue. Use when the user says "implement", or asks to execute, build or carry out a feature, task or bug plan. Starts only on that explicit user request — never automatically after to-plan.
+description: Implement a plan tracked as a GitHub issue on Project #1 (made by to-plan) with subagents dispatched by dependency readiness — provably independent tasks run in parallel up to the runtime's free subagent slots, the rest queue until a slot frees — tracking progress in local markdown and reporting on the issue. Use when the user says "implement", or asks to execute, build or carry out a feature, task or bug plan. Starts only on that explicit user request — never automatically after to-plan.
 disable-model-invocation: false
 ---
 
 # Implement
 
-Turn one plan — a **GitHub issue** in `idchrono/id-network` on Project #1 (the issue body is the plan) — into a **dependency graph of tasks** grouped into **waves**, run each task in its own subagent — the provably independent ones concurrently, at most `K` at a time — and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, order, dispatch, verify and keep the books — subagents write the code.
+Turn one plan — a **GitHub issue** in `idchrono/id-network` on Project #1 (the issue body is the plan) — into a **dependency graph of tasks** grouped into **waves**, run each task in its own subagent — the provably independent ones concurrently, as many at once as the runtime has free subagent slots, the rest queued until a slot frees — and record everything in markdown so the user can watch progress live. You are the **orchestrator**: you split, order, dispatch, verify and keep the books — subagents write the code.
 
 Start a run only on the user's explicit request — they invoke this skill or explicitly tell you to implement the plan (e.g. "implement this plan" / "реализовать этот план"). A plan just created or updated by [`to-plan`](../to-plan/SKILL.md) is not such a request; never start implementing on your own.
 
@@ -24,7 +24,7 @@ The task folder is transient: it is deleted at the end of the run (step 8). The 
 
 Statuses: `todo` (not started — its dependencies may still be running) · `in-progress` · `done` · `failed` · `blocked` (a dependency failed).
 
-**Concurrency limit `K` = 2** subagents running at once; the user may ask for another number, and `K = 1` reproduces the sequential run.
+**Concurrency = the runtime's free subagent slots, not a fixed `K`.** A wave may hold as many tasks as the graph proves independent — wave width is never capped by this skill. How many run at once the harness decides: dispatch into free slots, and treat its over-cap rejection (`subagent limit reached`) as a **slot signal, not a failure** — the rejected tasks stay `todo` in the ready set and launch the moment a running task reports and frees a slot; never busy-poll a running child, the harness announces completion. Record the observed slot count in `PROGRESS.md` at the first dispatch. A user may still ask for a lower ceiling; a one-slot runtime reproduces the sequential run.
 
 ## Process
 
@@ -68,8 +68,8 @@ Statuses: `todo` (not started — its dependencies may still be running) · `in-
    - **A cycle is a split bug:** merge the cycle into one task or break it with a seam task.
    - **Aim the cut at the widest waves and the shortest critical path**, and record both: `Wave 1: 01, 03 · Wave 2: 02, 04, 05 · critical path: 01 → 04 → 05`.
    - **Draw the graph** in `PROGRESS.md` as a small Mermaid `flowchart LR` — nodes are task numbers, solid arrows the `Depends on:` edges, dotted arrows the serialization bumps — so width, chains and the critical path are visible at a glance.
-   - **Serial is a fallback, not a failure.** When a wave genuinely cannot be made disjoint (one file, one registry, one test class), say so in `PROGRESS.md` and dispatch its tasks one at a time (`K = 1`); the cut stays recorded as waves, and the next wave may be parallel again.
-   - **A pure chain is a split bug even when it passes the rules above.** A graph of more than two tasks whose every wave is width 1 never uses `K` — the commonest split failure. Before declaring the run serial, re-cut it with seam tasks until some wave widens, noting each attempt and why it failed in the ledger; fall back to `K = 1` only when a wider cut is proven impossible (one file, one registry, one test class), and say which.
+   - **Serial is a fallback, not a failure.** When a wave genuinely cannot be made disjoint (one file, one registry, one test class), say so in `PROGRESS.md` and dispatch its tasks one at a time; the cut stays recorded as waves, and the next wave may be parallel again.
+   - **A pure chain is a split bug even when it passes the rules above.** A graph of more than two tasks whose every wave is width 1 never fills even two slots — the commonest split failure. Before declaring the run serial, re-cut it with seam tasks until some wave widens, noting each attempt and why it failed in the ledger; fall back to serial only when a wider cut is proven impossible (one file, one registry, one test class), and say which.
    - **Task numbers are stable across runs:** a resumed or re-run plan keeps the numbers of the surviving task files and gives new tasks the next free numbers, so a `Depends on:` line never points at different work than it did in the earlier run.
    - **One task = one subagent run that proves its own acceptance criteria.** The tree as a whole is green at the **quiet points** (step 5.5), not after every task — while tasks run, waves overlapping and all, it is expected to be unsettled.
    - Prefer vertical slices over layer-by-layer cuts. Split into as many small tasks as dependencies allow — smaller is better than fewer, except that a split putting two tasks into one file is worse than one bigger task.
@@ -81,15 +81,15 @@ Statuses: `todo` (not started — its dependencies may still be running) · `in-
    - Bound what one subagent run must verify: if an acceptance criterion needs long builds (multi-target publishes, full cross-compiles), spell out in the Description/ACs what real coverage suffices (e.g. "two targets for real; document exactly what was skipped") so the agent never hangs waiting on a build it does not need to prove its criteria.
    - If the change alters behaviour documented in `knowledge-base/`, add a final task: "update knowledge-base via the `knowledge-base` skill" — it is the **last wave**, a single writer, and its `Writes:` covers `knowledge-base/**`.
    - Criteria that need a human (manual device checks, production deploys) go in no task — list them as **manual checks** in `PROGRESS.md` and later in the result.
-   Write the task files and `PROGRESS.md`. Then show the start on GitHub as one package — the run's **only** approval question: the short issue comment `Implementation started on <branch> — N tasks in M waves (K=<n>)` with the task list **grouped by wave**, the `Status` → `In progress` move (`gh project item-edit`), and one blanket line stating that this same OK also covers the run's failure and result packages, which will then be posted without further questions. Apply both on that one OK and ask nothing further about GitHub writes for the rest of the run. Show the user the wave plan with the `PROGRESS.md` path.
+   Write the task files and `PROGRESS.md`. Then show the start on GitHub as one package — the run's **only** approval question: the short issue comment `Implementation started on <branch> — N tasks in M waves (slots: <s>)` with the task list **grouped by wave**, the `Status` → `In progress` move (`gh project item-edit`), and one blanket line stating that this same OK also covers the run's failure and result packages, which will then be posted without further questions. Apply both on that one OK and ask nothing further about GitHub writes for the rest of the run. Show the user the wave plan with the `PROGRESS.md` path.
 
 4. **Baseline.** Run the project build and test suite once (under the run's build lock) and record the outcome in `PROGRESS.md` (`Baseline:` line), so pre-existing failures are never blamed on a task. This baseline is what the first ready set launches against; every quiet point (step 5.5) re-baselines, because the tree changes as tasks land.
 
 5. **Execute the graph by readiness.** Waves are the recorded plan, not the unit of execution: a task is dispatched the moment its own `Depends on:` are all `done` — an idle slot never waits for a wave barrier to close. Loop until every task is settled:
    1. **Ready set.** Recompute after every dispatch and every report: the `todo` tasks whose dependencies are all `done`, ordered by wave then number; `blocked` tasks are skipped, and a serial-only task is ready only when nothing else runs. When a slot stands free, set the chosen tasks `in-progress` in their task files and in `PROGRESS.md`, and record the dispatch state (`git status --short` plus `git rev-parse HEAD`) so partial work and scope violations can be attributed later.
-   2. **Dispatch.** Send one subagent per task with the **subagent brief** below (Agent tool, `general-purpose`) — issue tasks that start together in one message so they run concurrently, at most `K` at a time. Launch concurrently **only** tasks whose `Writes:` the ledger proved disjoint: never two touching `Web/static`, never a `Writes: unknown` beside another, never anything beside a serial-only task. If the runtime cannot run subagents concurrently (or `K = 1`), dispatch the ready set one task at a time in the recorded order — the graph, the scopes, the lock and the reporting stay exactly as they are.
+   2. **Dispatch.** Send one subagent per task with the **subagent brief** below (Agent tool, `general-purpose`) — issue as many of the ready tasks as there are free slots in one message so they run concurrently. If the harness rejects a dispatch as over-cap (`subagent limit reached`), that task simply stays `todo` and is re-dispatched when a slot frees — queue, don't cap. Launch concurrently **only** tasks whose `Writes:` the ledger proved disjoint: never two touching `Web/static`, never a `Writes: unknown` beside another, never anything beside a serial-only task. If the runtime has only one free slot (or cannot run subagents concurrently), dispatch the ready set one task at a time in the recorded order — the graph, the scopes, the lock and the reporting stay exactly as they are.
       - **Spread the load across providers** per [`AGENTS.md`](../../../AGENTS.md) §Subagent dispatch — and record the discovered route set in `PROGRESS.md` before the first dispatch, noting a rejected per-child route once in the dispatch log.
-   3. **Build lock.** The run's agents share one working tree, one `obj/`/`bin/` tree and one fixed test port (7099), so **every** build, test, restore, publish or `npm` command — theirs and yours (step 4 and 5.5 included) — runs under the run's lock: `flock .tmp/implement/<N>-<slug>/.build.lock -c "<command>"`, one command at a time. Where `flock` does not exist (Windows, macOS), the run goes with `K = 1`.
+   3. **Build lock.** The run's agents share one working tree, one `obj/`/`bin/` tree and one fixed test port (7099), so **every** build, test, restore, publish or `npm` command — theirs and yours (step 4 and 5.5 included) — runs under the run's lock: `flock .tmp/implement/<N>-<slug>/.build.lock -c "<command>"`, one command at a time. Where `flock` does not exist (Windows, macOS), the run serializes its builds and tests — one task runs its build commands at a time (others may still run and edit in parallel).
    4. **Task join.** Verify a task as soon as it reports — do not wait for its running siblings: read its Result, check its diff against its declared `Writes:` (`git diff --stat -- <its Writes: paths>`; `git diff --name-only` may list nothing outside the union of the scopes of the closed and in-flight tasks — a path outside them all is a **scope violation** to resolve before any status is set), and re-run the verification commands its criteria name. A criterion that passes only thanks to a running sibling's diff is a false green: re-cut or re-order, never record it. A join that contradicts the ledger — an edge, a pair claim or a scope that the rows got wrong — is a bad row: fix the ledger and re-cut the affected waves before re-dispatching.
    5. **Close a task, keep the tree honest.** Set the reported task `done` / `failed` / `blocked` (its dependents `blocked` — step 6), tick `PROGRESS.md`, and fill the free slot from the ready set immediately — do not hold it for the wave. At each **quiet point** — nothing running — re-baseline (build + suite, under the lock) so whatever starts next runs from a known state. A wave is green when all its tasks closed `done` and the first quiet point after them was clean.
    6. Update `PROGRESS.md`'s `Updated:` timestamp after every status change.
@@ -175,7 +175,7 @@ _Filled by the subagent (checkpoint lines while working, final Result at the end
 
 **Plan:** [#N](https://github.com/idchrono/id-network/issues/N) · **Branch:** <branch> · **Started:** YYYY-MM-DD HH:MM · **Updated:** YYYY-MM-DD HH:MM
 **Baseline:** build ok, tests N/N green (or what failed before the run)
-**Waves:** 1: 01, 03 · 2: 02, 04, 05 · 3: 06 · **Critical path:** 01 → 04 → 05 → 06 · **K:** 2
+**Waves:** 1: 01, 03 · 2: 02, 04, 05 · 3: 06 · **Critical path:** 01 → 04 → 05 → 06 · **Slots:** <s observed at first dispatch> (queue beyond them)
 
 ### Graph
 
@@ -192,7 +192,7 @@ flowchart LR
 - `01 → 04` — edge: <the proof — symbol/API, settled decision or shared file>
 - `01 ⟂ 03` — pair independent: <expanded globs disjoint · criteria provable without the sibling · no single-writer resource in both>
 - `NN ⇢ MM` — serialized, not an edge: <shared file/resource that pushed the later wave>
-- <why a wave runs at K = 1, when the wider re-cut failed — one line>
+- <why a wave serializes (its tasks go one at a time), when the wider re-cut failed — one line>
 
 ## Tasks
 
@@ -217,7 +217,7 @@ flowchart LR
 ## Implementation Result
 
 **Status:** completed | partial · **Date:** YYYY-MM-DD · **Branch:** <branch> · **Commit:** uncommitted
-**Concurrency:** <n> levels planned · peak <k> subagents at once (K=<n>)
+**Concurrency:** runtime slots <s> · peak <k> subagents at once
 
 | Wave | # | Task | Status | Summary |
 |------|---|------|--------|---------|
