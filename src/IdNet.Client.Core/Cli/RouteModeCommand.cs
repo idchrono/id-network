@@ -12,6 +12,7 @@ internal static class RouteModeCommand
 
     public static int Run(string[] args, string binary, string? routingPath = null) // routingPath: tests redirect; null = the default shared file
     {
+        if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(Usage.Replace("{binary}", binary)); return 0; }
         if (args.Length > 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
 
         // Validated before the store is even opened: a rejected name writes nothing.

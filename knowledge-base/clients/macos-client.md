@@ -4,8 +4,14 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:35:00+05:00 }
 sources:
+  - id: plan-manage-running-client
+    resource: https://github.com/idchrono/id-network/issues/73
+    title: 'Client UX 3/4: manage the running client from the terminal (Unix token file on both binaries; status/connect/disconnect dispatch)'
+  - id: mac-token-file
+    resource: src/IdNet.Client.Mac/Program.cs
+    title: passes ConfigPaths.File("web-token") — a generated token persists 0600 and is read back (orchestrator decision: the token file lands on both Unix binaries); usage text still hand-written
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -262,7 +268,10 @@ identity (`NodeKeyHex`, `ClientId`, `Network`, `DeviceName`) change only by impo
 ## The local web API
 
 The shared `ClientWebServer` on **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`,
-`--web-token CODE`; the token is random and printed at start). Bearer token with a `?token=` query fallback for
+`--web-token CODE`; token precedence flag > env `IDNET_WEB_TOKEN` > the 0600 token file
+`~/.config/idnet/web-token` — `/var/root/.config/idnet/web-token` for the root LaunchDaemon — > generated, which is
+never printed; plan [#73](https://github.com/idchrono/id-network/issues/73), see
+[desktop client — Command-line surface](desktop-client.md#command-line-surface)). Bearer token with a `?token=` query fallback for
 the SSE stream. **The endpoints and the SPA are the desktop client's, byte-for-byte** — see the
 [Linux desktop client doc](desktop-client.md#the-local-web-api-token-gated) for the full contract. The only macOS-visible
 differences are in the payloads, not the shape:

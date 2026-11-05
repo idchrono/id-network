@@ -33,11 +33,9 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public string Name => "Linux";
 
-    public ITun CreateTun()
-    {
-        try { return new LinuxTun("idnet%d", diag: m => AppLog.Debug(m)); }
-        catch (Exception ex) { throw new Exception($"{ex.Message} (run as root or grant CAP_NET_ADMIN)", ex); }
-    }
+    /// <summary>Opens the TUN as-is: <see cref="LinuxTun"/>'s failures already name their translated errno (root/CAP_NET_ADMIN
+    /// for EPERM/EACCES, <c>sudo modprobe tun</c> for a missing module), so a blanket root suffix here only misleads.</summary>
+    public ITun CreateTun() => new LinuxTun("idnet%d", diag: m => AppLog.Debug(m));
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 

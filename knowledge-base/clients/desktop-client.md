@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:30:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -216,6 +216,33 @@ sources:
   - id: update-badge
     resource: src/IdNet.Client.Core/Web/ui/src/components/UpdateBadge.tsx
     title: UpdateBadge — the Updates nav item's "new" chip (own store subscriber on updateAvailable), rendered by NavBar in both forms
+  - id: plan-manage-running-client
+    resource: https://github.com/idchrono/id-network/issues/73
+    title: 'Client UX 3/4: manage the running client from the terminal'
+  - id: cli-usage-table
+    resource: src/IdNet.Client.Core/Cli/CliUsage.cs
+    title: generated -h/--help command table beside the dispatch (status vs doctor wording, route-mode [full|mesh], --group/*, port-forwards rows)
+  - id: one-shot-client
+    resource: src/IdNet.Client.Core/Cli/OneShotClient.cs
+    title: shared running-instance plumbing for status/connect/disconnect — [--web-port N] [--web-token T], flag > env > token file, exit 0/1/2
+  - id: one-shot-commands
+    resource: src/IdNet.Client.Core/Cli/StatusCommand.cs
+    title: status (GET /api/state echo) + ConnectCommand.cs / DisconnectCommand.cs (POST /api/connect|/api/disconnect; name→id via GET /api/profiles)
+  - id: token-file-unix
+    resource: src/IdNet.Client.Core/App/ClientHost.cs
+    title: web-token precedence ResolveWebToken, {url}\n{token} file 0600 / last non-empty line TokenFileToken, honest FormatWebUiBanner, DeleteTokenFile on Clear
+  - id: startup-warnings
+    resource: src/IdNet.Client.Core/App/StartupWarnings.cs
+    title: start-time capability line (capget CAP_NET_ADMIN probe) + non-loopback exposure line, stderr once per start
+  - id: version-verbose
+    resource: src/IdNet.Client.Core/App/VersionInfo.cs
+    title: '--version --verbose environment block (version, config dir, uid, cgroup v2, routing.json transport)'
+  - id: cli-strictness
+    resource: src/IdNet.Client.Core/Cli/CliOptions.cs
+    title: '--web <value> always consumed (bad --web port exit 2), unknown option error: prefix'
+  - id: tun-errno
+    resource: src/IdNet.Core/Tun/Tun.cs
+    title: LinuxTun.Describe translates open/TUNSETIFF errno (EPERM/EACCES root, ENOENT/ENODEV modprobe tun); LinuxPlatform.CreateTun adds no blanket hint
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -245,7 +272,8 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
    starts a second instance to import into.
 
 Running with **no arguments** is the plain start: the client launches with the default start options `CliOptions.Parse`
-yields (web UI + token line, single-instance gate applied; since plan #71 — the old bare-run "print Usage, exit 0" is gone;
+yields (web UI + its banner — a token this run generated is never printed, see [Command-line surface](#command-line-surface);
+single-instance gate applied; since plan #71 — the old bare-run "print Usage, exit 0" is gone;
 `Usage` prints only for `-h`/`--help`).
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
@@ -351,7 +379,8 @@ Deleting a profile that the live tunnel is using is refused (disconnect first). 
 ## The local web API (token-gated)
 
 Embedded Kestrel, **127.0.0.1:8788** by default (`--web [PORT]`, `--web off`, `--web-host HOST`, `--web-token CODE`
-— default token is random, printed to stdout/journal at start: `web ui : http://127.0.0.1:8788/?token=…`). Same
+— token precedence flag > env `IDNET_WEB_TOKEN` > the 0600 token file > generated, and a generated token is never
+printed; see [Command-line surface](#command-line-surface)). Same
 contract style as the server UI: Bearer token on `Authorization`, with a **`?token=` query fallback** because
 `EventSource` cannot set headers (the SSE stream uses it). Null JSON properties are omitted. Since plan
 android-web-ui-parity the handlers themselves live in an OS-neutral route table (`Web/Api/*Api.cs`,
@@ -997,6 +1026,74 @@ coordination server — for networks where UDP is lossy, policed or blocked). Ei
   no protocol selector — cover it exactly like control TCP and UDP (real-host verification remains a deployment item).
 - An exit node may run with tcp; its clients' exit traffic transits the server either way (relay-only data plane).
 
+## Command-line surface
+
+One binary, one dispatch table (`ClientHost.RunAsync`), and — since plan
+[#73](https://github.com/idchrono/id-network/issues/73) — a **generated** help table:
+`Cli/CliUsage.For(binary, tagline, includeRun)` builds the `-h`/`--help` text beside the commands it documents
+(one row per dispatched command, the invocation name per binary, the Linux-only `run` row toggled per platform),
+so help and dispatch cannot drift the way the hand-maintained `Usage` consts did (`port-forwards` went missing,
+`apps|domains` route modes outlived their removal). The Linux binary passes it; macOS/Windows keep hand-written
+text until they adopt it.
+
+* **`-h`/`--help` short-circuits every subcommand** — `peers`, `doctor`, `status`, `connect`, `disconnect`,
+  `access-rules`, `route-mode`, `exit-rules`, `port-forwards` each print their one-line usage and exit **0** doing
+  nothing; top-level `-h` prints the whole table.
+* **`CliOptions.Parse` is strict**: an unknown option is `error: unknown option: <arg>` + usage, exit **2**;
+  `--web <value>` always consumes the following non-flag argument — a non-`off`, non-numeric one is
+  `error: bad --web port '<v>'` exit 2 (`--web abc` used to read as bare `--web` and swallow `abc` as the config
+  path); `--web` followed by another flag stays bare (default port).
+* **`-v`/`--version`** prints the one line it always printed; a trailing `--verbose` appends the environment block
+  (`App/VersionInfo.cs`): `config dir`, `uid` (`geteuid`, `n/a` on Windows), `cgroup v2: yes|no`
+  (`/sys/fs/cgroup/cgroup.controllers` marker) and `transport` (routing.json's answer for the next connect) — a
+  field report quoting the process's whole picture.
+
+### The web token — precedence, file, banner
+
+At start the token resolves **`--web-token` flag > env `IDNET_WEB_TOKEN` > the token file > generated**
+(`ClientHost.ResolveWebToken`). A token this run generated persists to **`<config dir>/web-token`** (Linux/macOS
+`~/.config/idnet/web-token`) with shape **`{url}\n{token}`, mode 0600** (`File.SetUnixFileMode` on Unix — also
+tightening an existing file a restart rewrites; Windows keeps the installer's ACL-restricted `web-token.txt` beside
+the exe, Android passes no file). The one content contract (`ClientHost.TokenFileToken`, shared with the CLI
+readers): the token is the file's **last non-empty line**, so a bare token-only file reads identically; every read
+failure (absent, empty, unreadable) reads as unset and falls through to generating. The next start **reads the file
+back**, so the token — and every one-shot command's auth plus any open browser session — survives restarts instead
+of minting a new secret. The file is **deleted** when the run doesn't own the token: `--web off`, an
+operator-supplied token, or a failed web start (`TokenFileActionFor`).
+
+**stdout honesty:** a token this run generated (or reused from the file) is never printed — the banner says
+`web ui : <url>   token file: <path> (0600) — this run generated the token, so it lives there instead of on stdout`
+plus `open : <url>/?token=<token read from <path>>` (`FormatWebUiBanner`), so journals and scrollback carry no
+secret. An operator-supplied token is their own value and keeps the ready-to-open lines with it.
+
+### One-shot commands against the running instance
+
+`status`, `connect [profile-name]` and `disconnect` (plan #73) join `peers`/`doctor` and drive the **running
+instance's web API** through the shared `Cli/OneShotClient` — `http://127.0.0.1:<port>` (`[--web-port N]`, default
+8788), Bearer auth, 5 s timeout; unreachability is `error: cannot reach the running <binary> web ui at
+127.0.0.1:<port>: … — start the client first (or pass --web-port PORT)` on stderr, exit 1. Token resolution there is
+**`--web-token` > `$IDNET_WEB_TOKEN` > the token file** — the file fallback lets all three authenticate on the
+machine that started the client with no explicit token (the older `peers`/`doctor` stay flag/env only). The
+file-editing commands (`access-rules`, `exit-rules`, `route-mode`, `port-forwards`) need no token at all. A 401 from
+any of them exits 1 with the `pass --web-token TOKEN … or set IDNET_WEB_TOKEN` guidance.
+
+| Command | What it does | Exit codes |
+|---|---|---|
+| `status [--web-port N] [--web-token T]` | pure **echo** of `GET /api/state` — `state`, `profile`, `route mode`, `overlay IP`, `gateway` (the active gateway's name + id from `gateways[]`), `web ui` URL; absent fields echo `—`. The state echo; `doctor` is the active checklist suite | 0 echoed · 1 unreachable/unauthorized/malformed body · 2 usage |
+| `connect [profile-name] [--web-port N] [--web-token T]` | `POST /api/connect`. A name argument resolves to an id through `GET /api/profiles`; an unmatched name — or a raw profile id — rides along and the server decides; no argument connects the active profile. On 202 prints `connect requested — follow it in the web ui at …` | 0 accepted · 1 unreachable/unauthorized · 2 usage **or server refusal** (400/409 messages echoed verbatim: unknown profile, nothing imported, bad key) |
+| `disconnect [--web-port N] [--web-token T]` | `POST /api/disconnect` — the session teardown runs server-side (the web UI follows it over SSE); the app and its web UI keep running | 0 accepted · 1 unreachable/unauthorized · 2 usage |
+
+### Start warnings and TUN errors
+
+`App/StartupWarnings.cs` prints at most two lines, once per start, on **stderr** beside the banner: a TUN-capability
+probe runs before the web plane comes up (euid 0, or effective `CAP_NET_ADMIN` via `capget` on Linux; Windows reads
+as capable) and a "no" while the UI serves gives `web UI will run but connect needs root or CAP_NET_ADMIN — sudo or
+setcap` (the run continues — UI and file commands work; connect would die on EPERM); a non-loopback `--web-host`
+bind (anything but 127.0.0.0/8 or `::1`) gives `web UI is exposed on the network (bound to <host>) — the token
+guards it`. TUN open failures translate their errno instead of a blanket hint — `EPERM`/`EACCES` name root or
+CAP_NET_ADMIN, `ENOENT`/`ENODEV` say `try: sudo modprobe tun` (`LinuxTun.Describe`;
+[node-agent](../core/node-agent.md)) — and `LinuxPlatform.CreateTun` appends nothing on top.
+
 ## Service mode (headless)
 
 ```
@@ -1058,8 +1155,10 @@ never a silent doomed second start.
 `scripts/install-service-linux.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
 routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for
 interactive use), `Restart=always`, `KillSignal=SIGINT` (graceful teardown), `ExecStopPost` cleanup-routing, and
-the `tun` module load at boot. The UI token is printed to the journal:
-`journalctl -u idnet-client-linux | grep 'web ui'`.
+the `tun` module load at boot. The generated UI token lives in the service user's **`~/.config/idnet/web-token`**
+(0600) and never reaches the journal — `journalctl -u idnet-client-linux | grep 'token file'` only names the path;
+read the token with e.g. `sudo cat ~root/.config/idnet/web-token` (the installer prints the same hint). A token
+pinned via `--web-token` / `IDNET_WEB_TOKEN` in the service environment stays operator-only and the file is removed.
 
 ## MVP limits
 

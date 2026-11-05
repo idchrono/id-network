@@ -10,10 +10,13 @@ namespace IdNet.Client.Cli;
 /// FileSystemWatcher within ~150 ms.</summary>
 internal static class AccessRulesCommand
 {
-    public static int Run(string[] args, string binary)
+    private const string Usage = "usage: {binary} access-rules list | add <nodeId|*> allow|block [--ports 22,80-90] | remove <ruleId|nodeId> — \"*\" covers every peer; exact-node rules outrank it";
+
+    public static int Run(string[] args, string binary, string? storePath = null) // storePath: tests redirect; null = the default shared file
     {
-        if (args.Length < 2) { Console.Error.WriteLine($"usage: {binary} access-rules list | add <nodeId|*> allow|block [--ports 22,80-90] | remove <ruleId|nodeId> — \"*\" covers every peer; exact-node rules outrank it"); return 2; }
-        using var store = new AccessRuleStore(); // default path — a running instance watches this file and hot-reloads
+        if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(Usage.Replace("{binary}", binary)); return 0; }
+        if (args.Length < 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
+        using var store = new AccessRuleStore(storePath); // default path — a running instance watches this file and hot-reloads
 
         switch (args[1])
         {

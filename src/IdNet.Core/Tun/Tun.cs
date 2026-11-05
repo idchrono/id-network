@@ -82,7 +82,8 @@ public sealed class LinuxTun : ITun
         int fd = open("/dev/net/tun", O_RDWR);
         if (fd < 0)
         {
-            throw new TunException(Marshal.GetLastWin32Error(), "open /dev/net/tun failed (need root/CAP_NET_ADMIN?)");
+            int err = Marshal.GetLastWin32Error();
+            throw new TunException(err, $"open /dev/net/tun failed ({Describe(err)})");
         }
 
         var ifr = new byte[40]; // struct ifreq: char ifr_name[16] @0, short ifr_flags @16
@@ -107,11 +108,11 @@ public sealed class LinuxTun : ITun
         _fd = fd;
     }
 
-    /// <summary>Translate common TUNSETIFF errno values into an actionable hint.</summary>
-    private static string Describe(int err) => err switch
+    /// <summary>Translate common TUN open/TUNSETIFF errno values into an actionable hint.</summary>
+    internal static string Describe(int err) => err switch
     {
         1 => "EPERM — not permitted: need root or CAP_NET_ADMIN",
-        2 => "ENOENT — /dev/net/tun missing",
+        2 => "ENOENT — /dev/net/tun missing (try: sudo modprobe tun)",
         9 => "EBADF — bad device handle",
         13 => "EACCES — permission denied on the tun device node",
         19 => "ENODEV — 'tun' kernel module not loaded (try: sudo modprobe tun)",

@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:56:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:40:00+05:00 }
 sources:
+  - id: plan-manage-running-client
+    resource: https://github.com/idchrono/id-network/issues/73
+    title: 'Client UX 3/4: manage the running client from the terminal (token no longer printed; token file for the one-shot commands)'
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
@@ -75,7 +78,9 @@ modes](../features/system-dns/client-dns-modes.md)).
   <peer name or ALL NODES> (<ports>)?` — reusing the table's own peer and port wordings (plan #72).
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
-  (default port 8788; the token is printed at startup).
+  (default port 8788; a generated token is never printed — it lives 0600 in `<config dir>/web-token`, which every
+  one-shot command (`peers`, `doctor`, `status`, `connect`, `disconnect`) reads after flag/env; see
+  [desktop client — Command-line surface](../clients/desktop-client.md#command-line-surface)).
 - **Android** → *Peers…* button: same info, copy actions for IP / DNS name / SSH command, block/unblock per row.
 
 ## Per-peer access rules — semantics

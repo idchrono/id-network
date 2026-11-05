@@ -140,7 +140,12 @@ public class DiagCliTests
         using var stub = new StubDiagApi(token: "right", body: ReportAllPass);
         var (_, err, code) = await RunCli(["doctor", "--web-port", PortOf(stub.Prefix), "--web-token", "wrong"]);
         Assert.Equal(1, code);
-        Assert.Contains("error: unauthorized — pass --web-token TOKEN (printed when idnet-client-test started) or set IDNET_WEB_TOKEN", err);
+        // Plan manage-running-client task 10: the hint names the three REAL token sources — the "printed when …
+        // started" claim died with task 04 (a generated token is never printed). The wording is pinned up to the
+        // token-file path, whose directory another parallel suite may be overriding at this instant; the exact
+        // path-through-an-override is pinned by OneShotTokenFallbackTests.
+        Assert.Contains("error: unauthorized — pass --web-token TOKEN, set IDNET_WEB_TOKEN, or put the token in ", err);
+        Assert.EndsWith("web-token", err.Split('\n').Single(l => l.StartsWith("error: unauthorized", StringComparison.Ordinal)).TrimEnd('\r'));
     }
 
     [Fact]

@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:42:00+05:00 }
 sources:
+  - id: plan-manage-running-client
+    resource: https://github.com/idchrono/id-network/issues/73
+    title: 'Client UX 3/4: manage the running client from the terminal (doctor -h short-circuit; status vs doctor wording)'
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
@@ -75,7 +78,7 @@ During a run each completed check pushes an SSE frame on `/api/events`: `event: 
 
 ## CLI passthrough
 
-`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap).
+`<binary> doctor [--web-port N] [--web-token T] [--json]` (all desktop binaries; env `IDNET_WEB_TOKEN`; args/error wording mirror `peers`, see [desktop client](../../clients/desktop-client.md)). Prints a LAYER/CHECK/STATUS/DETAIL table with `hint:` lines under failed rows; `--json` prints the raw API body. Exit codes: 0 no fails, 1 any fail (or unreachable/unauthorized instance), 2 usage error. HttpClient timeout 25 s (> the server-side run cap). `-h`/`--help` prints its one-line usage and exits 0 without acting (plan [#73](https://github.com/idchrono/id-network/issues/73)). The usage line draws the split of the one-shot family: **doctor runs the active checklist suite, `status` only echoes state** (the whole one-shot family — doctor, peers, status, connect, disconnect — falls back to the 0600 `<config dir>/web-token` token file after flag/env — see [desktop client — Command-line surface](../../clients/desktop-client.md#command-line-surface)).
 
 ## SPA page
 

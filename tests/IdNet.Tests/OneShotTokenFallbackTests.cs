@@ -1,0 +1,178 @@
+using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Cli;
+using IdNet.Client.Web;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan manage-running-client task 10 — <c>peers</c> and <c>doctor</c> authenticate through the SAME
+/// OneShotClient token chain status/connect/disconnect established: <c>--web-token</c> &gt; env
+/// <c>IDNET_WEB_TOKEN</c> &gt; the token file <c>&lt;config dir&gt;/web-token</c> — the exact chain the generated
+/// usage table advertises. Driven through the real command entry points (<see cref="PeersCommand"/>,
+/// <see cref="DiagCommand"/>, which ClientHost dispatches to verbatim) against a live stub of the running instance:
+/// a real <see cref="ClientWebServer"/> on port 0 over a temp-path <see cref="DesktopApp"/> (the ManageCliTests
+/// fixture pattern), so the Bearer header, the token comparison and the 401 are all production code. The token file
+/// is staged by redirecting <see cref="ConfigPaths.OverrideDirectory"/> at the fixture's temp dir for the duration
+/// of one command (save/restore like CliHelpTests; env writes save/restore like UnixTokenFileTests — process-global
+/// state, hence the serialized engine-session collection). The idle app never connects, so NoClientPlatform — the
+/// DesktopApp default — is never asked for a TUN.</summary>
+[Collection("engine-session")]
+public class OneShotTokenFallbackTests : IAsyncLifetime, IDisposable
+{
+    private const string Binary = "idnet-client-test";
+    private const string EnvVar = "IDNET_WEB_TOKEN";
+    private const string ServerToken = "one-shot-fallback-test-token";
+
+    private readonly string _dir = Directory.CreateTempSubdirectory("idnet-token-fallback-").FullName;
+    private readonly DesktopApp _app;
+    private ClientWebServer _web = null!;
+    private int _port;
+
+    public OneShotTokenFallbackTests()
+    {
+        // Every store path explicit (the ManageCliTests discipline): the fixture never reads or writes the real config dir.
+        _app = new DesktopApp(Path.Combine(_dir, "profiles.json"), Path.Combine(_dir, "stats.json"),
+            Path.Combine(_dir, "rules.json"), Path.Combine(_dir, "port-forwards.json"), Path.Combine(_dir, "routing.json"),
+            updateSettingsPath: Path.Combine(_dir, "update-settings.json"),
+            connectionStatePath: Path.Combine(_dir, "connection-state.json"));
+    }
+
+    public Task InitializeAsync()
+    {
+        _web = new ClientWebServer(new WebOptions("127.0.0.1", 0, ServerToken, _app));
+        _web.Start();
+        _port = new Uri(_web.BaseUrl).Port;
+        return Task.CompletedTask;
+    }
+
+    public async Task DisposeAsync()
+    {
+        await _web.DisposeAsync();
+        _app.Engine.Shutdown(); // nothing outlives the fixture
+        _app.Dispose();
+        try { Directory.Delete(_dir, true); } catch { /* temp cleanup */ }
+    }
+
+    public void Dispose()
+    {
+        // Disposal runs through DisposeAsync (IAsyncLifetime); nothing sync to release.
+    }
+
+    // ---- AC 1: token file only, no flag, no env ----------------------------------------------------------------
+
+    [Fact]
+    public async Task Peers_Authenticates_From_The_Token_File_With_No_Flag_Or_Env()
+    {
+        var (output, error, code) = await RunWithTokenChainAsync(
+            () => PeersCommand.RunAsync(["peers", "--web-port", _port.ToString()], Binary),
+            envToken: null, fileToken: ServerToken);
+
+        Assert.Equal(0, code);
+        Assert.Contains("no other devices connected.", output); // the idle stub's real /api/peers answer
+        Assert.DoesNotContain("unauthorized", error);
+    }
+
+    [Fact]
+    public async Task Doctor_Authenticates_From_The_Token_File_With_No_Flag_Or_Env()
+    {
+        // The file rides in the exact shape task 04's persistence writes — {url}\n{token} — so the one-shot reader
+        // is proven against the real file, not a convenient bare-token stand-in.
+        var (output, error, code) = await RunWithTokenChainAsync(
+            () => DiagCommand.RunAsync(["doctor", "--web-port", _port.ToString()], Binary),
+            envToken: null, fileToken: $"http://127.0.0.1:{_port}\n{ServerToken}");
+
+        Assert.True(code is 0 or 1, $"doctor exit {code}, stderr: {error}"); // verdict decides 0/1; auth decides neither here
+        Assert.Contains("LAYER", output); // the 200 report rendered as the checklist table — never a 401
+        Assert.DoesNotContain("unauthorized", error);
+    }
+
+    // ---- AC 1: precedence — flag beats env, env beats file ------------------------------------------------------
+
+    [Fact]
+    public async Task Flag_Beats_Env_And_Token_File()
+    {
+        var (output, error, code) = await RunWithTokenChainAsync(
+            () => PeersCommand.RunAsync(["peers", "--web-port", _port.ToString(), "--web-token", ServerToken], Binary),
+            envToken: "wrong-env-token", fileToken: "wrong-file-token");
+
+        Assert.Equal(0, code);
+        Assert.Contains("no other devices connected.", output);
+        Assert.DoesNotContain("unauthorized", error);
+    }
+
+    [Fact]
+    public async Task Env_Beats_Token_File()
+    {
+        var (output, error, code) = await RunWithTokenChainAsync(
+            () => PeersCommand.RunAsync(["peers", "--web-port", _port.ToString()], Binary),
+            envToken: ServerToken, fileToken: "wrong-file-token");
+
+        Assert.Equal(0, code);
+        Assert.Contains("no other devices connected.", output);
+        Assert.DoesNotContain("unauthorized", error);
+    }
+
+    // ---- AC 2: the unauthorized hint names the three real sources (peers' own entry point) ------------------------
+
+    [Fact]
+    public async Task Peers_With_No_Token_Names_The_Three_Real_Token_Sources()
+    {
+        var (_, error, code) = await RunWithTokenChainAsync(
+            () => PeersCommand.RunAsync(["peers", "--web-port", _port.ToString()], Binary),
+            envToken: null, fileToken: null); // nothing to fall back to → the stub answers 401
+
+        Assert.Equal(1, code);
+        // No "printed when … started" — a generated token has never been printed since task 04; the hint names the
+        // real file path the fallback read (the token lives 0600 there, so catting it is the operator's way in).
+        // The path is the overridden config dir the staged run saw — not ConfigPaths.File() re-evaluated here,
+        // after the helper restored the override.
+        Assert.Contains($"error: unauthorized — pass --web-token TOKEN, set IDNET_WEB_TOKEN, or put the token in {Path.Combine(_dir, "web-token")}", error);
+    }
+
+    // ---- harness -----------------------------------------------------------------------------------------------
+
+    /// <summary>Runs one command with the token-chain preconditions staged for exactly its duration: the config dir
+    /// redirected at the fixture temp dir (token file present, or absent when <paramref name="fileToken"/> is null),
+    /// the env set to <paramref name="envToken"/> (null = explicitly unset, an env token would mask the file
+    /// fallback), and both consoles captured. Process-global state, all restored in <c>finally</c> — the
+    /// CliHelpTests/UnixTokenFileTests save/restore discipline.</summary>
+    private async Task<(string Out, string Error, int Code)> RunWithTokenChainAsync(Func<Task<int>> run, string? envToken, string? fileToken)
+    {
+        var prevDir = ConfigPaths.OverrideDirectory;
+        var prevEnv = Environment.GetEnvironmentVariable(EnvVar);
+        var @out = new StringWriter();
+        var err = new StringWriter();
+        var prevOut = Console.Out;
+        var prevErr = Console.Error;
+        try
+        {
+            ConfigPaths.OverrideDirectory = _dir;
+            var tokenPath = ConfigPaths.File("web-token");
+            if (fileToken is null)
+            {
+                if (File.Exists(tokenPath))
+                {
+                    File.Delete(tokenPath);
+                }
+            }
+            else
+            {
+                File.WriteAllText(tokenPath, fileToken);
+            }
+
+            Environment.SetEnvironmentVariable(EnvVar, envToken);
+            Console.SetOut(@out);
+            Console.SetError(err);
+            var code = await run();
+            return (@out.ToString(), err.ToString(), code);
+        }
+        finally
+        {
+            Console.SetOut(prevOut);
+            Console.SetError(prevErr);
+            Environment.SetEnvironmentVariable(EnvVar, prevEnv);
+            ConfigPaths.OverrideDirectory = prevDir;
+        }
+    }
+}

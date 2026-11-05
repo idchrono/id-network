@@ -26,7 +26,8 @@ const string Usage = """
                                            connect immediately — service mode (nothing else to configure)
       idnet-client-mac cleanup-routing            remove the full-tunnel /1 routes, the /etc/pf.conf idnet blocks and per-destination exit routes left behind by a killed process (crash recovery)
       idnet-client-mac peers [--web-port N]       list connected mesh peers with overlay IP + DNS name, from the
-    [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token printed at start)
+    [--web-token T | $IDNET_WEB_TOKEN]     running instance's web ui (default port 8788; token: the flag, the env, or
+                                         <config dir>/web-token — written 0600 when the token was generated)
       idnet-client-mac doctor [--json]        run the layered connectivity checklist on the running instance's
                                          web ui (--web-port/--web-token as for peers); prints a LAYER/CHECK/STATUS/
                                          DETAIL table with hints under failures; exit 0 = no failing check, 1 = any
@@ -54,7 +55,7 @@ const string Usage = """
       --web [PORT]       embedded web UI (default port 8788, binds 127.0.0.1); --web off disables it
       --web-host HOST    bind address (default 127.0.0.1; 0.0.0.0 exposes it — the token then guards it)
        --web-token TOKEN  UI token — env IDNET_WEB_TOKEN applies when the flag is absent
-                          (default: generated and printed on start)
+                          (default: generated at first start and saved to <config dir>/web-token, 0600; never printed)
       --auto-update ON|OFF  unattended self-updates: apply newer announced versions without asking (default OFF).
                          Overrides ~/.config/idnet/update-settings.json; env IDNET_AUTO_UPDATE sits between them.
       --transport UDP|TCP  data-plane transport for this run: tcp carries all mesh traffic over one TCP link to the
@@ -78,4 +79,7 @@ ILogStore? logStore = null;
 try { logStore = new SqliteLogStore(Path.Combine(ConfigPaths.Directory, "idnet.db")); }
 catch (Exception ex) { AppLog.Warn($"log storage unavailable ({ex.Message}) — keeping this run's logs in memory + stderr only"); }
 
-return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-mac", Usage, new MacPlatform()) { LogStore = logStore });
+// plan manage-running-client task 04 (orchestrator decision: the token file lands on both Unix binaries): a
+// generated web token persists 0600 to ~/.config/idnet/web-token — the file the one-shot commands authenticate
+// from and the next start reads back instead of minting a new secret. An operator token never touches it.
+return await ClientHost.RunAsync(args, new ClientHostOptions("idnet-client-mac", Usage, new MacPlatform(), ConfigPaths.File("web-token")) { LogStore = logStore });
