@@ -2,7 +2,7 @@
 // (logs-page.test.tsx); the Live panel's follow/filter/colouring helpers and their tests went with it.
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import Toasts, { TOAST_MS, addToast, useToasts } from "../components/Toasts";
+import { TOAST_MS, Toasts, addToast, useToasts } from "@idnet/ui";
 
 afterEach(() => {
   cleanup();

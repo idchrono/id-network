@@ -1,5 +1,5 @@
 {
-  "//": "Shared UI kit for both web SPAs (plan #52). Source-only: no build step — Vite and tsc (moduleResolution: bundler) consume src/ straight from the workspace symlink. themes.css is the design-token home; ui.css carries the shared component rules (import both explicitly, themes first then ui, never via index.ts). README in task 06.",
+  "//": "Shared UI kit for both web SPAs (plan #52). Source-only: no build step — Vite and tsc (moduleResolution: bundler) consume src/ straight from the workspace symlink. themes.css is the design-token home; ui.css carries the shared component rules; responsive.css the shared compact/medium/touch zones (plan #66 P0) — import them explicitly, themes → ui → responsive, never via index.ts. README in task 06.",
   "name": "@idnet/ui",
   "private": true,
   "version": "0.1.0",
@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./themes.css": "./src/themes.css",
-    "./ui.css": "./src/ui.css"
+    "./ui.css": "./src/ui.css",
+    "./responsive.css": "./src/responsive.css"
   }
 }

@@ -9,9 +9,7 @@
 // save. A thin composition: the bar, the unmatched line and the hint subscribe to their own tiny slices (a dirty FLIP, the default
 // target + gateways, the platform), each editor to its own, so an edit re-renders only the editor it touches plus the bar when the
 // dirty state flips. The nav dot + beforeunload guard live in UnsavedDot.
-import ApplyBadge from "../../components/ApplyBadge";
-import { useConfirm } from "../../components/Confirm";
-import Hint from "../../components/Hint";
+import { ApplyBadge, Button, Hint, Input, SectionHead, useConfirm } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { AUTO_TARGET, LOCAL_EXIT, isTrafficDirty, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
@@ -34,28 +32,36 @@ function TrafficRulesBar() {
   };
 
   return (
-    // card-head unification: the .net-head pattern — title left, the sub-tab's only save / discard right via .spacer
-    <div id="traffic-rules-bar" className="net-head">
-      <h2>
-        Traffic rules <ApplyBadge kind="on-save" />
-      </h2>
+    // card-head unification (kit SectionHead): title left, the sub-tab's only save / discard right
+    <SectionHead
+      id="traffic-rules-bar"
+      title={
+        <>
+          Traffic rules <ApplyBadge kind="on-save" />
+        </>
+      }
+      actions={
+        <>
+          {s.dirty && (
+            <Button id="discard-traffic-rules" variant="ghost" onClick={() => void discard()}>
+              discard
+            </Button>
+          )}
+          <Button
+            id="save-traffic-rules"
+            variant="primary"
+            className={s.dirty ? "dirty" : undefined}
+            title={s.mesh ? "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them" : s.dirty ? "unsaved changes" : "nothing to save"}
+            disabled={!s.dirty || s.mesh}
+            onClick={() => void saveTrafficRules()}
+          >
+            save
+          </Button>
+        </>
+      }
+    >
       <span className="dim">app rules first, then the domain rules — the rest goes to the target picked on the Connection page</span>
-      <span className="spacer"></span>
-      {s.dirty && (
-        <button id="discard-traffic-rules" className="ghost" onClick={() => void discard()}>
-          discard
-        </button>
-      )}
-      <button
-        id="save-traffic-rules"
-        className={"primary" + (s.dirty ? " dirty" : "")}
-        title={s.mesh ? "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them" : s.dirty ? "unsaved changes" : "nothing to save"}
-        disabled={!s.dirty || s.mesh}
-        onClick={() => void saveTrafficRules()}
-      >
-        save
-      </button>
-    </div>
+    </SectionHead>
   );
 }
 
@@ -71,7 +77,7 @@ function UnmatchedTargetLine() {
       <label htmlFor="exit-default" className="dim">
         unmatched traffic → <span>(picked on the Connection page)</span>
       </label>
-      <input
+      <Input
         id="exit-default"
         readOnly
         spellCheck="false"

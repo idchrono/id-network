@@ -1,22 +1,5 @@
 // Pure helpers ported 1:1 from app.js for diffing against the vanilla source (plan step 2).
-
-export function relTime(iso?: string | null): string {
-    if (!iso) return "—";
-    const s = Math.max(0, (Date.now() - Date.parse(iso)) / 1000);
-    if (s < 5) return "just now";
-    if (s < 60) return Math.floor(s) + "s ago";
-    if (s < 3600) return Math.floor(s / 60) + "m ago";
-    if (s < 86400) return Math.floor(s / 3600) + "h ago";
-    return new Date(iso).toLocaleDateString();
-}
-
-export function formatBytes(b: number | null | undefined): string {
-    if (b == null || b === 0) return "—";
-    if (b < 1024) return b + " B";
-    if (b < 1024 * 1024) return (b / 1024).toFixed(1) + " KB";
-    if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB";
-    return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
-}
+// relTime and the byte formatter moved to @idnet/ui `format` (plan #66 P1) — the SPA imports fmtBytes/relTime there.
 
 // app.js:574-587 — release-upload helpers, values verbatim from the vanilla source.
 export const ARTIFACT_NAMES = ["idnet-client-linux-x64", "idnet-client-linux-arm64", "idnet-client-mac", "idnet-client-win.exe", "idnet-android.apk"]; // keep in lockstep with ReleasePublisher.ArtifactNames — anything else in the picked folder is skipped

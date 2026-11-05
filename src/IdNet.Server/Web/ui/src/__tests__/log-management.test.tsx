@@ -4,8 +4,8 @@
 // POST, confirm = POST + deleted count), the level PUT + override warning, and the .log download carrying the hash's committed filters only.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import LogManagement from "@shared/logconsole/LogManagement";
-import type { LogManagementProps } from "@shared/logconsole/LogManagement";
+import { LogManagement } from "@idnet/ui";
+import type { LogManagementProps } from "@idnet/ui";
 import { LOG_SEED_KEY, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
@@ -82,7 +82,7 @@ describe("LogManagement — clean older than 7 days", () => {
         expect(screen.getByRole("dialog", { name: "Clean logs" })).toBe(dialog); // labelled by its title
         expect(dialog.textContent).toContain("2 persisted log lines"); // doomed count from the preview…
         expect(dialog.textContent).toContain(seed[0].tsUtc); // …and the oldest doomed line's timestamp
-        await waitFor(() => expect(document.activeElement?.id).toBe("logs-confirm-cancel")); // destructive dialog starts on cancel (focused in the mount effect)
+        await waitFor(() => expect(document.activeElement?.id).toBe("confirm-cancel")); // destructive dialog starts on cancel (focused in the mount effect)
         expect(clean.disabled).toBe(true);
         expect(clean.textContent).toBe("checking…");
 

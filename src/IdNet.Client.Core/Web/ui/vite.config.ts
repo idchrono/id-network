@@ -1,5 +1,4 @@
 /// <reference types="vitest/config" />
-import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { viteSingleFile } from "vite-plugin-singlefile";
@@ -12,15 +11,10 @@ const demo = process.env.IDNET_UI_DEMO === "1" ? [(await import("./demo/plugin")
 // only serves FLAT paths — so the build must emit ONE self-contained index.html with JS+CSS inlined.
 // outDir points at ../static: that directory IS the committed, embedded surface; emptyOutDir keeps it to
 // exactly one file after every rebuild (the old vanilla files are removed from git by the swap commit).
+// Nothing else is shared with the server SPA any more: the old shared folder (src/IdNet.WebShared) moved
+// into the @idnet/ui workspace package with plan #66 P6 — the workspace resolves it, no alias needed.
 export default defineConfig({
   plugins: [react(), viteSingleFile(), ...demo],
-  // @shared → src/IdNet.WebShared: TS sources shared with the server SPA (log-search-console Phase 0).
-  // Must mirror tsconfig paths; vitest inherits this config, so tests resolve @shared through it too.
-  resolve: {
-    alias: {
-      "@shared": fileURLToPath(new URL("../../../IdNet.WebShared", import.meta.url)),
-    },
-  },
   build: {
     outDir: "../static",
     emptyOutDir: true,

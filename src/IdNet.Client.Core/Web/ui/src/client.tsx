@@ -41,8 +41,8 @@ export interface ClientCtx {
   addSelectedToRules: (target: { groupName: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;
-  /** Clipboard write with the execCommand fallback + toast, ported verbatim. `what` names a bulky payload in the toast
-   *  ("copied: 400 log line(s)") instead of echoing the text itself. */
+  /** Clipboard write through @idnet/ui's copyText (clipboard API + execCommand fallback) + toast. `what` names a bulky
+   *  payload in the toast ("copied: 400 log line(s)") instead of echoing the text itself. */
   copyText: (text: string, what?: string) => Promise<void>;
 }
 

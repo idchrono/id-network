@@ -1,3 +1,4 @@
+import "@idnet/ui/themes.css"; // plan #66 P7 (decision 8): the public downloads index reads the token home now — dark as before, light with the OS; downloads.html keeps only layout (the app's table.rt compact contract deliberately stays off this page)
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";

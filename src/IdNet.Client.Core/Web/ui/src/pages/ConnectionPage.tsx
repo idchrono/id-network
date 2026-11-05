@@ -6,6 +6,7 @@
 // so the carried-over style.css keeps applying. A thin composition: every card under
 // ./connection subscribes to its own store slices; the page owns only which modal is open.
 import { useState } from "react";
+import { Section } from "@idnet/ui";
 import type { Profile } from "../types";
 import ConnectBar from "./connection/ConnectBar";
 import ConnectionCard from "./connection/ConnectionCard";
@@ -23,10 +24,10 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
       <ConnectBar />
 
-      <section className="card-block">
+      <Section>
         <ConnectionCard onImport={() => setModal({ kind: "import" })} />
         <ProfilesTable onEdit={(profile) => setModal({ kind: "profile", profile })} onImport={() => setModal({ kind: "import" })} />
-      </section>
+      </Section>
 
       {modal?.kind === "profile" && <ProfileModal profile={modal.profile} onClose={() => setModal(null)} />}
       {modal?.kind === "import" && <ImportModal onClose={() => setModal(null)} />}

@@ -1,11 +1,11 @@
-// Component tests for the shared LogConsole (@shared/logconsole/LogConsole, plan log-search-console task 06) driven by scripted fake
+// Component tests for the kit LogConsole (logconsole/LogConsole — log-search-console task 06, in @idnet/ui since plan #66 P6) driven by scripted fake
 // fetchPage/contextFetcher/follow sources — mount loads exactly once with minimal params, commits sync the hash, windowing renders a fixed
 // slice of a 5000-row dataset that programmatic scroll moves through deterministically, match cycling spans loaded pages, cursor paging and
 // follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import LogConsole, { LOG_ROW_HEIGHT } from "@shared/logconsole/LogConsole";
-import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { LogConsole, LOG_ROW_HEIGHT } from "@idnet/ui"; // the kit LogConsole family (plan #66 P6)
+import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 
 afterEach(() => {
   vi.useRealTimers(); // restore before teardown so nothing else depends on mocked clocks
@@ -21,6 +21,10 @@ const row = (i: number, level: "info" | "warn" | "error" = "info", message?: str
 const ok = (entries: WireLogEntry[], extra: Partial<PageResult> = {}): PageResult => ({ entries, ...extra });
 const rowsWith = (container: HTMLElement, text: string): Element[] => // row count whose combined text contains `text` (mark-split-safe)
   Array.from(container.querySelectorAll(".log-console-row")).filter((el) => el.textContent?.includes(text));
+
+// Time-window preset chips are the kit ChipGroup now (plan #66 P6) — addressed by their text, the old `[data-preset]` is gone.
+const chip = (root: ParentNode, name: string): HTMLElement =>
+  [...root.querySelectorAll<HTMLElement>(".chips .chip")].find((b) => b.textContent === name)!;
 
 // jsdom has no layout: pin the strip's clientHeight and drive scrollTop explicitly, then fire a real scroll event — fully deterministic.
 function scrollTo(container: HTMLElement, top: number): void {
@@ -59,9 +63,9 @@ describe("LogConsole mount + commit semantics", () => {
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
     expect(fetchPage.mock.calls[0][0]).toEqual({ sort: "newest" });
 
-    fireEvent.click(container.querySelector('[data-preset="custom"]') as HTMLElement);
+    fireEvent.click(chip(container, "custom") as HTMLElement);
     expect(container.querySelectorAll('input[type="datetime-local"]').length).toBe(2); // custom shows from/to
-    fireEvent.click(container.querySelector('[data-preset="custom"]') as HTMLElement); // click again → back to all-time
+    fireEvent.click(chip(container, "custom") as HTMLElement); // click again → back to all-time
 
     fireEvent.change(screen.getByLabelText("contains"), { target: { value: "err" } });
     fireEvent.change(screen.getByLabelText("exclude"), { target: { value: "noise" } });

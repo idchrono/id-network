@@ -3,10 +3,9 @@
 // Node panel's gatewayStatusLine words), the live ↓/↑ rates + sparkline and the control-link ping badge. The hero itself never
 // reads stats: the rates, the sparkline and the ping badge are their own tiny subscribers — so is every chip, each selecting only
 // its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed.
-import Sparkline from "../../components/Sparkline";
-import { useClient } from "../../client";
+import { Badge, ConnState, CopyButton, fmtRate, Section, Sparkline } from "@idnet/ui";
 import { shallowEqual, useStore } from "../../store";
-import { connStateKind, fmtRate, gatewayStatusLine } from "../../utils";
+import { connStateKind, gatewayStatusLine, rateSparkProps } from "../../utils";
 
 function HeroRates() {
   const r = useStore((x) => (x.stats?.session ? { rx: x.stats.rxBps, tx: x.stats.txBps } : null), shallowEqual);
@@ -27,13 +26,13 @@ function HeroPing() {
   const ms = (n: number) => String(Math.round(n));
   const age = ping.atUtc ? Math.max(0, Math.round((Date.now() - Date.parse(ping.atUtc)) / 1000)) : null;
   return (
-    <span
+    <Badge
       id="hero-ping"
-      className="badge mono"
+      mono
       title={age == null ? "control-link round trip to the server" : `control-link round trip to the server — measured ${age} s ago`}
     >
       {ms(ping.lastMs)} ms{ping.avgMs != null ? ` · avg ${ms(ping.avgMs)} ±${ms(ping.jitterMs ?? 0)}` : ""}
-    </span>
+    </Badge>
   );
 }
 
@@ -46,9 +45,9 @@ function ServerChip() {
   });
   if (!text) return null; // no profiles at all — nothing to name
   return (
-    <span id="chip-server" className="badge mono chip" title="active profile's server">
+    <Badge id="chip-server" mono chip title="active profile's server">
       {text}
-    </span>
+    </Badge>
   );
 }
 
@@ -73,13 +72,15 @@ function TransportChip() {
   if (!t) return null; // no profiles — nothing to name
   const live = t.transport != null;
   return (
-    <span
+    <Badge
       id="hero-transport"
-      className={"badge chip " + (t.tcpFallback ? "transport-fallback" : t.transport === "tcp" ? "transport-tcp" : "")}
+      chip
+      tone={t.tcpFallback ? "warn" : t.transport === "tcp" ? "accent" : "neutral"}
+      className={t.tcpFallback ? "transport-fallback" : t.transport === "tcp" ? "transport-tcp" : undefined}
       title={live ? (t.tcpFallback ? "TCP was requested but the server offers no data-link — this session runs on UDP" : `live data plane: ${t.transport}`) : undefined}
     >
       {live ? (t.tcpFallback ? "UDP ← TCP asked" : t.transport!.toUpperCase()) : `udp ${t.udpPort}`}
-    </span>
+    </Badge>
   );
 }
 
@@ -90,11 +91,19 @@ function ModeChip() {
   const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected", meshOnly: !!x.st.meshOnly }), shallowEqual);
   if (!m.up && !m.exit) return null; // idle non-exit — no mode to show (as the old summary string left it out too)
   const text = [(m.exit ? "EXIT NODE" : null), m.up ? (m.meshOnly ? "mesh only" : "full tunnel") : null].filter(Boolean).join(" · ");
-  return <span id="chip-mode" className="badge chip">{text}</span>;
+  return <Badge id="chip-mode" chip>{text}</Badge>;
+}
+
+// The last minute of ↓/↑ rates as one kit Sparkline with two series (plan #66 P3 — the store wrapper it
+// replaces subscribed to the same ring): tiny subscriber like HeroRates — filled by the stats reducer only
+// while a session is live — so it renders nothing until two samples exist and a frame re-renders just it.
+function HeroSpark() {
+  const spark = rateSparkProps(useStore((x) => x.rateHistory));
+  if (!spark) return null;
+  return <Sparkline height={28} className="hero-spark" {...spark} />;
 }
 
 export default function StatusHero() {
-  const { copyText } = useClient();
   const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
 
   const up = st.state === "connected";
@@ -105,9 +114,9 @@ export default function StatusHero() {
   const exitLine = up ? (st.meshOnly ? "none — mesh only" : gatewayStatusLine(st)) : "";
 
   return (
-    <section className="card-block status-hero" id="status-hero">
+    <Section className="status-hero" id="status-hero">
       <div className="hero-head">
-        <span className={"hero-dot " + kind} title={kind} aria-hidden="true"></span>
+        <ConnState kind={kind} />
         <p id="status" className={statusCls}>
           {statusText}
         </p>
@@ -123,9 +132,9 @@ export default function StatusHero() {
       {up && st.overlayIp && (
         <p className="hero-line">
           <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}
-          <button id="hero-ip-copy" className="ghost small" title="copy overlay IP" onClick={() => void copyText(st.overlayIp!)}>
+          <CopyButton id="hero-ip-copy" className="small" text={st.overlayIp!} title="copy overlay IP">
             copy
-          </button>
+          </CopyButton>
         </p>
       )}
       {exitLine && (
@@ -133,7 +142,7 @@ export default function StatusHero() {
           exit: {exitLine}
         </p>
       )}
-      <Sparkline id="hero-spark" className="hero-spark" />
-    </section>
+      <HeroSpark />
+    </Section>
   );
 }

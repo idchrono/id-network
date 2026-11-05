@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T18:03:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:10:00+05:00 }
 sources:
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
@@ -56,7 +56,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: admin-ui-style
     resource: src/IdNet.Server/Web/ui/src/style.css
-    title: admin SPA page-layout CSS + app overrides (server-only button.wide, .card .field twin) — tokens moved to packages/ui/src/themes.css and shared button/input/.field rules to ui.css (#52); the .tab-bar/.tab rules moved to ui.css too (#57)
+    title: admin SPA page-layout CSS (main grid, dashboard host sizing, the QR square, id-specific compact half) — tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule in packages/ui/src/ui.css; the old button.wide / .card .field / .dot / .badge.rev / .mesh-card / .dash-card overrides and the dead rules are gone, zero rules byte-identical with the client SPA or the kit
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
@@ -65,7 +65,13 @@ sources:
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives + Sparkline and its two .sparkline rules (#61)'
+    title: '@idnet/ui (source-only workspace), the ONLY home of web-UI primitives since plan #66 — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree, --w-card 480px) + ui.css with every shared rule (flat Badge, frameless Table, client header/.net-head tokens, client toast behaviour) + responsive.css + the primitives + logconsole/ + format.ts'
+  - id: plan-ui-unify
+    resource: https://github.com/idchrono/id-network/issues/66
+    title: "Unify the web-UI primitives in @idnet/ui and Storybook — one component, one look, no client/server duplicates (the admin ModalHost/ActionCard/window.confirm/toasts/gate and the Spark chart are gone; @shared folded into the kit)"
+  - id: admin-ui-shell
+    resource: packages/ui/src/components/AppHeader.tsx
+    title: kit shell both SPAs render — AppHeader (idnet <dim>product</dim> + the #conn / #ver / #logout cluster, ref passing through to <header> for the NavBar ☰ portal) and TokenGate (the one gate; the admin variant carries the requireCode TOTP slot and stays mounted with hidden, like vanilla classList)
   - id: plan-sparkline-kit
     resource: https://github.com/idchrono/id-network/issues/61
     title: "Universal Sparkline chart primitive in @idnet/ui with Storybook stories (kit Sparkline + .sparkline rules in ui.css; the apps' own sparklines not migrated yet)"
@@ -76,8 +82,8 @@ sources:
     resource: src/IdNet.Server/Web/ui/src/components/NavBar.tsx
     title: admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer "change token", menuInto portal into App's <header>); still exports TABS, which feeds both representations
   - id: responsive-css
-    resource: src/IdNet.WebShared/responsive/responsive.css
-    title: shared responsive layer (compact/medium zones, touch sizing, sticky compact header, sheets, card tables) imported first by both SPAs; page-menu + compact nav-hiding CSS moved to ui.css (#57)
+    resource: packages/ui/src/responsive.css
+    title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables; page-menu + compact nav-hiding CSS lives in ui.css (#57)
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo`
@@ -163,7 +169,12 @@ Pin and stored value are normalized like the client's source URLs (lower-cased s
 
 The admin SPA (`/`), the join page and the downloads index are **React 19 + TypeScript + Vite single-file builds** —
 sources in `src/IdNet.Server/Web/ui/`, generated trio committed into `src/IdNet.Server/Web/static/{index,join,downloads}.html`
-(JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`. C# no longer substitutes templates:
+(JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`. Since
+[#66](https://github.com/idchrono/id-network/issues/66) every reusable part of them renders through
+[`@idnet/ui`](../../packages/ui/README.md) (atoms, forms, status, containers, overlays, shell, the LogConsole family and
+the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
+Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 41 titles, every state under both
+themes. C# no longer substitutes templates:
 the join route serves its bytes verbatim after the dead-link 404 check (the page reads its token client-side from
 `location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
 browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
@@ -177,36 +188,44 @@ stray double-CR bytes — a Linux rebuild shows a 1-line-per-file CR-only diff t
 since [#52](https://github.com/idchrono/id-network/issues/52)): colour tokens (`--bg`, `--panel`, `--panel-2`,
 `--line`, `--text`, `--dim`, `--accent(-dim)`, `--warn(-dim)`, `--err(-dim)`, `--on-accent`, `--on-err`, `--tx`,
 `--backdrop`, `--shadow`) plus the scheme-independent spacing/type/card metrics (`--s1…--s6`, `--fs-sm…--fs-xl`,
-`--r-card`). Dark is the default (`:root`); a `@media (prefers-color-scheme: light)` block on
+`--r-card`) and, since [#66](https://github.com/idchrono/id-network/issues/66) P0, the modal/card width token
+`--w-card: 480px` (the client value winning over the server's 460). Dark is the default (`:root`); a `@media (prefers-color-scheme: light)` block on
 `:root:not([data-theme])` swaps the colour tokens, so the admin SPA follows the OS setting, and a
 `data-theme="light"|"dark"` attribute pins any subtree (the local Storybook's theme switch uses it; the apps set
-none). The shared `button`/`input`/`.field` rules moved to `@idnet/ui/ui.css` and — since
-[#57](https://github.com/idchrono/id-network/issues/57) — the `.tab-bar` strip and the compact ☰ menu CSS as
-well; [#60](https://github.com/idchrono/id-network/issues/60) collapsed the client's `#navbar` rules and the server's
-legacy raw-px `.tab-bar`/`.tab` block into one client-look token-based rule set there (inset `::after` accent
-underline, `.tab-bar .dirty-dot`; no `#navbar` rule remains, the compact-hide rule is `:root .tab-bar, header > h1,
-header #ver, header #logout`). Plan [#61](https://github.com/idchrono/id-network/issues/61) added the `.sparkline`
-box + polyline rules there — byte-identical to the dashboard's own declarations, which stay until its `Spark`
-migrates onto the kit's new `Sparkline` primitive (a follow-up candidate). The entry imports `themes.css` → `ui.css` → `@shared` css → `style.css`, which now
-holds page layout plus the
-server's overrides (`button.wide`, `.card .field` twin). The join-link QR stays a literal white square in both themes
-so phones can scan it. The join and downloads pages keep their own self-contained styling.
+none). Everything the two SPAs shared now lives in `@idnet/ui/ui.css`, and [#66](https://github.com/idchrono/id-network/issues/66) merged the drifted
+pairs into one look there: flat `Badge` (the server's 1 px border is gone), a **frameless** `Table` with `th`/`td` on
+spacing tokens and no `th` background (the Devices and Dashboard tables sit inside a `Card page` strip instead),
+`.net-head`/`header` on the client token metrics (server `h2` 16 → 15 px, header side padding 18 → 16 px), and the
+client toast behaviour for both apps (info hides at 4.2 s, identical repeats fold to `×N`, errors stay until their `×`,
+the stack is `aria-live`); the nav strip + compact ☰ menu CSS (#57, unified #60) and the two `.sparkline` rules (#61)
+live there too. The entry imports `themes.css` → `ui.css` → `responsive.css` → `style.css` (the LogConsole family brings
+its own component-local sheet in through the components), and `style.css` is **page layout only** — since #66 there is
+no `button.wide` and no `.card .field` twin, and the surviving same-selector rules are the documented host
+margins/gaps (`.sparkline`, `.row-actions button`). The join-link QR stays a literal white square in both themes
+so phones can scan it. The join and downloads pages import `themes.css` from their `.tsx` entries (#66 P7), so their
+inline sheets keep layout with **no palette** and both pages follow the OS into light; the public downloads index stays
+free of the kit components — no `ui.css`, no `table.rt` compact contract, its table keeping the roomy public-page shape
+(the standing AC6 exclusion in `packages/ui/README.md`), while the join page uses only the kit atoms it needs
+(`CopyButton`, `MonoBlock`, `Text`) and no app stylesheet.
 
-**Phones and tablets.** The admin SPA imports the shared responsive layer `src/IdNet.WebShared/responsive/responsive.css`
-first in `index.tsx` (the same file the client uses; full description in
+**Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
+after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
 
 - **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
   is a thin wrapper that still exports `TABS`), `<h1>` and the token
   button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
   exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs, Security; footer = **change token**) in a sticky header; every table
-  (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, icon buttons with
+  (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
+  kit `Table`/`Td` family (#66 P4, no app file writes those attributes), icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
-  modals are full-screen sheets with a sticky action bar (the inner `.card` of an action/device-added modal is flattened
-  into the sheet); toasts go full width.
+  the kit `Modal` becomes a full-screen sheet with a sticky `ModalFooter` action bar (its bodies are kit components now, so
+  the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
   `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
-- **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts (incl. `#logs-paste`).
+- **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts — from the shared layer alone; the server's
+  id-specific half of that zone (the old `#logs-level` block) was dropped per #66 AC4, the select rendering off
+  `ui.css`'s element-level rules.
 - **wide (≥1200 px)**: unchanged.
 
 `npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (deps install once at the repo
@@ -279,12 +298,14 @@ tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoi
   only widening past the cached range triggers one more full request. The tab polls every **5 s**, only while it is
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
-  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`. The chart is still the page's
-  hand-rolled `Spark`; the kit now ships an equivalent presentational `Sparkline`
-  ([#61](https://github.com/idchrono/id-network/issues/61)) — migrating onto it is a follow-up candidate.
+  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`. The chart is the kit presentational
+  `Sparkline` ([#61](https://github.com/idchrono/id-network/issues/61), adopted in
+  [#66](https://github.com/idchrono/id-network/issues/66) P3 — the page's hand-rolled `Spark` is gone; its time axis, gap
+  break and isolated-point tick are exactly the primitive's) and the host cards are the kit `StatTile` in its `stacked`
+  variant (decision 7), the `.dash-card`/`.dash-val` rules retiring with the markup.
 * **Swap card (SPA).** The host row's `#dash-swap` card (`<h2>swap</h2>`, plan
   [#8](https://github.com/idchrono/id-network/issues/8)) sits right after `#dash-ram` (memory) and is cloned from it,
-  branching on `host.swapTotalBytes`: **> 0** → `used / total` (`formatBytes`) plus a time-axis sparkline of
+  branching on `host.swapTotalBytes`: **> 0** → `used / total` (`fmtBytes` from `@idnet/ui`) plus a time-axis sparkline of
   `history[].swapUsedBytes` labelled `swap used over the last … — peak …`; **0** → a muted `no swap configured` line
   and no sparkline (stating why there is no number, layout stays stable); **null / omitted** (unknown) → `— / —` like
   the other null gauges, also without a sparkline.

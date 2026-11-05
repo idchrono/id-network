@@ -1,12 +1,11 @@
 // The Routing page's Advertised LANs card (plan exit-node-lan-access): CIDRs this device's exit node announces. Shown only
 // while this device runs as an exit node; the draft re-syncs from the store on routingRev like the other routing drafts.
 import { useEffect, useState } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
+import { ApplyBadge, Button, Hint, Input, Section, SectionHead } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
 import type { RoutingResponse } from "../../types";
-import Hint from "../../components/Hint";
 
 export default function AdvertisedLansCard() {
   const { api } = useClient();
@@ -37,26 +36,30 @@ export default function AdvertisedLansCard() {
   };
 
   return (
-    <section id="advertised-lans-card" className={"card-block" + (s.exitNode ? "" : " hidden")}>
+    <Section id="advertised-lans-card" className={s.exitNode ? undefined : "hidden"}>
       {/* a non-exit device never advertises — don't offer the field at all */}
       {/* collapsed by default: the summary shows the current state; a closed <details> keeps every id below queryable (UpdatesCard precedent) */}
       <details>
         <summary>{`advertised LANs: ${s.advertisedSubnets.length}`}</summary>
-        {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
-        <div className="net-head">
-          <h2>
-            Advertised LANs <ApplyBadge kind="re-register" />
-          </h2>
+        {/* card-head unification: kit SectionHead — title left, save right */}
+        <SectionHead
+          title={
+            <>
+              Advertised LANs <ApplyBadge kind="re-register" />
+            </>
+          }
+          actions={
+            <Button id="save-advertised-subnets" variant="primary" onClick={() => void save()}>
+              save
+            </Button>
+          }
+        >
           <span className="dim">
             CIDRs this device's exit node can reach — other mesh devices route to them through here (plan:
             exit-node-lan-access)
           </span>
-          <span className="spacer"></span>
-          <button id="save-advertised-subnets" className="primary" onClick={() => void save()}>
-            save
-          </button>
-        </div>
-        <input
+        </SectionHead>
+        <Input
           id="advertised-subnets"
           aria-label="advertised LANs (comma-separated CIDRs)"
           placeholder="192.168.50.0/24, 10.10.0.0/16"
@@ -72,6 +75,6 @@ export default function AdvertisedLansCard() {
           addressed by IP (their DNS names do not resolve through the mesh in v1).
         </Hint>
       </details>
-    </section>
+    </Section>
   );
 }

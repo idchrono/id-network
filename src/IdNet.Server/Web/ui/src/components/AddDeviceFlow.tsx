@@ -4,15 +4,18 @@
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
 import { useEffect, useRef, useState } from "react";
 import { toCanvas } from "qrcode";
-import { Field, Input } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive
+import { Badge, Button, Field, Input, Modal, ModalFooter, MonoBlock, Text } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter
 import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
-import ActionCard from "./ActionCard";
 
+// The open-modal node the store holds: a card is the kit <Modal> itself, so the a11y set comes free
+// (role/aria-modal, Escape, Tab trap, backdrop close, focus restore). The device-name input is the card's
+// first focusable — the kit's mount-focus, like ModalHost's old first-input rule.
 export function AddDeviceCard() {
-    const { api, loadClients, openModal, store } = useAdmin();
+    const { api, closeModal, loadClients, openModal, store } = useAdmin();
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
     const [addr, setAddr] = useState<ServerAddress | null>(null); // serverAddressEl content — "…" until a GET lands
+    const [err, setErr] = useState(""); // ActionCard's inline error p (runAction's catch → e.message)
 
     useEffect(() => {
         // app.js refreshServerAddress (:350-361): called right after the card opens (:390) and on every SSE `address`
@@ -29,46 +32,60 @@ export function AddDeviceCard() {
         };
     }, [store.serverAddressRev, api]);
 
-    return (
-        <ActionCard
-            title="add device"
-            onOk={async () => {
-                const deviceName = name.trim(); // app.js:378 — the quirk is ported verbatim: only throws when BOTH tests fail
-                if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2) {
-                    throw new Error("device name must look like a DNS label (a-z, 0-9, '-')");
-                }
-                const body = { name: deviceName };
-                const data = await api<AddClientResponse>("/api/clients", {
-                    method: "POST",
-                    body: JSON.stringify(body),
-                });
+    // ActionCard's runAction body, inline: error cleared on OK, a rejection lands in the footer's error line,
+    // and success swaps the open node to the link card instead of closing (vanilla's `if (r) r()` trick).
+    const onOk = () => {
+        const deviceName = name.trim(); // app.js:378 — the quirk is ported verbatim: only throws when BOTH tests fail
+        if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2) {
+            setErr("device name must look like a DNS label (a-z, 0-9, '-')");
+            return;
+        }
+        setErr("");
+        const body = { name: deviceName };
+        void api<AddClientResponse>("/api/clients", {
+            method: "POST",
+            body: JSON.stringify(body),
+        }).then(
+            (data) => {
                 openModal("device-added", <DeviceAddedCard resp={data} />); // showLink(data): the modal now shows the one-time link
                 void loadClients(); // app.js:386 — the new row appears behind the link dialog (unawaited)
-                return () => {}; // keep the modal open — runAction closes on undefined otherwise (app.js:387)
-            }}
-        >
+            },
+            (e: Error) => setErr(e.message),
+        );
+    };
+
+    return (
+        <Modal title="add device" onClose={closeModal}>
             <p>Generates a one-time client config carrying this device's own private key and the server's public key — treat it like a password. It is shown only once.</p>
             <Field label="device name">
                 {/* app.js:368 placeholder, verbatim */}
                 <Input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} />
             </Field>
-            {/* vanilla appended this field after the .btns row (:374-375); ActionCard renders children before them — same classes, one slot earlier */}
+            {/* vanilla appended this field after the .btns row (:374-375); the card renders children before the footer — same classes, one slot earlier */}
             <Field label="server host (auto)">
                 {addr == null ? ( // app.js:374 initial content "…", replaced on each refreshServerAddress()
                     <div className="dim">…</div>
                 ) : addr.host ? (
                     <div className="dim">
-                        <span className="mono">{addr.host + " "}</span>
-                        <span className="badge">{"source: " + addr.source}</span>
+                        <Text tone="mono">{addr.host + " "}</Text>
+                        <Badge>{"source: " + addr.source}</Badge>
                     </div>
                 ) : (
                     <div className="dim">
                         {/* app.js:358-359 — location.hostname fallback text, verbatim */}
-                        <span className="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</span>
+                        <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</Text>
                     </div>
                 )}
             </Field>
-        </ActionCard>
+            <ModalFooter error={err}>
+                <Button variant="primary" onClick={onOk}>
+                    OK
+                </Button>
+                <Button variant="ghost" onClick={closeModal}>
+                    cancel
+                </Button>
+            </ModalFooter>
+        </Modal>
     );
 }
 
@@ -114,11 +131,11 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
     }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only timer; `countdown.expired` is read once like vanilla did at showLink time
 
     return (
-        <div className="card">
-            {/* app.js:407-413 — a plain .card built by hand in showLink, not actionCard(): no inline error p */}
-            <h2>{"device added — " + name}</h2>
+        // app.js:407-413 — the hand-built .card in showLink becomes the kit Modal body: the title moves to the
+        // labelling <h2>, and with no inline error p the footer carries only the buttons.
+        <Modal title={"device added — " + name} onClose={closeModal}>
             <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device. Its private key is no longer shown in this ui.</p>
-            <pre className="cfg">{joinLink}</pre> {/* monospace + selectable: tap to copy on mobile (app.js:401) */}
+            <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
             <div className="qr-wrap">
                 {qrError === null ? (
                     <canvas ref={canvasRef} width={240} height={240} className="qr" /> // app.js:403 — 240×240 canvas.qr
@@ -127,15 +144,15 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
                 )}
             </div>
             <p className={countdown.expired ? "error" : "dim"}>{countdown.text}</p>
-            <div className="btns">
+            <ModalFooter>
                 {/* app.js:438-441 — copy ignores a clipboard rejection exactly like vanilla's unhandled .then */}
-                <button className="primary" onClick={() => void navigator.clipboard.writeText(joinLink).then(() => toast("copied to clipboard"))}>
+                <Button variant="primary" onClick={() => void navigator.clipboard.writeText(joinLink).then(() => toast("copied to clipboard"))}>
                     copy link
-                </button>
-                <button className="ghost" onClick={closeModal}>
+                </Button>
+                <Button variant="ghost" onClick={closeModal}>
                     close
-                </button>
-            </div>
-        </div>
+                </Button>
+            </ModalFooter>
+        </Modal>
     );
 }

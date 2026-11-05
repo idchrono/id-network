@@ -18,8 +18,8 @@ See [index.md](index.md) for a structured listing by category, or [log.md](log.m
 
 ```
 package.json · package-lock.json # npm workspaces root of the web UIs (idnet-ui, private): workspaces = packages/ui + the two Web/ui apps — one lockfile, `npm ci` once at the root; scripts run Storybook (local only)
-packages/ui/                     # @idnet/ui — shared UI kit workspace (#52): src/themes.css = the design-token home for both SPAs, src/ui.css = shared component rules incl. the ONE client-look .tab-bar nav strip + compact ☰ menu (#57, unified #60), src/components/ = Button/Input/Field/NavBar/Sparkline primitives (#60: NavBar unified TabBar + PageMenu; #61: Sparkline chart, its two .sparkline rules live in ui.css — both apps still render their own sparklines until a follow-up migrates them); source-only (exports → src), stories + README (the "add a primitive" recipe)
-.storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; not published, no CI
+packages/ui/                     # @idnet/ui — the shared UI kit workspace and the ONLY home of web-UI primitives (#52, fully adopted by #66): src/themes.css = the one design-token home for both SPAs (incl. --w-card 480px), src/ui.css = every shared component rule by zone (base/type · token gate · header + .net-head · table · card/modal · toasts · nav strip + compact ☰ menu · Sparkline · P1 atoms · forms · P3 status · P4 containers · P5 overlays — the P6 shell renders off the gate/header rules), src/responsive.css = the compact/medium/touch zones (moved in with P0), src/components/ = the primitives (AppHeader, TokenGate, Modal/Confirm/useConfirm, Toasts/useToasts, Overlay, Banner, Card/Section/SectionHead, Table/Th/Tr/Td/TrSection, TableWrap, Badge/ApplyBadge/Dot/ConnState/StatTile, Select/Textarea/Checkbox/FieldRow/SettingLine/ReadOnlyLine, Icon/IconButton, ChipGroup, CopyButton, MonoBlock, Text/Hint/Spinner/EmptyState/ModalFooter, Button/Input/Field/NavBar/Sparkline), src/logconsole/ = LogConsole/LogManagement + queryState/highlight/types (moved in with P6, LogConsole.css stays component-local), src/format.ts = fmtBytes/fmtRate/relTime; source-only (exports → src, the three stylesheets), one *.stories.tsx per component + README (the "add a primitive" recipe + the anti-divergence rule: one primitive = one look, no app-side geometry overrides)
+.storybook/                      # ONE local Storybook 10 for the kit + both apps — root `npm run storybook` (:6006), toolbar theme switch; the sidebar is exactly one ui/<Name> entry per primitive (41 titles), every state × both themes; not published, no CI
 src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine, coordination, OS networking
   AppVersion.cs
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs ServerKeyStore.cs   # ServerKeyStore: <data>/server-key.json
@@ -45,7 +45,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
   Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
- ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+ ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs
@@ -60,7 +60,7 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Tunnel/        Engine.cs ClientDnsMode.cs DohProviderRoutes.cs ExitRoutingPolicy.cs DomainRulePatterns.cs IpDomainMap.cs DomainCaptureLog.cs
                  LocalExitRouter.cs PublicSuffixList.cs public_suffix_list.dat
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
-  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo)
+  Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
                                  LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
@@ -68,8 +68,6 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
 src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, APK update flow) — see its README.md
-src/IdNet.WebShared/logconsole/         # TypeScript modules shared by BOTH SPA builds via @shared alias (tsconfig paths + vite resolve.alias): types.ts / queryState.ts / highlight.ts / LogConsole.tsx (+ css) — the log search console; not a csproj, consumed at bundle time only; unchanged by the @idnet/ui kit (#52), which is the destination for new shared UI
-src/IdNet.WebShared/responsive/        # responsive.css only (compact/medium zones, coarse-pointer sizing, sticky compact header, sheets, card tables) — shared by BOTH SPAs via @shared, imported first by each entry; bundle-time only (PageMenu.tsx moved to @idnet/ui, #57)
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
   build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI
@@ -77,6 +75,11 @@ scripts/
   tests/open-firewall.test.sh
   build.ps1 install-service-windows.ps1 url-scheme-windows.ps1   # Windows: cross-build (+wintun.dll), LocalSystem service, idnet:// scheme
 ```
+
+There is no `src/IdNet.WebShared/` any more ([#66](https://github.com/idchrono/id-network/issues/66) P6): its two residents —
+`responsive/responsive.css` and `logconsole/` — moved into `packages/ui`, and the `@shared` Vite / tsconfig alias plus its wiring
+test is deleted. Anything shared between the two SPAs lives in `@idnet/ui` — nowhere else — and the two apps' `style.css` files
+keep only page-level layout (zero rules duplicated with the kit sheets).
 
 ## Quick start
 

@@ -3,25 +3,23 @@
 // poll. Its local UI state survives polls and page switches (the page stays mounted, just .hidden). A family/member whose
 // suggested pattern is already a rule in the working set carries a "ruled" badge; the sort choice lives in localStorage.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
-import TableWrap from "../../components/TableWrap";
+import { ApplyBadge, Badge, Button, EmptyState, Hint, Input, Section, SectionHead, Select, SettingLine, Table, TableWrap, Td, Th, Tr, TrSection } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
 import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
-import Hint from "../../components/Hint";
 import { routingInertHint } from "../connection/meshOnly";
 
-const ruledBadge = <span className="badge" title="a rule with exactly this pattern is already in the table above">ruled</span>;
+const ruledBadge = <Badge title="a rule with exactly this pattern is already in the table above">ruled</Badge>;
 const loadSort = (): CaptureSort => (localStorage.getItem(CAPTURE_SORT_KEY) === "count" ? "count" : "last");
 
 // The live capture counter comes from the 1 Hz stats frame — its own tiny subscriber, so a frame never re-renders the table.
 function CaptureCount() {
   const capCount = useStore((x) => x.stats?.dns?.capturedDomainCount || 0);
   return (
-    <span id="capture-count" className={"badge key" + (capCount > 0 ? "" : " hidden")}>
+    <Badge id="capture-count" tone="accent" className={capCount > 0 ? undefined : "hidden"}>
       {String(capCount)}
-    </span>
+    </Badge>
   );
 }
 
@@ -99,10 +97,10 @@ export default function CaptureTable() {
       }
       const first = fam.members.reduce((m, dd) => (dd.firstSeenUtc < m ? dd.firstSeenUtc : m), fam.members[0].firstSeenUtc);
       rows.push(
-        // a family row is a section header in the compact card layout (.rt-section); its members below are the cards
-        <tr className="cap-family rt-section" role="row" key={"f" + fam.key}>
-          <td role="cell" data-label="">
-            <input
+        // a family row is the kit TrSection (its rt-section class is the compact card-layout hook); its members below are the cards
+        <TrSection className="cap-family" key={"f" + fam.key}>
+          <Td>
+            <Input
               type="checkbox"
               className="cap-gcheck"
               aria-label={`select family ${fam.key}`}
@@ -110,15 +108,15 @@ export default function CaptureTable() {
               title={`one rule for ${fam.key} and ALL its subdomains`}
               onChange={(e) => d({ type: "capture-toggle", familyKey: fam.key, on: e.target.checked })}
             />
-          </td>
-          <td role="cell" data-label="domain" className="mono">
+          </Td>
+          <Td label="domain" className="mono">
             <strong>{fam.key}</strong> <span className="dim">×{fam.members.length}</span>
             {isRuled(fam.pattern, ruled) && <> {ruledBadge}</>}
-          </td>
-          <td role="cell" data-label="count" className="mono dim">{famCount(fam)}</td>
-          <td role="cell" data-label="first seen" className="dim mono">{fmtTime(first)}</td>
-          <td role="cell" data-label="last seen" className="dim mono">{fmtTime(famLastSeen(fam))}</td>
-        </tr>,
+          </Td>
+          <Td label="count" className="mono dim">{famCount(fam)}</Td>
+          <Td label="first seen" className="dim mono">{fmtTime(first)}</Td>
+          <Td label="last seen" className="dim mono">{fmtTime(famLastSeen(fam))}</Td>
+        </TrSection>,
       );
       for (const dd of shown) {
         if (built >= CAPTURE_RENDER_CAP) {
@@ -127,51 +125,53 @@ export default function CaptureTable() {
         }
         built++;
         rows.push(
-          <tr className="cap-member" role="row" key={"m" + dd.domain}>
-            <td role="cell" data-label="">
-              <input
+          <Tr className="cap-member" key={"m" + dd.domain}>
+            <Td>
+              <Input
                 type="checkbox"
                 className="cap-check"
                 aria-label={`select ${dd.domain}`}
                 checked={!!captureSelected[dd.domain]}
                 onChange={(e) => d({ type: "capture-toggle", domain: dd.domain, on: e.target.checked })}
               />
-            </td>
-            <td role="cell" data-label="domain" className="mono">
+            </Td>
+            <Td label="domain" className="mono">
               {dd.domain}
               {isRuled(dd.suggestedPattern, ruled) && <> {ruledBadge}</>}
-            </td>
-            <td role="cell" data-label="count" className="mono dim">{dd.count}</td>
-            <td role="cell" data-label="first seen" className="dim mono">{fmtTime(dd.firstSeenUtc)}</td>
-            <td role="cell" data-label="last seen" className="dim mono">{fmtTime(dd.lastSeenUtc)}</td>
-          </tr>,
+            </Td>
+            <Td label="count" className="mono dim">{dd.count}</Td>
+            <Td label="first seen" className="dim mono">{fmtTime(dd.firstSeenUtc)}</Td>
+            <Td label="last seen" className="dim mono">{fmtTime(dd.lastSeenUtc)}</Td>
+          </Tr>,
         );
       }
     }
     if (hiddenCount)
       rows.push(
-        <tr key="more" role="row">
-          <td role="cell" data-label="" colSpan={5} className="dim">
+        <Tr key="more">
+          <Td colSpan={5} className="dim">
             …and {hiddenCount} more — narrow the filter
-          </td>
-        </tr>,
+          </Td>
+        </Tr>,
       );
     return rows;
   }, [d, fams, captureSelected, captureGroupSelected, ruled]);
 
   return (
-    <div id="capture" className="panel-box">
-      <div className="net-head">
-        <strong>Captured domains</strong>
+    <Section inset id="capture">
+      <SectionHead
+        title="Captured domains"
+        actions={
+          <Button id="capture-clear" variant="ghost" onClick={() => void clearCaptured()}>
+            clear list
+          </Button>
+        }
+      >
         <CaptureCount />
-        <span className="spacer"></span>
-        <button id="capture-clear" className="ghost" onClick={() => void clearCaptured()}>
-          clear list
-        </button>
-      </div>
+      </SectionHead>
 
-      <label className="toggle-line">
-        <input
+      <SettingLine>
+        <Input
           type="checkbox"
           id="observe-dns"
           checked={s.observeDns}
@@ -184,7 +184,7 @@ export default function CaptureTable() {
           capturing before it has anything to rule)
         </span>{" "}
         <ApplyBadge kind="live" />
-      </label>
+      </SettingLine>
       {inert && (
         <p id="capture-inert" className="dim hint">
           {inertHint}
@@ -192,60 +192,60 @@ export default function CaptureTable() {
       )}
 
       <div className="capture-bar">
-        <input id="capture-filter" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
-        <select id="capture-sort" aria-label="sort captured domains" title="sort families and their members" value={sort} onChange={(e) => pickSort(e.target.value as CaptureSort)}>
+        <Input id="capture-filter" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        <Select id="capture-sort" aria-label="sort captured domains" title="sort families and their members" value={sort} onChange={(e) => pickSort(e.target.value as CaptureSort)}>
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
-        </select>
+        </Select>
         {/* existing groups only — every rule belongs to a group, and the picked group's gateway applies to every new row */}
-        <select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
+        <Select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
           {s.exitGroups.map((g) => (
             <option key={g.uid} value={g.name}>
               {g.name}
             </option>
           ))}
-        </select>
+        </Select>
         <span id="capture-target-note" className={"dim mono" + (targetGroup ? "" : " hidden")}>
           {targetGroup ? `→ ${gatewayLabel(targetGroup.gateway, gateways)}` : ""}
         </span>
-        <button
+        <Button
           id="capture-add"
-          className="primary"
+          variant="primary"
           disabled={inert} // it writes + saves rules — the editor is inert in Mesh only (plan full-tunnel-app-domain-rules); with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
           onClick={() => void addSelectedToRules({ groupName: capGroup })}
         >
           add selected to rules
-        </button>
+        </Button>
       </div>
 
       <TableWrap>
-        <table id="capture-table" className="rt" role="table">
-          <thead role="rowgroup">
-            <tr role="row">
-              <th role="columnheader" className="cap-check-col">
-                <input
-                  type="checkbox"
-                  id="capture-all"
-                  aria-label="select all shown families"
-                  title="select all shown families"
-                  checked={allShownSelected}
-                  onChange={(e) => d({ type: "capture-set-families", keys: fams.map(({ fam }) => fam.key), on: e.target.checked })}
-                />
-              </th>
-              <th role="columnheader">domain</th>
-              <th role="columnheader" className="mono dim">count</th>
-              <th role="columnheader" className="dim">first seen</th>
-              <th role="columnheader" className="dim">last seen</th>
-            </tr>
-          </thead>
-          <tbody role="rowgroup">{captureRows}</tbody>
-        </table>
+        <Table
+          id="capture-table"
+          columns={[
+            <Th className="cap-check-col">
+              <Input
+                type="checkbox"
+                id="capture-all"
+                aria-label="select all shown families"
+                title="select all shown families"
+                checked={allShownSelected}
+                onChange={(e) => d({ type: "capture-set-families", keys: fams.map(({ fam }) => fam.key), on: e.target.checked })}
+              />
+            </Th>,
+            "domain",
+            <Th className="mono dim">count</Th>,
+            <Th className="dim">first seen</Th>,
+            <Th className="dim">last seen</Th>,
+          ]}
+        >
+          {captureRows}
+        </Table>
       </TableWrap>
       {fams.length === 0 && (
-        <p id="capture-empty" className="dim">
+        <EmptyState id="capture-empty">
           nothing captured yet — turn on observe-only capture (or add a rule) and run the app whose traffic you want to
           route.
-        </p>
+        </EmptyState>
       )}
 
       <Hint>
@@ -260,6 +260,6 @@ export default function CaptureTable() {
         The list is machine-local only (<code>~/.config/idnet/captured-domains.json</code>, 0600 — also read by{" "}
         <code>exit-rules add-from-capture</code>) and starts fresh on every connect.
       </Hint>
-    </div>
+    </Section>
   );
 }

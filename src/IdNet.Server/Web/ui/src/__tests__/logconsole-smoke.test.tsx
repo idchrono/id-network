@@ -3,8 +3,8 @@
 // lives in the client SPA (logconsole.test.tsx) — no duplication intended, just both tsconfigs compiling and running the real component.
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import LogConsole from "@shared/logconsole/LogConsole";
-import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { LogConsole } from "@idnet/ui"; // the kit LogConsole family (plan #66 P6)
+import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 
 afterEach(() => {
   cleanup();

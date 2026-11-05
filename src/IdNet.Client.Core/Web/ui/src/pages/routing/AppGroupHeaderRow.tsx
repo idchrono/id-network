@@ -12,8 +12,7 @@
 import { useEffect, useState } from "react";
 import { APP_LOCAL_OUTSIDE_VPN, AppGatewayOptions, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
-import { useConfirm } from "../../components/Confirm";
-import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
+import { Badge, Button, ChevronDownIcon, ChevronRightIcon, Input, Select, Td, TrSection, useConfirm } from "@idnet/ui";
 import type { AppGroupDraft, PlatformInfo } from "../../types";
 import { LOCAL_EXIT } from "../../utils";
 
@@ -72,12 +71,12 @@ export default function AppGroupHeaderRow({
 
   return (
     // a section header in the compact card layout (.rt-section) — the member rows below it are the cards
-    <tr className={"er-group rt-section" + (g.enabled === false ? " off" : "")} role="row" data-app-group={g.name}>
-      <td role="cell" data-label="" colSpan={2}>
+    <TrSection className={"er-group" + (g.enabled === false ? " off" : "")} data-app-group={g.name}>
+      <Td colSpan={2}>
         <div className="er-group-cell">
           {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
-          <button
-            className="ghost"
+          <Button
+            variant="ghost"
             aria-label={(collapsed ? "expand app group " : "collapse app group ") + g.name}
             title={collapsed ? `show ${g.name}'s apps` : `hide ${g.name}'s apps`}
             aria-expanded={!collapsed}
@@ -86,8 +85,8 @@ export default function AppGroupHeaderRow({
           >
             {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
             <span className="btn-label">{(collapsed ? "expand app group " : "collapse app group ") + g.name}</span>
-          </button>
-          <input
+          </Button>
+          <Input
             type="checkbox"
             id={"app-group-enabled-" + g.uid}
             className="group-switch"
@@ -97,7 +96,7 @@ export default function AppGroupHeaderRow({
             disabled={inert}
             onChange={(e) => d({ type: "set-app-group-enabled", uid: g.uid, on: e.target.checked })}
           />
-          <input
+          <Input
             className="er-gname mono"
             aria-label="app group name"
             value={nameDraft}
@@ -110,9 +109,9 @@ export default function AppGroupHeaderRow({
               if (e.key === "Enter") e.currentTarget.blur(); // Enter commits, like the DOM "change" event
             }}
           />
-          {g.enabled === false && <span className="badge group-off">off</span>}
+          {g.enabled === false && <Badge className="group-off">off</Badge>}
           <span className="dim">→</span>
-          <select
+          <Select
             className={"er-gateway er-ggw" + (needsPick ? " needs-gateway" : "")}
             aria-label={`exit node for app group ${g.name}`}
             aria-invalid={needsPick ? true : undefined}
@@ -121,17 +120,17 @@ export default function AppGroupHeaderRow({
             onChange={(e) => d({ type: "set-app-group-gateway", uid: g.uid, gateway: e.target.value })}
           >
             <AppGatewayOptions platform={platform} gwOpts={gwOpts} current={g.gateway} />
-          </select>
+          </Select>
           {needsPick && <span className="warn-text ag-pick">pick an exit node</span>}
           {outsideVpn && <span className="dim ag-local-note">{APP_LOCAL_OUTSIDE_VPN}</span>}
           <span className="dim ag-count">
             {g.apps.length} app{g.apps.length === 1 ? "" : "s"}
           </span>
-          <button className="danger ghost" title={`delete app group ${g.name} — its apps go with it`} disabled={inert} onClick={() => void deleteGroup()}>
+          <Button variant="danger" className="ghost" title={`delete app group ${g.name} — its apps go with it`} disabled={inert} onClick={() => void deleteGroup()}>
             delete group
-          </button>
+          </Button>
         </div>
-      </td>
-    </tr>
+      </Td>
+    </TrSection>
   );
 }

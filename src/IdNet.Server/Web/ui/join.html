@@ -7,12 +7,9 @@
 <title>idnet — join a network</title>
 <style>
   /* Self-contained on purpose: this page is opened on a phone straight from the camera (no admin session,
-     no app assets assumed). Palette matches the admin ui. */
-  :root {
-    --bg: #101418; --panel: #171d24; --panel-2: #1d252e; --line: #2a3542;
-    --text: #d7e0e9; --dim: #7d8b99; --accent: #4cc38a; --accent-dim: #2c5c46;
-    --warn: #e0b34c; --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
-  }
+     no app assets assumed). Only layout lives here — the palette is @idnet/ui/themes.css, imported by
+     /src/join.tsx (plan #66 P7, decision 8): dark as before, light with the OS. Tokens: --bg/--panel/
+     --panel-2/--line/--text/--dim/--accent/--accent-dim/--warn/--on-accent/--mono. */
   * { box-sizing: border-box; }
   body {
     margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
@@ -35,7 +32,7 @@
   }
   .act:active { border-color: var(--dim); }
   .primary { background: var(--accent-dim); border-color: var(--accent-dim); }
-  .primary:active { background: var(--accent); color: #08130d; }
+  .primary:active { background: var(--accent); color: var(--on-accent); }
   .warn { color: var(--warn); }
 </style>
 </head>

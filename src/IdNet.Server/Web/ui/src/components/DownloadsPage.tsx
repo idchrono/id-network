@@ -3,9 +3,10 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
+import { Badge, Button, Card, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm
 import { getDownloadsSource, putDownloadsSource } from "../api";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
-import { ARTIFACT_NAMES, detectReleaseStamp, formatBytes } from "../utils";
+import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
 import { useAdmin } from "../store";
 
 const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.test((url ?? "").trim());
@@ -68,9 +69,8 @@ function UpdateSourceSection() {
                     already connected — set a public address for clients to update from anywhere.
                 </p>
             )}
-            <div className="field">
-                <label>public downloads url</label>
-                <input
+            <Field label="public downloads url">
+                <Input
                     id="dl-source-url"
                     autoComplete="off"
                     placeholder="https://vpn.example.com/downloads/"
@@ -79,7 +79,7 @@ function UpdateSourceSection() {
                     readOnly={pinned}
                     onChange={(e) => setUrl(e.target.value)}
                 />
-            </div>
+            </Field>
             {pinned && (
                 <p className="dim" id="dl-source-pinned">
                     {"pinned by the server option --public-downloads-url / IDNET_PUBLIC_DOWNLOADS_URL — change it there and restart the server"}
@@ -93,15 +93,15 @@ function UpdateSourceSection() {
                 </p>
             )}
             <div className="btns">
-                <button className="ghost" disabled={off} onClick={() => setUrl(`${window.location.origin}/downloads/`)}>
+                <Button variant="ghost" disabled={off} onClick={() => setUrl(`${window.location.origin}/downloads/`)}>
                     use this page's address
-                </button>
-                <button className="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
+                </Button>
+                <Button variant="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
                     save
-                </button>
-                <button className="ghost" disabled={off} onClick={() => put(null, "update source cleared")}>
+                </Button>
+                <Button variant="ghost" disabled={off} onClick={() => put(null, "update source cleared")}>
                     clear
-                </button>
+                </Button>
                 <p className="error" id="dl-source-error">{errText}</p>
             </div>
         </div>
@@ -171,10 +171,9 @@ function UploadSection() {
         <div>
             {/* app.js:673 explainer, verbatim */}
             <p>Publish a staged release folder built locally: a release-&lt;stamp&gt;/ folder holding the artifacts + manifest.json, or a publish dir holding a &lt;stamp&gt;/ subdir + root manifest.json. Only the known client artifact names are uploaded; everything else is skipped.</p>
-            <div className="field">
-                <label>release folder</label>
+            <Field label="release folder">
                 {/* app.js:614 — file input with webkitdirectory (set via effect above); disabled only while a run flies (:653) */}
-                <input
+                <Input
                     ref={pickRef}
                     type="file" // app.js:614 — directory picker; webkitdirectory set via the effect above, no other attrs (vanilla had none)
                     disabled={running}
@@ -219,7 +218,7 @@ function UploadSection() {
                         })();
                     }}
                 />
-            </div>
+            </Field>
             {/* app.js info (:623 cleared per pick; :643-646 review summary once a pick validates) */}
             {review && (
                 <>
@@ -227,7 +226,7 @@ function UploadSection() {
                     {review.files.map((f, i) => (
                         // vanilla appended one p.mono.dim per file (:645); keyed by name — the whitelist has no duplicates
                         <p className="mono dim" key={i}>
-                            {f.name + " · " + formatBytes(f.size)}
+                            {f.name + " · " + fmtBytes(f.size)}
                         </p>
                     ))}
                 </>
@@ -238,15 +237,15 @@ function UploadSection() {
                     {rows.map((f, i) => (
                         // vanilla appended `name · 0 / size` when the run started (:654); refs let onProgress mutate lines like it did
                         <p className="mono" key={i} ref={(el) => void (rowRefs.current[i] = el)}>
-                            {f.name + " · 0 / " + formatBytes(f.size)}
+                            {f.name + " · 0 / " + fmtBytes(f.size)}
                         </p>
                     ))}
                 </div>
             )}
             {/* app.js:677 btns order — publish, err */}
             <div className="btns">
-                <button
-                    className="primary" // :617-618 disabled until a valid pick; one run in flight (:653)
+                <Button
+                    variant="primary" // :617-618 disabled until a valid pick; one run in flight (:653)
                     disabled={review === null || running}
                     onClick={() => {
                         if (!review) return; // :649 — vanilla's `if (!picked) return` guard, re-checked at click time
@@ -262,7 +261,7 @@ function UploadSection() {
                                     await putArtifact(token, showGate, version, f, (loaded) => {
                                         // :658 — direct textContent mutation per progress event, exactly like vanilla's rows[i]
                                         const line = rowRefs.current[i];
-                                        if (line) line.textContent = f.name + " · " + formatBytes(loaded) + " / " + formatBytes(f.size);
+                                        if (line) line.textContent = f.name + " · " + fmtBytes(loaded) + " / " + fmtBytes(f.size);
                                     });
                                     const doneLine = rowRefs.current[i]; // :659 — same ref pattern for the final "staged" write
                                     if (doneLine) doneLine.textContent = f.name + " · staged";
@@ -282,7 +281,7 @@ function UploadSection() {
                     }}
                 >
                     upload &amp; publish {/* app.js:617 label */}
-                </button>
+                </Button>
                 <p className="error">{errText}</p>
             </div>
         </div>
@@ -291,6 +290,7 @@ function UploadSection() {
 
 export default function DownloadsPage() {
     const { api, toast, loadDownloads, store } = useAdmin();
+    const ask = useConfirm();
     const data = store.downloadsData;
 
     // Load data on mount if not already present.
@@ -298,10 +298,10 @@ export default function DownloadsPage() {
         if (!data) void loadDownloads();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <div className="card page"><p className="dim">loading…</p></div>;
+    if (!data) return <Card page><p className="dim">loading…</p></Card>;
 
     return (
-        <div className="card page">
+        <Card page>
             {!data.enabled ? (
                 // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
                 <>
@@ -316,51 +316,45 @@ export default function DownloadsPage() {
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
                         <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`}</p>
                     ) : (
-                        // .table-wrap: medium widths scroll inside this box; rt + roles + data-labels: the compact card layout (responsive.css)
-                        <div className="table-wrap">
-                            <table className="rt" role="table">
-                                {/* app.js:710 header row */}
-                                <thead role="rowgroup">
-                                    <tr role="row">
-                                        <th role="columnheader">version</th>
-                                        <th role="columnheader">platform</th>
-                                        <th role="columnheader">file</th>
-                                        <th role="columnheader">size</th>
-                                        <th role="columnheader">sha-256</th>
-                                    </tr>
-                                </thead>
-                                <tbody role="rowgroup">
-                                    {data.versions.map((v) =>
+                        // kit TableWrap scrolls inside this box; kit Table/Td emit rt, the roles and the compact-card labels themselves (plan #66 P4, AC3)
+                        <TableWrap>
+                            <Table columns={["version", "platform", "file", "size", "sha-256"]}>
+                                {data.versions.map((v) =>
                                         v.artifacts.map((a, i) => (
                                             // app.js:714-749 — one row per artifact; the first carries a version cell spanning them all
-                                            <tr key={v.version + "/" + a.file} role="row">
+                                            <Tr key={v.version + "/" + a.file}>
                                                 {i === 0 && (
                                                     /* :720-734 — version cell spans the release's artifacts, latest marker when offered */
-                                                    <td role="cell" data-label="version" className="mono dim" rowSpan={v.artifacts.length}>
+                                                    <Td label="version" className="mono dim" rowSpan={v.artifacts.length}>
                                                         {v.version}
-                                                        {v.latest ? <span className="badge latest">latest</span> : null}{" "}
+                                                        {v.latest ? <Badge tone="accent" className="latest">latest</Badge> : null}{" "}
                                                         {/* app.js:723-732 rollback delete; the confirm names the silent re-announce when deleting latest (:726-728) */}
-                                                        <button
-                                                            className="ghost danger"
+                                                        <Button
+                                                            variant="ghost"
+                                                            className="danger"
                                                             title="roll this release back — drop its version dir and manifest entry" // :724 verbatim
                                                             onClick={() => {
-                                                                const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
-                                                                if (!confirm(`delete release ${v.version}? its artifacts and manifest entry go away — this cannot be undone.${rollback}`)) return; // native confirm like vanilla's global one (:728)
-                                                                void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
-                                                                    () => {
-                                                                        toast("deleted " + v.version); // :730-731 chain verbatim
-                                                                        void loadDownloads();
-                                                                    },
-                                                                    (e: Error) => toast(e.message, true),
-                                                                );
+                                                                void (async () => {
+                                                                    const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
+                                                                    if (!(await ask({ title: `delete release ${v.version}`, message: `its artifacts and manifest entry go away — this cannot be undone.${rollback}`, danger: true }))) return; // cancel / Escape / backdrop — no DELETE (:728's native confirm replaced, plan #66 P5)
+                                                                    void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
+                                                                        () => {
+                                                                            toast("deleted " + v.version); // :730-731 chain verbatim
+                                                                            void loadDownloads();
+                                                                        },
+                                                                        (e: Error) => toast(e.message, true),
+                                                                    );
+                                                                })();
                                                             }}
                                                         >
                                                             delete
-                                                        </button>
-                                                    </td>
+                                                        </Button>
+                                                    </Td>
                                                 )}
-                                                <td role="cell" data-label="platform">{a.platform}</td> {/* app.js:743 */}
-                                                <td role="cell" data-label="file" className="mono dim">
+                                                {/* app.js:743 — the comment sits above its cell: after </Td> it would leave a
+                                                    whitespace JSXText child under <Tr>, which React 19 rejects in <tr> */}
+                                                <Td label="platform">{a.platform}</Td>
+                                                <Td label="file" className="mono dim">
                                                     {a.file}{" "}
                                                     {/* plan #27 — public /downloads/ link for this artifact; no query string or credential ever */}
                                                     <a
@@ -370,25 +364,24 @@ export default function DownloadsPage() {
                                                     >
                                                         download
                                                     </a>
-                                                </td>
-                                                <td role="cell" data-label="size" className="dim">{formatBytes(a.size)}</td>
-                                                <td role="cell" data-label="sha-256">
+                                                </Td>
+                                                <Td label="size" className="dim">{fmtBytes(a.size)}</Td>
+                                                <Td label="sha-256">
                                                     {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
                                                     <span className="mono dim">{a.sha256.slice(0, 16) + "…"}</span>{" "}
-                                                    <button
-                                                        className="ghost" // :738-740 copy button — vanilla's title attr verbatim
+                                                    <Button
+                                                        variant="ghost" // :738-740 copy button — vanilla's title attr verbatim
                                                         title="copy the full sha-256"
                                                         onClick={() => void navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"))}
                                                     >
                                                         copy
-                                                    </button>
-                                                </td>
-                                            </tr>
+                                                    </Button>
+                                                </Td>
+                                            </Tr>
                                         )),
                                     )}
-                                </tbody>
-                            </table>
-                        </div>
+                            </Table>
+                        </TableWrap>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on */}
                     <UpdateSourceSection />
@@ -396,6 +389,6 @@ export default function DownloadsPage() {
                     <UploadSection />
                 </>
             )}
-        </div>
+        </Card>
     );
 }

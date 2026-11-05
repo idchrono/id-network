@@ -42,11 +42,12 @@ describe("Dashboard tab", () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
         const root = view.container;
         expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard"); // default active tab
-        expect((root.querySelector("#dash-cpu .dash-val")?.textContent ?? "").trim()).toBe("12.5%");
-        expect(root.querySelector("#dash-ram .dash-val")?.textContent).toContain("1.86 GB / 7.45 GB"); // formatBytes: GB at two decimals
-        expect(root.querySelector("#dash-disk .dash-val")?.textContent).toContain("40.00 GB");
+        // plan #66 P3: the cards are kit StatTiles — the tile id anchors the card, its <b> carries the value
+        expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
+        expect(root.querySelector("#dash-ram b")?.textContent).toContain("1.9 GB / 7.5 GB"); // kit fmtBytes: one decimal below 100 units
+        expect(root.querySelector("#dash-disk b")?.textContent).toContain("40.0 GB");
         expect(root.querySelector("#dash-disk p")?.textContent).toContain("/var/lib/idnet");
-        expect(root.querySelector("#dash-load .dash-val")?.textContent).toContain("0.12 · 0.08 · 0.03");
+        expect(root.querySelector("#dash-load b")?.textContent).toContain("0.12 · 0.08 · 0.03");
         const sparks = root.querySelectorAll(".sparkline polyline"); // cpu + ram + swap history series as inline SVG
         expect(sparks.length).toBe(3);
         expect(sparks[0].getAttribute("points")).toContain(",");
@@ -99,7 +100,7 @@ describe("Dashboard tab", () => {
     });
 });
 
-// Plan #7: a <tfoot> "total" row sums every device per month (exact integer bytes, formatted once by formatBytes), only
+// Plan #7: a <tfoot> "total" row sums every device per month (exact integer bytes, formatted once by fmtBytes), only
 // when there are 2+ device rows, through the same MonthCell (exit sub-line + tooltip) and card-table roles/data-labels.
 describe("Dashboard traffic total row", () => {
     const zero = { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 };
@@ -157,7 +158,7 @@ describe("Dashboard traffic total row", () => {
         expect(cells[0].classList.contains("name")).toBe(true); // mirrors the device rows' first cell
     });
 
-    it("an all-zero month renders the zero byte figure formatBytes gives every device row (no exit sub-line)", async () => {
+    it("an all-zero month renders the zero byte figure fmtBytes gives every device row (no exit sub-line)", async () => {
         const payload: DashboardResponse = {
             ...full,
             traffic: { ...full.traffic!, rows: full.traffic!.rows.map((r) => ({ ...r, previous: { ...zero } })) },
@@ -166,8 +167,8 @@ describe("Dashboard traffic total row", () => {
         const [, cur, prev] = [...totalRows(view.container)[0].cells];
         expect(text(cur)).toMatch(/^↑1\.0 KB ↓2\.0 KB/); // 1024+1 → 1.0 KB, 2048+2 → 2.0 KB
         const zeroDevice = view.container.querySelectorAll<HTMLTableRowElement>("#traffic tbody tr")[0].cells[2];
-        expect(text(prev)).toBe(text(zeroDevice)); // identical to a zero device cell — MonthCell/formatBytes unchanged
-        expect(text(prev)).toBe("↑— ↓—"); // formatBytes(0) is "—"
+        expect(text(prev)).toBe(text(zeroDevice)); // identical to a zero device cell — MonthCell/fmtBytes unchanged
+        expect(text(prev)).toBe("↑0 B ↓0 B"); // kit fmtBytes(0) is "0 B" (the server "—" twin is gone — plan #66 P1 one look)
         expect(prev.querySelector(".dash-exit-sub")).toBeNull();
     });
 
@@ -252,20 +253,20 @@ describe("Dashboard swap card", () => {
         const swap = view.container.querySelector("#dash-swap");
         expect(swap).not.toBeNull();
         expect(view.container.querySelector("#dash-ram")?.nextElementSibling).toBe(swap);
-        expect(text(swap?.querySelector("h2"))).toBe("swap");
+        expect(text(swap?.querySelector("span"))).toBe("swap"); // the StatTile's label
     });
 
     it("with swap configured: used / total and a sparkline labelled swap used … — peak …", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
         const card = view.container.querySelector("#dash-swap")!;
-        expect(text(card.querySelector(".dash-val"))).toBe("512.0 MB / 2.00 GB");
+        expect(text(card.querySelector("b"))).toBe("512 MB / 2.0 GB"); // fmtBytes: no decimals at ≥100 units
         const spark = card.querySelector(".sparkline");
         expect(spark).not.toBeNull();
         expect(card.querySelectorAll(".sparkline polyline").length).toBe(1);
         const label = spark?.getAttribute("aria-label") ?? "";
         expect(label).toContain("swap used");
         expect(label).toContain("peak");
-        expect(label).toBe("swap used over the last 1 h — peak 768.0 MB"); // peak is the window's max bucket, not the latest gauge
+        expect(label).toBe("swap used over the last 1 h — peak 768 MB"); // peak is the window's max bucket, not the latest gauge
     });
 
     it("total 0: a muted 'no swap configured' line and no sparkline", async () => {
@@ -273,7 +274,7 @@ describe("Dashboard swap card", () => {
         const card = view.container.querySelector("#dash-swap")!;
         const line = card.querySelector("p.dim");
         expect(text(line)).toBe("no swap configured");
-        expect(card.querySelector(".dash-val")).toBeNull();
+        expect(text(card.querySelector("b"))).toBe(""); // no faked zeros — the StatTile's value stays empty
         expect(card.querySelector(".sparkline")).toBeNull();
     });
 
@@ -281,7 +282,7 @@ describe("Dashboard swap card", () => {
         for (const total of [null, undefined]) {
             const { view } = await renderAuthed({ "/api/dashboard": withSwap(undefined, total) });
             const card = view.container.querySelector("#dash-swap")!;
-            expect(text(card.querySelector(".dash-val"))).toBe("— / —");
+            expect(text(card.querySelector("b"))).toBe("— / —");
             expect(card.querySelector(".sparkline")).toBeNull();
             expect(card.textContent).not.toContain("no swap configured");
             cleanup();
@@ -368,7 +369,7 @@ describe("Dashboard refresh", () => {
         expect(urls.length).toBe(away + 1);
         expect(query(urls[urls.length - 1]).get("since")).toBe(LAST_TS);
         expect(urls.filter(isFull).length).toBe(1); // still only the very first load was full
-        expect((document.querySelector("#dash-cpu .dash-val")?.textContent ?? "").trim()).toBe("12.5%"); // cached data rendered
+        expect((document.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%"); // cached data rendered
     });
 
     it("narrowing the range (4→1) issues no full request; widening (1→12) issues one full request with range=12h", async () => {

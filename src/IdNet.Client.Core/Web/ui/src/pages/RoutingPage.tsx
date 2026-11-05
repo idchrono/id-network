@@ -14,7 +14,7 @@ import CaptureTable from "./routing/CaptureTable";
 import DnsObservationPanel from "./routing/DnsObservationPanel";
 import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
-import { NavBar } from "@idnet/ui";
+import { NavBar, Section } from "@idnet/ui";
 import { useClient } from "../client";
 import { type RoutingSub, useStore } from "../store";
 
@@ -33,7 +33,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
       <LocalSubnetsCard />
       <AdvertisedLansCard />
 
-      <section className="card-block">
+      <Section>
         <NavBar
           tag="div"
           className="subtabs"
@@ -59,7 +59,7 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
         <div id="routing-panel-capture" role="tabpanel" data-routing-panel="capture" aria-labelledby="subtab-capture" className={routingSub === "capture" ? undefined : " hidden"}>
           <CaptureTable />
         </div>
-      </section>
+      </Section>
     </div>
   );
 }

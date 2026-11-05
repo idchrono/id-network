@@ -8,8 +8,7 @@
 // location.hash ("#/routing"), so a reload, a re-entry after a 401 and Back/Forward all keep or switch the tab.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
-import { ClientContext, type ClientCtx } from "./client";
-import Gate from "./pages/Gate";
+import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
 import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
@@ -18,15 +17,11 @@ import StatisticsPage from "./pages/StatisticsPage";
 import UpdatesPage from "./pages/UpdatesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
-import Toasts, { useToasts } from "./components/Toasts";
-import { ConfirmProvider } from "./components/Confirm";
-import ReconnectBanner from "./components/ReconnectBanner";
-import RestartOverlay from "./components/RestartOverlay";
 import UnsavedDot from "./components/UnsavedDot";
-import { NavBar, type NavBarItem } from "@idnet/ui";
+import { AppHeader, Banner, Button, ConfirmProvider, NavBar, Overlay, Toasts, TokenGate, copyText as copyToClipboard, useToasts, type NavBarItem } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStoreOf } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf } from "./store";
 import type {
   AccessRule,
   AppGroupDraft,
@@ -57,6 +52,8 @@ import {
   trafficSavedMessage,
   wireAppGroups,
   wireExitNodes,
+  RECONNECT_REASON_LABEL,
+  reconnectReasons,
   type WireExitGroup,
 } from "./utils";
 
@@ -346,25 +343,12 @@ export default function App() {
     [api, toast, refreshAccessRules, getState],
   );
 
+  // the clipboard mechanics live in @idnet/ui's copyText (plan #66 P1: clipboard API + off-screen textarea/execCommand
+  // fallback for plain-http contexts); this thunk keeps only the toast either way.
   const copyText = useCallback(
     async (text: string, what?: string) => {
-      try {
-        await navigator.clipboard.writeText(text);
-        toast("copied: " + (what ?? text));
-      } catch {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        let ok = false;
-        try {
-          ok = document.execCommand("copy");
-        } catch {
-          /* older browsers */
-        }
-        ta.remove();
-        toast(ok ? "copied: " + (what ?? text) : "cannot copy to clipboard", !ok);
-      }
+      const ok = await copyToClipboard(text);
+      toast(ok ? "copied: " + (what ?? text) : "cannot copy to clipboard", !ok);
     },
     [toast],
   );
@@ -578,27 +562,23 @@ export default function App() {
     <StoreContext.Provider value={store}>
       <ClientContext.Provider value={ctx}>
         <ConfirmProvider>
-          {!s.authed && <Gate error={s.gateError} onSubmit={onGateSubmit} />}
+          {!s.authed && (
+            <TokenGate
+              product="client"
+              subtitle="Enter the token printed at startup."
+              error={s.gateError}
+              onSubmit={onGateSubmit}
+            />
+          )}
           {s.authed && (
             <div id="app">
-              <header ref={setHeaderEl}>
-                <h1>
-                  idnet <span className="dim">client</span>
-                </h1>
-                <div className="header-right">
-                  <span id="conn" className={"conn" + (s.connLive === "live" ? " ok" : s.connLive === "down" ? " bad" : "")}>
-                    {s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : ""}
-                  </span>
-                  <span id="ver" className="dim">
-                    {version}
-                  </span>
-                  {!native && (
-                    <button id="logout" className="ghost" title="forget the token and sign in again" onClick={logout}>
-                      change token
-                    </button>
-                  )}
-                </div>
-              </header>
+              <AppHeader
+                ref={setHeaderEl}
+                product="client"
+                conn={{ kind: s.connLive === "live" ? "connected" : s.connLive === "down" ? "connecting" : "idle", label: s.connLive === "live" ? "live" : s.connLive === "down" ? "reconnecting…" : null }}
+                version={version}
+                onLogout={native ? undefined : logout}
+              />
 
               <NavBar
                 items={NAV}
@@ -611,9 +591,9 @@ export default function App() {
                     <>
                       <span>{version}</span>
                       {!native && (
-                        <button className="ghost" title="forget the token and sign in again" onClick={logout}>
+                        <Button variant="ghost" title="forget the token and sign in again" onClick={logout}>
                           change token
-                        </button>
+                        </Button>
                       )}
                     </>
                   ),
@@ -639,5 +619,77 @@ export default function App() {
         </ConfirmProvider>
       </ClientContext.Provider>
     </StoreContext.Provider>
+  );
+}
+
+// The shell's "reconnect to apply" banner, under the nav on every page: shown while connected and a next-connect setting
+// changed during the session (DNS, local subnets — stored as pendingReconnect) or the "Full tunnel" box disagrees with the
+// live session's mode. Subscribes to just its reason list, so stats frames and log lines never re-render it. The strip's
+// shape is the kit Banner (plan #66 P5) — only the reasons and the Reconnect action live here.
+function ReconnectBanner() {
+  const { reconnect } = useClient();
+  const reasons = useStore(reconnectReasons, shallowEqual);
+  const [busy, setBusy] = useState(false);
+
+  if (!reasons.length) return null;
+  const run = async () => {
+    setBusy(true);
+    try {
+      await reconnect();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Banner
+      id="reconnect-banner"
+      action={
+        <Button id="reconnect-now" variant="primary" disabled={busy} onClick={() => void run()}>
+          {busy ? "reconnecting…" : "Reconnect"}
+        </Button>
+      }
+    >
+      settings changed — reconnect to apply ({reasons.map((r) => RECONNECT_REASON_LABEL[r]).join(", ")})
+    </Banner>
+  );
+}
+
+// The self-update restart overlay: after POST /api/update/run succeeds the store holds the version being restarted into;
+// the shell covers the app until the SSE link has gone down and come back live (the reducer clears `restarting` on that
+// edge). Past RESTART_FALLBACK_MS without it the text turns into a fallback with a dismiss. Subscribes to just
+// `restarting`, so stats frames and log lines never re-render it. The blocking strip is the kit Overlay (plan #66 P5) —
+// the stale-timer decision (when the message becomes the fallback) is the app-side half kept here.
+export const RESTART_FALLBACK_MS = 60000;
+
+export function RestartOverlay() {
+  const restarting = useStore((x) => x.restarting);
+  // keyed on the version: a new run starts with a fresh timer
+  return restarting ? <RestartOverlayBody key={restarting} version={restarting} /> : null;
+}
+
+function RestartOverlayBody({ version }: { version: string }) {
+  const { d } = useClient();
+  const [stale, setStale] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setStale(true), RESTART_FALLBACK_MS);
+    return () => clearTimeout(t);
+  }, []);
+
+  return (
+    <Overlay id="restart-overlay">
+      {stale ? (
+        <>
+          <p>still restarting — reload the page if this persists</p>
+          <div className="btns">
+            <Button id="restart-dismiss" variant="ghost" onClick={() => d({ type: "restart-dismiss" })}>
+              dismiss
+            </Button>
+          </div>
+        </>
+      ) : (
+        <p>restarting into v{version}…</p>
+      )}
+    </Overlay>
   );
 }

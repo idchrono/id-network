@@ -5,10 +5,7 @@
 // ImportModal as the card head's #import-cfg.
 import type { KeyboardEvent, MouseEvent } from "react";
 import { useClient } from "../../client";
-import { useConfirm } from "../../components/Confirm";
-import Hint from "../../components/Hint";
-import { PencilIcon, TrashIcon } from "../../components/icons";
-import TableWrap from "../../components/TableWrap";
+import { Badge, Button, EmptyState, Hint, IconButton, PencilIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
 import type { Profile } from "../../types";
@@ -47,57 +44,45 @@ export default function ProfilesTable({ onEdit, onImport }: { onEdit: (profile: 
     <>
       {s.profiles.length === 0 ? (
         <div id="profiles-empty" className="profiles-empty">
-          <p className="dim">no profiles yet — import the config the server's web UI generates for this device.</p>
-          <button id="profiles-empty-import" className="primary" onClick={onImport}>
+          <EmptyState>no profiles yet — import the config the server's web UI generates for this device.</EmptyState>
+          <Button id="profiles-empty-import" variant="primary" onClick={onImport}>
             import config
-          </button>
+          </Button>
         </div>
       ) : (
         <TableWrap>
-          {/* rt + explicit roles + data-labels: the compact card layout (responsive.css) — display:block drops native table semantics */}
-          <table id="profiles" className="rt" role="table">
-            <thead role="rowgroup">
-              <tr role="row">
-                <th role="columnheader">name</th>
-                <th role="columnheader">server</th>
-                <th role="columnheader">flags</th>
-                <th role="columnheader">identity</th>
-                <th role="columnheader"></th>
-              </tr>
-            </thead>
-            <tbody role="rowgroup">
-              {s.profiles.map((prof) => (
-                <tr
-                  key={prof.id}
-                  className={"prof-row" + (prof.id === s.activeId ? " active-prof" : "")}
-                  role="button" // stays a button (it picks the profile) rather than the card-table "row" role
-                  tabIndex={0}
-                  aria-pressed={prof.id === s.activeId}
-                  title="use this profile"
-                  onClick={(e) => onRowClick(e, prof.id)}
-                  onKeyDown={(e) => onRowKey(e, prof.id)}
-                >
-                  <td role="cell" data-label="name" className="name">{prof.name}</td>
-                  <td role="cell" data-label="server" className="mono">
-                    {prof.host}:{prof.tcpPort}
-                  </td>
-                  <td role="cell" data-label="flags">{prof.network ? <span className="badge">{prof.network}</span> : null}</td>
-                  <td role="cell" data-label="identity">{prof.serverPubHex ? <span className="badge key">server key</span> : <span className="badge">no server key — re-import</span>}</td>
-                  <td role="cell" data-label="" className="row-actions">
-                    {/* row icons (plan dashboard-redesign item 8): edit/delete became glyphs — title + aria-label keep the old words as the accessible name */}
-                    <button aria-label="edit" title="edit this profile" onClick={() => onEdit(prof)}>
-                      <PencilIcon />
-                      <span className="btn-label">edit</span>
-                    </button>{" "}
-                    <button className="danger" aria-label="delete" title="delete this profile" onClick={() => void onDeleteProfile(prof)}>
-                      <TrashIcon />
-                      <span className="btn-label">delete</span>
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <Table id="profiles" columns={["name", "server", "flags", "identity", ""]}>
+            {s.profiles.map((prof) => (
+              <Tr
+                key={prof.id}
+                className={"prof-row" + (prof.id === s.activeId ? " active-prof" : "")}
+                role="button" // stays a button (it picks the profile) rather than the card-table "row" role (kit Tr's overridable role)
+                tabIndex={0}
+                aria-pressed={prof.id === s.activeId}
+                title="use this profile"
+                onClick={(e) => onRowClick(e, prof.id)}
+                onKeyDown={(e) => onRowKey(e, prof.id)}
+              >
+                <Td label="name" className="name">{prof.name}</Td>
+                <Td label="server" className="mono">
+                  {prof.host}:{prof.tcpPort}
+                </Td>
+                <Td label="flags">{prof.network ? <Badge>{prof.network}</Badge> : null}</Td>
+                <Td label="identity">{prof.serverPubHex ? <Badge tone="accent">server key</Badge> : <Badge>no server key — re-import</Badge>}</Td>
+                <Td className="row-actions">
+                  {/* row icons (plan dashboard-redesign item 8): edit/delete became glyphs — title + aria-label keep the old words as the accessible name */}
+                  <IconButton label="edit" title="edit this profile" onClick={() => onEdit(prof)}>
+                    <PencilIcon />
+                    <span className="btn-label">edit</span>
+                  </IconButton>{" "}
+                  <IconButton className="danger" label="delete" title="delete this profile" onClick={() => void onDeleteProfile(prof)}>
+                    <TrashIcon />
+                    <span className="btn-label">delete</span>
+                  </IconButton>
+                </Td>
+              </Tr>
+            ))}
+          </Table>
         </TableWrap>
       )}
       <Hint>

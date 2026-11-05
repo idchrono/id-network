@@ -3,8 +3,7 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConfirmProvider, useConfirm } from "../components/Confirm";
-import Modal from "../components/Modal";
+import { ConfirmProvider, Modal, useConfirm } from "@idnet/ui";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {

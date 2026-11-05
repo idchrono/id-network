@@ -1,8 +1,8 @@
 // The dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — the SPA's default landing page. Host vitals
-// as stat cards (CPU %, RAM used/total, free disk + path, load avg trio) with recent-history sparklines drawn as
-// inline SVG polylines in the client Sparkline.tsx style (no chart library; that component lives in Client.Core's UI
-// and subscribes to its store, so it is re-implemented small here). Below: per-device traffic for this month vs last
-// from GET /api/dashboard, using formatBytes like every other byte figure; the exit-relayed subset shows as a muted
+// as stat cards (CPU %, RAM used/total, free disk + path, load avg trio) on the kit StatTile (stacked, plan #66 P3)
+// with recent-history sparklines on the kit Sparkline (its time axis, gap break and isolated-point tick are exactly
+// what the local Spark hand-rolled; the Spark migration is that plan's P3 too). Below: per-device traffic for this month vs last
+// from GET /api/dashboard, using fmtBytes like every other byte figure; the exit-relayed subset shows as a muted
 // sub-line under each month cell (the ExitTrafficCell "↑tx ↓rx" idiom).
 // Refresh (plan #6 task 05): a 1 h / 4 h / 12 h selector (LogConsole's pill chips) drives GET /api/dashboard?range=Xh.
 // The minute-bucket history lives in the store (dashboardCache.ts), so it survives tab switches: when the cache already
@@ -12,50 +12,13 @@
 // trimmed and re-widening up to it costs nothing. Polls every 5 s, only while this tab is mounted and the document is
 // visible — no SSE event exists for these numbers, so polling is the sibling pattern.
 import { useEffect, useRef, useState } from "react";
+import { Card, ChipGroup, EmptyState, SectionHead, Sparkline, StatTile, Table, fmtBytes, relTime, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead, the table cells on kit Tr/Td inside a Card page strip (decision 3); P5: the traffic table shell is kit Table, totals row in its foot slot
 import type { DashboardHost, DashboardHostPoint, DashboardResponse, TrafficDeviceRow, TrafficMonthSide } from "../types";
-import { formatBytes, relTime } from "../utils";
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
 
-const W = 240; // viewBox units — the svg stretches to its box (preserveAspectRatio="none"), as in the client Sparkline
-const H = 40;
 const POLL_MS = 5_000; // the server samples the host every 5 s — polling faster would only re-read the same bucket
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
-
-const MIN_TICK = 2; // viewBox units — the narrowest an isolated point's tick may get (a 12 h bucket is only 0.33 units)
-
-// One history series on a time axis (plan #6 task 06): x = (t − windowStart) / rangeMs · W over the window
-// [nowMs − rangeMs, nowMs], so missing minutes show as real distance, not as squeezed-out samples. Consecutive points more
-// than 2 buckets apart start a new <polyline> (the sampler was down — nothing is interpolated across the gap). An isolated
-// point (a segment of one) draws as a flat tick one bucket wide (at least MIN_TICK) so it stays visible as a polyline.
-// Renders nothing with no points at all. The y scale is the series max, as in the client Sparkline.
-function Spark({ points, nowMs, rangeMs, bucketMs, label }: { points: { t: number; v: number }[]; nowMs: number; rangeMs: number; bucketMs: number; label: string }) {
-    if (points.length === 0) return null;
-    const start = nowMs - rangeMs;
-    const max = Math.max(...points.map((p) => p.v));
-    // Clamped: trimHistory keeps the bucket at floor(windowStart), which begins up to one bucket before the window.
-    const xOf = (t: number): number => Math.min(W, Math.max(0, ((t - start) / rangeMs) * W));
-    const yOf = (v: number): number => H - (max > 0 ? (v / max) * H : 0);
-    const segments: { t: number; v: number }[][] = [];
-    points.forEach((p, i) => {
-        if (i === 0 || p.t - points[i - 1].t > 2 * bucketMs) segments.push([p]);
-        else segments[segments.length - 1].push(p);
-    });
-    const fmt = (x: number, y: number): string => `${+x.toFixed(1)},${+y.toFixed(1)}`;
-    const tick = Math.max(MIN_TICK, (bucketMs / rangeMs) * W);
-    return (
-        <svg className="sparkline" viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" role="img" aria-label={label}>
-            <title>{label}</title>
-            {segments.map((seg) => {
-                const pts =
-                    seg.length === 1
-                        ? fmt(Math.min(xOf(seg[0].t), W - tick), yOf(seg[0].v)) + " " + fmt(Math.min(xOf(seg[0].t), W - tick) + tick, yOf(seg[0].v))
-                        : seg.map((p) => fmt(xOf(p.t), yOf(p.v))).join(" ");
-                return <polyline key={seg[0].t} points={pts} />;
-            })}
-        </svg>
-    );
-}
 
 export default function DashboardPage() {
     const { api, store, setRange, applyFull, applyDelta } = useAdmin();
@@ -142,62 +105,60 @@ export default function DashboardPage() {
     const traffic = data.traffic ?? { currentMonth: "", previousMonth: "", rows: [] }; // defensive: partial payloads never blank the page
     return (
         <section className="dashboard">
-            <div className="net-head">
-                <h2>host</h2>
-                <span className="dash-range" role="group" aria-label="history range">
-                    {RANGES.map((r) => (
-                        <button key={r} type="button" className="log-console-chip" data-range={r} aria-pressed={rangeHours === r} onClick={() => setRange(r)}>
-                            {r}h
-                        </button>
-                    ))}
-                </span>
-                <span className="spacer"></span>
-                <span className="dim">updated {relTime(data.generatedAtUtc)}</span>
-            </div>
+            <SectionHead
+                title="host"
+                actions={<span className="dim">updated {relTime(data.generatedAtUtc)}</span>}
+            >
+                <ChipGroup
+                    className="dash-range"
+                    label="history range"
+                    options={RANGES.map((r) => ({ value: String(r), label: r + "h" }))}
+                    value={String(rangeHours)}
+                    onChange={(v) => setRange(Number(v) as DashboardRange)}
+                />
+            </SectionHead>
             <HostCards host={data.host} history={history} generatedAtUtc={data.generatedAtUtc} rangeHours={rangeHours} bucketSeconds={bucketSeconds} />
 
-            <div className="net-head dash-traffic-head">
-                <h2>device traffic</h2>
-            </div>
-            {/* .table-wrap + rt + roles/data-labels: the compact card-table conventions (responsive-conventions sweeps this tab) */}
-            <div className="table-wrap">
-                <table id="traffic" className="rt" role="table">
-                    <thead role="rowgroup">
-                        <tr role="row">
-                            <th role="columnheader">device</th>
-                            <th role="columnheader">{traffic.currentMonth || "—"}</th>
-                            <th role="columnheader">{traffic.previousMonth || "—"}</th>
-                        </tr>
-                    </thead>
-                    <tbody role="rowgroup">
+            <SectionHead className="dash-traffic-head" title="device traffic" />
+            {/* The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
+                The shell is the kit Table since its P5 `foot` slot shipped (task 13's hand-written one collapsed,
+                task 16): head strings render as kit Th, the total row keeps the <tfoot role="rowgroup"> it must
+                live in — out of the responsive sweep's "table tbody tr" counts and the label-equals-header sweep. */}
+            <Card page>
+                <TableWrap>
+                    <Table
+                        id="traffic"
+                        columns={["device", traffic.currentMonth || "—", traffic.previousMonth || "—"]}
+                        foot={
+                            traffic.rows.length >= 2 ? (
+                                <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
+                            ) : undefined
+                        }
+                    >
                         {traffic.rows.map((r) => (
                             <TrafficRowView key={r.nodeIdHex} r={r} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
                         ))}
-                    </tbody>
-                    {traffic.rows.length >= 2 && (
-                        <tfoot role="rowgroup">
-                            <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
-                        </tfoot>
-                    )}
-                </table>
-            </div>
-            <p id="traffic-empty" className={"dim" + (traffic.rows.length > 0 ? " hidden" : "")}>
-                no traffic has been relayed for these months yet.
-            </p>
+                    </Table>
+                </TableWrap>
+                <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
+                    no traffic has been relayed for these months yet.
+                </EmptyState>
+            </Card>
         </section>
     );
 }
 
-// The stat-card row; when the host block is absent (no samples persisted yet, or metrics disabled) one honest card says so.
-// The sparklines span the SELECTED range ending at the server's generatedAtUtc (the cache may hold a wider loaded range).
+// The stat-card row on kit StatTiles (plan #66 P3, decision 7: the .dash-card/.dash-val cards converge to the stacked tile —
+// the tile's id stays the anchor, #dash-cpu …); when the host block is absent (no samples persisted yet, or metrics disabled)
+// one honest card says so. The sparklines span the SELECTED range ending at the server's generatedAtUtc (the cache may hold
+// a wider loaded range) on the kit Sparkline's time axis: from/to = the window, gap = 2 buckets (plan #6 task 06 semantics).
 function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }: { host?: DashboardHost | null; history: DashboardHostPoint[]; generatedAtUtc: string; rangeHours: number; bucketSeconds: number }) {
     if (!host) {
         return (
             <div className="dash-grid">
-                <div className="dash-card">
-                    <h2>host metrics</h2>
-                    <p className="dim">no samples yet — they appear once the server has sampled this host for a few minutes.</p>
-                </div>
+                <StatTile stacked label="host metrics" value={null}>
+                    <p className="dim dash-detail">no samples yet — they appear once the server has sampled this host for a few minutes.</p>
+                </StatTile>
             </div>
         );
     }
@@ -210,90 +171,73 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
     const peakSwap = Math.max(...hist.map((s) => s.swapUsedBytes ?? 0), 0);
     const ts = hist.map((s) => Date.parse(s.tsUtc));
     const parsedNow = Date.parse(generatedAtUtc);
-    const axis = {
-        nowMs: Number.isNaN(parsedNow) ? (ts[ts.length - 1] ?? 0) : parsedNow, // unparseable server time → end at the newest bucket
-        rangeMs: rangeHours * 3_600_000,
-        bucketMs: bucketSeconds * 1000,
-    };
+    const nowMs = Number.isNaN(parsedNow) ? (ts[ts.length - 1] ?? 0) : parsedNow; // unparseable server time → end at the newest bucket
+    const from = nowMs - rangeHours * 3_600_000; // the window's start; the axis clamps x to [0, W] (trimHistory's floor bucket sits up to one bucket before it)
+    const gap = 2 * bucketSeconds * 1000; // more than 2 buckets apart breaks the polyline — the sampler was down, nothing interpolates across
     const over = `over the last ${rangeHours} h`;
     const load = host.loadAvg && host.loadAvg.length ? host.loadAvg.map((l) => l.toFixed(2)).join(" · ") : "—";
     return (
         <div className="dash-grid">
-            <div className="dash-card" id="dash-cpu">
-                <h2>cpu</h2>
-                <div className="dash-val">{pct(host.cpuPct)}</div>
-                <Spark {...axis} points={hist.map((s, i) => ({ t: ts[i], v: s.cpuPct ?? 0 }))} label={`cpu % ${over} — peak ${peakCpu.toFixed(1)}%`} />
-            </div>
-            <div className="dash-card" id="dash-ram">
-                <h2>memory</h2>
-                <div className="dash-val">
-                    {formatBytes(host.ramUsedBytes)} / {formatBytes(host.ramTotalBytes)}
-                </div>
-                <Spark {...axis} points={hist.map((s, i) => ({ t: ts[i], v: s.ramUsedBytes ?? 0 }))} label={`ram used ${over} — peak ${formatBytes(peakRam)}`} />
-            </div>
-            {/* Plan #8: cloned from memory. Total 0 = the host has no swap (said plainly, no sparkline); total unknown
-                (null/omitted) renders "— / —" like the other null gauges, also without a sparkline. */}
-            <div className="dash-card" id="dash-swap">
-                <h2>swap</h2>
-                {host.swapTotalBytes === 0 ? (
-                    <p className="dim">no swap configured</p>
-                ) : (
-                    <>
-                        <div className="dash-val">
-                            {formatBytes(host.swapUsedBytes)} / {formatBytes(host.swapTotalBytes)}
-                        </div>
-                        {host.swapTotalBytes != null && (
-                            <Spark {...axis} points={hist.map((s, i) => ({ t: ts[i], v: s.swapUsedBytes ?? 0 }))} label={`swap used ${over} — peak ${formatBytes(peakSwap)}`} />
-                        )}
-                    </>
-                )}
-            </div>
-            <div className="dash-card" id="dash-disk">
-                <h2>disk free</h2>
-                <div className="dash-val">{formatBytes(host.diskFreeBytes)}</div>
-                <p className="dim">of {formatBytes(host.diskTotalBytes)}{host.diskPath ? ` on ${host.diskPath}` : ""}</p>
-            </div>
-            <div className="dash-card" id="dash-load">
-                <h2>load avg (1/5/15 m)</h2>
-                <div className="dash-val mono">{load}</div>
-            </div>
+            <StatTile stacked id="dash-cpu" label="cpu" value={pct(host.cpuPct)}>
+                <Sparkline series={[{ data: hist.map((s) => s.cpuPct ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`cpu % ${over} — peak ${peakCpu.toFixed(1)}%`} />
+            </StatTile>
+            <StatTile stacked id="dash-ram" label="memory" value={`${fmtBytes(host.ramUsedBytes)} / ${fmtBytes(host.ramTotalBytes)}`}>
+                <Sparkline series={[{ data: hist.map((s) => s.ramUsedBytes ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`ram used ${over} — peak ${fmtBytes(peakRam)}`} />
+            </StatTile>
+            {/* Plan #8: cloned from memory. Total 0 = the host has no swap (said plainly, no value and no sparkline); total
+                unknown (null/omitted) renders "— / —" like the other null gauges, also without a sparkline. */}
+            {host.swapTotalBytes === 0 ? (
+                <StatTile stacked id="dash-swap" label="swap" value={null}>
+                    <p className="dim dash-detail">no swap configured</p>
+                </StatTile>
+            ) : (
+                <StatTile stacked id="dash-swap" label="swap" value={`${fmtBytes(host.swapUsedBytes)} / ${fmtBytes(host.swapTotalBytes)}`}>
+                    {host.swapTotalBytes != null && (
+                        <Sparkline series={[{ data: hist.map((s) => s.swapUsedBytes ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`swap used ${over} — peak ${fmtBytes(peakSwap)}`} />
+                    )}
+                </StatTile>
+            )}
+            <StatTile stacked id="dash-disk" label="disk free" value={fmtBytes(host.diskFreeBytes)}>
+                <p className="dim dash-detail">of {fmtBytes(host.diskTotalBytes)}{host.diskPath ? ` on ${host.diskPath}` : ""}</p>
+            </StatTile>
+            <StatTile stacked id="dash-load" label="load avg (1/5/15 m)" value={load} />
         </div>
     );
 }
 
 // One month's counters in the ExitTrafficCell "↑tx ↓rx" shape; when any exit counter is non-zero a muted sub-line
-// breaks out the exit-relayed subset, with the full figures as a tooltip. data-label repeats the column header text.
+// breaks out the exit-relayed subset, with the full figures as a tooltip. The compact-card label repeats the column header text.
 function MonthCell({ label, side }: { label: string; side: TrafficMonthSide }) {
     const hasExit = side.exitTxBytes > 0 || side.exitRxBytes > 0;
     return (
-        <td role="cell" data-label={label} className="mono">
-            ↑{formatBytes(side.txBytes)} ↓{formatBytes(side.rxBytes)}
+        <Td label={label} className="mono">
+            ↑{fmtBytes(side.txBytes)} ↓{fmtBytes(side.rxBytes)}
             {hasExit && (
                 <>
                     {" "}
-                    <span className="dim dash-exit-sub" title={`relayed through the internet exit: ↑${formatBytes(side.exitTxBytes)} ↓${formatBytes(side.exitRxBytes)}`}>
-                        exit ↑{formatBytes(side.exitTxBytes)} ↓{formatBytes(side.exitRxBytes)}
+                    <span className="dim dash-exit-sub" title={`relayed through the internet exit: ↑${fmtBytes(side.exitTxBytes)} ↓${fmtBytes(side.exitRxBytes)}`}>
+                        exit ↑{fmtBytes(side.exitTxBytes)} ↓{fmtBytes(side.exitRxBytes)}
                     </span>
                 </>
             )}
-        </td>
+        </Td>
     );
 }
 
 function TrafficRowView({ r, currentMonth, previousMonth }: { r: TrafficDeviceRow; currentMonth: string; previousMonth: string }) {
     const name = r.name || `${r.nodeIdHex.slice(0, 8)}…`;
     return (
-        <tr role="row">
-            <td role="cell" data-label="device" className="name" title={r.nodeIdHex}>
+        <Tr>
+            <Td label="device" className="name" title={r.nodeIdHex}>
                 {name}
-            </td>
+            </Td>
             <MonthCell label={currentMonth} side={r.current} />
             <MonthCell label={previousMonth} side={r.previous} />
-        </tr>
+        </Tr>
     );
 }
 
-// Exact integer byte sums of every device row, per month (plan #7) — no rounding before formatBytes.
+// Exact integer byte sums of every device row, per month (plan #7) — no rounding before fmtBytes.
 function totalOf(rows: TrafficDeviceRow[]): { current: TrafficMonthSide; previous: TrafficMonthSide } {
     const zero = (): TrafficMonthSide => ({ txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 });
     const add = (a: TrafficMonthSide, b: TrafficMonthSide): TrafficMonthSide => ({
@@ -308,12 +252,12 @@ function totalOf(rows: TrafficDeviceRow[]): { current: TrafficMonthSide; previou
 // The <tfoot> total row: TrafficRowView's first-cell conventions, then the same MonthCell per month.
 function TotalRowView({ total, currentMonth, previousMonth }: { total: { current: TrafficMonthSide; previous: TrafficMonthSide }; currentMonth: string; previousMonth: string }) {
     return (
-        <tr role="row" className="dash-total">
-            <td role="cell" data-label="device" className="name">
+        <Tr className="dash-total">
+            <Td label="device" className="name">
                 total
-            </td>
+            </Td>
             <MonthCell label={currentMonth} side={total.current} />
             <MonthCell label={previousMonth} side={total.previous} />
-        </tr>
+        </Tr>
     );
 }

@@ -5,7 +5,7 @@
 // of the management strip with the server host's props (LogManagement's own behaviour is proven by the server's log-management.test.tsx).
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import LogManagement from "@shared/logconsole/LogManagement";
+import { LogManagement } from "@idnet/ui";
 import { LOG_SEED_KEY, renderAuthed, settle, stubServer } from "./fakeServer";
 
 const T = (sec: number): string => new Date(Date.UTC(2026, 9, 19, 12, 0, sec)).toISOString(); // stable stamps (month is 0-based)

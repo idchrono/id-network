@@ -1,6 +1,7 @@
-// The client Logs page on the shared LogConsole + LogManagement (plan #42) — in the server admin UI's logs-tab card geometry (plan #49): the
+// The client Logs page on the kit LogConsole + LogManagement (plan #42; the pair moved into @idnet/ui with plan #66 P6) — in the
+// server admin UI's logs-tab card geometry (plan #49): the
 // page root IS the card (.page.card, mirroring the server's div.card.page) and holds the management strip (level bar, .log / .gz downloads of
-// the committed filters, "clean older than 7 days" behind the shared accessible confirm) above ONE console as its direct children. Every query
+// the committed filters, "clean older than 7 days" behind the kit Confirm dialog) above ONE console as its direct children. Every query
 // control, page cursor, highlight, row-click detail pane and the follow poll live in the console; this file only wires
 // auth'd fetchers around useClient().api against the client's own GET /api/logs (task-02 shape).
 //
@@ -11,9 +12,8 @@
 // The page body lazy-mounts the first time the page is visible (entering the app never fires a logs request nobody asked for), snapshotting
 // location.hash then so a reloaded "#/logs?q=…" link restores, and stays mounted afterwards so drafts and loaded pages survive tab switches.
 import { useCallback, useMemo, useState } from "react";
-import LogConsole from "@shared/logconsole/LogConsole";
-import LogManagement from "@shared/logconsole/LogManagement";
-import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { Card, LogConsole, LogManagement } from "@idnet/ui";
+import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { useClient } from "../client";
 
 const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
@@ -82,7 +82,7 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
   }, [getState, d]);
 
   return (
-    <div id="page-logs" className={"page card" + (hidden ? " hidden" : "")}>
+    <Card page id="page-logs" className={hidden ? "hidden" : undefined}>
       {bootHash !== null && (
         <>
           <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" />
@@ -98,6 +98,6 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
           />
         </>
       )}
-    </div>
+    </Card>
   );
 }

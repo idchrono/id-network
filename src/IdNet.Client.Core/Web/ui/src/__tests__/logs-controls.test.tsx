@@ -89,12 +89,12 @@ describe("client logs page — clean older than 7 days", () => {
     expect(Date.parse(p.get("to")!)).toBeCloseTo(Date.now() - 7 * 86_400_000, -3); // …cut at the endpoint's fixed 7-day horizon
     expect(Number(p.get("limit"))).toBeLessThanOrEqual(500); // capped page — never an unbounded read for a dialog
 
-    const msg = document.querySelector("#logs-confirm-message"); // the shared accessible confirm dialog (native dialogs are banned)
+    const msg = document.querySelector("#confirm-message"); // the shared accessible confirm dialog (native dialogs are banned)
     expect(msg).not.toBeNull(); // the operator saw the dialog BEFORE anything destructive could happen
     expect(msg!.textContent).toContain("2"); // doomed count from the preview…
     expect(msg!.textContent).toContain(seed[0].tsUtc); // …plus the oldest line's timestamp
     expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0); // declined → nothing was deleted yet
-    await act(async () => void document.querySelector<HTMLButtonElement>("#logs-confirm-cancel")!.click());
+    await act(async () => void document.querySelector<HTMLButtonElement>("#confirm-cancel")!.click());
     await settle();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(callsTo(fetchMock, "/api/logs/clean", "POST")).toHaveLength(0); // declined → still nothing was deleted
@@ -105,7 +105,7 @@ describe("client logs page — clean older than 7 days", () => {
 
     fireEvent.click(cleanBtn());
     await settle();
-    await act(async () => void document.querySelector<HTMLButtonElement>("#logs-confirm-ok")!.click());
+    await act(async () => void document.querySelector<HTMLButtonElement>("#confirm-ok")!.click());
     await settle();
 
     const posts = callsTo(fetchMock, "/api/logs/clean", "POST");

@@ -4,11 +4,10 @@
 // app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
 // mesh-only-mode) the card stays VISIBLE with an in-card warning: steering is inactive for that session; values are machine-wide and apply at the next full-tunnel connect — controls stay enabled, saving works. The system mode switches DNS handling off entirely — it has no DoH provider, so the box hides.
 import { useEffect, useState } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
+import { ApplyBadge, Button, Field, Hint, Input, Section, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
-import Hint from "../../components/Hint";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
 
@@ -42,41 +41,43 @@ export default function DnsCard() {
 
   return (
     <>
-      <section className="card-block" id="dns-card">
-        {/* card-head unification: the .net-head pattern — title left, save right via .spacer */}
-        <div className="net-head">
-          <h2>
-            DNS <ApplyBadge kind="next-connect" />
-          </h2>
+      <Section id="dns-card">
+        {/* card-head unification: kit SectionHead — title left, save right */}
+        <SectionHead
+          title={
+            <>
+              DNS <ApplyBadge kind="next-connect" />
+            </>
+          }
+          actions={
+            <Button id="save-dns" variant="primary" onClick={() => void save()}>
+              save
+            </Button>
+          }
+        >
           <span className="dim">
             Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
             always resolves from the mesh)
           </span>
-          <span className="spacer"></span>
-          <button id="save-dns" className="primary" onClick={() => void save()}>
-            save
-          </button>
-        </div>
+        </SectionHead>
         {/* plan web-ui-dns-updates-pages: no more self-hiding under mesh-only — the card stays editable, this line says why nothing happens now */}
         {meshOnly && <p className="warn-text hint">DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections.</p>}
-        <div className="field">
-          <label htmlFor="dns-mode">DNS for foreign names</label>
-          <select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
+        <Field label="DNS for foreign names" htmlFor="dns-mode">
+          <Select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
             <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>
             <option value="direct-doh">DoH, direct — from this machine's own connection</option>
-          </select>
-        </div>
+          </Select>
+        </Field>
         {mode === "direct-doh" && (
-          // only direct-doh has a provider choice; system mode has none
-          <div className="field" id="dns-provider-box">
-            <label htmlFor="dns-provider">DoH provider</label>
-            <select id="dns-provider" value={preset} onChange={(e) => setPreset(e.target.value)}>
+          // only direct-doh has a provider choice; system mode has none (the old dead #dns-provider-box id left with the row div — kit Field, plan #66 P2)
+          <Field label="DoH provider" htmlFor="dns-provider">
+            <Select id="dns-provider" value={preset} onChange={(e) => setPreset(e.target.value)}>
               <option value="cloudflare">cloudflare</option>
               <option value="google">google</option>
               <option value="adguard">adguard</option>
               <option value="custom">custom URL…</option>
-            </select>
-            <input
+            </Select>
+            <Input
               id="dns-provider-url"
               aria-label="custom DoH URL"
               className={preset === "custom" ? undefined : "hidden"}
@@ -85,7 +86,7 @@ export default function DnsCard() {
               value={customUrl}
               onChange={(e) => setCustomUrl(e.target.value)}
             />
-          </div>
+          </Field>
         )}
         <Hint>
           Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the
@@ -94,7 +95,7 @@ export default function DnsCard() {
           ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Direct
           DoH: lookups are attributed to this machine's IP at the provider; your ISP only sees TLS to it.
         </Hint>
-      </section>
+      </Section>
     </>
   );
 }

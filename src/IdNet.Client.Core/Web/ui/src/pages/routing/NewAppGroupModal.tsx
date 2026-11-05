@@ -4,7 +4,7 @@
 // Android 8–9). The gateway starts on defaultAppGateway. The group starts empty; "+ add app" fills it. Nothing is stored until the
 // Traffic rules bar's save.
 import { useState } from "react";
-import Modal from "../../components/Modal";
+import { Button, Field, Input, Modal, Select } from "@idnet/ui";
 import { AppGatewayOptions, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -40,29 +40,32 @@ export default function NewAppGroupModal({ gwOpts, onCreated, onClose }: { gwOpt
 
   return (
     <Modal title="New app group" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="nag-name">
-          name <span className="dim">(unique — e.g. "Browsers")</span>
-        </label>
-        <input id="nag-name" placeholder="app group name" value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor="nag-gateway">where its apps' traffic goes</label>
-        <select id="nag-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
+      <Field
+        label={
+          <>
+            name <span className="dim">(unique — e.g. "Browsers")</span>
+          </>
+        }
+        htmlFor="nag-name"
+      >
+        <Input id="nag-name" placeholder="app group name" value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="where its apps' traffic goes" htmlFor="nag-gateway">
+        <Select id="nag-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
           <AppGatewayOptions platform={s.platform} gwOpts={gwOpts} current={gw} />
-        </select>
-      </div>
+        </Select>
+      </Field>
       <p className="dim hint">
         Every app in this group sends ALL its traffic that way — ahead of the domain rules. Add apps with “+ add app”; nothing is stored
         until you press save.
       </p>
       <div className="btns">
-        <button id="nag-save" className="primary" onClick={create}>
+        <Button id="nag-save" variant="primary" onClick={create}>
           create
-        </button>
-        <button id="nag-cancel" className="ghost" onClick={onClose}>
+        </Button>
+        <Button id="nag-cancel" variant="ghost" onClick={onClose}>
           cancel
-        </button>
+        </Button>
         <p id="nag-error" className="error">
           {err}
         </p>
