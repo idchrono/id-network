@@ -3,11 +3,12 @@
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
 import type { CreateBackupResult } from "../types";
-import { formatBytes } from "../utils";
+import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm
 import { useAdmin } from "../store";
 
 export default function BackupsPage() {
     const { api, toast, store, loadBackups } = useAdmin();
+    const ask = useConfirm();
     const data = store.backupsData;
 
     // Seed form state from data when it arrives (or changes after a refresh).
@@ -32,33 +33,27 @@ export default function BackupsPage() {
         if (!data) void loadBackups();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <div className="card page"><p className="dim">loading…</p></div>;
+    if (!data) return <Card page><p className="dim">loading…</p></Card>;
 
     return (
-        <div className="card page">
+        <Card page>
             <h2>backups</h2>
             <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites.</p>
-            <div className="check">
-                <label className="inline">
-                    <input type="checkbox" className="check" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-                    {" run scheduled backups"}
-                </label>
-            </div>
-            <div className="field">
-                <label>interval (hours)</label>
-                <input type="number" min={1} max={8760} value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />
-            </div>
-            <div className="field">
-                <label>keep (count)</label>
-                <input type="number" min={1} max={100} value={form.keep} onChange={(e) => setForm({ ...form, keep: e.target.value })} />
-            </div>
-            <div className="field">
-                <label>directory (optional)</label>
-                <input placeholder="absolute path — default: a backups/ subdir of the data dir" value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} />
-            </div>
+            <Checkbox checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
+                {" run scheduled backups"}
+            </Checkbox>
+            <Field label="interval (hours)">
+                <Input type="number" min={1} max={8760} value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />
+            </Field>
+            <Field label="keep (count)">
+                <Input type="number" min={1} max={100} value={form.keep} onChange={(e) => setForm({ ...form, keep: e.target.value })} />
+            </Field>
+            <Field label="directory (optional)">
+                <Input placeholder="absolute path — default: a backups/ subdir of the data dir" value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} />
+            </Field>
             <div className="btns">
-                <button
-                    className="primary"
+                <Button
+                    variant="primary"
                     disabled={creating}
                     title="snapshot the data dir now — the server's private key and all client records land in the archive (treat it as a secret)"
                     onClick={() => {
@@ -77,9 +72,9 @@ export default function BackupsPage() {
                     }}
                 >
                     {creating ? "creating…" : "create now"}
-                </button>
-                <button
-                    className="ghost"
+                </Button>
+                <Button
+                    variant="ghost"
                     disabled={saving}
                     onClick={() => {
                         setErr("");
@@ -100,54 +95,47 @@ export default function BackupsPage() {
                     }}
                 >
                     save settings
-                </button>
+                </Button>
                 <p className="error">{errText}</p>
             </div>
             <h3>archives</h3>
             {data.backups.length === 0 ? (
-                <p>{"nothing yet — use \"create now\"."}</p>
+                <EmptyState>{"nothing yet — use \"create now\"."}</EmptyState>
             ) : (
-                // .table-wrap: medium widths scroll inside this box; rt + roles + data-labels: the compact card layout (responsive.css)
-                <div className="table-wrap">
-                    <table className="rt" role="table">
-                        <thead role="rowgroup">
-                            <tr role="row">
-                                <th role="columnheader">created</th>
-                                <th role="columnheader">size</th>
-                                <th role="columnheader">sha-256</th>
-                                <th role="columnheader"></th>
-                            </tr>
-                        </thead>
-                        <tbody role="rowgroup">
-                            {data.backups.map((b) => (
-                                <tr key={b.fileName} role="row">
-                                    <td role="cell" data-label="created" className="dim">{b.createdAtUtc ? new Date(b.createdAtUtc).toLocaleString() : "—"}</td>
-                                    <td role="cell" data-label="size" className="dim">{formatBytes(b.sizeBytes)}</td>
-                                    <td role="cell" data-label="sha-256">
-                                        <span className="mono dim">{b.sha256.slice(0, 16) + "…"}</span>{" "}
-                                        <button
-                                            className="ghost"
-                                            title="copy the full sha-256"
-                                            onClick={() => void navigator.clipboard.writeText(b.sha256).then(() => toast("sha-256 copied"))}
-                                        >
-                                            copy
-                                        </button>
-                                    </td>
-                                    <td role="cell" data-label="" className="row-actions">
-                                        <a
-                                            className="ghost"
-                                            // dual credential slots like the SSE URL in store.tsx: ?token= serves the legacy
-                                            // bare-token fallback (2FA off), ?session= passes the central session gate (2FA on).
-                                            href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}&session=${encodeURIComponent(String(store.token))}`}
-                                            title="download the archive — a full credential dump, store it safely"
-                                        >
-                                            download
-                                        </a>
-                                        <button
-                                            className="ghost danger"
-                                            title="delete the archive and its manifest entry"
-                                            onClick={() => {
-                                                if (!confirm(`delete ${b.fileName}? this cannot be undone.`)) return;
+                // kit TableWrap scrolls inside this box; kit Table/Td emit rt, the roles and the compact-card labels themselves (plan #66 P4, AC3)
+                <TableWrap>
+                    <Table columns={["created", "size", "sha-256", ""]}>
+                        {data.backups.map((b) => (
+                            <Tr key={b.fileName}>
+                                <Td label="created" className="dim">{b.createdAtUtc ? new Date(b.createdAtUtc).toLocaleString() : "—"}</Td>
+                                <Td label="size" className="dim">{fmtBytes(b.sizeBytes)}</Td>
+                                <Td label="sha-256">
+                                    <span className="mono dim">{b.sha256.slice(0, 16) + "…"}</span>{" "}
+                                    <Button
+                                        variant="ghost"
+                                        title="copy the full sha-256"
+                                        onClick={() => void navigator.clipboard.writeText(b.sha256).then(() => toast("sha-256 copied"))}
+                                    >
+                                        copy
+                                    </Button>
+                                </Td>
+                                <Td className="row-actions">
+                                    <a
+                                        className="ghost"
+                                        // dual credential slots like the SSE URL in store.tsx: ?token= serves the legacy
+                                        // bare-token fallback (2FA off), ?session= passes the central session gate (2FA on).
+                                        href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}&session=${encodeURIComponent(String(store.token))}`}
+                                        title="download the archive — a full credential dump, store it safely"
+                                    >
+                                        download
+                                    </a>
+                                    <Button
+                                        variant="ghost"
+                                        className="danger"
+                                        title="delete the archive and its manifest entry"
+                                        onClick={() => {
+                                            void (async () => {
+                                                if (!(await ask({ title: "delete backup", message: `delete ${b.fileName}? this cannot be undone.`, danger: true }))) return; // cancel / Escape / backdrop — no DELETE
                                                 void api(`/api/backups/${encodeURIComponent(b.fileName)}`, { method: "DELETE" }).then(
                                                     () => {
                                                         toast("backup deleted");
@@ -155,17 +143,17 @@ export default function BackupsPage() {
                                                     },
                                                     (e: Error) => toast(e.message, true),
                                                 );
-                                            }}
-                                        >
-                                            delete
-                                        </button>
-                                    </td>
-                                </tr>
-                            ))}
-                        </tbody>
-                    </table>
-                </div>
+                                            })();
+                                        }}
+                                    >
+                                        delete
+                                    </Button>
+                                </Td>
+                            </Tr>
+                        ))}
+                    </Table>
+                </TableWrap>
             )}
-        </div>
+        </Card>
     );
 }

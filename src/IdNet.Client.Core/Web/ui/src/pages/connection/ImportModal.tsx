@@ -1,7 +1,7 @@
 // The import modal (app.js's openImportModal): a one-time join link (the credential — fetching it BURNS it) or the raw
 // config JSON fallback (textarea or a .json file picker).
 import { useState } from "react";
-import Modal from "../../components/Modal";
+import { Button, Input, Modal, Textarea } from "@idnet/ui";
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
 
@@ -43,8 +43,10 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
         Paste the one-time join link from the server's web ui (Add device → copy link), or scan its QR on this machine's
         browser.
       </p>
+      {/* documented exclusion from kit Field (plan #66 P2): the two aria-labelled controls below carry no visible
+          <label>, so there is no label/controls pair to render — the .field div is only the card's stacked-row margin */}
       <div className="field">
-        <input id="i-link" aria-label="one-time join link" placeholder="http://server:8787/join/…" spellCheck="false" value={link} onChange={(e) => setLink(e.target.value)} />
+        <Input id="i-link" aria-label="one-time join link" placeholder="http://server:8787/join/…" spellCheck="false" value={link} onChange={(e) => setLink(e.target.value)} />
       </div>
       <details>
         <summary className="dim">or paste a config JSON (fallback)</summary>
@@ -52,15 +54,15 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
           For offline hand-off or headless channels: the raw config JSON — the "Download .json" of the join
           page, or a saved file.
         </p>
-        <textarea
+        <Textarea
           id="i-json"
           aria-label="config JSON"
           placeholder='{"server": "…", "serverPubHex": "…", "nodeKeyHex": "…"}'
           value={json}
           onChange={(e) => setJson(e.target.value)}
-        ></textarea>
+        ></Textarea>
         <div className="field">
-          <input
+          <Input
             id="i-file"
             aria-label="config JSON file"
             type="file"
@@ -73,12 +75,12 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
         </div>
       </details>
       <div className="btns">
-        <button id="i-ok" className="primary" onClick={() => void ok()}>
+        <Button id="i-ok" variant="primary" onClick={() => void ok()}>
           import
-        </button>
-        <button id="i-cancel" className="ghost" onClick={onClose}>
+        </Button>
+        <Button id="i-cancel" variant="ghost" onClick={onClose}>
           cancel
-        </button>
+        </Button>
         <p id="i-error" className="error">
           {err}
         </p>

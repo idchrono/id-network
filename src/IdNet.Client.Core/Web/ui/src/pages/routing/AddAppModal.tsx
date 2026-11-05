@@ -8,7 +8,7 @@
 // an absolute executable path (it must start with "/"; the server resolves symlinks and refuses a missing file at save) and adds it to
 // the draft exactly like a pick — same note, and a path already in ANY group is refused with the group's name.
 import { useRef, useState } from "react";
-import Modal from "../../components/Modal";
+import { Button, EmptyState, Field, Input, Modal, Select } from "@idnet/ui";
 import type { AppEntry, AppGroupDraft } from "../../types";
 
 // Case-insensitive substring match on the label or the id; a blank query keeps everything.
@@ -64,31 +64,30 @@ export default function AddAppModal({
 
   return (
     <Modal title="Add an app to an app group" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="add-app-group">app group</label>
-        <select id="add-app-group" value={target?.uid ?? ""} onChange={(e) => setGroupUid(e.target.value)}>
+      <Field label="app group" htmlFor="add-app-group">
+        <Select id="add-app-group" value={target?.uid ?? ""} onChange={(e) => setGroupUid(e.target.value)}>
           {groups.map((g) => (
             <option key={g.uid} value={g.uid}>
               {g.name}
             </option>
           ))}
-        </select>
-      </div>
-      <div className="field">
-        <label htmlFor="add-app-search">search</label>
-        <input id="add-app-search" ref={searchRef} data-autofocus placeholder="name or id" spellCheck="false" value={query} onChange={(e) => setQuery(e.target.value)} />
-      </div>
+        </Select>
+      </Field>
+      <Field label="search" htmlFor="add-app-search">
+        <Input id="add-app-search" ref={searchRef} data-autofocus placeholder="name or id" spellCheck="false" value={query} onChange={(e) => setQuery(e.target.value)} />
+      </Field>
       {empty ? (
-        <p id="add-app-empty" className="dim mono">
+        <EmptyState id="add-app-empty" className="mono">
           {empty}
-        </p>
+        </EmptyState>
       ) : (
         <ul id="add-app-candidates" className="apps-list app-picker" aria-label="apps you can add">
           {candidates.map((a) => (
             <li key={a.package}>
-              <button
+              <Button
                 id={"add-app-pick-" + a.package}
-                className="ghost app-pick"
+                variant="ghost"
+                className="app-pick"
                 title={`add ${a.label} (${a.package}) to ${target?.name ?? "the group"}`}
                 disabled={!target}
                 onClick={() => {
@@ -99,18 +98,22 @@ export default function AddAppModal({
                 }}
               >
                 {a.label} <span className="dim mono">{a.package}</span>
-              </button>
+              </Button>
             </li>
           ))}
         </ul>
       )}
       {appPaths && (
-        <div className="field">
-          <label htmlFor="add-app-path">
-            or a program by path <span className="dim">(command-line tools have no app bundle)</span>
-          </label>
+        <Field
+          label={
+            <>
+              or a program by path <span className="dim">(command-line tools have no app bundle)</span>
+            </>
+          }
+          htmlFor="add-app-path"
+        >
           <div className="add-app-path-row">
-            <input
+            <Input
               id="add-app-path"
               className="mono"
               placeholder="/usr/local/bin/tool"
@@ -122,26 +125,26 @@ export default function AddAppModal({
                 if (e.key === "Enter") addPath();
               }}
             />
-            <button
+            <Button
               id="add-app-path-add"
-              className="ghost"
+              variant="ghost"
               disabled={!target || !pathOk}
               title={pathOk ? `add ${pathId} to ${target?.name ?? "the group"}` : "an absolute path, starting with /"}
               onClick={addPath}
             >
               add
-            </button>
+            </Button>
           </div>
-        </div>
+        </Field>
       )}
       <p id="add-app-added" className="dim hint" role="status">
         {added}
       </p>
       <p className="dim hint">A picked app joins the group as an unsaved change — pick more, close, then press Save on the Traffic rules bar.</p>
       <div className="btns">
-        <button id="add-app-close" className="ghost" onClick={onClose}>
+        <Button id="add-app-close" variant="ghost" onClick={onClose}>
           close
-        </button>
+        </Button>
       </div>
     </Modal>
   );

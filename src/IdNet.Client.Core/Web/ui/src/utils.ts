@@ -1,23 +1,12 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
+import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
 import type { AccessRule, AppGroupDraft, CapturedDomain, ExitGroup, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireAppGroup, WireExitRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
 
 // ---- formatting ---------------------------------------------------------------------------
-export function fmtBytes(n: number | null | undefined): string {
-  if (n == null) return "—";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  n = Number(n);
-  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
-  return n.toFixed(n >= 100 || i === 0 ? 0 : 1) + " " + units[i];
-}
-
-export function fmtRate(bps: number | null | undefined): string {
-  if (!bps) return "0 B/s";
-  return fmtBytes(bps) + "/s";
-}
+// fmtBytes / fmtRate moved verbatim to @idnet/ui's format module (plan #66 P1) — call sites import them from the kit.
 
 export function fmtDur(sec: number | null | undefined): string {
   if (sec == null) return "—";
@@ -120,8 +109,8 @@ export function localTargetOffered(platform?: PlatformInfo | null): boolean {
   return platform?.localExit === true || platform?.apps === true;
 }
 
-// The status hero's state: connected / connecting from the frame, an "error…" status while idle, else idle.
-export type ConnStateKind = "connected" | "connecting" | "error" | "idle";
+// The status hero's state: connected / connecting from the frame, an "error…" status while idle, else idle — the kit
+// ConnState's own vocabulary (plan #66 P3), so <ConnState kind={connStateKind(st)} /> needs no translation.
 export function connStateKind(st: Pick<StateFrame, "state" | "status">): ConnStateKind {
   if (st.state === "connected") return "connected";
   if (st.state === "connecting") return "connecting";
@@ -742,8 +731,17 @@ export function pushRateSample(hist: RateSample[], sample: RateSample): RateSamp
   return out.length > RATE_HISTORY_CAP ? out.slice(-RATE_HISTORY_CAP) : out;
 }
 
-// SVG polyline points for `values` in a w×h box scaled to `max` (oldest left, newest at the right edge; y grows down).
-export function sparkPoints(values: number[], max: number, w: number, h: number): string {
-  const step = values.length > 1 ? w / (values.length - 1) : 0;
-  return values.map((v, i) => `${+(i * step).toFixed(1)},${+(h - (max > 0 ? (v / max) * h : 0)).toFixed(1)}`).join(" ");
+// Kit Sparkline props for the rate ring (plan #66 P3): ↓rx and ↑tx ride ONE shared [min, max] scale (the larger peak),
+// so the two lines compare at a glance; null until two samples exist — the chart has no shape yet, exactly like the
+// deleted store wrapper. The old sparkPoints geometry helper is the kit's job now (its #61 Sparkline computes points).
+export function rateSparkProps(hist: RateSample[]): { series: SparklineSeries[]; ariaLabel: string } | null {
+  if (hist.length < 2) return null;
+  const max = Math.max(...hist.map((h) => (h.rx > h.tx ? h.rx : h.tx)));
+  return {
+    series: [
+      { data: hist.map((h) => h.rx), color: "var(--accent)" },
+      { data: hist.map((h) => h.tx), color: "var(--tx)" },
+    ],
+    ariaLabel: `rate over the last ${hist.length} s (of ${RATE_HISTORY_CAP}) — peak ${fmtRate(max)}`,
+  };
 }

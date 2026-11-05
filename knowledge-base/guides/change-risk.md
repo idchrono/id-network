@@ -37,7 +37,7 @@ What the change touches decides the starting level; the later factors only move 
 | HIGH | Platform integration — TUN setup, route/rule install, DNS redirection, NAT, service install (per-OS code in `Client.*`, embedded exit node in `IdNet.Server`) | Failures are host-state changes; self-DoS and inert-rules incidents (FM2, FM9) came from here |
 | HIGH | Auth & secret surface — registration/join links, tokens, 2FA, stored keys/PSKs | A break either locks everyone out or lets strangers in |
 | HIGH | Persisted and wire shapes — config keys, `routing.json`, `idnet.db` schema, key-file format, web API JSON a shipped UI reads | Old data meets new code on every live node the moment it updates |
-| MEDIUM | Shared cross-project APIs — public surface of `IdNet.Core`, `IdNet.Client.Core`, `IdNet.WebShared` consumed by ≥2 other projects | One edit fans out to all clients/server |
+| MEDIUM | Shared cross-project APIs — public surface of `IdNet.Core`, `IdNet.Client.Core`, or the `@idnet/ui` kit (`packages/ui` — its primitives, `themes.css`/`ui.css`/`responsive.css` and the shared class hooks are consumed by BOTH web SPAs and Storybook) | One edit fans out to all clients/server, or to every screen of both web UIs |
 | LOW | Code private to one project with no persisted/wire shape | Local breakage the compiler and suite catch |
 
 `AGENTS.md` §Breaking changes (commit skill) is the same line viewed from the message side: wire /

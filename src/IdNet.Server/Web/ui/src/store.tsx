@@ -1,9 +1,12 @@
 // Typed store + context mirroring app.js's global `state` (app.js:7) plus what lived in the DOM there:
-// #gate/#app visibility, #gate-error text, #conn liveness, the #toasts stack and which modal card is open.
+// #gate/#app visibility, #gate-error text, #conn liveness and which modal card is open; the #toasts stack
+// is the kit useToasts state alongside (plan #66 P5).
 // One reducer; async orchestration lives here as plain functions that read ref-backed mirrors of token/modalTag —
 // exactly how vanilla's globals behaved under its imperative render*() calls.
 import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef } from "react";
 import type { ReactNode } from "react";
+import { useToasts } from "@idnet/ui"; // plan #66 P5: the kit toast machinery — 4.2 s info, fold ×N, sticky errors, aria-live
+import type { ToastItem as KitToastItem } from "@idnet/ui";
 import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
@@ -13,13 +16,10 @@ export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a tok
 // credential signed this browser in. With 2FA off that is the raw admin token (today's behavior); with 2FA on it is the
 // session returned by POST /api/auth/login, which every API call sends as Authorization: Bearer / ?session= below.
 
-export interface ToastItem {
-    id: number;
-    msg: string;
-    isErr: boolean;
-}
+// Toast items are the kit's (plan #66 P5): id + msg + isErr + the fold count, owned by @idnet/ui's useToasts.
+export type ToastItem = KitToastItem;
 
-// #conn's three visual states: empty until the first setConn(), then ● live / ○ reconnecting.
+// #conn's three visual states: absent until the first setConn(), then kit ConnState "live" / "reconnecting" (plan #66 P3).
 export type ConnLive = "init" | "live" | "down";
 
 export type TabId = "dashboard" | "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
@@ -30,9 +30,8 @@ export interface Store {
     authed: boolean; // #app visible / #gate hidden — showApp()/showGate()
     gateError: string; // #gate-error textContent
     connLive: ConnLive; // setConn(ok) on #conn
-    toasts: ToastItem[]; // #toasts children, each auto-removed after 5 s (app.js toast())
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
-    modalNode: ReactNode; // #modal-card body while a modal is open
+    modalNode: ReactNode; // the open kit <Modal> element — App renders it verbatim where ModalHost sat (plan #66 P5)
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
     activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — a reload always lands on the dashboard)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
@@ -47,8 +46,6 @@ type Action =
     | { type: "show-app" } // showApp(): flip views (loadAll() runs in the caller)
     | { type: "clients"; clients: ClientRow[] } // renderClients() input (staleness guarded by the caller)
     | { type: "conn"; live: boolean | null } // setConn(ok); null → back to the empty init state
-    | { type: "toast-add"; item: ToastItem }
-    | { type: "toast-drop"; id: number }
     | { type: "modal-open"; tag: string; node: ReactNode }
     | { type: "modal-close" }
     | { type: "server-address-rev" } // SSE `address` while add-device is open — the card watches this and re-GETs
@@ -73,10 +70,6 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, clients: a.clients };
         case "conn":
             return { ...s, connLive: a.live === null ? "init" : a.live ? "live" : "down" };
-        case "toast-add":
-            return { ...s, toasts: [...s.toasts, a.item] };
-        case "toast-drop":
-            return { ...s, toasts: s.toasts.filter((t) => t.id !== a.id) };
         case "modal-open":
             return { ...s, modalTag: a.tag, modalNode: a.node };
         case "modal-close":
@@ -107,7 +100,6 @@ function initStore(): Store {
         authed: false, // the bootstrap effect below runs app.js's `if (state.token) showApp(); else showGate();`
         gateError: "",
         connLive: "init",
-        toasts: [],
         modalTag: null,
         modalNode: null,
         serverAddressRev: 0,
@@ -121,6 +113,8 @@ function initStore(): Store {
 export interface Admin {
     store: Store;
     api: ApiFn; // the app.js wrapper with this session's token wired in
+    toasts: KitToastItem[]; // the kit useToasts stack App renders (plan #66 P5)
+    dismissToast(id: number): void; // the × on a sticky error toast
     toast(msg: string, isError?: boolean): void;
     showGate(message?: string): void; // app.js:51 — forgets the stored token and closes SSE
     showApp(): void; // app.js:61 — flip views + loadAll()
@@ -128,7 +122,7 @@ export interface Admin {
     setGateError(message: string): void;
     loadAll(): Promise<void>; // app.js:67 — clients + SSE (the networks list/selection step is gone: one network)
     loadClients(): Promise<void>; // app.js:84 — the clients refetch behind SSE events and the add-device flow
-    openModal(tag: string, node: ReactNode): void; // modal(card); the tag replaces vanilla's DOM identity probe
+    openModal(tag: string, node: ReactNode): void; // modal(card) — node is the open kit <Modal> element (plan #66 P5); the tag replaces vanilla's DOM identity probe
     closeModal(): void;
     setTab(tab: TabId): void; // tab bar click — switch active tab
     loadBackups(): Promise<void>; // GET /api/backups and store result in store.backupsData (no modal)
@@ -146,8 +140,6 @@ export function useAdmin(): Admin {
     return a;
 }
 
-let toastSeq = 0; // vanilla had no ids — DOM nodes removed after 5 s; the id is React's key for that removal
-
 export function AdminProvider({ children }: { children: ReactNode }) {
     const [store, dispatch] = useReducer(reducer, null, initStore);
 
@@ -157,12 +149,9 @@ export function AdminProvider({ children }: { children: ReactNode }) {
     const esRef = useRef<EventSource | null>(null);
     const activeTabRef = useRef<TabId>(store.activeTab);
 
-    const toast = useCallback((msg: string, isError = false): void => {
-        // app.js:234 — append a .toast(.err) node, remove it after 5000 ms.
-        const id = ++toastSeq;
-        dispatch({ type: "toast-add", item: { id, msg, isErr: isError } });
-        setTimeout(() => dispatch({ type: "toast-drop", id }), 5000);
-    }, []);
+    // The #toasts stack (app.js toast():234) is the kit's since plan #66 P5: info auto-hides at 4.2 s, identical
+    // messages fold into ×N, errors stay until dismissed, the stack is aria-live. `toast`/`dismiss` are stable.
+    const { toasts, toast, dismiss: dismissToast } = useToasts();
 
     // modal(card) — the tag replaces vanilla's DOM identity probe; used by AddDeviceFlow.
     const openModal = useCallback((tag: string, node: ReactNode): void => {
@@ -316,6 +305,8 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         () => ({
             store,
             api,
+            toasts,
+            dismissToast,
             toast,
             showGate,
             showApp,
@@ -347,7 +338,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 dispatch({ type: "dashboard-delta", resp });
             },
         }),
-        [store, api, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads],
+        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

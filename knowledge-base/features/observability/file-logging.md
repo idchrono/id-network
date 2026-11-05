@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T20:40:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:15:00+05:00 }
 sources:
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
@@ -95,13 +95,13 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page (#/logs) — the page root IS the card (.page.card, the server tab's geometry, plan #49); shared LogManagement strip + ONE shared LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
+    title: Client Logs page (#/logs) — the page root IS the card (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
-    title: Admin SPA Logs tab — the same shape as the client page (shared LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box
-  - id: webshared-logconsole
-    resource: src/IdNet.WebShared/logconsole/
-    title: Shared console modules (@shared alias wired into BOTH SPAs via tsconfig paths + vite resolve.alias) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads, clean >7 days behind an accessible confirm)
+    title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box
+  - id: kit-logconsole
+    resource: packages/ui/src/logconsole/
+    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
@@ -357,14 +357,19 @@ the query route; errors before streaming answer plain `{ error }` JSON. In both 
 object-URL click (saved as `idnet-client-<stamp>.log` / `.log.gz` on the client, `server-logs-<stamp>.log` /
 `logs-<stamp>.log.gz` on the server).
 
-## Web-UI tools — shared LogConsole (`src/IdNet.WebShared/logconsole/`)
+## Web-UI tools — shared LogConsole (`@idnet/ui`'s `src/logconsole/`)
 
-One console component serves **both** SPAs via a `@shared/logconsole` alias wired into each host's tsconfig paths +
-vite resolve.alias: `types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
+One console component serves **both** SPAs. Since plan [#66](https://github.com/idchrono/id-network/issues/66) P6 it lives in
+the [`@idnet/ui`](../../../packages/ui/README.md) kit (`packages/ui/src/logconsole/`) and both hosts import it from the
+package barrel — the separate shared folder, its Vite/tsconfig alias and its wiring test are deleted:
+`types.ts` (wire shapes mirroring GET /api/logs), `queryState.ts` (control state ↔ URL-hash
 round-trip, preset-window math, param building — the control field `exclude` maps to wire name `qnot`),
 `highlight.ts` (match ranges for `<mark>`s, mirroring the endpoints' text predicate; invalid regex yields no ranges
 instead of throwing), `LogConsole.tsx` (virtualized fixed-height row strip) and `LogManagement.tsx` (the management
-strip, below). Each host injects its own auth'd fetcher plus optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
+strip, below). Its `LogConsole.css` is component-local — imported by the components themselves, never through the
+barrel — and carries only the console's own dense facet look; its chips, dialog, buttons, level badge and select are
+the kit `ChipGroup` / `Modal`+`Confirm` / `Button` / `Badge` / `Select`. Each host injects its own auth'd fetcher plus
+optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
 fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Sort is not console state: every page request carries
 `sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
 hash or stored search is ignored; committed queries persist to localStorage per
@@ -390,11 +395,13 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
   only (resolved from the URL hash at click time, so preset chips become concrete bounds; paging params never ride
   along).
 * **clean older than 7 days** — one bounded oldest-first preview (`to` = now − 7 d, 500-row page) → nothing to delete
-  is toasted, otherwise an accessible confirm dialog (`role="dialog"` + `aria-modal`, labelled by its title, focus on
+  is toasted, otherwise an accessible confirm dialog (the kit `ConfirmProvider` promise dialog — `role="dialog"` +
+  `aria-modal`, labelled by its title, focus on
   cancel, Tab trapped inside, Escape/backdrop cancel, focus returns to the button) names the count (`N+` when the page
   is full or `truncated`) and the oldest doomed line → `POST /api/logs/clean` → deleted-count toast.
 
-Both hosts render **one page shape**: the strip above one LogConsole with a follow source that polls
+Both hosts render **one page shape** — the strip above one LogConsole inside the kit `Card variant="page"` strip (the
+identical `.card.page` geometry of #49, a kit container since #66 P4) — with a follow source that polls
 `from=<lastTs>&sort=newest&limit=200` every ~2 s while the toggle is on (the console dedupes and prepends):
 
 * **Client Logs page** (`pages/LogsPage.tsx`, `#/logs`) — against the client's own `/api/logs`; the page body

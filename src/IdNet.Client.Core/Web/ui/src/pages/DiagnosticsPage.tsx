@@ -6,12 +6,12 @@
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
 // (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, Badge, EmptyState, Hint, Section, SectionHead, Spinner } from "@idnet/ui";
 import { useClient } from "../client";
-import Hint from "../components/Hint";
 import { useStore } from "../store";
 import type { DiagRunReport } from "../types";
 import { fmtTime } from "../utils";
-import CheckList, { fmtDiagDuration } from "./diagnostics/CheckList";
+import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
 
 // GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
 type LastResponse = Partial<DiagRunReport> & { never?: boolean };
@@ -84,21 +84,22 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
-      <section className="card-block">
-        <div className="net-head">
-          <h2>Diagnostics</h2>
-          <span className="spacer"></span>
-          <button id="diag-run" className="primary" disabled={running} onClick={() => void run()}>
-            {running && <span className="spinner" aria-hidden="true"></span>}
-            {running ? "running…" : "Run diagnostics"}
-          </button>
-        </div>
+      <Section>
+        <SectionHead
+          title="Diagnostics"
+          actions={
+            <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
+              {running && <Spinner />}
+              {running ? "running…" : "Run diagnostics"}
+            </Button>
+          }
+        />
         {!report && running && Object.keys(live).length > 0 && (
           // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
           <ul id="diag-live">
             {Object.entries(live).map(([id, status]) => (
               <li key={id}>
-                <span className={`badge diag-${status}`}>{status}</span> <span className="mono dim">{id}</span>
+                <Badge tone={diagTone(status)}>{status}</Badge> <span className="mono dim">{id}</span>
               </li>
             ))}
           </ul>
@@ -112,9 +113,9 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
           </>
         )}
         {loaded && !report && !running && (
-          <p id="diag-empty" className="dim">
+          <EmptyState id="diag-empty">
             no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
-          </p>
+          </EmptyState>
         )}
         <Hint>
           Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
@@ -123,7 +124,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
           half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
           <span className="mono"> idnet doctor</span>.
         </Hint>
-      </section>
+      </Section>
     </div>
   );
 }

@@ -1,17 +1,16 @@
 // The Statistics page (old #page-statistics): live 6-second-average speed, the session's traffic, the on-disk lifetime
 // totals, and the control-link drop history (reason + how long it was up before / down after). Pure derived rendering
 // from the 1 Hz SSE stats frame — app.js's renderStats, minus the DOM poking — plus the last minute's sparkline.
+import { Button, EmptyState, Section, SectionHead, Sparkline, StatTile, Table, TableWrap, Td, Tr, fmtBytes, fmtRate, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
-import { useConfirm } from "../components/Confirm";
-import Sparkline from "../components/Sparkline";
-import TableWrap from "../components/TableWrap";
 import { useStore } from "../store";
-import { fmtBytes, fmtDur, fmtRate, fmtTime } from "../utils";
+import { fmtDur, fmtTime, rateSparkProps } from "../utils";
 
 export default function StatisticsPage({ hidden }: { hidden: boolean }) {
   const { api, toast } = useClient();
   const ask = useConfirm();
   const st = useStore((x) => x.stats);
+  const spark = rateSparkProps(useStore((x) => x.rateHistory)); // the same ring the hero's spark follows (the page re-flows on stats frames anyway)
   const sess = st?.session || null;
   const c = st?.cumulative || {};
   const drops = st?.drops || [];
@@ -41,14 +40,15 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-statistics" className={"single page" + (hidden ? " hidden" : "")}>
-      <section className="card-block">
-        <div className="net-head">
-          <h2>Statistics</h2>
-          <span className="spacer"></span>
-          <button id="stats-clear" className="ghost" onClick={() => void clearStats()}>
-            clear
-          </button>
-        </div>
+      <Section>
+        <SectionHead
+          title="Statistics"
+          actions={
+            <Button id="stats-clear" variant="ghost" onClick={() => void clearStats()}>
+              clear
+            </Button>
+          }
+        />
         <div className="stats-speed">
           <span>
             <span className="dim">↓ down</span> <b id="st-rx-rate" className="mono">{st ? fmtRate(st.rxBps) : "—"}</b>
@@ -61,69 +61,47 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
             {st ? (sess ? "up " + fmtDur(sess.uptimeSec) : "tunnel down") : ""}
           </span>
         </div>
-        <Sparkline id="st-spark" />
+        {spark && <Sparkline className="st-spark" {...spark} />}
         <div className="stats-grid">
-          <div className="stat">
-            <span className="dim">session ↓</span>
-            <b id="st-rx-bytes" className="mono">{sess ? fmtBytes(sess.rxBytes) : "—"}</b>
-          </div>
-          <div className="stat">
-            <span className="dim">session ↑</span>
-            <b id="st-tx-bytes" className="mono">{sess ? fmtBytes(sess.txBytes) : "—"}</b>
-          </div>
-          <div className="stat">
-            <span className="dim">packets ↓</span>
-            <b id="st-rx-pkts" className="mono">{sess ? sess.rxPackets.toLocaleString() : "—"}</b>
-          </div>
-          <div className="stat">
-            <span className="dim">packets ↑</span>
-            <b id="st-tx-pkts" className="mono">{sess ? sess.txPackets.toLocaleString() : "—"}</b>
-          </div>
+          {/* plan #66 P3: the four tiles are kit StatTiles — same DOM (label span + mono <b>), the id-anchored values keep addressing the same node */}
+          <StatTile label="session ↓" value={sess ? fmtBytes(sess.rxBytes) : "—"} valueId="st-rx-bytes" />
+          <StatTile label="session ↑" value={sess ? fmtBytes(sess.txBytes) : "—"} valueId="st-tx-bytes" />
+          <StatTile label="packets ↓" value={sess ? sess.rxPackets.toLocaleString() : "—"} valueId="st-rx-pkts" />
+          <StatTile label="packets ↑" value={sess ? sess.txPackets.toLocaleString() : "—"} valueId="st-tx-pkts" />
         </div>
         <p id="cum-line" className="dim mono">
           {cumLine}
         </p>
         <TableWrap>
-          <table id="drops" className={"rt" + (drops.length ? "" : " hidden")} role="table">
-            <thead role="rowgroup">
-              <tr role="row">
-                <th role="columnheader">time</th>
-                <th role="columnheader">reason</th>
-                <th role="columnheader">was up</th>
-                <th role="columnheader">down for</th>
-                <th role="columnheader">attempt</th>
-              </tr>
-            </thead>
-            <tbody role="rowgroup">
-              {drops
-                .slice(-50)
-                .reverse()
-                .map((x, i) => (
-                  <tr key={i} role="row">
-                    <td role="cell" data-label="time" className="mono">{fmtTime(x.atUtc)}</td>
-                    <td role="cell" data-label="reason">
-                      {x.reason}
-                      {x.detail ? <span className="dim"> ({x.detail})</span> : null}
-                    </td>
-                    <td role="cell" data-label="was up" className="mono">{fmtDur(x.linkUptimeSec)}</td>
-                    <td role="cell" data-label="down for" className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</td>
-                    <td role="cell" data-label="attempt" className="mono dim">#{x.reconnectAttempt}</td>
-                  </tr>
-                ))}
-            </tbody>
-          </table>
+          <Table id="drops" className={drops.length ? undefined : "hidden"} columns={["time", "reason", "was up", "down for", "attempt"]}>
+            {drops
+              .slice(-50)
+              .reverse()
+              .map((x, i) => (
+                <Tr key={i}>
+                  <Td label="time" className="mono">{fmtTime(x.atUtc)}</Td>
+                  <Td label="reason">
+                    {x.reason}
+                    {x.detail ? <span className="dim"> ({x.detail})</span> : null}
+                  </Td>
+                  <Td label="was up" className="mono">{fmtDur(x.linkUptimeSec)}</Td>
+                  <Td label="down for" className="mono">{x.downtimeSec != null ? fmtDur(x.downtimeSec) : "…"}</Td>
+                  <Td label="attempt" className="mono dim">#{x.reconnectAttempt}</Td>
+                </Tr>
+              ))}
+          </Table>
         </TableWrap>
         {drops.length === 0 && (
-          <p id="drops-empty" className="dim">
+          <EmptyState id="drops-empty">
             no connection drops recorded.
-          </p>
+          </EmptyState>
         )}
         <p className="dim hint">
           speed = 6-second average · sent/received = IP traffic at the tunnel (wire overhead shown in the log) · drop
           counters are locally observed only (no route / no exit / queue overflow / decrypt errors / blocked by access
           rules) — end-to-end UDP loss is not measured by the protocol.
         </p>
-      </section>
+      </Section>
     </div>
   );
 }

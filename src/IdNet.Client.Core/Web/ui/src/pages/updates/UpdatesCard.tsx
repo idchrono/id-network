@@ -11,11 +11,10 @@
 // to, refreshed on every connect and persisted (update-settings.json). Nothing here edits it: the card shows the mono URL with
 // an "HTTP — not protected by TLS" badge while it is an http root, and says "no source yet" until a connect announces one.
 import { useEffect, useState } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
+import { ApplyBadge, Badge, Button, Checkbox, Hint, Section, SectionHead } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
 import type { UpdateResponse } from "../../types";
-import Hint from "../../components/Hint";
 
 export default function UpdatesCard() {
   const { d, api, toast } = useClient();
@@ -88,28 +87,30 @@ export default function UpdatesCard() {
   const summaryLine = !u ? "updates: checking…" : available ? `update available v${u.version}` : u.state === "error" ? "updates: last run failed — open for details" : "updates: up to date";
 
   return (
-    <section className="card-block" id="updates-card">
-      {/* card-head unification: the .net-head pattern (the collapsed body's own row below already splits info left / action right) */}
-      <div className="net-head">
-        <h2>Updates</h2>
-        <span className="spacer"></span>
-      </div>
+    <Section id="updates-card">
+      {/* card-head unification: kit SectionHead (the collapsed body's own row below already splits info left / action right) */}
+      <SectionHead title="Updates" />
       {/* content diet: the body collapses behind the state summary; a closed <details> keeps its children in the DOM, so every id below stays queryable and the poll effect above runs regardless of open/closed */}
       <details>
         <summary>{summaryLine}</summary>
-        <div className="net-head">
+        {/* kit SectionHead, title-less (plan #66 P5): the info line is not a heading — the head renders no title, actions right */}
+        <SectionHead
+          actions={
+            <>
+              {/* plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot */}
+              <Button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
+                {checking ? "checking…" : "check now"}
+              </Button>
+              <Button id="run-update" variant="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
+                {busy ? "updating…" : "update"}
+              </Button>
+            </>
+          }
+        >
           <span className="dim mono">
             this build v{u?.currentVersion || "?"} · source latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
           </span>
-          <span className="spacer"></span>
-          {/* plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot */}
-          <button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
-            {checking ? "checking…" : "check now"}
-          </button>
-          <button id="run-update" className="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
-            {busy ? "updating…" : "update"}
-          </button>
-        </div>
+        </SectionHead>
         <p id="update-state" className={"mono" + (u?.state === "error" ? " warn-text" : " dim")}>
           {stateLine}
         </p>
@@ -123,23 +124,22 @@ export default function UpdatesCard() {
           <p id="update-source" className="mono dim">
             {u.source}{" "}
             {u.sourceInsecure && (
-              <span className="badge warn-text insecure-badge" title="plain HTTP: the manifest and its hashes can be tampered with on the way">
+              <Badge tone="warn" className="insecure-badge" title="plain HTTP: the manifest and its hashes can be tampered with on the way">
                 HTTP — not protected by TLS
-              </span>
+              </Badge>
             )}
           </p>
         )}
-        <label htmlFor="auto-update-toggle">
-          <input
-            id="auto-update-toggle"
-            type="checkbox"
-            checked={!!u?.autoUpdate}
-            disabled={!u || savingAuto}
-            onChange={(e) => void setAuto(e.target.checked)}
-          />{" "}
-          auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
+        {/* plan #66 P2: the checkbox row rides the kit Checkbox — the control leads its text inside the label, as the plain row did */}
+        <Checkbox
+          id="auto-update-toggle"
+          checked={!!u?.autoUpdate}
+          disabled={!u || savingAuto}
+          onChange={(e) => void setAuto(e.target.checked)}
+        >
+          {" "}auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
           <ApplyBadge kind="live" />
-        </label>
+        </Checkbox>
         <Hint>
           New versions come only from this source — the downloads address announced by the server this client last connected to, refreshed on every connect. This
           client reads its manifest.json at start, about every six hours, on "check now", and whenever the connected server announces a release. Every artifact is
@@ -147,6 +147,6 @@ export default function UpdatesCard() {
           one only on a network you trust.
         </Hint>
       </details>
-    </section>
+    </Section>
   );
 }

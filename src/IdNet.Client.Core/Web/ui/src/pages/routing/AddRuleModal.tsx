@@ -3,7 +3,7 @@
 // add-rule-in-group (gateway inherited from the picked group) and hands the uid back to ExitRulesEditor via onAdded, which
 // expands that block — the new row is visible immediately instead of hiding in a folded header. Nothing persists until save.
 import { useState } from "react";
-import Modal from "../../components/Modal";
+import { Button, Field, Input, Modal, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 
@@ -31,29 +31,27 @@ export default function AddRuleModal({ onClose, onAdded }: { onClose: () => void
 
   return (
     <Modal title="New exit rule" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="arr-group">group</label>
-        <select id="arr-group" value={groupUid} onChange={(e) => setGroupUid(e.target.value)}>
+      <Field label="group" htmlFor="arr-group">
+        <Select id="arr-group" value={groupUid} onChange={(e) => setGroupUid(e.target.value)}>
           <option value="">choose…</option>
           {s.exitGroups.map((g) => (
             <option key={g.uid} value={g.uid}>
               {g.name}
             </option>
           ))}
-        </select>
-      </div>
-      <div className="field">
-        <label htmlFor="arr-pattern">pattern</label>
-        <input id="arr-pattern" className="mono" placeholder="example\.ru|mail\." spellCheck="false" value={pattern} onChange={(e) => setPattern(e.target.value)} />
-      </div>
+        </Select>
+      </Field>
+      <Field label="pattern" htmlFor="arr-pattern">
+        <Input id="arr-pattern" className="mono" placeholder="example\.ru|mail\." spellCheck="false" value={pattern} onChange={(e) => setPattern(e.target.value)} />
+      </Field>
       <p className="dim hint">The rule leaves through the picked group's gateway — change that on its row if needed. Nothing is stored until you press save.</p>
       <div className="btns">
-        <button id="arr-create" className="primary" onClick={create}>
+        <Button id="arr-create" variant="primary" onClick={create}>
           add
-        </button>
-        <button id="arr-cancel" className="ghost" onClick={onClose}>
+        </Button>
+        <Button id="arr-cancel" variant="ghost" onClick={onClose}>
           cancel
-        </button>
+        </Button>
         <p id="arr-error" className="error">
           {err}
         </p>

@@ -1,7 +1,7 @@
 // The new-group modal (app.js's openNewGroupModal): the group starts empty — its block renders with no rows until
 // patterns land in it from the capture section or "+ pattern".
 import { useState } from "react";
-import Modal from "../../components/Modal";
+import { Button, Field, Input, Modal, Select } from "@idnet/ui";
 import { LocalExitOption, gatewayOptions } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -31,34 +31,37 @@ export default function NewGroupModal({ onClose }: { onClose: () => void }) {
 
   return (
     <Modal title="New rule group" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="ng-name">
-          name <span className="dim">(unique — e.g. "Youtube Video")</span>
-        </label>
-        <input id="ng-name" placeholder="group name" value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor="ng-gateway">exit-node for the whole group</label>
-        <select id="ng-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
+      <Field
+        label={
+          <>
+            name <span className="dim">(unique — e.g. "Youtube Video")</span>
+          </>
+        }
+        htmlFor="ng-name"
+      >
+        <Input id="ng-name" placeholder="group name" value={name} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <Field label="exit-node for the whole group" htmlFor="ng-gateway">
+        <Select id="ng-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
           <LocalExitOption platform={s.st.platform} />
           {gwOpts.map((o) => (
             <option key={o.id} value={o.id}>
               {o.label}
             </option>
           ))}
-        </select>
-      </div>
+        </Select>
+      </Field>
       <p className="dim hint">
         Every pattern in this group leaves through that gateway. Fill it from Captured domains below (pick this group as
         the target) or with “+ pattern” on its row — nothing is stored until you press save.
       </p>
       <div className="btns">
-        <button id="ng-save" className="primary" onClick={create}>
+        <Button id="ng-save" variant="primary" onClick={create}>
           create
-        </button>
-        <button id="ng-cancel" className="ghost" onClick={onClose}>
+        </Button>
+        <Button id="ng-cancel" variant="ghost" onClick={onClose}>
           cancel
-        </button>
+        </Button>
         <p id="ng-error" className="error">
           {err}
         </p>

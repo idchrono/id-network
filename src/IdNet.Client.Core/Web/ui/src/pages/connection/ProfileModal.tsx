@@ -4,22 +4,9 @@
 // the device's private key never reaches the UI (plan per-client-keys). Changing any of those means importing a new config. Save sends PUT /api/profiles/{id} with exactly {name}
 // (the endpoint 400s on any other key) and selects the renamed profile, as editing always did.
 import { useState } from "react";
-import { Input } from "@idnet/ui"; // plan #52 task 05 pilot: the one editable control of the modal on the shared primitive — bare input, no class, identical markup
-import Modal from "../../components/Modal";
+import { Button, Field, FieldRow, Input, Modal, ReadOnlyLine } from "@idnet/ui"; // plan #52 task 05 pilot: the one editable control of the modal on the shared primitive — bare input, no class, identical markup; plan #66 P2: the rows ride kit Field/FieldRow/ReadOnlyLine (ReadOnlyLine renders the old ReadOnlyRow markup verbatim)
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
-
-// One read-only "label: value" row — a caption + plain text (no form control, so nothing to focus or label)
-function ReadOnlyRow({ id, label, value }: { id: string; label: string; value: string }) {
-  return (
-    <div className="field">
-      <span className="field-label">{label}</span>
-      <div id={id} className="mono">
-        {value}
-      </div>
-    </div>
-  );
-}
 
 export default function ProfileModal({ profile, onClose }: { profile: Profile; onClose: () => void }) {
   const { api, d, toast, refreshProfiles, pushSelection } = useClient();
@@ -41,29 +28,28 @@ export default function ProfileModal({ profile, onClose }: { profile: Profile; o
 
   return (
     <Modal title="Edit profile" onClose={onClose}>
-      <div className="field">
-        <label htmlFor="f-name">name</label>
+      <Field label="name" htmlFor="f-name">
         <Input id="f-name" value={name} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <ReadOnlyRow id="f-host" label="server host" value={profile.host} />
-      <div className="field-row">
-        <ReadOnlyRow id="f-tcp" label="tcp port" value={String(profile.tcpPort)} />
-        <ReadOnlyRow id="f-udp" label="udp port" value={String(profile.udpPort)} />
-      </div>
-      <ReadOnlyRow id="f-server-key" label="server key" value={profile.serverPubHex || "— (outdated config: import a fresh one)"} />
-      <ReadOnlyRow id="f-device" label="device name" value={profile.deviceName || "— (this machine's hostname)"} />
-      <ReadOnlyRow id="f-client" label="client id" value={profile.clientId || "—"} />
+      </Field>
+      <ReadOnlyLine id="f-host" label="server host">{profile.host}</ReadOnlyLine>
+      <FieldRow>
+        <ReadOnlyLine id="f-tcp" label="tcp port">{String(profile.tcpPort)}</ReadOnlyLine>
+        <ReadOnlyLine id="f-udp" label="udp port">{String(profile.udpPort)}</ReadOnlyLine>
+      </FieldRow>
+      <ReadOnlyLine id="f-server-key" label="server key">{profile.serverPubHex || "— (outdated config: import a fresh one)"}</ReadOnlyLine>
+      <ReadOnlyLine id="f-device" label="device name">{profile.deviceName || "— (this machine's hostname)"}</ReadOnlyLine>
+      <ReadOnlyLine id="f-client" label="client id">{profile.clientId || "—"}</ReadOnlyLine>
       <p className="dim hint">
         Only the name is yours to change — the server and the device identity come from the imported config; import a new config to
         change them. DNS egress and local subnets are machine-wide settings on the Routing page, not per profile.
       </p>
       <div className="btns">
-        <button id="m-save" className="primary" onClick={() => void save()}>
+        <Button id="m-save" variant="primary" onClick={() => void save()}>
           save
-        </button>
-        <button id="m-cancel" className="ghost" onClick={onClose}>
+        </Button>
+        <Button id="m-cancel" variant="ghost" onClick={onClose}>
           cancel
-        </button>
+        </Button>
         <p id="m-error" className="error">
           {err}
         </p>

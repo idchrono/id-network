@@ -18,10 +18,8 @@
 // blocks (groups); a debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field.
 import { useMemo, useState, type ReactNode } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
 import { gatewayOptions } from "../../components/GatewayOptions";
-import { ChevronDownIcon, ChevronUpIcon, TrashIcon } from "../../components/icons";
-import TableWrap from "../../components/TableWrap";
+import { ApplyBadge, Button, ChevronDownIcon, ChevronUpIcon, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
@@ -88,9 +86,9 @@ export default function ExitRulesEditor() {
       const err = errors[r.uid];
       return (
         // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — kept, editable, not applied
-        <tr key={r.uid} role="row" className={g.enabled === false ? "off" : undefined}>
-          <td role="cell" data-label="pattern (regex, case-insensitive)">
-            <input
+        <Tr key={r.uid} className={g.enabled === false ? "off" : undefined}>
+          <Td label="pattern (regex, case-insensitive)">
+            <Input
               className={"er-pattern mono" + (err ? " input-error" : "")}
               aria-label="rule pattern (regex)"
               aria-invalid={err ? true : undefined}
@@ -102,25 +100,25 @@ export default function ExitRulesEditor() {
               onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
             />
             {err && <div className="er-error">{err}</div>}
-          </td>
+          </Td>
           {/* a member's gateway is its group's pick — the row's own field is stale by design (wireExitNodes re-derives it), so this cell only mirrors */}
-          <td role="cell" data-label="gateway" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</td>
-          <td role="cell" data-label="" className="row-actions">
+          <Td label="gateway" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</Td>
+          <Td className="row-actions">
             {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
-            <button className="ghost" aria-label="move rule up" title="move rule up" disabled={inert || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
+            <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
               <ChevronUpIcon />
               <span className="btn-label">move rule up</span>
-            </button>
-            <button className="ghost" aria-label="move rule down" title="move rule down" disabled={inert || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
+            </IconButton>
+            <IconButton className="ghost" label="move rule down" title="move rule down" disabled={inert || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
               <ChevronDownIcon />
               <span className="btn-label">move rule down</span>
-            </button>
-            <button className="danger" aria-label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
+            </IconButton>
+            <IconButton className="danger" label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
               <TrashIcon />
               <span className="btn-label">delete</span>
-            </button>
-          </td>
-        </tr>
+            </IconButton>
+          </Td>
+        </Tr>
       );
     };
     exitGroups.forEach((g, gi) => {
@@ -139,12 +137,26 @@ export default function ExitRulesEditor() {
 
   return (
     <>
-      {/* a section head inside the Traffic rules sub-tab (the .net-head pattern, .sub = mid-card spacing) — its save / discard live on the sub-tab's bar */}
-      <div className="net-head sub">
-        <h3>Domain rules</h3>
+      {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
+      <SectionHead
+        className="sub"
+        level={3}
+        title="Domain rules"
+        actions={
+          <>
+            <Button id="new-group" variant="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
+              + new group
+            </Button>
+            {/* rules can only be born inside an existing group now — with none yet there is nowhere to put one, so the button waits for a group */}
+            <Button id="add-rule" variant="ghost" disabled={inert || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
+              + add rule
+            </Button>
+          </>
+        }
+      >
         {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved */}
-        <label className="toggle-line section-switch">
-          <input
+        <SettingLine className="section-switch">
+          <Input
             type="checkbox"
             id="domain-rules-enabled"
             checked={s.domainOn}
@@ -152,20 +164,12 @@ export default function ExitRulesEditor() {
             onChange={(e) => d({ type: "set-domain-rules-enabled", on: e.target.checked })}
           />{" "}
           on <ApplyBadge kind="live" />
-        </label>
+        </SettingLine>
         <span className="dim">
           Per-domain exit-node routing — regex rules (first matching rule wins); unmatched traffic goes to the target picked
           on the Connection page
         </span>
-        <span className="spacer"></span>
-        <button id="new-group" className="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
-          + new group
-        </button>
-        {/* rules can only be born inside an existing group now — with none yet there is nowhere to put one, so the button waits for a group */}
-        <button id="add-rule" className="ghost" disabled={inert || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
-          + add rule
-        </button>
-      </div>
+      </SectionHead>
 
       {inert && (
         <p id="exit-rules-inert" className="dim hint">
@@ -179,25 +183,18 @@ export default function ExitRulesEditor() {
       )}
 
       <TableWrap>
-        <table id="exit-rules" className="rt" role="table">
-          <thead role="rowgroup">
-            <tr role="row">
-              <th role="columnheader" className="er-pattern-col">pattern (regex, case-insensitive)</th>
-              <th role="columnheader">gateway</th>
-              <th role="columnheader"></th>
-            </tr>
-          </thead>
-          <tbody role="rowgroup">{ruleRows}</tbody>
-        </table>
+        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, "gateway", ""]}>
+          {ruleRows}
+        </Table>
       </TableWrap>
       {exitRules.length === 0 && (
-        <p id="exit-rules-empty" className="dim">
+        <EmptyState id="exit-rules-empty">
           no rules — all traffic goes to the unmatched-traffic target.
-        </p>
+        </EmptyState>
       )}
 
       <div className="er-test">
-        <input
+        <Input
           id="exit-test-domain"
           className="mono"
           aria-label="test domain"

@@ -10,7 +10,7 @@
 // profile table; ExitNodeSetting keeps its own store subscription and is mounted memo()'d, so that line never re-renders the picker either
 // and a state frame the picker follows never re-renders this card.
 import { memo } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
+import { ApplyBadge, Button, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
@@ -85,13 +85,14 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
 
   return (
     <>
-      <div className="net-head">
-        <h2>Connection</h2>
-        <span className="spacer"></span>
-        <button id="import-cfg" className="ghost" onClick={onImport}>
-          import config
-        </button>
-      </div>
+      <SectionHead
+        title="Connection"
+        actions={
+          <Button id="import-cfg" variant="ghost" onClick={onImport}>
+            import config
+          </Button>
+        }
+      />
 
       {/* the three machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
       <div className="conn-settings">
@@ -100,13 +101,13 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
             it is configured); #route-mode-desc spells out the stored mode — via aria-describedby */}
         <label htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
           Routing mode{" "}
-          <select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
+          <Select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
             {ROUTE_MODES.map(({ mode, label }) => (
               <option key={mode} value={mode} title={MODE_WORDS[mode]}>
                 {label}
               </option>
             ))}
-          </select>{" "}
+          </Select>{" "}
           <ApplyBadge kind="next-connect" />
         </label>
         <p id="route-mode-desc" className="dim hint">
@@ -124,10 +125,10 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
           title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
         >
           Transport{" "}
-          <select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
+          <Select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
             <option value="udp">UDP</option>
             <option value="tcp">TCP</option>
-          </select>{" "}
+          </Select>{" "}
           <ApplyBadge kind="next-connect" />
         </label>
         {/* plan exit-node-picker-in-connection-card: Full tunnel's target picker, the last line, under Transport (was its own Exit Node card) */}

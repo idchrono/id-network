@@ -1,59 +1,22 @@
 /* design tokens (:root colours + dark/light themes + spacing/type/radius scales, --tx included) live
    in @idnet/ui's themes.css, imported before this file in the entry (plan #52) — rules below just use
-   them. Layout-only :root vars (e.g. --connect-bar-h in the coarse-pointer block) stay here. */
-
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
-body {
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-.hidden { display: none !important; }
-.dim { color: var(--dim); }
-.mono { font-family: var(--mono); }
-.warn-text { color: var(--warn); } /* inline warnings (LAN collision, DNS-mode degradation, update error) — after .dim so it wins */
-code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 4px; border-radius: 3px; }
-
-h1 { font-size: 17px; margin: 0; font-weight: 600; }
-h1 .dim { font-weight: 400; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
+   them. Layout-only :root vars (e.g. --connect-bar-h in the coarse-pointer block) stay here.
+   From plan #66 P0 the base/type, gate, header, table, card/modal and toast rules shared with the
+   server SPA live in @idnet/ui's ui.css; everything in this file is client-only. */
 
 /* button/input shared rules live in @idnet/ui's ui.css (imported in the entry before this file);
-   everything below is client-only override */
+   everything below is client-only override. From plan #66 P2 the select / textarea element rules,
+   .toggle-line, .field-row and .field-label too are the kit's forms-zone rules — the copies that
+   used to load later + identical here are gone (task 06), so the kit's win unchanged. */
 button.big { font-size: 15px; padding: 9px 22px; }
 button.big.active { background: var(--err-dim); border-color: var(--err-dim); }
 button.big.active:hover { background: var(--err); border-color: var(--err); color: var(--on-err); }
 
-/* the client twin of ui.css's `input` box (the shared rule had been `input, select` — only this
-   SPA styles native selects, cf. the server's #logs-level one-off): same box, width from the old
-   second select rule */
-select {
-  font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
-  width: auto; min-width: 220px; max-width: 340px;
-}
-select:focus { outline: none; border-color: var(--accent); }
-
-/* ---- token gate ---- */
-.gate { height: 100%; display: flex; align-items: center; justify-content: center; }
-.gate .card { width: 340px; }
-.gate input { margin: 12px 0; }
-.gate button { width: 100%; }
-.error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 10px 0 0; }
+.warn-text { color: var(--warn); } /* inline warnings (LAN collision, DNS-mode degradation, update error) — after ui.css's .dim so it wins */
 
 /* ---- layout ---- */
-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); background: var(--panel);
-}
-.header-right { display: flex; align-items: center; gap: var(--s3); }
-.conn { font-size: 12px; }
-.conn.ok { color: var(--accent); }
-.conn.bad { color: var(--warn); }
-
 .single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 1480px; margin: 0 auto; }
-.card-block { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s3) var(--s4); min-width: 0; }
+/* the .section page panel + .section.inset sub-panel chrome is the kit Section's rule in ui.css (plan #66 task 12) — no client twin */
 
 .conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
@@ -63,85 +26,51 @@ header {
 .add-app-path-row { display: flex; gap: var(--s2); align-items: center; } /* the add-app modal's "add by path" (plan macos-app-groups): the path input fills, its button keeps its size */
 #add-app-path { flex: 1 1 auto; min-width: 0; width: auto; }
 .conn-setting { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge */
-.checkline { display: flex; align-items: center; gap: 7px; margin: 4px 0 10px; }
 #summary { margin: 2px 0; font-size: 12.5px; }
 #dns-provider-url { margin-top: 6px; }
 .status { font-size: 15px; margin: 4px 0 0; }
 .status.ok { color: var(--accent); }
 .status.err { color: var(--err); }
-.update-row { display: flex; align-items: center; gap: 12px; margin-top: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; flex-wrap: wrap; }
-.update-row .dim.mono { flex: 1; min-width: 200px; }
-.hint { font-size: 12px; margin: 10px 0 0; }
-details.hint summary { cursor: pointer; width: max-content; }
-details.hint summary:hover { color: var(--text); }
-details.hint[open] summary { margin-bottom: 4px; }
-.toggle-line { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; } /* a checkbox + its long explanation on one line */
-.card-block h3 { margin: 16px 0 8px; }
-/* a bordered sub-panel inside a card (#dns-obs, #capture) */
-.panel-box { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
-.panel-box .toggle-line { margin-bottom: 10px; }
+/* .hint / details.hint rules live in @idnet/ui's ui.css P1-atoms zone (kit Hint); .toggle-line in its forms zone (kit SettingLine) */
+.section h3 { margin: 16px 0 8px; }
+/* .section.inset is the bordered sub-panel inside a card (#dns-obs, #capture) — the kit Section's inset (plan #66 task 12); its one client hook: */
+.section.inset .toggle-line { margin-bottom: 10px; }
 
 /* ---- status hero (top of the Connection page) ---- */
 .hero-head { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; }
-.hero-dot { width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0; background: var(--dim); }
-.hero-dot.connected { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
-.hero-dot.connecting { background: var(--warn); }
-.hero-dot.error { background: var(--err); }
+/* the state disc is the kit ConnState now (plan #66 P3) — ui.css carries the 12 px disc + the connected ring */
 .status.hero-state { font-size: var(--fs-xl); font-weight: 600; margin: 0; }
 .hero-rates { font-size: 14px; } /* off the ramp (between --fs-md and --fs-lg) — left as-is */
 .hero-line { margin: var(--s1) 0 0; font-size: var(--fs-md); }
 /* fact chips under the hero head (server · transport · mode) — each its own element, replacing the old glued #summary string */
 .chips-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin-top: var(--s1); }
 button.small { font-size: 12px; padding: 2px 8px; }
-.sparkline { display: block; width: 100%; height: 40px; margin: 8px 0 12px; }
-.sparkline polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
-.sparkline .spark-rx { stroke: var(--accent); }
-.sparkline .spark-tx { stroke: var(--tx); }
-.hero-spark { height: 28px; margin: 8px 0 0; }
+.sparkline { margin: 8px 0 12px; } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry; the rx/tx line colours ride the kit Sparkline's series colours) */
+.hero-spark { margin: 8px 0 0; } /* height comes from the kit Sparkline's height prop (28) */
 
 /* ---- statistics ---- */
 .stats-speed { display: flex; align-items: baseline; gap: 18px; margin-bottom: 12px; flex-wrap: wrap; }
 .stats-speed b { font-size: 19px; margin-left: 4px; }
 .stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin-bottom: 10px; }
-.stat {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
-}
-.stat span { font-size: 12px; white-space: nowrap; }
-.stat b { font-size: 13.5px; font-weight: 600; }
+/* the .stat tile block is the kit StatTile's rule now (plan #66 P3 decision 7 — it moved to ui.css verbatim) */
 #cum-line { font-size: 12.5px; margin: 0 0 8px; }
 
-/* the one card-head pattern: title left, actions right via .spacer — every section head uses it (.sub = a mid-card section needing top spacing) */
-.net-head { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
+/* card heads (.net-head) and their h2 are kit rules now — these are the client-only variants */
 .net-head.sub { margin-top: var(--s5); }
-.net-head h2 { font-size: var(--fs-lg); color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
 .net-head h3 { font-size: var(--fs-md); color: var(--text); margin: 0; } /* a section head under a card's h2 (Traffic rules: App groups, Domain rules) */
-.spacer { flex: 1; }
 
 /* form fields inside a page card (the DNS section) — mirroring the modal's .card rules */
-.card-block .field { margin: 12px 0 0; }
-.card-block .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.card-block .check { margin: 12px 0 0; }
+.section .field { margin: 12px 0 0; }
+.section .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
+.section .check { margin: 12px 0 0; }
 
-table { width: 100%; border-collapse: collapse; margin-top: 14px; }
-/* TableWrap: cells are nowrap, so on a narrow window the table scrolls inside its card instead of overflowing it */
-.table-wrap { overflow-x: auto; max-width: 100%; }
-th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 500; }
-tr:last-child td { border-bottom: none; }
-td.name { font-weight: 600; }
 td.name .ver { font-weight: 400; }
-td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
-/* calm palette (plan dashboard-redesign): data badges are flat neutral/accent text chips — no borders; --err stays reserved for real problems (blocked rule, dry-run errors) */
-.badge { font-size: var(--fs-sm); border-radius: 4px; padding: 0 var(--s2); color: var(--dim); }
-.badge.key { color: var(--accent); }
-.badge.err-badge { color: var(--err); } /* a blocked access rule — the real problem it signals is why this keeps --err */
-.row-actions { text-align: right; }
+/* calm palette (plan dashboard-redesign): the client's data-badge tones are kit Badge tones now (.badge.accent/.err in ui.css) */
 /* the zero-profiles empty state in place of the Connection card's profile table (plan import-only-profiles #20): the line + its import button */
 .profiles-empty { display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; margin: var(--s3) 0; }
 .profiles-empty p { margin: 0; }
 /* row-action icons (plan dashboard-redesign item 8): same button box, the glyph centred inside it — hover colours stay per the existing conventions (button:hover / button.danger:hover) */
-.icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
+/* the .icon sizing lives in @idnet/ui's ui.css P1-atoms zone (kit Icon) */
 .row-actions button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; gap: var(--s1); }
 tr.active-prof td.name::after { content: " ●"; color: var(--accent); }
 /* a profile row is a button (click / Enter / Space picks it) */
@@ -173,9 +102,7 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 /* the firewall's peer list: search + all/online/blocked chips + the "online first" sort */
 .peer-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #peer-search { flex: 1; min-width: 180px; width: auto; }
-.chips { display: inline-flex; gap: 4px; }
-button.chip { font-size: 12px; padding: var(--s1) var(--s3); border-radius: 12px; background: transparent; color: var(--dim); } /* font off the ramp — left as-is */
-button.chip.active { color: var(--accent); border-color: var(--accent-dim); background: var(--panel-2); }
+/* .chips + button.chip(+.active) live in @idnet/ui's ui.css P1-atoms zone (kit ChipGroup) */
 
 /* captured-domain families (plan captured-domains-grouping): a band per registrable domain, its member names indented below */
 #capture-table tr.cap-family > td { background: var(--panel-2); border-top: 1px solid var(--line); }
@@ -188,95 +115,20 @@ button.chip.active { color: var(--accent); border-color: var(--accent-dim); back
 #dns-obs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 #dns-obs-recent { margin-top: 6px; white-space: pre-line; }
 
-/* the Logs page: the box fills the viewport below the header/nav/card head; warn/error lines are coloured by keyword */
-.log-wrap { position: relative; margin-top: 10px; }
-#log {
-  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
-  padding: 10px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
-  height: calc(100vh - 210px); height: calc(100dvh - 210px); min-height: 200px; /* dvh tracks mobile browser bars (== vh on desktop); vh is the fallback */ overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0;
-}
-#log .log-line.warn { color: var(--warn); }
-#log .log-line.err { color: var(--err); }
-#log .log-line.debug { color: var(--dim); } /* explicit debug token: dimmed diagnostic detail, never an incident */
-/* incident entry points (plan file-logging-incident-analysis): warn/err rows open the ±50 window modal — cursor/focus cues only, no class change on the row */
-#log .log-line[role="button"] { cursor: pointer; }
-#log .log-line[role="button"]:hover { background: var(--panel-2); }
-#log .log-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.log-filter { width: 220px; }
-.log-follow { position: absolute; right: 18px; bottom: 12px; font-size: 12px; box-shadow: 0 2px 8px var(--shadow); }
+/* ---- toasts — every toast rule (the #toasts/.toast/.toast.err shell + entry animation AND the flex/count/close
+   parts the kit Toasts renders) lives in @idnet/ui's ui.css since plan #66 P5; only the client-only extras stay:
+   the #toasts bottom-lift over the sticky Connect bar in the compact block below. ---- */
 
-/* incident window modal (plan file-logging-incident-analysis): ±50 lines, each with its UTC stamp + level marker beside the message */
-#modal-card:has(#incident-lines) { width: min(940px, calc(100vw - 40px)); max-width: none; }
-.incident-log { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; max-height: min(430px, 55vh); overflow: auto; margin-top: 8px; }
-.incident-row { display: flex; gap: 8px; align-items: baseline; white-space: pre-wrap; word-break: break-word; }
-.incident-row.warn { color: var(--warn); }
-.incident-row.debug { color: var(--dim); }
-.incident-row.err { color: var(--err); }
-.ir-ts { flex-shrink: 0; font-size: 11.5px; opacity: .75; }
-.ir-lvl { flex-shrink: 0; width: 48px; text-align: right; }
-.ir-msg[role="button"] { cursor: pointer; }
-
-/* ---- toasts ---- */
-#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
-.toast {
-  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-  border-radius: 6px; padding: 9px 14px; font-size: 13px; max-width: 380px;
-  animation: slide-in .15s ease-out;
-}
-.toast.err { border-left-color: var(--err); }
-.toast { display: flex; align-items: flex-start; gap: 8px; }
-.toast-msg { flex: 1; }
-.toast-count { font-family: var(--mono); font-size: 12px; color: var(--dim); }
-.toast-close { border: none; background: transparent; color: var(--dim); padding: 0 2px; line-height: 1; font-size: 15px; }
-.toast-close:hover { color: var(--text); }
-@keyframes slide-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
-
-/* ---- self-update restart overlay (over everything, modals included) ---- */
-.restart-overlay {
-  position: fixed; inset: 0; background: var(--backdrop);
-  display: flex; align-items: center; justify-content: center; z-index: 60;
-}
-.restart-overlay .card { width: auto; text-align: center; }
-.restart-overlay .btns { justify-content: center; }
-
-/* ---- modal ---- */
-.modal-backdrop {
-  position: fixed; inset: 0; background: var(--backdrop);
-  display: flex; align-items: center; justify-content: center; z-index: 40;
-}
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 480px; max-width: calc(100vw - 40px); }
-.card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
-.card p { margin: 6px 0; font-size: 13px; }
-/* .card .field / label / label.inline / .check moved to @idnet/ui's ui.css; the ProfileModal's
-   span twin of the label (.field-label) is client-only */
-.card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.card .field-row { display: flex; gap: 10px; }
-.card .field-row > div { flex: 1; }
-.card textarea {
-  font-family: var(--mono); font-size: 12px; width: 100%; min-height: 130px;
-  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px;
-}
-/* page-level card variant (plan #49) — only the Logs page root carries it: the page renders IN the card with the server tab's geometry
-   (the server wraps its tab in the same panel inside main's 18 px padding). Modal/overlay cards stay bare .card, so the modal sizing is untouched. */
-.card.page { width: auto; max-width: none; }
+/* modal backdrop, .card, .card h2/p, .card .field, .card.page and .btns live in ui.css (plan #66 P0);
+   .card .field-row, .card .field .field-label and the textarea box joined the kit's forms zone in P2 (task 06) */
 #page-logs.page { margin: 18px; }        /* the position the server's main padding gives its card (the client has no padded main) */
-.card.page p { max-width: 70ch; }        /* mirrors the server: prose in the strip (.log-mgmt-warning) stays readable on wide screens */
-                                          /* .card.page .field moved to @idnet/ui's ui.css */
-.btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
-.btns .error { flex: 1; margin: 0; }
 
-/* ---- apply semantics (when a setting takes effect): one quiet icon per kind — no border, dim colour (--dim exists in both schemes), icon-sized; the apply-{kind} classes stay as hooks */
-.badge.apply-badge { display: inline-flex; align-items: center; vertical-align: middle; margin-left: var(--s1); padding: 0; border: none; background: transparent; color: var(--dim); }
-.badge.apply-badge svg { width: 13px; height: 13px; display: block; }
-.badge.apply-badge:hover { color: var(--text); }
+/* ---- apply semantics (when a setting takes effect): the kit ApplyBadge's rules moved to ui.css verbatim in P0 — no client copy ---- */
 
-/* live data-plane transport (plan tcp-data-transport): the hero badge shows what is IN USE, not what was asked for — two-state colours kept, borders dropped with the rest of the badges */
-.badge.transport-tcp { color: var(--accent); font-weight: 600; }
-.badge.transport-fallback { color: var(--warn); font-weight: 600; } /* a silent TCP→UDP fallback is a real problem — --err reserved, this keeps warn */
-.reconnect-banner {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
-  padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
-}
+/* live data-plane transport (plan tcp-data-transport): the hero badge shows what is IN USE, not what was asked for — the colours are kit Badge tones now; the heavier weight stays app-side (the className the hero composes) */
+.badge.transport-tcp { font-weight: 600; }
+.badge.transport-fallback { font-weight: 600; } /* a silent TCP→UDP fallback is a real problem — --err reserved, its tone keeps warn */
+/* the kit Banner's .reconnect-banner strip rules live in ui.css since plan #66 P5 — no client copy */
 button.primary.dirty { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 0 2px var(--accent-dim); }
 
 /* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */
@@ -284,7 +136,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   /* two card columns on Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
   #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
   /* Devices takes the whole first row; Access rules + Port forwards share the second row at their natural half widths */
-  #page-firewall.single.page > .card-block:first-child { grid-column: 1 / -1; }
+  #page-firewall.single.page > .section:first-child { grid-column: 1 / -1; }
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
   #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }
@@ -295,18 +147,13 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .diag-row { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s1) 0; }
 .diag-body { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; } /* long details/hints wrap instead of pushing the duration off-card */
 .diag-title { font-weight: 600; }
-.badge.diag-pass { color: var(--accent); } /* green = behaves as expected */
-.badge.diag-warn { color: var(--warn); }   /* yellow = suspicious, never blocks higher layers */
-.badge.diag-fail { color: var(--err); }    /* red = proven broken — the hint line under it says what to do */
-.badge.diag-skip { color: var(--dim); }    /* grey = blocked / not applicable */
+/* the per-status chip colours are kit Badge tones now (pass→accent, warn→warn, fail→err, skip→neutral) */
 .diag-hint { color: var(--warn); font-size: var(--fs-md); margin: 2px 0 0; }
 .diag-dur { white-space: nowrap; }
 .diag-stale { opacity: .5; }               /* previous verdict shown while this run hasn't re-reported the row yet */
 #diag-live { list-style: none; margin: var(--s2) 0; padding: 0; }
 #diag-live li { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s1) 0; }
-.spinner { width: 11px; height: 11px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; display: inline-block; vertical-align: -1px; margin-right: var(--s1); animation: spin .8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+/* .spinner + @keyframes spin live in @idnet/ui's ui.css P1-atoms zone (kit Spinner) */
 
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id/page-specific half of the shared responsive.css zone — generic fixes live there ---- */
 @media (max-width: 599.98px) {
@@ -317,18 +164,13 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   #exit-rules .er-group-cell, #app-groups .er-group-cell { flex: 1 1 100%; min-width: 0; } /* fill the section line, never wider: a long gateway label wraps the picker instead of overflowing the card */
   #capture-table tr.cap-member > td:nth-child(2) { padding-left: 0; } /* the member indent is the card itself now */
   #exit-rules .er-error { flex-basis: 100%; text-align: left; } /* the dry-run message on its own line under the pattern input */
-  .log-filter { width: auto; flex: 1 1 140px; min-width: 0; } /* fills what the wrapped Log head leaves instead of a fixed 220 px */
   #exit-test-domain { flex: 1 1 100%; } /* its own row; the check button wraps below */
   .stats-speed { gap: var(--s2) var(--s4); }
   #peer-search { min-width: 0; flex-basis: 100%; } /* search on its own row, the filter chips below it */
   #page-diagnostics .diag-row { flex-wrap: wrap; gap: var(--s1) var(--s2); } /* the duration wraps under the body instead of squeezing the detail text */
   #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */
-  #modal-card:has(#incident-lines) { width: 100%; } /* the incident window becomes a sheet like every modal (its 940 px rule outranks the shared one) */
-  /* header ≈ 48 px only (the nav moves into the ☰ menu) + page/card padding + sub-tabs + the wrapped Log head ≈ 240 px above and below the box */
-  #log { height: calc(100vh - 240px); height: calc(100dvh - 240px); }
   /* Connect pinned to the viewport bottom (thumb reach). fixed, not sticky: the bar sits near the TOP of the page, and `sticky; bottom: 0`
-     only pins an element whose flow position is below the viewport — it would just scroll away with the hero. Being inside
-     #page-connection, it vanishes with the page's .hidden (display:none) on every other page. z 5: under the header (30) and modals (40). */
+     only pins an element whose flow position is below the viewport — it would just scroll away with the page's .hidden (display:none) on every other page. z 5: under the header (30) and modals (40). */
   :root { --connect-bar-h: 60px; } /* the 44 px coarse-pointer Connect + 2 × s2; the page padding and the toast lift below both use it */
   #connect-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; margin: 0; /* margin: .conn-primary's bottom margin would lift it off the edge */

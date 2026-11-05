@@ -62,8 +62,11 @@ describe("diagnostics page", () => {
     expect([...root.querySelectorAll(".diag-layer-head")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
     expect(root.querySelectorAll(".diag-row").length).toBe(4);
     expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
-    for (const [cls, status] of [["diag-pass", "pass"], ["diag-warn", "warn"], ["diag-fail", "fail"], ["diag-skip", "skip"]] as const)
-      expect(root.querySelector(`.${cls}`)?.textContent).toBe(status);
+    const toneOf = (status: string) => [...root.querySelectorAll(".badge")].find((b) => b.textContent === status)?.className; // kit Badge tones replaced the .diag-* colour classes (plan #66 P3)
+    expect(toneOf("pass")).toContain("accent");
+    expect(toneOf("warn")).toContain("warn");
+    expect(toneOf("fail")).toContain("err");
+    expect(toneOf("skip")).toBe("badge"); // neutral — the base class alone
 
     // hint lines appear ONLY on fail rows — the seeded warn row carries one and must not show it
     const hints = [...root.querySelectorAll(".diag-hint")];

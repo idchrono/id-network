@@ -3,7 +3,7 @@
 // the machine-wide setting lines stay in ConnectionCard below, and ProfilesTable stays a sibling of that card (the 1 Hz stats frames must not re-render it).
 // With no profile at all (plan import-only-profiles #20: nothing is seeded, a profile comes only from an import) the select holds just a
 // placeholder option and the toggle cannot connect — a live session can still be disconnected.
-import { Button } from "@idnet/ui";
+import { Button, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
@@ -19,7 +19,7 @@ export default function ConnectBar() {
 
   return (
     <div className="conn-primary connect-bar" id="connect-bar">
-      <select
+      <Select
         id="profile-select"
         aria-label="profile"
         title="profile"
@@ -32,7 +32,7 @@ export default function ConnectBar() {
             {prof.name}
           </option>
         ))}
-      </select>
+      </Select>
       {/* plan #52 task 05 pilot: @idnet/ui Button — variant "primary" + the app-local .big/.active classes via className render the same class list. */}
       <Button
         id="toggle"

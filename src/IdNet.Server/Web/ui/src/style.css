@@ -1,143 +1,59 @@
 /* design tokens (:root colours + dark/light themes + spacing/type/radius scales) live in @idnet/ui's
-   themes.css, imported before this file in the entry (plan #52) — rules below just use them */
+   themes.css, imported before this file in the entry (plan #52) — rules below just use them.
+   From plan #66 P0 the base/type, gate, header, table, card/modal and toast rules shared with the
+   client SPA live in @idnet/ui's ui.css; everything in this file is server-only. */
 
-* { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; }
-body {
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
-}
-.hidden { display: none !important; }
-.dim { color: var(--dim); }
-code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 4px; border-radius: 3px; }
-
-h1 { font-size: 17px; margin: 0; font-weight: 600; }
-h1 .dim { font-weight: 400; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
-
-/* button/input shared rules live in @idnet/ui's ui.css (imported in the entry before this file);
-   this is the server-only override */
-button.wide { width: 100%; margin-top: 10px; }
-
-/* ---- token gate ---- */
-.gate { height: 100%; display: flex; align-items: center; justify-content: center; }
-.gate .card { width: 340px; }
-.gate input { margin: 12px 0; }
-.gate button { width: 100%; }
-.error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 10px 0 0; }
-.warn { color: var(--warn); font-size: 12.5px; margin: 6px 0; }
+/* .warn lives in ui.css (kit P1 atoms, colour-only) and pre.cfg in the kit MonoBlock zone — the
+   server's local 12.5px/margin twin and its pre.cfg copy were deleted with the P1 adoption (plan #66). */
 
 /* ---- layout ---- */
-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
-}
-.header-right { display: flex; align-items: center; gap: 12px; }
-.conn { font-size: 12px; }
-.conn.ok { color: var(--accent); }
-.conn.bad { color: var(--warn); }
-
 /* minmax(0, …), not 1fr (= minmax(auto, 1fr)): the track must never grow to a card's min-content — nowrap log lines or a wide table
    would widen the whole page at every width; they scroll inside their own .log-console-list / .table-wrap instead (task 08 scan) */
 main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; align-items: start; }
 
 section { min-width: 0; }
-.net-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
-.net-head h2 { font-size: 16px; color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
 .net-head .dim { font-family: var(--mono); font-size: 12px; }
-.spacer { flex: 1; }
 
-/* every table sits in a .table-wrap (plan mobile-responsive-web-ui): cells are nowrap, so medium widths scroll inside it instead of widening the page */
-.table-wrap { overflow-x: auto; max-width: 100%; }
-table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; }
-th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 500; background: var(--panel-2); }
-tr:last-child td { border-bottom: none; }
-td.name { font-weight: 600; }
-td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
-.dot { font-size: 11px; }
-.dot.on { color: var(--accent); }
-.dot.off { color: var(--dim); }
-.badge { font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; color: var(--dim); }
-.badge.rev { color: var(--err); border-color: var(--err); }
+/* The status-dot rules (.dot/.dot.on/.dot.off) and .badge.rev went with plan #66 P3 adoption: the
+   ●/○ glyph spans render as kit Dot CSS discs (.state-dot, kit-coloured) with the state word
+   beside them, and the revoked badge is <Badge tone="err"> — the kit ui.css P3 zone owns both looks. */
 tr.revoked td { opacity: .5; }
 tr.revoked td.name { text-decoration: line-through; }
-.row-actions { text-align: right; }
 .row-actions button { font-size: 12px; }
 #clients-empty { font-size: 13px; padding: 18px; text-align: center; }
 
-/* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ---- */
-.mesh-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin-top: 16px; }
-.mesh-card h2 { font-size: 12px; margin: 0 0 6px; }
-.mesh-card p { margin: 4px 0 0; font-size: 13px; }
+/* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ----
+   Plan #66 P4: the .mesh-card chrome retired with the markup — the panel is the kit Section (page/inset) and its
+   head the kit SectionHead (ui.css P4 zone). Only the flow gap under the clients card stays app-side. ---- */
+#mesh-access { margin-top: 18px; }
 .mesh-url-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .mesh-url-row button { font-size: 12px; padding: 3px 10px; }
 
-/* ---- dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — host stat cards + inline-SVG sparklines ---- */
+/* ---- dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — host stat cards + inline-SVG sparklines ----
+   The cards are kit StatTiles since plan #66 P3 (decision 7): the .dash-card/.dash-val rules retired, the tile's
+   .stat.stacked look (ui.css) took them, and Sparkline passes its accent stroke inline — the local polyline rule went. */
 .dash-grid { display: flex; flex-wrap: wrap; gap: 12px; }
-.dash-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; flex: 1 1 190px; min-width: 190px; }
-.dash-card h2 { font-size: 12px; margin: 0 0 6px; }
-.dash-card p { margin: 4px 0 0; font-size: 13px; }
-.dash-val { font-family: var(--mono); font-size: 20px; }
-.dash-val.mono { font-size: 15px; } /* the load-avg trio fits at a smaller size than the single-value cards */
-.sparkline { display: block; width: 100%; height: 40px; margin-top: 6px; }
-.sparkline polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.dash-detail { margin: 2px 0 0; font-size: 12px; } /* StatTile's detail line (the old .dash-card p twin) */
+.dash-grid .stat { flex: 1 1 190px; min-width: 190px; } /* the card row's sizing stays app-side — the kit tile is layout-agnostic */
+.sparkline { margin-top: 6px; } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry) */
 .dashboard .dash-traffic-head { margin-top: 18px; }
-.dash-range { display: inline-flex; gap: 6px; align-self: center; } /* 1h/4h/12h selector — LogConsole's .log-console-chip pills, spaced */
+.dash-range { gap: 6px; align-self: center; } /* app-side extras on the kit ChipGroup's .chips (plan #66 P1): wider gap, centred in .net-head */
 #traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
 .dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
 /* the <tfoot> sum of all device rows: bold like the device names, set off from them by a heavier rule */
 #traffic tr.dash-total td { font-weight: 600; border-top: 2px solid var(--line); }
 
-.badge.gw { color: var(--accent); border-color: var(--accent-dim); margin-left: 8px; }
+/* Plan #66 P3: the .gw/.tcp/.latest colour went with kit Badge (tone="accent" / neutral); the modifier
+   classes stay app-side through Badge's className carrying only the spacing these rows keep. */
+.badge.gw { margin-left: 8px; }
 .badge.tcp { margin-left: 8px; }
-.badge.latest { color: var(--accent); border-color: var(--accent-dim); margin-left: 6px; }
+.badge.latest { margin-left: 6px; }
 
-/* ---- toasts ---- */
-#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
-.toast {
-  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-  border-radius: 6px; padding: 9px 14px; font-size: 13px; max-width: 380px;
-  animation: slide-in .15s ease-out;
-}
-.toast.err { border-left-color: var(--err); }
-@keyframes slide-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
+/* modal backdrop, .card/.card.page and .btns live in ui.css (plan #66 P0). */
 
-/* ---- modal ---- */
-.modal-backdrop {
-  position: fixed; inset: 0; background: var(--backdrop);
-  display: flex; align-items: center; justify-content: center; z-index: 40;
-}
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: 460px; max-width: calc(100vw - 40px); }
-.card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
-.card p { margin: 6px 0; font-size: 13px; }
-/* .field/.check + .card.page .field rules moved to @idnet/ui's ui.css */
-/* page-level card variant for the Backups / Downloads / Logs tabs — fills main like Devices' section */
-.card.page { width: auto; max-width: none; }
-.card.page p { max-width: 70ch; }        /* intro prose stays readable on wide screens */
-.btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
-.btns .error { flex: 1; margin: 0; }
-pre.cfg {
-  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
-  padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
-  max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 0;
-}
-
-/* ---- logs modal (plan file-logging-incident-analysis task 06) ---- */
-#logs-level { /* match the global input box above — selects were never styled in this SPA */
-  font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
-}
-#logs-level:focus { outline: none; border-color: var(--accent); }
-.logs-list { /* chronological lines in the pre.cfg idiom (mono on --bg), own scroll inside the modal */
-  max-height: 46vh; overflow-y: auto; margin-top: 12px;
-  background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 0;
-}
-.log-row { display: flex; align-items: baseline; gap: 8px; padding: 2px 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
-.log-row .lr-ts { flex: none; color: var(--dim); }
-.log-row.lr-warn { color: var(--warn); } /* level colouring on the SPA's own --warn/--err tokens */
-.log-row.lr-error { color: var(--err); }
+/* The logs modal's `#logs-level` select was styled here by id (plan file-logging-incident-analysis task 06).
+   Dropped per plan #66 AC4: the control now renders off @idnet/ui ui.css's element-level `select` rules —
+   the same box/focus as in the client SPA, with the accepted 340 px clamp (task 05's early merge). */
 
 /* the join-link QR: a literal white square in both themes (not a token) — phones scan it straight off the screen */
 .qr-wrap { display: flex; justify-content: center; margin: 14px 0 4px; }
@@ -151,10 +67,8 @@ canvas.qr {
 
 /* ---- compact (< 600px, plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css zone ---- */
 @media (max-width: 599.98px) {
-  /* every modal body (ActionCard, the device-added card) is itself a .card inside #modal-card: once #modal-card is the full-screen sheet,
-     that inner frame only adds a second border + 18 px padding, sits off-centre (its 100vw − 40px cap) and keeps the sticky .btns from
-     bleeding to the sheet edges — flatten it so the sheet's own padding is the only one (task 08 scan) */
-  #modal-card > .card { width: auto; max-width: none; padding: 0; border: none; border-radius: 0; background: none; }
+  /* the "flatten the .card inside #modal-card" rule went with plan #66 P5: modal bodies are kit Modal children
+     now, not hand-built .cards, so #modal-card is the only frame and needs no inner-frame reset (task 08 scan) */
   /* the shared card-table rules block only tbody/tr, so the dashboard's total <tfoot> would stay a table-footer-group inside the
      display:block table.rt — make it a block too so its row becomes a card like the device rows; the heavier rule moves from the
      cells (one per label/value line in a card) to the card's top edge */
@@ -163,7 +77,7 @@ canvas.qr {
   #traffic tr.dash-total td { border-top: none; }
 }
 
-/* ---- touch (plan mobile-responsive-web-ui): the id-specific half of the shared responsive.css coarse-pointer block ---- */
-@media (pointer: coarse) {
-  #logs-level { font-size: 16px; } /* its `font: inherit` id rule outranks the shared 16 px input rule; < 16 px makes iOS Safari zoom on focus */
-}
+/* Touch sizing (plan mobile-responsive-web-ui) had its server half in the deleted `#logs-level` block — that id rule's
+   `font: inherit` outranked responsive.css's 16 px (iOS Safari zooms on focus below it), so coarse pointers needed the
+   override. Gone with it per plan #66 AC4: responsive.css's coarse-pointer block carries `:root select { font-size: 16px }`
+   plus the 40 px min-height, and no other server rule sizes a select — the id-specific half of that zone is empty now. */

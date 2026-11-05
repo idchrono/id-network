@@ -3,13 +3,58 @@
    one client-look .tab-bar/.tab set (plan #60 task 02: the client's id-keyed navbar rules and
    the server's legacy raw-px .tab-bar/.tab collapsed into it; the strips joined from plan #57 task 01),
    .subtabs (+ the .tab-bar .dirty-dot badge colour), plus the compact page menu (.page-menu*)
-   moved verbatim from @shared/responsive/responsive.css in task 05. Anything that diverged stays in
-   the OWNING app's style.css as an override: server-only button.wide; client-only
-   the `select` twin of the input rule, button.big/.active, `.card .field .field-label`, the
-   `.card-block .field`/`.check` page-card twins and `.card .field-row`.
+   moved verbatim from @shared/responsive/responsive.css in task 05. From plan #66 P0 the zone blocks
+   below carry the ~33 byte-identical rules + @keyframes slide-in of the two app stylesheets plus the
+   drifted pairs merged per the plan's decisions: .card on the --w-card token (480), flat .badge
+   (calm palette), frameless table + th,td on the 8/12 spacing tokens with no th background,
+   .net-head/header/.header-right on the client tokens. Anything that diverged stays in the OWNING
+   app's style.css as an override: client-only button.big/.chip variants, the `.card-block .field`/
+   `.check` page-card twins, `.panel-box .toggle-line`; server-only `.warn`, `.dot*`, and the
+   `#logs-level` id rule — the P2 forms zone below carries the `select` twin, `.field-row`,
+   `.field-label` and `.toggle-line` the client kept its own copies of until task 06 drops them
+   (later + identical, so the cascade never changed).
    Consumers import this file explicitly — never from index.ts (the apps' tsc/vitest consume that
    module) — right after @idnet/ui/themes.css and BEFORE the app stylesheet, matching the apps'
    bundle order (themes → ui → app css) so app rules win on equal specificity. */
+
+/* ---- base / type — verbatim from the identical head of both apps' style.css ---- */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.hidden { display: none !important; }
+.dim { color: var(--dim); }
+code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 4px; border-radius: 3px; }
+
+h1 { font-size: 17px; margin: 0; font-weight: 600; }
+h1 .dim { font-weight: 400; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
+
+/* ---- token gate — verbatim (byte-identical in both apps; .warn vs .warn-text stay app-side) ---- */
+.gate { height: 100%; display: flex; align-items: center; justify-content: center; }
+.gate .card { width: 340px; }
+.gate input { margin: 12px 0; }
+.gate button { width: 100%; }
+.error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 10px 0 0; }
+
+/* ---- header / section head — client tokens win (plan #66 decisions 4–5): header horizontal
+   padding 18 → 16 px, .net-head gap 10 → 12, h2 16 → 15 px on the server ---- */
+header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--s3) var(--s4); border-bottom: 1px solid var(--line); background: var(--panel);
+}
+.header-right { display: flex; align-items: center; gap: var(--s3); }
+.conn { font-size: 12px; }
+.conn.ok { color: var(--accent); }
+.conn.bad { color: var(--warn); }
+
+/* the one card-head pattern: title left, actions right via .spacer — every section head uses it */
+.net-head { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
+.net-head h2 { font-size: var(--fs-lg); color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
+.spacer { flex: 1; }
 
 button {
   font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
@@ -29,6 +74,30 @@ input {
 input:focus { outline: none; border-color: var(--accent); }
 input.check { width: auto; }
 
+/* ---- table — the client's frameless look wins (plan #66 decision 3): no table border/background,
+   no th background, th,td on the 8/12 spacing tokens (server loses its frame until task 13 gives
+   its tabs `card page` wrappers — accepted); .badge flat per decision 2 (server's 1 px border goes) ---- */
+table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+/* tables scroll inside their card at medium widths (cells are nowrap) — .table-wrap, plan mobile-responsive-web-ui */
+.table-wrap { overflow-x: auto; max-width: 100%; }
+th, td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 500; }
+tr:last-child td { border-bottom: none; }
+td.name { font-weight: 600; }
+td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
+.row-actions { text-align: right; }
+/* calm palette (plan dashboard-redesign): data badges are flat neutral/accent text chips — no borders; --err stays reserved for real problems */
+.badge { font-size: var(--fs-sm); border-radius: 4px; padding: 0 var(--s2); color: var(--dim); }
+
+/* ---- card / modal — .card width behind --w-card (plan #66 decision 1: 480, the client value;
+   the server's 460 goes) ---- */
+.modal-backdrop {
+  position: fixed; inset: 0; background: var(--backdrop);
+  display: flex; align-items: center; justify-content: center; z-index: 40;
+}
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: var(--w-card); max-width: calc(100vw - 40px); }
+.card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
+.card p { margin: 6px 0; font-size: 13px; }
 /* Fields live inside a .card in both apps (modals + the .card.page tab cards), so the hooks keep
    that scope; label.inline is the checkbox/radio row variant Field renders with `inline`. The
    client's .card-block page cards have their own twin rules. */
@@ -36,7 +105,24 @@ input.check { width: auto; }
 .card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
 .card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
 .card .check { margin: 12px 0 0; }
+/* page-level card variant (plan #49): the page renders IN the card with the server tab's geometry.
+   Modal/overlay cards stay bare .card, so the modal sizing is untouched. */
+.card.page { width: auto; max-width: none; }
+.card.page p { max-width: 70ch; } /* mirrors the server: prose in the strip stays readable on wide screens */
 .card.page .field { max-width: 560px; } /* form controls stay compact inside the full-width panel */
+.btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
+.btns .error { flex: 1; margin: 0; }
+
+/* ---- toasts — the shared shell; the client's flex layout / count / close parts stay client-side
+   until the P5 component unifies them ---- */
+#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+.toast {
+  background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+  border-radius: 6px; padding: 9px 14px; font-size: 13px; max-width: 380px;
+  animation: slide-in .15s ease-out;
+}
+.toast.err { border-left-color: var(--err); }
+@keyframes slide-in { from { transform: translateY(6px); opacity: 0; } to { transform: none; opacity: 1; } }
 
 /* ---- nav strip (plan #60 task 02) — ONE client-look rule set for both apps' nav.tab-bar,
    the client's id-keyed navbar block and the server's legacy raw-px .tab-bar/.tab collapsed
@@ -106,3 +192,141 @@ input.check { width: auto; }
    colours, server `margin-top: 6px` + polyline `stroke`) stay app-side, so the apps' rendering is unchanged ---- */
 .sparkline { display: block; width: 100%; height: 40px; }
 .sparkline polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+
+/* ---- P1 atoms (plan #66) — the rule sets the P1 primitives carry: Spinner + Icon + Hint moved
+   VERBATIM from the client's style.css, MonoBlock's pre.cfg from the server's and .link from the
+   join page's inline styles (that page imports no kit CSS, so its copy stays by design), Text's
+   .warn merged from the server's `.warn` and the client's `.warn-text` down to their shared colour
+   (the server rule keeps its 12.5 px/margin app-side until task 04 folds it in), ChipGroup's
+   `.chips` + button.chip from the client's peer bar — a toggle chip is `button.chip`, a `.badge.chip`
+   is a label (P3 Badge): the button selector can never reach it. The apps' own copies stay in their
+   style.css files until tasks 03/04 switch the call sites; they load AFTER ui.css with identical
+   text, so the apps' cascade is unchanged. ---- */
+.spinner { width: 11px; height: 11px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; display: inline-block; vertical-align: -1px; margin-right: var(--s1); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+.icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
+.hint { font-size: 12px; margin: 10px 0 0; }
+details.hint summary { cursor: pointer; width: max-content; }
+details.hint summary:hover { color: var(--text); }
+details.hint[open] summary { margin-bottom: 4px; }
+.warn { color: var(--warn); }
+.chips { display: inline-flex; gap: 4px; }
+button.chip { font-size: 12px; padding: var(--s1) var(--s3); border-radius: 12px; background: transparent; color: var(--dim); } /* font off the ramp — left as-is */
+button.chip.active { color: var(--accent); border-color: var(--accent-dim); background: var(--panel-2); }
+pre.cfg {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 0;
+}
+.link {
+  font-family: var(--mono); font-size: 12px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
+  word-break: break-all; user-select: all; margin: 12px 0 0;
+}
+
+/* ---- forms (plan #66 P2) — the Select / Textarea / Checkbox / FieldRow / SettingLine / ReadOnlyLine
+   rules. The select styling decision RESOLVED HERE: the client's `select` twin joins the element-level
+   `button`/`input` box rules above (the markup is a bare <select> — no invented class per the README
+   recipe; responsive.css already sizes select/textarea by element; and the classless `#logs-level`
+   select inside @shared's LogManagement renders off this rule the moment task 07 drops the id rule,
+   identically in both apps). Until then the cascade is unchanged: the client's identical copy loads
+   later and wins there; on the server the `#logs-level` id rule keeps its box, the kit's min/max now
+   clamps that modal select to the client's 340 px look — the accepted early merge. Textarea likewise
+   lifts the client's `.card textarea` mono box to element level (the client's more specific copy
+   keeps winning inside .card until task 06). Checkbox folds the server's `div.check > label.inline`
+   idiom, styled by the .card .check / label.inline / input.check rules above — no new rules.
+   .toggle-line, .field-row and .field-label moved VERBATIM from the client's style.css (its copies
+   stay until task 06 drops them — later + identical, cascade unchanged); `.panel-box .toggle-line`
+   and the `.net-head .toggle-line.section-switch` tightening are page-scoped client overrides and
+   stay app-side. ---- */
+select {
+  font: inherit; color: var(--text); background: var(--bg);
+  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+  width: auto; min-width: 220px; max-width: 340px;
+}
+select:focus { outline: none; border-color: var(--accent); }
+textarea {
+  font-family: var(--mono); font-size: 12px; width: 100%; min-height: 130px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px;
+}
+textarea:focus { outline: none; border-color: var(--accent); } /* the kit control's focus look, same as the box rules above */
+.toggle-line { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; } /* a checkbox + its long explanation on one line */
+.card .field-row { display: flex; gap: 10px; }
+.card .field-row > div { flex: 1; }
+.card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; } /* the ReadOnlyLine's span twin of the block label */
+
+/* ---- P3 status (plan #66) — Badge tones, the Dot/ConnState disc, StatTile. ----
+   Badge tone classes (.badge.accent/.warn/.err) are the kit's colour vocabulary absorbing the
+   drifted twins — client .badge.key + diag-pass colour + transport-tcp colour + server .badge.gw/.latest
+   → accent; .badge.err-badge + diag-fail + server .badge.rev → err; .warn-text/diag-warn/transport-fallback
+   → warn; plain + diag-skip + group-off + server .badge.tcp stay the neutral base. The old modifier
+   classes stay app-side and keep working until tasks 09/10 retire them (Badge's className keeps the
+   dynamic `badge diag-${status}` / `badge chip transport-${kind}` composition sites byte-identical);
+   a `.badge.chip` label carries no rule by design — button.chip can never reach a span. The three
+   .badge.apply-badge rules + the .stat block moved VERBATIM from the client's style.css (its copies
+   load later + identical, cascade unchanged; the server has no .apply-badge/.stat markup).
+   .state-dot/.conn-state are kit-owned names, grep-zero in both app trees: a disc-styled `.dot`
+   here would break the server's still-live ●-glyph span (state text lives inside it) before task 10
+   adopts the component. The .conn-state disc carries the client .hero-dot look — 12 px + the
+   connected ring — while a bare .state-dot stays the small inline table marker. `stacked` is the
+   server dash-card column layout of the .stat tile (decision 7). ---- */
+.badge.accent { color: var(--accent); }
+.badge.warn { color: var(--warn); }
+.badge.err { color: var(--err); }
+.badge.apply-badge { display: inline-flex; align-items: center; vertical-align: middle; margin-left: var(--s1); padding: 0; border: none; background: transparent; color: var(--dim); }
+.badge.apply-badge svg { width: 13px; height: 13px; display: block; }
+.badge.apply-badge:hover { color: var(--text); }
+.state-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; background: var(--dim); }
+.state-dot.on { background: var(--accent); }
+.state-dot.warn { background: var(--warn); }
+.state-dot.err { background: var(--err); }
+.conn-state { display: inline-flex; align-items: center; gap: var(--s2); }
+.conn-state .state-dot { width: 12px; height: 12px; }
+.conn-state.connected { color: var(--accent); }
+.conn-state.connecting { color: var(--warn); }
+.conn-state.error { color: var(--err); }
+.conn-state.idle { color: var(--dim); }
+.conn-state.connected .state-dot { box-shadow: 0 0 0 3px var(--accent-dim); }
+.stat {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+}
+.stat span { font-size: 12px; white-space: nowrap; }
+.stat b { font-size: 13.5px; font-weight: 600; }
+.stat.stacked { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px; }
+
+/* ---- P4 containers (plan #66) — Section. Card, SectionHead and the table family add NO rules:
+   Card composes the .card / .card.page rules in the card/modal zone, SectionHead composes
+   .net-head/.spacer in the header zone, and Table/Th/Tr/Td/TrSection emit the class/role/
+   data-label contract the existing `table` zone + responsive.css's .rt rules already style.
+   .section is the client's .card-block page-panel geometry on tokens; the app-side twin retires
+   with its markup in task 12. .section.inset is the client's .panel-box bordered sub-panel
+   (same background/border/radius, tighter 10×12 padding, 12px top gap, 13px body) — its twin
+   retires the same way; the server's .mesh-card converges onto these two classes in task 13. ---- */
+.section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s3) var(--s4); min-width: 0; }
+.section.inset { margin-top: var(--s3); padding: 10px var(--s3); font-size: var(--fs-md); }
+
+/* ---- P5 overlays (plan #66) — the parts the kit Toasts/Overlay/Banner render, moved VERBATIM from
+   the client's style.css (its identical copies load later and keep its cascade unchanged until task
+   15 deletes them; the server carries no toast-part, .restart-overlay or .reconnect-banner rule,
+   so this is where task 16's Toasts pick the layout up). The kit adopts the client names as-is — grep-verified
+   collision-free on the server — while the `#toasts`/`.toast(.err)` shell + entry animation above
+   (P0 zone) and the `.modal-backdrop`/`#modal-card` modal rules already served BOTH hosts. The
+   client-only extras (the #toasts bottom-lift over the sticky Connect bar, `.net-head h3`) stay
+   app-side per the move rule — they never leave the client. ---- */
+.toast { display: flex; align-items: flex-start; gap: 8px; }
+.toast-msg { flex: 1; }
+.toast-count { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.toast-close { border: none; background: transparent; color: var(--dim); padding: 0 2px; line-height: 1; font-size: 15px; }
+.toast-close:hover { color: var(--text); }
+.restart-overlay {
+  position: fixed; inset: 0; background: var(--backdrop);
+  display: flex; align-items: center; justify-content: center; z-index: 60;
+}
+.restart-overlay .card { width: auto; text-align: center; }
+.restart-overlay .btns { justify-content: center; }
+.reconnect-banner {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
+  padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
+}

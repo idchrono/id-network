@@ -5,11 +5,11 @@
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RESTART_FALLBACK_MS, RestartOverlay } from "../App"; // the overlay body is shell-side since plan #66 P5 (kit Overlay underneath)
 import { ClientContext, type ClientCtx } from "../client";
-import RestartOverlay, { RESTART_FALLBACK_MS } from "../components/RestartOverlay";
 import { StoreContext, createStore, initStore, reducer, type Store } from "../store";
 import type { AccessRule, PeerInfo, StatsFrame } from "../types";
-import { DEFAULT_PEER_VIEW, PEER_VIEW_KEY, RATE_HISTORY_CAP, filterPeers, gatewayStatusLine, parsePeerView, sortPeers, sparkPoints } from "../utils";
+import { DEFAULT_PEER_VIEW, PEER_VIEW_KEY, RATE_HISTORY_CAP, filterPeers, gatewayStatusLine, parsePeerView, rateSparkProps, sortPeers } from "../utils";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 const store = (patch: Partial<Store> = {}): Store => ({ ...initStore(), ...patch });
@@ -45,9 +45,13 @@ describe("rateHistory ring", () => {
     expect(idle.rateHistory).toBe(s.rateHistory); // an empty ring stays the same reference — the sparkline doesn't re-render
   });
 
-  it("sparkPoints spreads the samples over the width, scaled to the peak", () => {
-    expect(sparkPoints([0, 5, 10], 10, 100, 20)).toBe("0,20 50,10 100,0");
-    expect(sparkPoints([0, 0], 0, 10, 4)).toBe("0,4 10,4"); // all-zero history: a flat line at the bottom
+  it("rateSparkProps feeds the kit Sparkline two shared-scale series once the ring has a shape", () => {
+    expect(rateSparkProps([{ rx: 1, tx: 2 }])).toBeNull(); // one sample — no shape yet, nothing renders (as the old wrapper)
+    const sp = rateSparkProps([{ rx: 1, tx: 0 }, { rx: 0, tx: 5 }]);
+    expect(sp?.series.map((s) => s.data)).toEqual([[1, 0], [0, 5]]); // ↓rx then ↑tx, oldest first, on the kit's shared [0, max] scale
+    expect(sp?.ariaLabel).toContain("last 2 s"); // named from the ring: window + cap + peak
+    expect(sp?.ariaLabel).toContain(`of ${RATE_HISTORY_CAP}`);
+    expect(sp?.ariaLabel).toContain("5 B/s"); // the peak across BOTH series
   });
 });
 
@@ -99,9 +103,10 @@ describe("firewall peer helpers", () => {
     const root = view.container;
     const rows = () => [...root.querySelectorAll("#peers tbody td.name")].map((td) => td.textContent);
     expect(rows()).toHaveLength(4);
-    act(() => (root.querySelector('[data-chip="blocked"]') as HTMLButtonElement).click());
+    const chip = (label: string) => [...root.querySelectorAll("#page-firewall button.chip")].find((b) => (b.textContent ?? "").trim() === label) as HTMLButtonElement;
+    act(() => chip("blocked").click());
     expect(rows()).toEqual(["Alpha"]);
-    act(() => (root.querySelector("#peer-sort") as HTMLButtonElement).click());
+    act(() => chip("online first").click());
     fireEvent.change(root.querySelector("#peer-search")!, { target: { value: "zzz" } });
     expect(root.querySelector("#peers-none-shown")).not.toBeNull();
     expect(JSON.parse(localStorage.getItem(PEER_VIEW_KEY)!)).toEqual({ query: "zzz", chip: "blocked", onlineFirst: true });

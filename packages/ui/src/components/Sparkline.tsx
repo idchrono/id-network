@@ -50,6 +50,8 @@ export interface SparklineProps {
   gap?: number;
   /** Accessible name → `role="img"` + `aria-label` + `<title>`; otherwise the svg is `aria-hidden`. */
   ariaLabel?: string;
+  /** svg id — id-anchored hosts (hero/stat sparklines) address the chart itself. */
+  id?: string;
   /** Appended after the `.sparkline` hook. */
   className?: string;
 }
@@ -65,7 +67,7 @@ const fmt = (x: number, y: number): string => `${+x.toFixed(1)},${+y.toFixed(1)}
 
 export function Sparkline({
   data, series, fill = false, fillOpacity = 0.22, height = 40, strokeWidth,
-  min, max, timestamps, from, to, gap, ariaLabel, className,
+  min, max, timestamps, from, to, gap, ariaLabel, id, className,
 }: SparklineProps) {
   const time = timestamps != null && timestamps.length > 0;
   const lists = series ?? (data != null ? [{ data }] : []);
@@ -97,6 +99,7 @@ export function Sparkline({
 
   return (
     <svg
+      id={id}
       className={cx("sparkline", className)}
       viewBox={`0 0 ${W} ${H}`}
       preserveAspectRatio="none"

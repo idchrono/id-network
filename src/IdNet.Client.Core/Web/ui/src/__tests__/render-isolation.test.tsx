@@ -53,7 +53,6 @@ vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await
 vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
 vi.mock("../pages/connection/ConnectionCard", async (orig) => wrapSelf("connCard", await orig()));
 vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNode", await orig()));
-vi.mock("../components/Sparkline", async (orig) => wrapSelf("sparkline", await orig()));
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
 const count = (id: string) => renders[id] || 0;
@@ -109,9 +108,11 @@ describe("render isolation", () => {
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session }));
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, session }));
-    expect(count("sparkline")).toBeGreaterThan(0); // the ring grew — both sparklines (hero + Statistics) follow it
+    const spark = view.container.querySelector(".hero-spark"); // the kit Sparkline (plan #66 P3): it appears once the ring has 2 samples
+    expect(spark).not.toBeNull(); // the ring grew — both sparklines (hero + Statistics) follow it
+    expect(spark?.getAttribute("aria-label")).toContain("last 2 s"); // and it re-rendered with the grown ring
     expect(view.container.querySelector("#hero-rates")?.textContent).toContain("100 B/s"); // the rates did update
-    expect(view.container.querySelector("#hero-spark")).not.toBeNull();
+    expect(view.container.querySelector(".st-spark")).not.toBeNull(); // the Statistics page's spark followed too
     expect(count("hero")).toBe(0);
     expect(count("profiles")).toBe(0);
   });

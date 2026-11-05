@@ -1,6 +1,6 @@
 // The exit-node gateway picker shared by rule rows, group headers and the new-group modal — app.js's gwOptionsHtml.
 // First option is the "local" sentinel (plan local-exit-node): on unsupported OSes it stays VISIBLE but disabled with the
-// reason in its tooltip, so a saved row that already names it still renders. Selection itself lives on the parent <select>
+// reason in its tooltip, so a saved row that already names it still renders. Selection itself lives on the parent Select
 // (controlled by the store), like every React select — the option list is pure presentation. AppGatewayOptions is the app-group
 // twin (plan traffic-rules-app-groups), gated by the app capabilities instead of per-destination routing.
 import type { ExitRule, GatewayInfo, PlatformInfo } from "../types";

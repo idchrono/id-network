@@ -5,6 +5,7 @@
 // moment the full `socks5h://user:pass@ip:port` string is knowable is right after a save that set it: it is shown
 // once in this component's local state (never the store) and is gone on dismiss, the next save, or leaving the tab.
 import { useEffect, useState } from "react";
+import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
@@ -83,10 +84,10 @@ export default function ProxyPage() {
 
     if (!data || !form) {
         return (
-            <div className="card page">
+            <Card page>
                 <h2>proxy</h2>
                 {errText ? <p className="error">{errText}</p> : <p className="dim">loading…</p>}
-            </div>
+            </Card>
         );
     }
 
@@ -132,7 +133,7 @@ export default function ProxyPage() {
     };
 
     return (
-        <div className="card page">
+        <Card page>
             <h2>proxy</h2>
             <p>
                 A SOCKS5 and an HTTP proxy on the server's mesh IP: mesh devices reach the public internet through the
@@ -150,106 +151,88 @@ export default function ProxyPage() {
                         <span className="mono" id="proxy-conn">{`socks5h://${encodeURIComponent(user)}@${socksEp}`}</span>
                     </p>
                     <p id="proxy-http-hint">
-                        <span className="mono">{`HTTP_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</span>{" "}
+                        <Text tone="mono">{`HTTP_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</Text>{" "}
                         <br />
-                        <span className="mono">{`HTTPS_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</span>
+                        <Text tone="mono">{`HTTPS_PROXY=http://${encodeURIComponent(user)}@${httpEp}`}</Text>
                     </p>
                     <p className="dim">For the HTTP proxy the browser or app asks for the username and password (Basic auth).</p>
                 </>
             )}
             {once && (
-                <div className="mesh-card" id="proxy-once">
-                    <h2>new credentials — shown once</h2>
+                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
+                <Section inset id="proxy-once">
+                    <SectionHead title="new credentials — shown once" />
                     <div className="mesh-url-row">
                         <span className="mono" id="proxy-once-url">{once}</span>
-                        <button className="ghost" onClick={() => void navigator.clipboard.writeText(once).then(() => toast("connection string copied"))}>
+                        <Button variant="ghost" onClick={() => void navigator.clipboard.writeText(once).then(() => toast("connection string copied"))}>
                             copy
-                        </button>
-                        <button className="ghost" onClick={() => setOnce(null)}>
+                        </Button>
+                        <Button variant="ghost" onClick={() => setOnce(null)}>
                             dismiss
-                        </button>
+                        </Button>
                     </div>
                     <p className="dim">The server keeps only a hash — this string cannot be shown again.</p>
-                </div>
+                </Section>
             )}
-            <div className="check">
-                <label className="inline">
-                    <input type="checkbox" className="check" id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })} />
-                    {" run the SOCKS5 proxy"}
-                </label>
-            </div>
-            <div className="field">
-                <label>{"SOCKS5 port "}<span id="proxy-socks-endpoint" className="dim mono">{`(${socksEp})`}</span></label>
-                <input type="number" id="proxy-port" min={1024} max={65535} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
-            </div>
-            <div className="check">
-                <label className="inline">
-                    <input type="checkbox" className="check" id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })} />
-                    {" run the HTTP proxy"}
-                </label>
-            </div>
-            <div className="field">
-                <label>{"HTTP port "}<span id="proxy-http-endpoint" className="dim mono">{`(${httpEp})`}</span></label>
-                <input type="number" id="proxy-http-port" min={1024} max={65535} value={form.httpPort} onChange={(e) => setForm({ ...form, httpPort: e.target.value })} />
-            </div>
-            <div className="field">
-                <label>username</label>
-                <input id="proxy-username" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-            </div>
-            <div className="field">
-                <label>
-                    {"password "}
-                    {data.hasPassword ? <span className="badge" id="proxy-pw-set">password set</span> : <span className="badge rev">no password</span>}
-                </label>
+            <Checkbox id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
+                {" run the SOCKS5 proxy"}
+            </Checkbox>
+            <Field label={<>{"SOCKS5 port "}<span id="proxy-socks-endpoint" className="dim mono">{`(${socksEp})`}</span></>}>
+                <Input type="number" id="proxy-port" min={1024} max={65535} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
+            </Field>
+            <Checkbox id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })}>
+                {" run the HTTP proxy"}
+            </Checkbox>
+            <Field label={<>{"HTTP port "}<span id="proxy-http-endpoint" className="dim mono">{`(${httpEp})`}</span></>}>
+                <Input type="number" id="proxy-http-port" min={1024} max={65535} value={form.httpPort} onChange={(e) => setForm({ ...form, httpPort: e.target.value })} />
+            </Field>
+            <Field label="username">
+                <Input id="proxy-username" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+            </Field>
+            <Field label={<>{"password "}{data.hasPassword ? <Badge id="proxy-pw-set">password set</Badge> : <Badge tone="err">no password</Badge>}</>}>
                 <div className="mesh-url-row">
-                    <input
+                    <Input
                         id="proxy-password"
                         autoComplete="new-password"
                         placeholder={data.hasPassword ? "leave empty to keep the current password" : "at least 12 characters"}
                         value={form.password}
                         onChange={(e) => setForm({ ...form, password: e.target.value })}
                     />
-                    <button className="ghost" id="proxy-generate" title="fill in a random 20-character password" onClick={() => setForm({ ...form, password: generatePassword() })}>
+                    <Button variant="ghost" id="proxy-generate" title="fill in a random 20-character password" onClick={() => setForm({ ...form, password: generatePassword() })}>
                         generate
-                    </button>
+                    </Button>
                 </div>
-            </div>
-            <div className="field">
-                <label>allowed devices</label>
-                <label className="inline">
-                    <input type="radio" className="check" name="proxy-mode" checked={form.allowMode === "all"} onChange={() => setForm({ ...form, allowMode: "all" })} />
+            </Field>
+            <Field label="allowed devices">
+                <Checkbox bare type="radio" name="proxy-mode" checked={form.allowMode === "all"} onChange={() => setForm({ ...form, allowMode: "all" })}>
                     {" every active device"}
-                </label>
-                <label className="inline">
-                    <input type="radio" className="check" name="proxy-mode" id="proxy-mode-selected" checked={form.allowMode === "selected"} onChange={() => setForm({ ...form, allowMode: "selected" })} />
+                </Checkbox>
+                <Checkbox bare type="radio" name="proxy-mode" id="proxy-mode-selected" checked={form.allowMode === "selected"} onChange={() => setForm({ ...form, allowMode: "selected" })}>
                     {" only the devices checked below"}
-                </label>
-            </div>
+                </Checkbox>
+            </Field>
             {form.allowMode === "selected" && (
+                // Stays raw in plan #66 P4 too: the row is label-less (just the EmptyState / checkbox list), kit Field
+                // has no label-less variant (its own <label> would pollute the #proxy-devices label address the tests
+                // walk), and Field's `id` (task 08) is moot without a label — the raw .field div is the identical DOM.
                 <div className="field" id="proxy-devices">
                     {devices.length === 0 ? (
-                        <p className="dim">no devices yet.</p>
+                        <EmptyState>no devices yet.</EmptyState>
                     ) : (
                         devices.map((c) => (
-                            <label className="inline" key={c.nodeIdHex!}>
-                                <input
-                                    type="checkbox"
-                                    className="check"
-                                    checked={form.allowed.includes(c.nodeIdHex!)}
-                                    onChange={(e) => toggleDevice(c.nodeIdHex!, e.target.checked)}
-                                />
+                            <Checkbox bare key={c.nodeIdHex!} checked={form.allowed.includes(c.nodeIdHex!)} onChange={(e) => toggleDevice(c.nodeIdHex!, e.target.checked)}>
                                 {" " + c.name}
-                            </label>
+                            </Checkbox>
                         ))
                     )}
                 </div>
             )}
             <div className="btns">
-                <button className="primary" id="proxy-save" disabled={saving} onClick={save}>
+                <Button variant="primary" id="proxy-save" disabled={saving} onClick={save}>
                     {saving ? "saving…" : "save"}
-                </button>
+                </Button>
                 <p className="error">{errText}</p>
             </div>
-        </div>
+        </Card>
     );
 }

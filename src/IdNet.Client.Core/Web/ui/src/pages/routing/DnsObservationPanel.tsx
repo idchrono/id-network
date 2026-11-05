@@ -4,6 +4,7 @@
 // traffic-rules-switches: the "active rules" count is what the engine observes for — the SAVED rules that apply (appliedRuleCount: Domain
 // rules on, the rule's group on), never the draft and never a kept-but-off rule.
 import { useMemo } from "react";
+import { Section } from "@idnet/ui";
 import { shallowEqual, useStore } from "../../store";
 import { appliedRuleCount, dnsObsView } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
@@ -34,7 +35,7 @@ export default function DnsObservationPanel() {
           {inertHint}
         </p>
       )}
-      <div id="dns-obs" className={"panel-box" + (obs ? "" : " hidden")}>
+      <Section inset id="dns-obs" className={obs ? undefined : "hidden"}>
         <div>
           {/* the dot colour is the one dynamic inline style — it follows the observation health */}
           <span id="dns-obs-dot" style={{ background: obs?.color }}></span> <strong id="dns-obs-head">{obs?.head}</strong>
@@ -45,7 +46,7 @@ export default function DnsObservationPanel() {
         <div className="mono dim" id="dns-obs-recent">
           {recentText}
         </div>
-      </div>
+      </Section>
     </>
   );
 }

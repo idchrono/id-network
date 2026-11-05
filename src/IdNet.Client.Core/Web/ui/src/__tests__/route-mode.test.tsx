@@ -233,7 +233,7 @@ describe("exit-node target picker", () => {
     expect(label.title).toContain("unmatched traffic goes");
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
     expect(gwSel(c).closest(".conn-settings")).not.toBeNull();
-    expect(gwSel(c).closest(".card-block")?.querySelector("#import-cfg")).not.toBeNull(); // the only card around it is the Connection card
+    expect(gwSel(c).closest(".section")?.querySelector("#import-cfg")).not.toBeNull(); // the only card around it is the Connection card
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
@@ -299,7 +299,7 @@ describe("exit-node target picker", () => {
 
   it("the picker's status, hint lines and 'how it works' render inside the Connection card, after the Exit node line", async () => {
     const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
-    const card = gwSel(c).closest(".card-block")!;
+    const card = gwSel(c).closest(".section")!;
     const settings = card.querySelector(".conn-settings")!;
     for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
       const el = c.querySelector(id)!;

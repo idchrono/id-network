@@ -1,14 +1,13 @@
-// Server logs tab on the shared LogConsole + LogManagement (plan #42): every query control, page cursor, highlight and the follow poll
+// Server logs tab on the kit LogConsole + LogManagement (plan #42; into @idnet/ui with plan #66 P6): every query control, page cursor, highlight and the follow poll
 // lives in the console — this file only wires auth'd fetchers around useAdmin().api against admin GET /api/logs (log-search-console
 // task-03 contract). LogConsole restores state at MOUNT from a hash snapshot taken once ("#/logs?…" links survive a reload) and writes
 // each committed search back via replaceState (this SPA has no router to disturb).
-// The management strip above it (level bar, .log / .gz downloads of the committed filters, "clean older than 7 days" behind the shared
-// accessible confirm) is the shared LogManagement; the host supplies api() as its JSON wrapper and a token-auth raw fetch for the
+// The management strip above it (level bar, .log / .gz downloads of the committed filters, "clean older than 7 days" behind the
+// kit Confirm dialog) is the kit LogManagement; the host supplies api() as its JSON wrapper and a token-auth raw fetch for the
 // attachments (a plain link cannot carry the Bearer header) that bounces a 401 to the gate like every other route.
 import { useCallback, useMemo, useState } from "react";
-import LogConsole from "@shared/logconsole/LogConsole";
-import LogManagement from "@shared/logconsole/LogManagement";
-import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { Card, LogConsole, LogManagement } from "@idnet/ui"; // page strip on the kit Card (plan #66 P4); console + strip into the kit (plan #66 P6)
+import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { useAdmin } from "../store";
 
 const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
@@ -74,7 +73,7 @@ export default function LogsPage() {
     }, [store.token, showGate]);
 
     return (
-        <div className="card page">
+        <Card page>
             <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="server" logFilePrefix="server-logs" archiveFilePrefix="logs" />
 
             {/* one console per tab visit — it restores state from the mount-time hash snapshot */}
@@ -86,6 +85,6 @@ export default function LogsPage() {
                 hashBase={HASH_BASE}
                 storageKeyPrefix="server-logs"
             />
-        </div>
+        </Card>
     );
 }

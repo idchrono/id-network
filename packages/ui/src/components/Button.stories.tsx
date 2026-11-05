@@ -51,15 +51,3 @@ export const Disabled: Story = {
     </Sample>
   ),
 };
-
-// .wide is the server-only modifier (full-width submit under a field) — its rule stays in the
-// server's style.css, so in Storybook the button shows with the shared base look + the class.
-export const Wide: Story = {
-  render: () => (
-    <Sample>
-      <div style={{ width: 240 }}>
-        <Button variant="wide">wide</Button>
-      </div>
-    </Sample>
-  ),
-};

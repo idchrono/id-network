@@ -1,13 +1,15 @@
-// The app shell from index.html: the token gate (#gate) always mounted next to the authed view (#app), toggled with
-// .hidden exactly like vanilla's classList.add/remove — same ids/classes so style.css applies unchanged. Tabbed UI:
-// the header keeps only title + connection indicator + logout; a NavBar below it switches between Dashboard / Devices
-// / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. ModalHost stays mounted for AddDeviceFlow.
-import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+// The app shell from index.html: the kit TokenGate (#gate) always mounted next to the authed view (#app), toggled with
+// .hidden exactly like vanilla's classList.add/remove — same ids/classes so the styles apply unchanged; while it shows, a 2FA
+// server reveals the gate's TOTP code slot (plan server-web-2fa-totp: authStatus decides, login exchanges for a session token).
+// Tabbed UI: the kit AppHeader keeps only title + connection indicator + logout; a NavBar below it switches between
+// Dashboard / Devices / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. Open modals render where ModalHost
+// sat (the kit Modal, unmounted while closed — plan #66 P5); ConfirmProvider sits at the app root so useConfirm dialogs (revoke,
+// backup/release delete) can open anywhere; the kit Toasts stack shows store.toasts.
+import { useEffect, useState } from "react";
+import { AppHeader, ConfirmProvider, Toasts, TokenGate } from "@idnet/ui";
+import type { ConnStateKind } from "@idnet/ui";
 import { TOKEN_KEY, useAdmin } from "./store";
 import { authStatus, login } from "./api";
-import Toasts from "./components/Toasts";
-import ModalHost from "./components/ModalHost";
 import NavBar from "./components/NavBar";
 import DashboardPage from "./components/DashboardPage";
 import DevicesPage from "./components/DevicesPage";
@@ -20,19 +22,12 @@ import SecurityPage from "./components/SecurityPage";
 export default function App() {
     const a = useAdmin();
     const store = a.store;
-    const tokenInputRef = useRef<HTMLInputElement>(null);
     // plan #60 task 04: the header element is the NavBar's portal target — its compact ☰ form (menu/menuInto)
     // lands inside <header> at the DOM position the old PageMenu had; the strip renders below the header.
     const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
 
-    // app.js:58 — showGate focuses the input on next tick (the gate stays mounted, so autoFocus alone would not re-fire).
-    useEffect(() => {
-        if (!store.authed) setTimeout(() => tokenInputRef.current?.focus(), 0);
-    }, [store.authed]);
-
     // Plan server-web-2fa-totp: while the gate is showing, ask the server whether a second factor is required. Any
     // failure (e.g. a network blip) leaves this false → today's token-probe flow unchanged.
-    const codeInputRef = useRef<HTMLInputElement>(null);
     const [totpRequired, setTotpRequired] = useState(false);
     useEffect(() => {
         if (store.authed) return; // only needed at the gate; re-checked each time a 401 bounces us back to it
@@ -48,16 +43,11 @@ export default function App() {
         };
     }, [store.authed]);
 
-    // app.js:273-286 — submit validates non-empty, tries the token against /api/clients first; only a success persists it.
-    // With totpRequired the session path replaces that probe: POST /api/auth/login {token,code} and persist ONLY the
+    // app.js:273-286 — submit validates non-empty (the gate does), tries the token against /api/clients first; only a success
+    // persists it. With totpRequired the session path replaces that probe: POST /api/auth/login {token,code} and persist ONLY the
     // returned session token — the raw admin token never touches localStorage on this path.
-    const onSubmit = (ev: FormEvent<HTMLFormElement>) => {
-        ev.preventDefault();
-        const t = tokenInputRef.current?.value.trim() || "";
-        if (!t) return;
+    const onSubmit = (t: string, c: string) => {
         if (totpRequired) {
-            const c = codeInputRef.current?.value.trim() || "";
-            if (!c) return;
             void login(t, c).then(
                 (r) => {
                     a.setToken(r.session); // in-memory credential for api()/SSE…
@@ -88,55 +78,29 @@ export default function App() {
         );
     };
 
-    // setConn(ok) on #conn (app.js:193): empty until the first call, then ● live / ○ reconnecting.
-    const connText = store.connLive === "live" ? "● live" : store.connLive === "down" ? "○ reconnecting" : "";
+    // setConn(ok) on #conn (app.js:193): empty until the first call, then kit ConnState — disc + "live" / "reconnecting" (plan #66 P3),
+    // carried through the kit AppHeader's conn prop (undefined until the first call → no indicator, plan #66 P6).
+    const conn: { kind: ConnStateKind; label: string } | null =
+        store.connLive === "live" ? { kind: "connected", label: "live" } : store.connLive === "down" ? { kind: "connecting", label: "reconnecting" } : null;
 
     return (
-        <>
-            <div id="gate" className={"gate" + (store.authed ? " hidden" : "")}>
-                <form id="gate-form" className="card" onSubmit={onSubmit}>
-                    <h1>
-                        idnet <span className="dim">mesh control</span>
-                    </h1>
-                    <p className="dim">
+        <ConfirmProvider>
+            <TokenGate
+                product="mesh control"
+                subtitle={
+                    <>
                         Enter the admin token printed by <code>idnet-server --web</code>.
-                    </p>
-                    <input ref={tokenInputRef} id="token-input" type="password" placeholder="admin token" autoComplete="off" autoFocus />
-                    {totpRequired && (
-                        /* two-factor server (plan server-web-2fa-totp): the 6-digit authenticator code beside the token */
-                        <input
-                            ref={codeInputRef}
-                            id="code-input"
-                            type="text"
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
-                            maxLength={6}
-                            placeholder="6-digit code"
-                        />
-                    )}
-                    <button type="submit" className="primary">
-                        Connect
-                    </button>
-                    <p id="gate-error" className="error">
-                        {store.gateError}
-                    </p>
-                </form>
-            </div>
+                    </>
+                }
+                error={store.gateError}
+                tokenPlaceholder="admin token"
+                requireCode={totpRequired}
+                hidden={store.authed}
+                onSubmit={onSubmit}
+            />
 
             <div id="app" className={store.authed ? undefined : "hidden"}>
-                <header ref={setHeaderEl}>
-                    <h1>
-                        idnet <span className="dim">mesh control</span>
-                    </h1>
-                    <div className="header-right">
-                        <span id="conn" className={"conn" + (store.connLive === "live" ? " ok" : store.connLive === "down" ? " bad" : "")}>
-                            {connText}
-                        </span>
-                        <button id="logout" className="ghost" title="forget the token and sign in again" onClick={() => a.showGate()}>
-                            change token
-                        </button>
-                    </div>
-                </header>
+                <AppHeader ref={setHeaderEl} product="mesh control" conn={conn} onLogout={() => a.showGate()} />
 
                 <NavBar menuInto={headerEl} />
 
@@ -150,11 +114,12 @@ export default function App() {
                     {store.activeTab === "security" && <SecurityPage />}
                 </main>
 
-                <Toasts />
+                <Toasts toasts={a.toasts} onDismiss={a.dismissToast} />
             </div>
 
-            {/* #modal sits outside both views in index.html — always mounted, .hidden toggles it */}
-            <ModalHost />
-        </>
+            {/* #modal sits outside both views in index.html — where the always-mounted ModalHost was; the kit Modal
+                mounts only while open and unmounts on close, which is what returns focus to the opener (plan #66 P5) */}
+            {store.modalNode}
+        </ConfirmProvider>
     );
 }

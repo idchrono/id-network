@@ -7,7 +7,6 @@
 // /api/logs/download carrying the current filters.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LOGCONSOLE_SHARED } from "@shared/logconsole/version";
 import type { LogEntryRow } from "../types";
 import { openLogs, renderAuthed, settle, stubServer, LOG_SEED_KEY } from "./fakeServer";
 
@@ -25,6 +24,10 @@ afterEach(() => {
 const logUrls = (fetchMock: ReturnType<typeof stubServer>): string[] =>
     fetchMock.mock.calls.map(([u]) => String(u)).filter((u) => u === "/api/logs" || u.startsWith("/api/logs?"));
 const paramsOf = (url: string): URLSearchParams => new URLSearchParams(url.includes("?") ? url.slice(url.indexOf("?") + 1) : "");
+
+// Time-window preset chips are the kit ChipGroup now (plan #66 P6) — addressed by their text, the old `[data-preset]` is gone.
+const chip = (root: ParentNode, name: string): HTMLElement =>
+  [...root.querySelectorAll<HTMLElement>(".chips .chip")].find((b) => b.textContent === name)!;
 
 // The console's own controls (aria-labels/classes come from LogConsole.tsx; ids belong to the shared management strip).
 const qInput = () => document.querySelector('input[aria-label="contains"]')!;
@@ -91,7 +94,7 @@ describe("logs page (shared LogConsole host)", () => {
         const { fetchMock } = await renderAuthed({ "/api/logs": { entries: [], truncated: false } });
         await openLogs(); // mount call is #0 ("/api/logs"); every assertion below targets submitted calls
 
-        fireEvent.click(document.querySelector('[data-preset="custom"]')!); // time chip reveals the datetime-local pair
+        fireEvent.click(chip(document, "custom")!); // time chip reveals the datetime-local pair
         fireEvent.change(document.querySelector('input[aria-label="from (UTC)"]')!, { target: { value: "2026-10-19T13:35:23" } }); // non-zero seconds throughout — jsdom quirks aside, the wire form is what matters
         fireEvent.change(document.querySelector('input[aria-label="to (UTC)"]')!, { target: { value: "2026-10-19T14:12:37" } });
         fireEvent.change(qInput(), { target: { value: "handshake fail" } });
@@ -216,12 +219,5 @@ describe("logs page (shared LogConsole host)", () => {
         expect(downloadName.startsWith("server-logs-")).toBe(true);
         expect(revokeObjectURL).toHaveBeenCalledWith("blob:server-logs");
         clickSpy.mockRestore();
-    });
-});
-
-describe("@shared wiring (log-search-console Phase 0)", () => {
-    // Proves tsconfig paths + vite resolve.alias agree: this import only resolves if both point at src/IdNet.WebShared.
-    it("resolves modules from src/IdNet.WebShared through the @shared alias", () => {
-        expect(LOGCONSOLE_SHARED).toBe("logconsole-shared-v1");
     });
 });

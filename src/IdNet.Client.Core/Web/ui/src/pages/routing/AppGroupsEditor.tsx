@@ -21,10 +21,8 @@
 // (AppGroupHeaderRow) — drafts saved by the bar. Off keeps every group and app stored and editable: #app-rules-off says so, an off
 // group's member rows are dimmed (tr.off).
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import ApplyBadge from "../../components/ApplyBadge";
 import { appLocalWhy } from "../../components/GatewayOptions";
-import TableWrap from "../../components/TableWrap";
-import { TrashIcon } from "../../components/icons";
+import { ApplyBadge, Button, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppGroupDraft, AppsResponse } from "../../types";
@@ -113,9 +111,7 @@ export default function AppGroupsEditor() {
   if (!s.enabled) {
     return (
       <div id="app-groups-editor">
-        <div className="net-head sub">
-          <h3>App rules</h3>
-        </div>
+        <SectionHead className="sub" level={3} title="App rules" />
         <p id="app-groups-unavailable" className="dim hint">
           {s.reason}
         </p>
@@ -133,22 +129,22 @@ export default function AppGroupsEditor() {
     const label = labels.get(id); // gone from the inventory (uninstalled) or no inventory at all → the id alone
     return (
       // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — still a member, still removable
-      <tr key={g.uid + "/" + id} role="row" data-app={id} className={g.enabled === false ? "off" : undefined}>
-        <td role="cell" data-label="app">
+      <Tr key={g.uid + "/" + id} data-app={id} className={g.enabled === false ? "off" : undefined}>
+        <Td label="app">
           {label !== undefined && (
             <>
               <span>{label}</span>{" "}
             </>
           )}
           <span className="dim mono">{id}</span>
-        </td>
-        <td role="cell" data-label="" className="row-actions">
-          <button id={"app-remove-" + id} className="danger" aria-label={`remove ${label ?? id}`} title={`remove ${label ?? id} from ${g.name}`} disabled={inert} onClick={() => d({ type: "remove-app", groupUid: g.uid, app: id })}>
+        </Td>
+        <Td className="row-actions">
+          <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from ${g.name}`} disabled={inert} onClick={() => d({ type: "remove-app", groupUid: g.uid, app: id })}>
             <TrashIcon />
             <span className="btn-label">remove</span>
-          </button>
-        </td>
-      </tr>
+          </IconButton>
+        </Td>
+      </Tr>
     );
   };
 
@@ -161,17 +157,33 @@ export default function AppGroupsEditor() {
 
   return (
     <div id="app-groups-editor">
-      {/* a section head inside the Traffic rules sub-tab (the .net-head pattern, .sub = mid-card spacing) — its save / discard live on the sub-tab's bar */}
-      <div className="net-head sub">
-        <h3>
-          App rules
-          {/* when SAVED app-group edits take effect: Android at the next connect; Linux / macOS too for turning app groups on/off, live while on */}
-          <ApplyBadge kind="next-connect" />
-          {s.live && <ApplyBadge kind="live" />}
-        </h3>
+      {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
+      <SectionHead
+        className="sub"
+        level={3}
+        title={
+          <>
+            App rules
+            {/* when SAVED app-group edits take effect: Android at the next connect; Linux / macOS too for turning app groups on/off, live while on */}
+            <ApplyBadge kind="next-connect" />
+            {s.live && <ApplyBadge kind="live" />}
+          </>
+        }
+        actions={
+          <>
+            <Button id="new-app-group" variant="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
+              + new group
+            </Button>
+            {/* an app can only join an existing group — with none yet there is nowhere to put one, so the button waits for a group */}
+            <Button id="add-app" variant="ghost" disabled={inert || s.appGroups.length === 0} title={!s.appGroups.length ? "create an app group first" : undefined} onClick={() => setPicking(true)}>
+              + add app
+            </Button>
+          </>
+        }
+      >
         {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's badges */}
-        <label className="toggle-line section-switch">
-          <input
+        <SettingLine className="section-switch">
+          <Input
             type="checkbox"
             id="app-rules-enabled"
             checked={s.appRulesEnabled}
@@ -179,17 +191,9 @@ export default function AppGroupsEditor() {
             onChange={(e) => d({ type: "set-app-rules-enabled", on: e.target.checked })}
           />{" "}
           on
-        </label>
+        </SettingLine>
         <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device — ahead of the domain rules</span>
-        <span className="spacer"></span>
-        <button id="new-app-group" className="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
-          + new group
-        </button>
-        {/* an app can only join an existing group — with none yet there is nowhere to put one, so the button waits for a group */}
-        <button id="add-app" className="ghost" disabled={inert || s.appGroups.length === 0} title={!s.appGroups.length ? "create an app group first" : undefined} onClick={() => setPicking(true)}>
-          + add app
-        </button>
-      </div>
+      </SectionHead>
       {inert && (
         <p id="app-groups-inert" className="dim hint">
           {MESH_ONLY_HINT}
@@ -217,20 +221,14 @@ export default function AppGroupsEditor() {
         </p>
       )}
       <TableWrap>
-        <table id="app-groups" className="rt" role="table">
-          <thead role="rowgroup">
-            <tr role="row">
-              <th role="columnheader">app</th>
-              <th role="columnheader"></th>
-            </tr>
-          </thead>
-          <tbody role="rowgroup">{rows}</tbody>
-        </table>
+        <Table id="app-groups" columns={["app", ""]}>
+          {rows}
+        </Table>
       </TableWrap>
       {!s.appGroups.length && (
-        <p id="app-groups-empty" className="dim">
+        <EmptyState id="app-groups-empty">
           no app rules — every app follows the domain rules and the unmatched-traffic target.
-        </p>
+        </EmptyState>
       )}
       {showNewGroup && <NewAppGroupModal gwOpts={gwOpts} onCreated={(name) => setLastGroup(name)} onClose={() => setShowNewGroup(false)} />}
       {picking && defaultGroup && (

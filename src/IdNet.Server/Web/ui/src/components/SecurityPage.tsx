@@ -9,6 +9,7 @@
 // secret server-side, so no disable step is needed while 2FA is still off. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
 import { useEffect, useRef, useState } from "react";
+import { Button, Card, Field, Input, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead
 import { toCanvas } from "qrcode";
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
 import type { SecurityStatus, TotpSetupResponse } from "../api";
@@ -80,15 +81,15 @@ export default function SecurityPage() {
 
     if (!status) {
         return (
-            <div className="card page">
+            <Card page>
                 <h2>security</h2>
                 {errText ? <p className="error">{errText}</p> : <p className="dim">loading…</p>}
-            </div>
+            </Card>
         );
     }
 
     return (
-        <div className="card page">
+        <Card page>
             <h2>security</h2>
             <p id="security-status" className={status.enabled ? undefined : "warn"}>
                 {"Two-factor authentication: " + (status.enabled ? "enabled" : "disabled")}
@@ -99,9 +100,10 @@ export default function SecurityPage() {
             </p>
 
             {status.enabled && !setup && (
-                <div className="field" id="security-disable-form">
-                    <label htmlFor="security-disable-code">{"Disable — enter the current 6-digit code from your authenticator app"}</label>
-                    <input
+                // The row task 07 left raw: kit Field gained `id` (task 08) — the anchor id rides on the .field div,
+                // the label through htmlFor, the DOM byte-identical to the hand-written row it replaces.
+                <Field id="security-disable-form" htmlFor="security-disable-code" label="Disable — enter the current 6-digit code from your authenticator app">
+                    <Input
                         id="security-disable-code"
                         type="text"
                         inputMode="numeric"
@@ -111,23 +113,25 @@ export default function SecurityPage() {
                         value={disableCode}
                         onChange={(e) => setDisableCode(e.target.value)}
                     />
-                </div>
+                </Field>
             )}
 
             {!status.enabled && status.hasPendingSetup && !setup && (
-                <div className="mesh-card" id="security-pending">
-                    <h2>setup started — scan then confirm</h2>
+                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
+                <Section inset id="security-pending">
+                    <SectionHead title="setup started — scan then confirm" />
                     <p className="warn">A setup was generated but never confirmed, so two-factor authentication is still off.</p>
                     <p className="dim">The QR lived only in that dialog; generate a fresh one to start over — it replaces the pending secret.</p>
-                    <button className="primary" id="security-regenerate" disabled={busy} onClick={openSetup}>
+                    <Button variant="primary" id="security-regenerate" disabled={busy} onClick={openSetup}>
                         Generate new QR
-                    </button>
-                </div>
+                    </Button>
+                </Section>
             )}
 
             {setup && (
-                <div className="mesh-card" id="security-setup">
-                    <h2>scan this QR with your authenticator app</h2>
+                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
+                <Section inset id="security-setup">
+                    <SectionHead title="scan this QR with your authenticator app" />
                     <div className="qr-wrap">
                         {qrError === null ? (
                             <canvas ref={canvasRef} width={240} height={240} className="qr" id="security-qr" />
@@ -138,22 +142,21 @@ export default function SecurityPage() {
                     <p>
                         {"Or enter this secret manually: "}
                         <span className="mono" id="security-secret">{setup.secretBase32}</span>{" "}
-                        <button
-                            className="ghost"
+                        <Button
+                            variant="ghost"
                             id="security-copy"
                             onClick={() => void navigator.clipboard.writeText(setup.secretBase32).then(() => toast("secret copied"))}
                         >
                             copy
-                        </button>
+                        </Button>
                     </p>
                     {/* the plan's conscious self-lockout trade-off, stated loudly BEFORE confirming (plan AC) */}
                     <p className="warn" id="security-lockout-warning">
                         Warning: there are no backup codes. If you lose access to this authenticator app you must reach the
                         server host and restart it with --web-totp-reset to clear two-factor authentication.
                     </p>
-                    <div className="field">
-                        <label htmlFor="security-confirm-code">Confirm — type the current 6-digit code</label>
-                        <input
+                    <Field htmlFor="security-confirm-code" label="Confirm — type the current 6-digit code">
+                        <Input
                             id="security-confirm-code"
                             type="text"
                             inputMode="numeric"
@@ -163,23 +166,23 @@ export default function SecurityPage() {
                             value={confirmCode}
                             onChange={(e) => setConfirmCode(e.target.value)}
                         />
-                    </div>
-                </div>
+                    </Field>
+                </Section>
             )}
 
             <div className="btns">
                 {!status.enabled && !setup && !status.hasPendingSetup && (
-                    <button className="primary" id="security-enable" disabled={busy} onClick={openSetup}>
+                    <Button variant="primary" id="security-enable" disabled={busy} onClick={openSetup}>
                         Enable two-factor authentication
-                    </button>
+                    </Button>
                 )}
                 {setup && (
                     <>
-                        <button className="primary" id="security-confirm" disabled={busy || confirmCode.trim().length === 0} onClick={confirmEnable}>
+                        <Button variant="primary" id="security-confirm" disabled={busy || confirmCode.trim().length === 0} onClick={confirmEnable}>
                             Confirm and enable
-                        </button>
-                        <button
-                            className="ghost"
+                        </Button>
+                        <Button
+                            variant="ghost"
                             id="security-cancel"
                             disabled={busy}
                             onClick={() => {
@@ -188,18 +191,18 @@ export default function SecurityPage() {
                             }}
                         >
                             cancel
-                        </button>
+                        </Button>
                     </>
                 )}
                 {status.enabled && !setup && (
-                    <button className="primary" id="security-disable" disabled={busy || disableCode.trim().length === 0} onClick={disable}>
+                    <Button variant="primary" id="security-disable" disabled={busy || disableCode.trim().length === 0} onClick={disable}>
                         Disable
-                    </button>
+                    </Button>
                 )}
                 <p className="error" id="security-error">
                     {errText}
                 </p>
             </div>
-        </div>
+        </Card>
     );
 }

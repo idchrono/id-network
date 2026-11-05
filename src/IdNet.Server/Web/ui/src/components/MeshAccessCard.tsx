@@ -4,51 +4,29 @@
 // null-omitted) on mount and every 30 s, ClientsTable's refresh cadence; no SSE event exists for node state, so
 // polling is the sibling pattern.
 import { useEffect, useState } from "react";
+import { CopyButton, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; P4: the panel on the kit Section, its head on SectionHead
 import type { MeshStatus } from "../types";
 import { useAdmin } from "../store";
 
 // Pure view of one endpoint response — exported so all states can be rendered against mocked payloads without fetch/context.
 export function MeshStatusView({ status, reason }: { status: MeshStatus | null; reason?: string | null }) {
-    const [copied, setCopied] = useState(false); // join.tsx's copy-button pattern: 1500 ms "copied" flip on the button itself
-
     if (status === null) return <p className="dim">…</p>; // AddDeviceCard's placeholder until the first GET lands
     const url = status.overlayIp && status.port ? `http://${status.overlayIp}:${status.port}` : "";
 
     if (status.state === "up" && url) {
-        // join.tsx copy() verbatim incl. the execCommand fallback — the mesh URL is plain http, where clipboard needs it too.
-        const copy = () => {
-            const done = () => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1500);
-            };
-            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, done);
-            else {
-                const i = document.createElement("input");
-                document.body.appendChild(i);
-                i.value = url;
-                i.select();
-                try {
-                    document.execCommand("copy");
-                } catch {
-                    /* leave the selectable text as the fallback */
-                }
-                i.remove();
-                done();
-            }
-        };
+        // join.tsx's copy-button pattern via the kit CopyButton: clipboard API + execCommand fallback for the
+        // plain-http mesh URL, 1500 ms "copied" flip on the button itself.
         return (
             <>
                 <div className="mesh-url-row">
-                    <span className="mono">{url}</span>
-                    <button id="mesh-copy" className="ghost" onClick={copy}>
-                        {copied ? "copied" : "copy"}
-                    </button>
+                    <Text tone="mono">{url}</Text>
+                    <CopyButton id="mesh-copy" text={url} />
                 </div>
                 {/* task 04's reminder, verbatim: full admin — same token as loopback */}
                 <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
                 {/* the same node is the internet exit (plan server-embedded-exit-node step 2.3's wording, same overlayIp as the URL) */}
                 <p className="dim">
-                    internet exit: <span className="mono">{status.overlayIp}</span> — natted egress from this server.
+                    internet exit: <Text tone="mono">{status.overlayIp}</Text> — natted egress from this server.
                 </p>
             </>
         );
@@ -89,9 +67,11 @@ export default function MeshAccessCard() {
     }, [api]);
 
     return (
-        <div id="mesh-access" className="mesh-card">
-            <h2>mesh access</h2>
+        // plan #66 P4: the .mesh-card chrome is the kit page Section (the flow gap under the clients card stays
+        // app-side, on #mesh-access in style.css), the head the kit SectionHead
+        <Section id="mesh-access">
+            <SectionHead title="mesh access" />
             <MeshStatusView status={status} reason={reason} />
-        </div>
+        </Section>
     );
 }

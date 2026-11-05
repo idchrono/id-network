@@ -17,13 +17,13 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Server (`server/`)
 
-* [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.
+* [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.
 * [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.
 * [Proxy on the mesh IP (SOCKS5 + HTTP)](server/socks-proxy.md) — Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 
 ## Clients (`clients/`)
 
-* [Linux desktop client (idnet-client-linux)](clients/desktop-client.md) — Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.
+* [Linux desktop client (idnet-client-linux)](clients/desktop-client.md) — Linux desktop client: profiles, embedded React web UI (every primitive from the shared `@idnet/ui` kit), service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.
 * [macOS client (idnet-client-mac)](clients/macos-client.md) — macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.
 * [Windows client (idnet-client-win)](clients/windows-client.md) — Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 * [Android client (IdNet.Client.Droid)](clients/android-client.md) — .NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.
@@ -55,7 +55,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: observability (`features/observability/`)
 
-* [Log storage + incident analysis (client & server)](features/observability/file-logging.md) — Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
+* [Log storage + incident analysis (client & server)](features/observability/file-logging.md) — Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole (part of `@idnet/ui` since #66).
 * [Diagnostics ("doctor")](features/observability/diagnostics-doctor.md) — Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 
 ## Feature: port forwarding (`features/port-forwarding/`)

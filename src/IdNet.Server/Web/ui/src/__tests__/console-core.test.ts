@@ -1,10 +1,10 @@
-// Core logic of the shared log console (@shared/logconsole) exercised from THIS SPA's suite — the identical table runs in the server UI too,
+// Core logic of the kit log console (@idnet/ui logconsole) exercised from THIS SPA's suite — the identical table runs in the server UI too,
 // proving one set of sources compiles and behaves the same under both hosts' strict tsconfigs (plan log-search-console, task 05).
 import { describe, expect, it } from "vitest";
-import { ALL_LEVELS, buildParams, defaultQueryState, parseQuery, resolveWindow, serializeQuery } from "@shared/logconsole/queryState";
-import type { ConsoleQueryState } from "@shared/logconsole/queryState";
-import { highlight } from "@shared/logconsole/highlight";
-import type { PageParams, PageResult, WireLogEntry } from "@shared/logconsole/types";
+import { ALL_LEVELS, buildParams, defaultQueryState, parseQuery, resolveWindow, serializeQuery } from "@idnet/ui";
+import type { ConsoleQueryState } from "@idnet/ui";
+import { highlight } from "@idnet/ui";
+import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 
 const NOW = Date.parse("2026-10-19T12:34:56.789Z"); // fixed fake clock for all window math below
 const msg = "Timeout ERROR retry err again"; // lowercase "err" only at index 20; "ERROR" uppercased at 8..12

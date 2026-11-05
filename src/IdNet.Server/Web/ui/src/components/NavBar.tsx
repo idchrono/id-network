@@ -1,4 +1,4 @@
-import { NavBar as KitNavBar } from "@idnet/ui";
+import { Button, NavBar as KitNavBar } from "@idnet/ui";
 import { useAdmin } from "../store";
 import type { TabId } from "../store";
 
@@ -27,9 +27,9 @@ export default function NavBar({ menuInto }: { menuInto?: HTMLElement | null }) 
             onSelect={(id) => setTab(id as TabId)}
             menu={{
                 footer: (
-                    <button className="ghost" title="forget the token and sign in again" onClick={() => showGate()}>
+                    <Button variant="ghost" title="forget the token and sign in again" onClick={() => showGate()}>
                         change token
-                    </button>
+                    </Button>
                 ),
             }}
             menuInto={menuInto}

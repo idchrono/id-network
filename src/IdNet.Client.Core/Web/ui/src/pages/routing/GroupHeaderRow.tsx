@@ -10,8 +10,7 @@
 import { useEffect, useState } from "react";
 import { LocalExitOption, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
-import { ChevronDownIcon, ChevronRightIcon } from "../../components/icons";
-import { useConfirm } from "../../components/Confirm";
+import { Badge, Button, ChevronDownIcon, ChevronRightIcon, Input, Select, Td, TrSection, useConfirm } from "@idnet/ui";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
 import { nextUid } from "../../utils";
@@ -52,12 +51,12 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
 
   return (
     // a section header in the compact card layout (.rt-section) — the member rows below it are the cards
-    <tr className={"er-group rt-section" + (g.enabled === false ? " off" : "")} role="row">
-      <td role="cell" data-label="" colSpan={3}>
+    <TrSection className={"er-group" + (g.enabled === false ? " off" : "")}>
+      <Td colSpan={3}>
         <div className="er-group-cell">
           {/* mousedown preventDefault keeps the name input's focus, so a toggle click never commits an in-progress rename via blur */}
-          <button
-            className="ghost"
+          <Button
+            variant="ghost"
             aria-label={(collapsed ? "expand group " : "collapse group ") + g.name}
             title={collapsed ? `show ${g.name}'s rules` : `hide ${g.name}'s rules`}
             aria-expanded={!collapsed}
@@ -66,8 +65,8 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
           >
             {collapsed ? <ChevronRightIcon /> : <ChevronDownIcon />}
             <span className="btn-label">{(collapsed ? "expand group " : "collapse group ") + g.name}</span>
-          </button>
-          <input
+          </Button>
+          <Input
             type="checkbox"
             id={"group-enabled-" + g.uid}
             className="group-switch"
@@ -77,7 +76,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             disabled={inert}
             onChange={(e) => d({ type: "set-group-enabled", uid: g.uid, on: e.target.checked })}
           />
-          <input
+          <Input
             className="er-gname mono"
             aria-label="group name"
             value={nameDraft}
@@ -90,9 +89,9 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
               if (e.key === "Enter") e.currentTarget.blur(); // Enter commits, like the DOM "change" event
             }}
           />
-          {g.enabled === false && <span className="badge group-off">off</span>}
+          {g.enabled === false && <Badge className="group-off">off</Badge>}
           <span className="dim">→</span>
-          <select
+          <Select
             className="er-gateway er-ggw"
             aria-label={`exit-node for group ${g.name}`}
             value={g.gateway}
@@ -105,9 +104,9 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
                 {o.label}
               </option>
             ))}
-          </select>
-          <button
-            className="ghost"
+          </Select>
+          <Button
+            variant="ghost"
             disabled={inert}
             onClick={() => {
               if (collapsed) onToggle(); // a fresh empty-pattern row must be VISIBLE where it lands — unfold this block in the same click
@@ -115,18 +114,18 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
             }}
           >
             + pattern
-          </button>
-          <button className="ghost" aria-label={`move group ${g.name} up`} disabled={inert || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
+          </Button>
+          <Button variant="ghost" aria-label={`move group ${g.name} up`} disabled={inert || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
             ↑
-          </button>
-          <button className="ghost" aria-label={`move group ${g.name} down`} disabled={inert || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
+          </Button>
+          <Button variant="ghost" aria-label={`move group ${g.name} down`} disabled={inert || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
             ↓
-          </button>
-          <button className="danger ghost" disabled={inert} onClick={() => void deleteGroup()}>
+          </Button>
+          <Button variant="danger" className="ghost" disabled={inert} onClick={() => void deleteGroup()}>
             delete group
-          </button>
+          </Button>
         </div>
-      </td>
-    </tr>
+      </Td>
+    </TrSection>
   );
 }

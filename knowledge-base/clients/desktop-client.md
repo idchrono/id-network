@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-04T18:03:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:00:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -95,13 +95,22 @@ sources:
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: page-layout CSS + client overrides — design tokens moved to packages/ui/src/themes.css (#52); the nav strip rules left style.css for packages/ui/src/ui.css (#57) and collapsed into one .tab-bar/.tab set there (#60); unified .net-head card heads, wide-screen two-column grid on Firewall only + sticky connect bar (@media min-width:1200px; Connection/Routing/DNS/Updates/Logs/Statistics stay single column), the client's id-specific compact block (bottom-fixed connect bar, toast lift, exit-rule/capture band fixes)
+    title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the wide-screen Firewall grid, the id-specific compact block) with zero rules byte-identical to the kit sheets or the server SPA
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
   - id: idnet-ui-kit
     resource: packages/ui/src/themes.css
-    title: '@idnet/ui (source-only workspace) — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree) + ui.css shared component rules incl. ONE client-look .tab-bar/.tab nav-strip set, .subtabs and the compact ☰ menu CSS (#57; unified in #60) + Button/Input/Field/NavBar primitives + Sparkline and its two .sparkline rules (#61)'
+    title: '@idnet/ui (source-only workspace), the ONLY home of web-UI primitives since plan #66 — themes.css the one token home (dark :root default, OS light via prefers-color-scheme on :root:not([data-theme]), data-theme pins any subtree, --w-card 480px) + ui.css with every shared component rule by zone + responsive.css + components/ + logconsole/ + format.ts; the drifted pairs merged to one look (flat Badge, frameless Table, client header/.net-head tokens, client toast behaviour)'
+  - id: plan-ui-unify
+    resource: https://github.com/idchrono/id-network/issues/66
+    title: "Unify the web-UI primitives in @idnet/ui and Storybook — one component, one look, no client/server duplicates (@shared folded into the kit, per-app Modal/Toasts/Gate/Sparkline/format copies deleted)"
+  - id: ui-kit-barrel
+    resource: packages/ui/src/index.ts
+    title: the kit barrel — atoms, forms, status, containers, overlays, shell + NavBar/Button/Input/Field/Sparkline, the LogConsole family and fmtBytes/fmtRate/relTime; never imports CSS (consumers load themes.css → ui.css → responsive.css, then their own style.css)
+  - id: ui-kit-readme
+    resource: packages/ui/README.md
+    title: the kit inventory + "Adding a primitive" recipe + the anti-divergence rule (#66 P7) — one primitive renders one look, a difference is a variant in ui.css or it does not exist, app-side geometry overrides of a kit component are forbidden, stories cover both toolbar themes, shared class hooks rename only together with responsive.css and both sweep tests; documents the AC6 grep exclusions (kit internals, __tests__, the public downloads.tsx)
   - id: plan-nav-tabs-kit
     resource: https://github.com/idchrono/id-network/issues/57
     title: Move the navigation bar and tab strips to @idnet/ui with Storybook stories (kit TabBar, PageMenu moved into the kit, nav CSS consolidated into ui.css)
@@ -116,10 +125,10 @@ sources:
     title: "Universal Sparkline chart primitive in @idnet/ui with Storybook stories (kit Sparkline + .sparkline rules in ui.css; the apps' own sparklines not migrated yet)"
   - id: ui-sparkline
     resource: packages/ui/src/components/Sparkline.tsx
-    title: 'kit Sparkline (#61) — presentational inline-SVG sparkline: data | series on ONE shared [min, max], optional area fill, timestamps/from/to time axis with gap polyline breaks + flat tick for isolated points, null holes never interpolated, renders nothing without a valid sample; the two .sparkline rules live in ui.css'
+    title: 'kit Sparkline (#61) — presentational inline-SVG sparkline: data | series on ONE shared [min, max], optional area fill, timestamps/from/to time axis with gap polyline breaks + flat tick for isolated points, null holes never interpolated, renders nothing without a valid sample; the two .sparkline rules live in ui.css; since plan #66 P3 both apps render their charts through it (the client store-bound wrapper and the server hand-rolled Spark are gone)'
   - id: responsive-css
-    resource: src/IdNet.WebShared/responsive/responsive.css
-    title: shared responsive layer imported first by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, compact toast rules (page-menu + nav-hiding CSS moved to ui.css, #57)
+    resource: packages/ui/src/responsive.css
+    title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported right after ui.css by both SPAs — compact/medium zones, coarse-pointer touch sizing, modal max-height + compact full-screen sheets, card tables (table.rt), .btn-label, compact toast rules (page-menu + nav-hiding CSS lives in ui.css, #57)
   - id: responsive-conventions-test
     resource: src/IdNet.Client.Core/Web/ui/src/__tests__/responsive-conventions.test.tsx
     title: markup-convention sweep over every page — table.rt + ARIA roles, td[data-label] = column header, icon buttons named by .btn-label / aria-label
@@ -369,7 +378,7 @@ see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
 `#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the update source, connected or not) and an **Update sources** section — the single announcement-fed source as one read-only row (`#update-source`, mono URL) with an "HTTP — not protected by TLS" badge on an `http://` root and a no-source hint until the first connect (plan #53: the source list and its `POST /api/update/sources[/select|/remove]` editing routes are gone), [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
 
-and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab): the shared management strip (`LogManagement`, `src/IdNet.WebShared/logconsole/`, alias `@shared`) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
+and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab, plan #66 P4/P6 renders it as the kit `Card page` strip): the shared management strip (`LogManagement`, `@idnet/ui`'s `src/logconsole/` since #66 P6) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row
 (`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while Connection (hero, sticky
@@ -379,29 +388,48 @@ width everything is single-column; `style.css` media block). Tablets and phones 
 
 ### SPA architecture (`Web/ui/src`)
 
-- **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57), unified `NavBar` [#60](https://github.com/idchrono/id-network/issues/60)).** The app is one of three
+- **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57) + [#60](https://github.com/idchrono/id-network/issues/60); full adoption [#66](https://github.com/idchrono/id-network/issues/66)).** The app is one of three
   npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo
-  root (`npm ci`, single root lockfile). `packages/ui` (`@idnet/ui`, source-only) owns the design tokens
-  (`themes.css` — the one home: dark `:root` default, OS light via `prefers-color-scheme`, `data-theme` pins any
-  subtree) and the shared `button`/`input`/`.field` rules plus — since #57 — the nav strip and compact ☰ menu CSS
-  (`ui.css`), plus the `Button`/`Input`/`Field` primitives (pilot-migrated call sites: the connect-bar
-  toggle, the profile name field) and the `NavBar` component (#60, `git mv` from `TabBar`, with `PageMenu` folded into
-  it as its compact form): one dumb presentational component — `App.tsx` renders the single `<NavBar items={NAV} …
-  menu menuInto={headerEl}>` whose canonical strip is `nav.tab-bar > button.tab[.active][aria-current=page]` (the old
-  `nav#navbar` markup and the `TabBar` vocabulary props are gone, the class names stay as styling/test hooks, the
-  `data-page` attrs ride via per-item `attrs`, the Routing `UnsavedDot` badge via `badge`), the Routing sub-tab strip
-  is the same component in `role="tablist"` mode (`tag="div" className="subtabs"`, buttons `role="tab"` +
-  `aria-selected`, no `aria-current`), and `menu`/`menuInto` add the compact ☰ toggle + backdrop + sheet portaled into
-  the `<header>`; the host keeps page + hash wiring); `main.tsx` imports
-  `@idnet/ui/themes.css` → `@idnet/ui/ui.css` → `@shared` css → `style.css`, which keeps page layout + client
-  overrides; further components migrate incrementally (recipe in `packages/ui/README.md`). `@shared`
-  (`src/IdNet.WebShared`) now holds `logconsole/` + `responsive/responsive.css` only. One **local Storybook** renders
-  the kit with a theme switch (`npm run storybook` at the repo root, :6006), one `ui/NavBar` story family
-  (`Default`/`Dirty`/`Focus`, `SubTabs`/`SubTabsFocus`, `CompactClosed`/`CompactOpen`/`CompactDirty`) — not published, no CI.
-  Plan [#61](https://github.com/idchrono/id-network/issues/61) added the pure presentational `Sparkline` primitive
-  (`ui/Sparkline`: `Default` with live Controls, `AreaFill`, `TwoSeries`, `Tones`, `Gaps`, `TimeAxis`, `Empty`,
-  `DashboardCards`) plus its two `.sparkline` rules in `ui.css`; the app's own `components/Sparkline.tsx` stays the
-  store-bound hero rate chart — not migrated onto the primitive (follow-up candidate).
+  root (`npm ci`, single root lockfile). `packages/ui` (`@idnet/ui`, source-only) is the **only** home of web-UI
+  primitives: `themes.css` (the one token home — dark `:root` default, OS light via `prefers-color-scheme`, `data-theme`
+  pins any subtree; the spacing/type/radius scales and, since #66, `--w-card: 480px`), `ui.css` (every shared component
+  rule, zoned base/type · token gate · header + `.net-head` · table · card/modal · toasts · nav strip + compact ☰ menu ·
+  Sparkline · P1 atoms · forms · P3 status · P4 containers · P5 overlays (the shell renders off the gate/header rules)), `responsive.css` (the compact/medium/touch layer, moved into the kit in #66 P0) and `components/` + `logconsole/` +
+  `format.ts`. The primitives arrive by family: **atoms** (`TableWrap`, `Text`, `Hint`, `Icon`/`IconButton` + the icon
+  set, `CopyButton` + `copyText`/`useCopyText`, `MonoBlock`, `ChipGroup`, `Spinner`, `ModalFooter`, `EmptyState`),
+  **forms** (`Select`, `Textarea`, `Checkbox`, `FieldRow`, `SettingLine`, `ReadOnlyLine`, wider `Field` — the kit owns the
+  select/textarea control box at element level, so no app stylesheet carries an id- or bare-element sizing rule for them), **status** (`Badge`
+  flat with the `neutral|accent|warn|err` tones, `ApplyBadge`, `Dot` + `ConnState` CSS discs, `StatTile`),
+  **containers** (`Card` — with the `page` variant and `element="form"`, `Section`/`Section.inset`, `SectionHead`, and
+  the table family `Table`/`Th`/`Tr`/`Td`/`TrSection`, which **emit the compact-card contract themselves** —
+  `class="rt"`, the ARIA roles and `td[data-label]` — so no app file writes those attributes by hand), **overlays**
+  (the canonical `Modal` with the client's a11y set, `ConfirmProvider` + `useConfirm`, `Toasts` + `useToasts`,
+  `Overlay`, `Banner`) and **shell** (`AppHeader`, `TokenGate`) — plus `NavBar`, `Button`/`Input`/`Field` and
+  `Sparkline`, which both apps' own rate and history charts now render through (#66 P3; the client's store-bound
+  `components/Sparkline.tsx` and the server's hand-rolled `Spark` are gone). Plan #66 resolved every divergence to one
+  look — the 480 px card behind `--w-card`, flat badges, frameless tables (`th`/`td` on spacing tokens, no `th`
+  background, the server tabs wrapped in `Card page`), the client's `.net-head`/`header` token metrics, the client's
+  toast behaviour for both apps (4.2 s info, `×N` folding, sticky errors, `aria-live`) and light-aware `join`/`downloads`
+  pages. `main.tsx` imports `@idnet/ui/themes.css` → `@idnet/ui/ui.css` → `@idnet/ui/responsive.css` (the LogConsole
+  family carries its own component-local `LogConsole.css`) → `style.css`, which keeps page layout plus client-only
+  extras (`button.big`, the hero, statistics, diagnostics, the wide-screen Firewall grid, the id-specific compact block)
+  and shares **zero** byte-identical rules with the kit sheets — the surviving same-selector rules are documented host
+  margins/gaps (`.sparkline`, `.row-actions button`). `@shared` (`src/IdNet.WebShared`) is **gone**: its folder, its
+  Vite/tsconfig alias and its wiring test were deleted when the LogConsole family moved into the kit (#66 P6). One
+  **local Storybook** renders the kit at the repo root (`npm run storybook`, :6006) with **exactly one `ui/<Name>` entry
+  per primitive — 41 titles**, every state checked under both toolbar themes, no Client/Server twin entries — not
+  published, no CI. The rule that keeps it that way (and the migration recipe) is in `packages/ui/README.md`: one
+  primitive renders one look, a difference is a variant in `ui.css` or it does not exist, app-side geometry overrides of
+  a kit component are forbidden, and the shared class hooks (`btns`, `rt`, `btn-label`, `data-label`, `.chips`/`.chip`,
+  `#modal`/`#modal-card`, `#confirm-*`) rename only together with `responsive.css` and both sweep tests.
+- **Nav strips (`NavBar`, #57 + #60).** One dumb presentational component, `App.tsx` rendering the single
+  `<NavBar items={NAV} … menu menuInto={headerEl}>` whose canonical strip is
+  `nav.tab-bar > button.tab[.active][aria-current=page]` (the old `nav#navbar` markup and the `TabBar` vocabulary props
+  are gone, the class names stay as styling/test hooks, the `data-page` attrs ride via per-item `attrs`, the Routing
+  `UnsavedDot` badge via `badge`), the Routing sub-tab strip being the same component in `role="tablist"` mode
+  (`tag="div" className="subtabs"`, buttons `role="tab"` + `aria-selected`, no `aria-current`), and `menu`/`menuInto`
+  adding the compact ☰ toggle + backdrop + sheet portaled into the `<header>`; the host keeps page + hash wiring (the
+  page menu is covered under [Responsive layout](#responsive-layout-phones-tablets-touch)).
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
@@ -432,14 +460,17 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
    and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
   `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
   `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
-  `.net-head` pattern (title left, actions right).
+  `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
-  (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), `components/` (`Modal` — `role="dialog"`, focus trap, Escape, focus
-  restore; `useConfirm()` from `Confirm.tsx` instead of `window.confirm`; deduped `Toasts` where errors stay until
-  dismissed; `TableWrap`; collapsible `Hint`; `RestartOverlay` after `POST /api/update/run`). Exit-rule rows carry a
+  (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), and the
+  two page-level components the app still owns — `components/GatewayOptions.tsx` and `components/UnsavedDot.tsx`.
+  Everything else shared is a kit primitive (#66): the `Modal` (`role="dialog"`, focus trap, Escape, focus restore),
+  `useConfirm()` instead of `window.confirm`, the `Toasts` stack (identical repeats folded to `×N`, errors sticky until
+  dismissed), `TableWrap`, the collapsible `Hint`, the `Overlay` the restart flow shows after `POST /api/update/run` and
+  the `Banner` the reconnect strip renders. Exit-rule rows carry a
   client-only `uid` (React key, never sent — `utils.ts` `wireExitNodes` builds the wire body). The Firewall peer list has
-  search, all/online/blocked chips and an "online first" sort (kept in `localStorage`); a `prefers-color-scheme: light`
-  theme overrides the CSS variables (the token home is `@idnet/ui`'s `themes.css` since #52).
+  search, all/online/blocked chips (kit `ChipGroup`) and an "online first" sort (kept in `localStorage`); the light theme
+  is the `prefers-color-scheme` block of `@idnet/ui`'s `themes.css` (the token home since #52).
 - **The ping badge (tiny subscriber).** `StatusHero`'s `HeroPing` subscribes to exactly the live session's ping slice
   (`x.stats?.session ? x.stats.ping ?? null : null`, `shallowEqual`) and lives in the hero's head next to the rates —
   the hero itself never reads it (isolation pinned by `__tests__/render-isolation.test.tsx` alongside the rates case).
@@ -447,8 +478,8 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
   (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
   control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
-- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from `components/ApplyBadge.tsx` — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers (`data-apply` + per-kind classes stay as CSS/test hooks): `live` (DNS observation / observe-only capture, auto-update), `next connect` (Routing mode, transport, DNS card, local subnets), `on save` (the Traffic rules working set: app groups, domain groups and rules, and their on/off switches) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
-  records a reconnect reason; `components/ReconnectBanner.tsx` then shows "settings changed — reconnect to apply (…)" listing
+- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (DNS observation / observe-only capture, auto-update), `next connect` (Routing mode, transport, DNS card, local subnets), `on save` (the Traffic rules working set: app groups, domain groups and rules, and their on/off switches) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
+  records a reconnect reason; the `ReconnectBanner` in `App.tsx` — the kit `Banner` strip (`role="status"`) plus the app's reasons and action — then shows "settings changed — reconnect to apply (…)" listing
   the reasons (`DNS`, `local subnets`, `routing mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
   connect, ~20 s deadline). The `routing mode` reason is derived (`routeModePending`: the live `/api/state.routeMode` vs the
   mode the next connect would run after the Android fallback for target "this device" without a tunnel app — `nextConnectRouteMode`, which reads the SAVED active app groups — App rules on AND the group on —, so an unsaved draft never raises it), so picking the live mode back clears it; the banner renders only while connected and clears when the next session connects.
@@ -479,9 +510,10 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
 ### Responsive layout (phones, tablets, touch)
 
 The same bundle serves desktop browsers, phone/tablet browsers on the LAN and the [Android](android-client.md) WebView. The
-width-dependent rules live in a layer **shared with the server admin SPA** — `src/IdNet.WebShared/responsive/responsive.css`
-(aliased as `@shared`, imported FIRST in `main.tsx` so an app rule of equal specificity wins; overrides of app base rules are
-lifted with a leading `:root`, never `!important`) — plus an id-specific compact block at the end of the client's `style.css`.
+width-dependent rules live in a layer **shared with the server admin SPA** — `@idnet/ui/responsive.css`
+(`packages/ui/src/responsive.css`, the kit since plan #66 P0), imported in `main.tsx` right after `ui.css` and before the app
+stylesheet so an app rule of equal specificity wins; overrides of app base rules are
+lifted with a leading `:root`, never `!important` — plus an id-specific compact block at the end of the client's `style.css`.
 Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no longer in that layer but in the kit's
 `packages/ui/src/ui.css`, next to the components they style; #60 reduced the hiding rule to
 `:root .tab-bar, header > h1, header #ver, header #logout { display: none }` (one strip class for both apps' navbars).
@@ -512,7 +544,9 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
   traffic rules show the `•` on the Routing item (the `NAV` badge) and, while another page is open, on the toggle itself
   (`menu.dirty`).
 - **Card tables.** Every `<table>` is a `table.rt` with explicit ARIA roles (`table`/`rowgroup`/`row`/`columnheader`/`cell` —
-  compact sets `display:block`, which drops native table semantics). Each `td` carries `data-label` = its column's header
+  compact sets `display:block`, which drops native table semantics). Since plan #66 P4 no app file writes any of that by
+  hand: the kit table family (`Table`/`Th`/`Tr`/`Td`/`TrSection`) emits `class="rt"`, the roles and the labels itself
+  (`ui/Table › Emitted Contract` shows the HTML), and `TrSection` adds the `.rt-section` group band. Each `td` carries `data-label` = its column's header
   text (`""` for header-less action/checkbox columns); compact hides the `thead` visually (kept for assistive tech) and turns
   each row into a card of "LABEL … value" lines drawn from `data-label`. Group/family header rows (exit-rule groups, capture
   families) are `tr.rt-section` and render as bold section headings between the cards. Icon-only buttons carry a
@@ -520,9 +554,9 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
   `src/__tests__/responsive-conventions.test.tsx` sweeps every page (and the Routing sub-tabs) with seeded data and
   fails on a table without `rt`/roles, a `td` whose `data-label` does not match its column header, or a button with no
   visible text and neither a `.btn-label` nor an `aria-label` — new tables and icon buttons must follow the convention.
-- **Modals / sheets.** At every width a modal card is capped at the viewport height (`100dvh`, `100vh` fallback) and
+- **Modals / sheets.** At every width a modal card (the kit `Modal`, `#modal`/`#modal-card`) is capped at the viewport height (`100dvh`, `100vh` fallback) and
   scrolls inside, so a long form or an open soft keyboard never pushes it off-screen. In compact the card becomes a
-  full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom. The token gate and the restart overlay are not modals and keep their floating card.
+  full-screen sheet whose `.btns` action row is `position: sticky` at the sheet bottom. The kit `TokenGate` and the kit `Overlay` (restart) are not modals and keep their floating card.
 - **Compact Connect bar.** `#connect-bar` is `position: fixed` at the viewport bottom (`--connect-bar-h` 60 px + the
   safe-area inset; profile picker flexes, Connect keeps its width); `#page-connection` reserves that much bottom padding,
   and toasts stack above the bar while the Connection page is shown. Elsewhere it is hidden with its page.
