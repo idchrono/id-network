@@ -3,8 +3,10 @@
 // fetchers. All query/window/hash logic lives in ./queryState; match ranges in ./highlight; wire shapes in ./types — this file only
 // orchestrates controls state, paging and rendering. Semantics kept from the server card: manual-trigger searches ONLY (submit button /
 // Enter), mount fires exactly one load, errors are the server's own message text verbatim, truncated is a flag-only banner ("more entries
-// exist past them"). Kit primitives do the shared vocabulary (plan #66): the time presets are the kit ChipGroup; the console's own
-// compact facets (level checkboxes, ci/re/follow, search/prev/next/load-older) keep their `.log-console-*` looks in LogConsole.css.
+// exist past them"), and a committed filtered search that returned zero rows shows a dim no-match note instead of a blank strip — the
+// three states are mutually exclusive by construction. Kit primitives do the shared vocabulary (plan #66): the time presets are the kit
+// ChipGroup; the console's own compact facets (level checkboxes, ci/re/follow, search/prev/next/load-older) keep their `.log-console-*`
+// looks in LogConsole.css.
 //
 // Virtualization: hand-rolled fixed-height windowing (~50 LOC below) — rows are LOG_ROW_HEIGHT px with nowrap + per-row x-scroll, the list
 // renders only [scrollTop/ROW − OVERSCAN, (scrollTop+viewH)/ROW + OVERSCAN] between two spacer divs. jsdom reports clientHeight 0, so an
@@ -316,6 +318,13 @@ export function LogConsole(props: LogConsoleProps) {
   const shownMatches = matchIndex !== null && matchIndex < matchInfo.total ? matchIndex + 1 : 0;
   const visible = entries.slice(start, end);
 
+  // No-match note: only a committed search whose filters can actually exclude rows (q/exclude/time window/level subset — buildParams
+  // normalizes an empty level selection back to "all", ci/re are flags on q, not filters) that came back empty with no error and no
+  // truncation. An unfiltered first load or follow-mode empty tail stays silent; the error line and truncated banner win, never together.
+  const hasCommittedFilters = committed.q !== "" || committed.exclude !== "" || committed.preset !== null
+    || (committed.levels.length > 0 && committed.levels.length < ALL_LEVELS.length);
+  const showNoMatch = hasCommittedFilters && entries.length === 0 && errText === "" && !truncated;
+
   return (
     <div className="log-console">
       {/* controls commit ONLY on submit (button click or Enter in a field) — no debounce auto-search anywhere */}
@@ -368,6 +377,7 @@ export function LogConsole(props: LogConsoleProps) {
           <button type="button" className="log-console-next" aria-label="next match" disabled={matchInfo.total === 0} onClick={() => cycle(1)}>next</button>
         </div>
       )}
+      {showNoMatch && <p className="log-console-no-match">no entries match — relax the filters.</p>}
 
       {/* tabIndex so Enter/Shift+Enter can cycle matches while results are focused; rows stay fixed-height for the window math */}
       <div ref={listRef} className="log-console-list" tabIndex={0} onScroll={measure} onKeyDown={onListKeys}>

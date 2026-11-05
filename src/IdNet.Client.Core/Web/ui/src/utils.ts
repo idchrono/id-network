@@ -593,6 +593,52 @@ export function lanCollisionWarning(peers: PeerInfo[] | null | undefined): strin
   return hits.length ? `overlapping advertised LANs: ${hits.join("; ")} — longest prefix wins, exact ties fall to directory order` : null;
 }
 
+// ---- inline CIDR / DoH draft validation (plan 72-state-to-action task 07) --------------
+// Client mirrors of the server's acceptance and its EXACT refusal wordings — RoutingSettings.SetAdvertisedSubnets
+// (LanCidr.TryParse + ValidatePolicy) and SetDns (DohProviders) — so a bad draft is flagged under the field with the
+// same text its 400 carried, and a save the server would refuse is never sent. Empty segments are skipped, like the
+// server skips them: clearing a field stays legal.
+
+// One comma-separated segment through LanCidr's two gates: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 (parse),
+// then the /8 floor and the CGNAT overlay floor (policy, quoting the canonical masked CIDR like the server does).
+function checkCidrSegment(raw: string): string | null {
+  const bad = () => `'${raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw);
+  if (!m) return bad(); // a bare IP or a missing/garbled prefix is no CIDR, same refusal as the server's parse step
+  const o = [+m[1], +m[2], +m[3], +m[4]];
+  if (o.some((x) => x > 255)) return bad();
+  const p = +m[5];
+  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side, not a policy refusal
+  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
+  const mask = p >= 32 ? 0xffffffff : (0xffffffff << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
+  const net = (ip & mask) >>> 0; // the canonical network address (host bits masked), quoted by the policy refusals
+  if (p < 8) return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': prefix /${p} is too broad — advertised subnets must be at least /8`;
+  const overlayNet = 0x64400000; // 100.64.0.0 — the mesh overlay block 100.64.0.0/10…
+  const overlaySize = 1 << 22; // …and its size; interval overlap like LanCidr.OverlapsOverlay (doubles: 2^32 is exact)
+  if (net < overlayNet + overlaySize && overlayNet < net + 2 ** (32 - p))
+    return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': overlaps the mesh overlay space 100.64.0.0/10 — that range carries peer-to-peer traffic and cannot be advertised as a LAN`;
+  return null;
+}
+
+// A comma-separated CIDR draft (both routing cards): null when every typed segment parses and passes the policy.
+export function validateCidrList(draft: string): string | null {
+  for (const seg of draft.split(",")) {
+    const raw = seg.trim();
+    if (!raw) continue;
+    const err = checkCidrSegment(raw);
+    if (err) return err;
+  }
+  return null;
+}
+
+// The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
+// be an https URL — the refusal below is SetDns's 400 verbatim. (The server's DohProviders.Resolve also admits http://;
+// the UI deliberately holds custom endpoints to https, so an http draft is flagged with that same wording.)
+export function validateDohUrl(url: string): string | null {
+  const t = url.trim();
+  return !t || t.toLowerCase().startsWith("https://") ? null : `unknown DoH provider '${t}' — use cloudflare, google, adguard or an https URL`;
+}
+
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------
 export const CAPTURE_RENDER_CAP = 1000; // a pathological round can hold up to 10k names — never build that many rows at once
 

@@ -8,6 +8,7 @@ import { ApplyBadge, Button, Field, Hint, Input, Section, SectionHead, Select } 
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
+import { validateDohUrl } from "../../utils";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
 
@@ -39,6 +40,10 @@ export default function DnsCard() {
       d({ type: "reconnect-pending", reason: "dns" }); // a live session keeps its DNS mode — the shell's banner offers the reconnect
   };
 
+  // inline gate (plan 72-state-to-action task 07): a non-empty custom URL must be https — the field shows SetDns's own 400 wording
+  // while it isn't. An empty custom URL keeps today's server-authority behaviour (it resets to the default preset).
+  const dohErr = preset === "custom" ? validateDohUrl(customUrl) : null;
+
   return (
     <>
       <Section id="dns-card">
@@ -50,7 +55,7 @@ export default function DnsCard() {
             </>
           }
           actions={
-            <Button id="save-dns" variant="primary" onClick={() => void save()}>
+            <Button id="save-dns" variant="primary" disabled={!!dohErr} onClick={() => void save()}>
               save
             </Button>
           }
@@ -80,12 +85,15 @@ export default function DnsCard() {
             <Input
               id="dns-provider-url"
               aria-label="custom DoH URL"
-              className={preset === "custom" ? undefined : "hidden"}
+              className={(preset === "custom" ? "" : "hidden") + (dohErr ? " input-error" : "")}
               placeholder="https://dns.example/dns-query"
               spellCheck="false"
+              aria-invalid={dohErr ? true : undefined}
+              title={dohErr ?? undefined}
               value={customUrl}
               onChange={(e) => setCustomUrl(e.target.value)}
             />
+            {dohErr && <p id="dns-provider-url-error" className="warn-text">{dohErr}</p>}
           </Field>
         )}
         <Hint>

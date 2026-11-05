@@ -8,7 +8,8 @@
 // in the StatusHero above). A mid-session mode change is announced by the shell's reconnect banner (reconnectReasons) AND by the selector's
 // own status line. ConnectionPage renders it inside the card as a sibling of ProfilesTable, so the 1 Hz DNS-mode line never re-renders the
 // profile table; ExitNodeSetting keeps its own store subscription and is mounted memo()'d, so that line never re-renders the picker either
-// and a state frame the picker follows never re-renders this card.
+// and a state frame the picker follows never re-renders this card. With zero profiles (first run, plan state-to-action #72) the setting lines
+// and the head's import button stay hidden — the card is then just ProfilesTable's single #profiles-empty onboarding block.
 import { memo } from "react";
 import { ApplyBadge, Button, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
@@ -36,6 +37,7 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
       liveMode: x.st.routeMode,
       pending: routeModePending(x), // the live session runs another mode than the next connect would
       next: nextConnectRouteMode(x),
+      noProfiles: x.profiles.length === 0, // first run (plan state-to-action #72): one onboarding block, settings wait for the first profile
     }),
     shallowEqual,
   );
@@ -88,52 +90,59 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
       <SectionHead
         title="Connection"
         actions={
-          <Button id="import-cfg" variant="ghost" onClick={onImport}>
-            import config
-          </Button>
+          // plan state-to-action #72: with zero profiles the card shows the single #profiles-empty onboarding block below —
+          // the head's import button joins it only once a profile exists, so first run has one CTA the eye lands on
+          s.noProfiles ? undefined : (
+            <Button id="import-cfg" variant="ghost" onClick={onImport}>
+              import config
+            </Button>
+          )
         }
       />
 
-      {/* the three machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card) */}
-      <div className="conn-settings">
-        {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
-            both modes run on every host (plan full-tunnel-app-domain-rules: what a host cannot do inside Full tunnel is explained where
-            it is configured); #route-mode-desc spells out the stored mode — via aria-describedby */}
-        <label htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
-          Routing mode{" "}
-          <Select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
-            {ROUTE_MODES.map(({ mode, label }) => (
-              <option key={mode} value={mode} title={MODE_WORDS[mode]}>
-                {label}
-              </option>
-            ))}
-          </Select>{" "}
-          <ApplyBadge kind="next-connect" />
-        </label>
-        <p id="route-mode-desc" className="dim hint">
-          {MODE_WORDS[s.routeMode]}
-        </p>
-        {s.pending && s.liveMode && (
-          <p id="route-mode-pending" className="dim hint">
-            this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
-            {s.next !== s.routeMode && " (unmatched traffic goes direct and no app group uses the tunnel)"} applies at the next connect
+      {/* the three machine-wide settings as stacked labelled lines (the primary action lives in ConnectBar above the card);
+          hidden until the first profile exists — first run is the onboarding block, not a settings wall (plan state-to-action #72) */}
+      {!s.noProfiles && (
+        <div className="conn-settings">
+          {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
+              both modes run on every host (plan full-tunnel-app-domain-rules: what a host cannot do inside Full tunnel is explained where
+              it is configured); #route-mode-desc spells out the stored mode — via aria-describedby */}
+          <label htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
+            Routing mode{" "}
+            <Select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
+              {ROUTE_MODES.map(({ mode, label }) => (
+                <option key={mode} value={mode} title={MODE_WORDS[mode]}>
+                  {label}
+                </option>
+              ))}
+            </Select>{" "}
+            <ApplyBadge kind="next-connect" />
+          </label>
+          <p id="route-mode-desc" className="dim hint">
+            {MODE_WORDS[s.routeMode]}
           </p>
-        )}
-        <label
-          htmlFor="transport-select"
-          className="conn-setting"
-          title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
-        >
-          Transport{" "}
-          <Select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
-            <option value="udp">UDP</option>
-            <option value="tcp">TCP</option>
-          </Select>{" "}
-          <ApplyBadge kind="next-connect" />
-        </label>
-        {/* plan exit-node-picker-in-connection-card: Full tunnel's target picker, the last line, under Transport (was its own Exit Node card) */}
-        <ExitNodeLine />
-      </div>
+          {s.pending && s.liveMode && (
+            <p id="route-mode-pending" className="dim hint">
+              this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
+              {s.next !== s.routeMode && " (unmatched traffic goes direct and no app group uses the tunnel)"} applies at the next connect
+            </p>
+          )}
+          <label
+            htmlFor="transport-select"
+            className="conn-setting"
+            title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
+          >
+            Transport{" "}
+            <Select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
+              <option value="udp">UDP</option>
+              <option value="tcp">TCP</option>
+            </Select>{" "}
+            <ApplyBadge kind="next-connect" />
+          </label>
+          {/* plan exit-node-picker-in-connection-card: Full tunnel's target picker, the last line, under Transport (was its own Exit Node card) */}
+          <ExitNodeLine />
+        </div>
+      )}
 
       <p id="dns-mode-line" className={"dim mono" + (dnsLine ? "" : " hidden") + (dnsLine?.warn ? " warn-text" : "")}>
         {dnsLine?.text || ""}

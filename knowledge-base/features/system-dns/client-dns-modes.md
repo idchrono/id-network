@@ -4,8 +4,11 @@ title: Client DNS modes (direct-doh / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `direct-doh` (DoH out the machine''s own connection, provider pinned, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:18:04Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:54:00+05:00 }
 sources:
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: plan-import-only-profiles
     resource: https://github.com/idchrono/id-network/issues/20
     title: 'Clients: import-only profiles'
@@ -205,7 +208,7 @@ Android has no desktop-style redirect — its `direct-doh` is answered inside th
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
 message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
 highlighted for a minute after the last one) and the dedicated **DNS** page's card holds the mode selector and the provider presets /
-custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile; under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
+custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile; while the preset is `custom` the URL draft is validated client-side (plan #72): `validateDohUrl` flags a non-empty non-`https://` value with the `SetDns` 400 wording verbatim ("unknown DoH provider '<x>' — use cloudflare, google, adguard or an https URL") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables `#save-dns` until fixed; an empty URL defers to the server, like before (the check holds custom endpoints to https although `DohProviders.Resolve` also admits http://); under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "DoH, direct — from
 this machine's own connection". A `system` session reports `dnsMode: "system"`, `dohProvider: null`, `dohPinned: []`,
 and its dns line reads `dns: system DNS (not forwarded)` with no provider/port suffix (`dnsModeLineView` adds the

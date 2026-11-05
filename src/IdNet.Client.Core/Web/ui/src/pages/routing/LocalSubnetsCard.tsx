@@ -5,6 +5,7 @@ import { ApplyBadge, Button, Hint, Input, Section, SectionHead } from "@idnet/ui
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
+import { validateCidrList } from "../../utils";
 
 export default function LocalSubnetsCard() {
   const { d } = useClient();
@@ -24,6 +25,9 @@ export default function LocalSubnetsCard() {
       d({ type: "reconnect-pending", reason: "subnets" }); // the bypass routes are installed at connect time
   };
 
+  // inline gate (plan 72-state-to-action task 07): the server's own LanCidr refusal for the first bad segment, before any 400 round-trip
+  const err = validateCidrList(draft);
+
   return (
     <Section>
       {/* collapsed by default: the summary shows the current state; a closed <details> keeps every id below queryable (UpdatesCard precedent) */}
@@ -37,7 +41,7 @@ export default function LocalSubnetsCard() {
             </>
           }
           actions={
-            <Button id="save-local-subnets" variant="primary" onClick={() => void save()}>
+            <Button id="save-local-subnets" variant="primary" disabled={!!err} onClick={() => void save()}>
               save
             </Button>
           }
@@ -49,9 +53,13 @@ export default function LocalSubnetsCard() {
           aria-label="local subnets (comma-separated CIDRs)"
           placeholder="192.168.1.0/24, 10.0.0.0/8"
           spellCheck="false"
+          className={err ? "input-error" : undefined}
+          aria-invalid={err ? true : undefined}
+          title={err ?? undefined}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
+        {err && <p id="local-subnets-error" className="warn-text">{err}</p>}
         <Hint>
           Comma-separated CIDRs (your LAN, printer, NAS…). Traffic to these destinations never enters the tunnel — it
           stays on this machine's physical interface even in full-tunnel mode. Stored locally (

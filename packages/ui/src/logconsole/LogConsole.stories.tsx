@@ -4,8 +4,9 @@ import type { PageParams, PageResult, WireLogEntry } from "./types";
 
 // The shared log console (plan log-search-console, in the kit since plan #66 P6) on a scripted
 // fetcher: newest-first rows with level colouring, manual search (submit only), the kit-ChipGroup
-// time presets, match cycling (prev/next / Enter in the list), the truncated banner + load-older
-// cursor, the pinned row-detail pane (contextFetcher) and the polling follow toggle. Check the
+// time presets, match cycling (prev/next / Enter in the list), the no-match note for a committed search
+// that returns nothing, the truncated banner + load-older cursor, the pinned row-detail pane
+// (contextFetcher) and the polling follow toggle. Check the
 // controls, hits and detail against both toolbar themes.
 const at = (sec: number, ms = 123): string => new Date(Date.UTC(2026, 10, 5, 6, 0) + sec * 1000).toISOString().slice(0, -5) + `.${String(ms).padStart(3, "0")}Z`;
 
@@ -44,6 +45,16 @@ export const Default: Story = {};
 export const Matches: Story = {
   // committed `q` from the initial hash: highlighted hits, the n/m counter and prev/next cycling
   args: { initialHashState: "#/logs?q=handshake", hashBase: "#/logs" },
+};
+
+export const NoMatches: Story = {
+  // a committed search (q restored from the hash) whose page comes back empty: the dim relax-the-filters
+  // note instead of a blank strip — distinct from the Failed error line and the Truncated banner
+  args: {
+    initialHashState: "#/logs?q=handshake",
+    hashBase: "#/logs",
+    fetchPage: (async (): Promise<PageResult> => ok([])),
+  },
 };
 
 export const Truncated: Story = {

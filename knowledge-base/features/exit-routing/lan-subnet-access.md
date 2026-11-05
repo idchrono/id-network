@@ -4,8 +4,11 @@ title: LAN access through an exit node (advertised subnets)
 description: 'Reach the physical LAN behind a gateway: manual CIDR declaration, LanSubnets directory propagation, subnet-aware exit pick and into-tunnel rules (v1 = Linux desktop full tunnel).'
 tags: [client, server, protocol, routing, exit-node]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:54:00+05:00 }
 sources:
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: cidr
     resource: src/IdNet.Core/Protocol/LanCidr.cs
     title: Shared CIDR parse/policy/match helper (canonical form, MinPrefix, overlay-space rejection)
@@ -43,7 +46,7 @@ v1 scope: **Linux desktop full-tunnel clients** (the only platform with a workin
 
 # How it works, end to end
 
-1. **Declaration.** The gateway operator lists CIDRs in `routing.json` (`advertisedSubnets`, Routing page → "Advertised LANs" card — visible only while this device is an exit node). Saved via the same tri-state PUT as every other routing slot (absent = keep, present replaces/clears) and validated by [LanCidr](#lancidr-policy) before anything reaches disk.
+1. **Declaration.** The gateway operator lists CIDRs in `routing.json` (`advertisedSubnets`, Routing page → "Advertised LANs" card — visible only while this device is an exit node). Saved via the same tri-state PUT as every other routing slot (absent = keep, present replaces/clears) and validated by [LanCidr](#lancidr-policy) before anything reaches disk. The card mirrors that acceptance into the draft as you type (plan #72): `validateCidrList` in the web UI re-checks each comma-separated segment through LanCidr's parse + policy gates and quotes the server's refusal verbatim under the field (bad form, prefix broader than /8, overlap of the mesh overlay — canonical masked form), flags the input (`input-error` + `aria-invalid`) and keeps the save button disabled until every segment passes; an empty segment is skipped, clearing stays legal.
 2. **Capture at connect.** The list rides `ConnectParams.AdvertisedLanSubnets` → `MeshNode.Options.LanSubnets`. It is captured once per connection, so an edit takes effect on the next re-registration (no live push in v1).
 3. **Registration + directory propagation.** `Register.LanSubnets` carries it to the server; the server applies its authority — a non-gateway's list is stripped even if present, malformed entries are dropped individually (never fatal), duplicates collapse by canonical form — and every member sees the result in `PeerEntry.LanSubnets` via `Registered.Peers` / `peer-joined`. The field is self-declared — the session handshake authenticates who registers, not what it advertises: same trust level as the `Gateway` flag itself ([security notes](../../core/security-and-limitations.md)).
 4. **Pick.** `MeshNode.PickExitPeer(destinationIp, flow)` walks, in order: the exit node of the flow's app group ([route modes](route-modes.md#engine-gating)) → matched per-domain rules → **advertised LAN subnet containing that IP (longest prefix wins)** → preferred gateway (Connection-page pick) → policy candidates → anchored/first available ([rules concept](exit-node-domain-routing.md)). The subnet step only fires for a known destination outside the overlay space; an advertiser whose peer is gone simply contributes no route, so traffic falls through to normal selection — never blackholed. **An advertised LAN outranks an app group's node** (plan traffic-rules-app-groups): the app step is skipped — the host is not even asked — when a LAN subnet of a CURRENTLY advertised gateway contains the destination (`InAdvertisedSubnet`), because only that subnet's advertiser can reach the address.

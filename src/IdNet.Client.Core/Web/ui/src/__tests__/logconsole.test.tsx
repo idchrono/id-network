@@ -213,3 +213,52 @@ describe("LogConsole errors + row detail", () => {
     await waitFor(() => expect(document.querySelector(".log-console-detail")).toBeNull());
   });
 });
+
+describe("LogConsole no-match empty state", () => {
+  // Plan #72: a committed search matching nothing must explain itself instead of leaving the strip blank —
+  // and stay mutually exclusive with the error line and the truncated banner.
+  it("a committed search whose page comes back empty shows a relax-the-filters note, not error or truncated", async () => {
+    const fetchPage = vi.fn(async (p: PageParams): Promise<PageResult> => (p.q ? ok([]) : ok([row(1)])));
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-nomatch" />);
+    await screen.findByText("line-1");
+    expect(container.querySelector(".log-console-no-match")).toBeNull(); // rows on screen → no note
+
+    fireEvent.change(screen.getByLabelText("contains"), { target: { value: "nothing-here" } });
+    fireEvent.click(screen.getByText("search")); // only a submit commits — until then no committed filter exists
+    const note = await screen.findByText(/no entries match/);
+    expect(note.className).toContain("log-console-no-match");
+    expect(note.textContent).toContain("relax the filters"); // wording points at the controls, like the truncated hint
+    expect(container.querySelector(".log-console-truncated")).toBeNull(); // never together with the truncated banner…
+    expect((container.querySelector(".log-console-error") as HTMLElement).textContent).toBe(""); // …nor does it fill the error line
+  });
+
+  it("a truncated page with rows shows only the truncated notice, never the no-match note", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(2), row(1)], { truncated: true, nextCursor: "c1" }));
+    const { container } = render(<LogConsole fetchPage={fetchPage} initialHashState="#/logs?q=line" storageKeyPrefix="lc-trunc-nomatch" />);
+    await screen.findByText(/more entries exist past them/);
+    expect(container.querySelector(".log-console-no-match")).toBeNull();
+  });
+
+  it("a committed search the server refuses shows only the error line, never the no-match note", async () => {
+    const fetchPage = vi.fn(async (p: PageParams): Promise<PageResult> => {
+      if (p.q) throw new Error("bad 're' — invalid pattern");
+      return ok([row(1)]);
+    });
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-err-nomatch" />);
+    await screen.findByText("line-1");
+
+    fireEvent.change(screen.getByLabelText("contains"), { target: { value: "(" } });
+    fireEvent.click(screen.getByText("search"));
+    const err = await screen.findByText(/invalid pattern/);
+    expect(err.className).toContain("log-console-error"); // empty entries + error → the server text alone
+    expect(container.querySelector(".log-console-no-match")).toBeNull();
+  });
+
+  it("mounting with no committed search and an empty tail does not claim no entries match", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([])); // e.g. a follow-mode console over an empty log
+    const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer: async () => [] }} storageKeyPrefix="lc-empty-tail" />);
+    await screen.findByText("search"); // the single boot load settled (button back from "searching…")
+    expect(container.querySelector(".log-console-list")).toBeTruthy(); // console mounted and empty…
+    expect(container.querySelector(".log-console-no-match")).toBeNull(); // …but nothing was searched, so no false claim
+  });
+});

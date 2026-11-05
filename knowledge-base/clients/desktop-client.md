@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:40:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -83,10 +83,13 @@ sources:
     title: app shell, stable ClientCtx thunks, SSE wiring, reconnect banner / unsaved dot / restart overlay
   - id: web-ui-cards
     resource: src/IdNet.Client.Core/Web/ui/src/pages
-    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/dns/DnsCard.tsx, pages/routing/*, pages/updates/UpdatesCard.tsx — DNS and Updates moved onto their own tabs, plan web-ui-dns-updates-pages)
+    title: thin pages composed of self-subscribing cards (pages/connection/*, pages/dns/DnsCard.tsx, pages/routing/*, pages/updates/UpdatesCard.tsx — DNS and Updates moved onto their own tabs, plan web-ui-dns-updates-pages; #72 added the empty/idle states #dns-obs-empty + #stats-empty, the AddRuleModal dry-run gate, the CIDR/DoH inline validation and the named access-rule delete confirm)
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
-    title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers)'
+    title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers) + the down/error action row #hero-actions and the decoded refusal line #hero-connect-error (plan #72)'
+  - id: web-ui-connect-errors
+    resource: src/IdNet.Client.Core/Web/ui/src/connectErrors.ts
+    title: decodeConnectError — only the two stable POST /api/connect refusal texts map to a decoded hero one-liner + the import-config action; anything else → null, raw rendering untouched
   - id: web-ui-connect-bar
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
     title: 'hoisted connect bar — #profile-select + #toggle outside the card, sticky at ≥1200px, fixed to the viewport bottom below 600px'
@@ -198,6 +201,12 @@ sources:
   - id: plan-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/71
     title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
+  - id: web-ui-validation
+    resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
+    title: validateCidrList / validateDohUrl — client mirrors of the server LanCidr / SetDns refusals (verbatim wordings) used by both subnet cards and the DoH URL field to flag bad drafts and disable save (plan #72)
   - id: import-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ImportModal.tsx
     title: ImportModal — import latch (POST /api/import-link in flight) + backdrop/Escape close opt-outs while a field holds a half-used one-time link
@@ -386,16 +395,21 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
-**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus three stacked machine-wide setting lines — the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, the `#transport-select` UDP | TCP selector, also next-connect, and under Transport the "Exit node" line (`#gateway-select`, no apply badge) — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, with `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` as dim hint lines under it and a collapsed "how it works" Hint; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the line's place. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app groups live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app-group/rule/group/switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Traffic rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus three stacked machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from, while the setting lines and the card head's `#import-cfg` wait for the first profile (plan #72) — the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, the `#transport-select` UDP | TCP selector, also next-connect, and under Transport the "Exit node" line (`#gateway-select`, no apply badge) — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, with `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` as dim hint lines under it and a collapsed "how it works" Hint; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the line's place. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app groups live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app-group/rule/group/switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Traffic rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md);
 plus the **Port forwards** card (`FirewallPage.tsx`): a rules list of one listen port → one `targetIp:port` LAN
 forward each, managed through a `PortForwardModal` with client-side validation mirroring the API's 400 messages —
 see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
-history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
+history, plus a "clear" button that resets the persistent journal; while no session has ever run — stats frame arrived,
+no live session, `cumulative.sessions` 0 — the four traffic tiles give way to the kit `EmptyState` `#stats-empty`
+("no sessions yet — the traffic tiles fill in once the first session has run."), plan #72; the tiles including "—"
+values render from the first live session on, the `#st-uptime` "tunnel down" line explaining a currently-down session), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
 `#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the update source, connected or not) and an **Update sources** section — the single announcement-fed source as one read-only row (`#update-source`, mono URL) with an "HTTP — not protected by TLS" badge on an `http://` root and a no-source hint until the first connect (plan #53: the source list and its `POST /api/update/sources[/select|/remove]` editing routes are gone), [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden; while an offer stands the collapsed card's summary row also carries the **Update CTA** (`#run-update-cta` — applying an announced update never hides behind the details toggle, plan #71), and every fetched snapshot is mirrored into the store's `updateAvailable` slice (`update-offer`, a same-value dispatch stays silent): the Updates nav item then carries a "new" chip in BOTH NavBar forms — strip and ☰ sheet — driven live by the SSE `update` frame's refetch (`components/UpdateBadge.tsx`, plan #71), so an offered update warns from every tab)
 
-and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab, plan #66 P4/P6 renders it as the kit `Card page` strip): the shared management strip (`LogManagement`, `@idnet/ui`'s `src/logconsole/` since #66 P6) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
+and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab, plan #66 P4/P6 renders it as the kit `Card page` strip): the shared management strip (`LogManagement`, `@idnet/ui`'s `src/logconsole/` since #66 P6) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s; a **committed** search whose loaded page comes back empty adds a
+ dim `no entries match — relax the filters.` line (`.log-console-no-match`) — never together with the error line or the truncated notice, and
+ never on an uncommitted empty load ([logging](../features/observability/file-logging.md), plan #72). The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
 navigation. At ≥1200px only Firewall lays out as a two-column grid — the first card (Devices) spans the whole first row
 (`grid-column: 1 / -1`) and Access rules and Port forwards share the second row at half-container widths — while Connection (hero, sticky
@@ -463,12 +477,22 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   profile label (`st.profile`, plan #71 — selecting a different profile no longer re-labels the live connection); it falls
   back to the selected profile's `host:port` while idle · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
-  line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
+  line, rates + sparkline and the `#hero-ping` control-link RTT badge; then the **action slot** (plan #72) — while the
+  session is down or the state carries an error (`connStateKind` = `error`) a `#hero-actions` row offers **Run diagnostics**
+  (`#hero-run-diagnostics`): it navigates to `#/diagnostics` and hands the run over through the one-shot store flag
+  (`diag-run-requested` → `diagRunRequested`, cleared first, then run by `DiagnosticsPage` when it becomes visible — the
+  SSE machinery is not duplicated), and while a refused `POST /api/connect` decodes through `connectErrors.ts` (only the
+  stable `no profile` prefix of `no profile — import a config first` → "no config imported yet — this client has no profile to connect with", and the
+  `missing or malformed server key` clause → "the selected profile has no usable server key — re-import a fresh config
+  from the server's web ui") a `#hero-connect-error` line shows that decoded one-liner plus **Import config**
+  (`#hero-import-cfg`, the same `ImportModal` callback as the card head's) — unknown refusal texts keep today's raw
+  rendering (the store's `connectError` slice, recorded by `App.doConnect`, clears on the next attempt and on a
+  `connected` state frame; the toast stays as before); `ConnectBar` — THE primary action hoisted out of the card:
   `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px — while a
   session is up and the selection names a **different** profile than the session's, the toggle reads
   `Connect with <selected>` and its click routes to that profile instead of hiding a switch behind a plain "Disconnect"
   (plan #71); otherwise unchanged (`Disconnect` / `Connecting…` / `Connect`); `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile) plus three
-  stacked `.conn-settings` lines (the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
+  stacked `.conn-settings` lines (at first run — zero profiles, the store's `noProfiles` selector — this head button and the whole `.conn-settings` block are NOT rendered; the single onboarding block below is then the page's only import CTA, plan #72 — otherwise: the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
    `ProfileModal` — "Edit profile": one `#f-name` input plus read-only rows for server host, tcp/udp port, device name and
@@ -481,11 +505,19 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
    Escape do not close it while any field is non-empty (the kit `Modal`'s `closeOnBackdrop`/`closeOnEscape` opt-outs; an
    empty dialog still closes). **Zero-profile state** (plan #20): `#profile-select` holds only the placeholder
    "no profile — import a config", `#toggle` is disabled ("import a config first") unless a session is up — a live
-   session can still be disconnected — and `ProfilesTable` gives way to `#profiles-empty`, a "no profiles yet" line with an
-   `#profiles-empty-import` button that opens the same `ImportModal`. The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
+   session can still be disconnected — and `ProfilesTable` gives way to `#profiles-empty` — the card's **single first-run onboarding block** (plan #72): a kit `EmptyState` naming
+   where the config comes from — "no profiles yet — import the one-time JSON the server's web UI generates for this device (Add device). It
+   carries the device key + the server's public key, so nothing else to distribute." — plus the one `#profiles-empty-import` "import config"
+   CTA opening the same `ImportModal` (the collapsible `Hint` with the same words renders only once a profile exists; the head's
+   `#import-cfg` and the `.conn-settings` lines wait for the first profile too). The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
    and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
-  `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs;
-  `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel`, `CaptureTable`). Card heads are unified under one
+  `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs; both validate the
+  comma-separated CIDR draft live through `utils.ts` `validateCidrList` — a bad segment is quoted with the server's own LanCidr refusal verbatim
+  under the field (`#local-subnets-error` / `#advertised-subnets-error`, the input `input-error` + `aria-invalid`) and the save button stays
+  disabled until fixed — clearing stays legal (plan #72);
+  `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel` — without a live `dns` slice in the stats frame (no session) the section is no longer a hidden blank panel but the kit
+  `EmptyState` `#dns-obs-empty`, "DNS observation starts with a session — once the tunnel is live, names resolved through the local resolver
+  show up here." (plan #72; the populated view and its `#dns-obs-inert` hint are unchanged), `CaptureTable`). Card heads are unified under one
   `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
   (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), and the
@@ -533,6 +565,12 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   bottom is still match priority); `hooks/useRoutingCheck.ts` posts the working set to `POST /api/routing/check` 300 ms after
   the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
   authority); the "test domain" field (`#exit-test-domain`) shows which rule and gateway would win plus the candidate list.
+  `AddRuleModal` runs the same check on submit, response-gated (plan #72): a pattern equal to an existing draft rule's is refused client-side
+  ("a rule with this pattern already exists"), otherwise the single candidate is dry-run through `POST /api/routing/check` (the picked group
+  rides along, so index 0 IS the candidate) and the first returned `errors[0].message` lands on the `#arr-error` line with the modal open —
+  a clean verdict adds the row exactly as before, while a failing check request (offline, an old server) adds as before too, the PUT staying
+  the authority; `#arr-create` is disabled while the dry run is in flight and the pattern placeholder shows the anchored
+  `(?:^|\.)example\.com$` example.
   The capture table badges families/members already covered by a rule ("ruled") and sorts by last-seen or count.
 - **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `dns`, `routing`, `firewall`,
   `statistics`, `updates`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch

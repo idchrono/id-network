@@ -20,7 +20,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-connection" className={"single page" + (hidden ? " hidden" : "")}>
-      <StatusHero />
+      <StatusHero onImport={() => setModal({ kind: "import" })} />
 
       <ConnectBar />
 

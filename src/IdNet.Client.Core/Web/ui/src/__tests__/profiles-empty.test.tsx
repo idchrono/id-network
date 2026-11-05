@@ -1,6 +1,9 @@
 // Plan import-only-profiles (#20): a fresh install has no profile — nothing is seeded, GET /api/profiles answers an empty list with
 // activeId omitted. The ConnectBar's #profile-select then holds only a placeholder option and #toggle cannot connect; the profile
 // table gives way to #profiles-empty, whose "import config" button opens the same ImportModal as the card head's #import-cfg.
+// Plan state-to-action (#72): that empty state is the card's single first-run onboarding block — it names where the one-time JSON
+// comes from (the server's web UI, Add device), and until the first profile exists the head's #import-cfg and the machine-wide
+// .conn-settings lines (Routing mode, Transport, Exit node) stay hidden, so the eye lands on exactly one "import config" CTA.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_PROFILES, renderAuthed, stubServer } from "./fakeServer";
@@ -44,6 +47,24 @@ describe("zero profiles: the Connection page's empty state", () => {
     expect(empty.querySelector("#profiles-empty-import")?.textContent?.trim()).toBe("import config");
   });
 
+  it("the onboarding block names where the one-time config comes from", async () => {
+    const { page } = await renderEmpty();
+    const empty = page.querySelector<HTMLElement>("#profiles-empty")!;
+    expect(empty.textContent).toMatch(/server's web ui/i);
+    expect(empty.textContent).toMatch(/add device/i);
+    expect(empty.textContent).toMatch(/one-time/i);
+  });
+
+  it("first run shows one onboarding block — a single import config CTA, the machine-wide setting lines hidden", async () => {
+    const { page } = await renderEmpty();
+    const ctas = [...page.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "import config");
+    expect(ctas.map((b) => b.id)).toEqual(["profiles-empty-import"]); // the head's #import-cfg waits for the first profile too
+    expect(page.querySelector("#import-cfg")).toBeNull();
+    expect(page.querySelector(".conn-settings")).toBeNull(); // no settings wall before the first profile exists
+    expect(page.querySelector("#route-mode")).toBeNull();
+    expect(page.querySelector("#transport-select")).toBeNull();
+  });
+
   it("the empty state's import config opens the ImportModal", async () => {
     const { page } = await renderEmpty();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -70,5 +91,10 @@ describe("zero profiles: the Connection page's empty state", () => {
     expect(page.querySelector("#profiles-empty")).toBeNull();
     expect(page.querySelector("#profiles .prof-row")).not.toBeNull();
     expect(page.querySelector<HTMLButtonElement>("#toggle")!.disabled).toBe(false);
+    // plan state-to-action (#72): with a profile the machine-wide setting lines render as before, head's import button included
+    expect(page.querySelector(".conn-settings")).not.toBeNull();
+    expect(page.querySelector("#route-mode")).not.toBeNull();
+    expect(page.querySelector("#transport-select")).not.toBeNull();
+    expect(page.querySelector("#import-cfg")).not.toBeNull();
   });
 });

@@ -283,6 +283,7 @@ describe("+ add rule modal", () => {
 
     fireEvent.change(dlg().querySelector("#arr-pattern")!, { target: { value: "h\\.com" } });
     act(() => (dlg().querySelector("#arr-create") as HTMLButtonElement).click());
+    await settle(); // plan #72 task 06: the add is dry-run gated — the dialog closes only after /api/routing/check answers
 
     expect(document.querySelector('[role="dialog"]')).toBeNull(); // closed…
     const toggles = [...view.container.querySelectorAll<HTMLButtonElement>('#exit-rules tr.er-group button[aria-expanded]')];
