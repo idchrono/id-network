@@ -16,6 +16,11 @@ export default function ConnectBar() {
   const up = s.st.state === "connected";
   const busy = s.st.state === "connecting";
   const none = s.profiles.length === 0;
+  // Plan #71 task 02: with a live session the selection may name a DIFFERENT profile than the session's (st.profile) — a bare
+  // "Disconnect" would hide what a click on the other choice does. The toggle then names the switch itself ("Connect with <name>");
+  // clicking routes to doConnect, which already connects with the selected profile. Same label otherwise: Disconnect / Connecting… / Connect.
+  const sel = s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
+  const switchTo = up && !!s.st.profile && !!sel && sel.name !== s.st.profile;
 
   return (
     <div className="conn-primary connect-bar" id="connect-bar">
@@ -41,11 +46,11 @@ export default function ConnectBar() {
         disabled={!up && (busy || none)}
         title={!up && none ? "import a config first" : undefined}
         onClick={() => {
-          if (s.st.state === "connected") api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true));
+          if (up && !switchTo) api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true));
           else void doConnect();
         }}
       >
-        {up ? "Disconnect" : busy ? "Connecting…" : "Connect"}
+        {switchTo ? `Connect with ${sel!.name}` : up ? "Disconnect" : busy ? "Connecting…" : "Connect"}
       </Button>
     </div>
   );

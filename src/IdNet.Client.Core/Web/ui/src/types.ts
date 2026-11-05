@@ -67,6 +67,7 @@ export interface StateFrame {
   routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after the Android "this device" + empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
+  profile?: string | null; // plan #71 task 02: the LIVE session's profile label (DesktopApp.GetState: Engine.ProfileLabel = the profile's name at connect time) — the hero names the SESSION, not the selection; null/absent while idle (the serializer drops nulls)
   platform?: PlatformInfo | null;
   gateways?: GatewayInfo[] | null;
   activeGateway?: string | null; // the Connection page's pick, incl. the "local" sentinel

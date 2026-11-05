@@ -22,7 +22,11 @@ public sealed record StartOptions(
     // Plan sqlite-storage-and-server-dashboard task 13: the RAW --log-level value when the flag was given (null when absent) — ClientHost's
     // startup precedence (flag > env > settings.json > default, see App.StartupLogLevel) needs the raw presence signal that the resolved
     // LogLevel above cannot express. opts.LogLevel stays the effective flag > env > default answer for every other reader.
-    string? LogLevelFlag = null);
+    string? LogLevelFlag = null,
+    // Plan silent-state-traps task 04: true when ConfigPath came from a BARE `idnet://` argument (the URL-scheme handler's payload),
+    // false for `--config FILE|URL`. ClientHost uses the difference to refuse a deep link with "no running client instance" when no
+    // instance was reachable, while an explicit --config run keeps its service-mode semantics (that run IS the instance).
+    bool ConfigFromDeepLink = false);
 
 /// <summary>The CLI's argument parsing, shared by every platform client binary. One-shot commands are dispatched
 /// before this runs; errors come back as a message to print and exit 2 with (the exact strings the binary has
@@ -39,6 +43,7 @@ internal static class CliOptions
     {
         getEnv ??= Environment.GetEnvironmentVariable;
         string? configPath = null;
+        var configFromDeepLink = false; // plan silent-state-traps task 04: set when the bare arg IS the idnet:// deep link (see StartOptions.ConfigFromDeepLink)
         var webPort = DefaultWebPort;
         var webOff = false;
         var webHost = "127.0.0.1";
@@ -59,6 +64,7 @@ internal static class CliOptions
                     }
 
                     configPath = args[i];
+                    configFromDeepLink = false; // an explicit --config always wins over an earlier bare deep link
                     break;
                 case "--web":
                     if (i + 1 < args.Length && (args[i + 1] == "off" || int.TryParse(args[i + 1], out _)))
@@ -124,7 +130,12 @@ internal static class CliOptions
                         return (null, $"unknown option: {args[i]}\n{usage}");
                     }
 
-                    configPath ??= args[i]; // a bare path = the config file
+                    if (configPath is null)
+                    {
+                        configPath = args[i]; // a bare path = the config file
+                        configFromDeepLink = configPath.StartsWith("idnet://", StringComparison.OrdinalIgnoreCase); // the scheme handler's payload (ClientHost refuses it without a running instance)
+                    }
+
                     break;
             }
         }
@@ -164,7 +175,7 @@ internal static class CliOptions
             return (null, $"{logLevelError}\n{usage}");
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel, logLevelFlag), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel, logLevelFlag, configFromDeepLink), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

@@ -118,6 +118,13 @@ public interface IClientPlatform
     /// process may have left behind (incl. per-destination local-exit routes).</summary>
     void CleanupRouting();
 
+    /// <summary>The verification the <c>cleanup-routing</c> command runs right after <see cref="CleanupRouting"/>: true when the
+    /// markers this product owns (idnet's <c>ip rule</c> priority slots, its named iptables chains) are still present — a
+    /// best-effort teardown that was NOT permitted (typical unprivileged run) must surface as an error naming sudo, not as
+    /// "removed.". Must not throw; a probe that cannot run reads as clean. Default false — only Linux re-reads the kernel
+    /// (<see cref="IdNet.Core.Net.NetConfig.RoutingLeftoversPresent"/>); Mac/Windows/Droid keep today's unconditional success.</summary>
+    bool RoutingLeftoversPresent() => false;
+
     // ---- per-app exit nodes (plan traffic-rules-app-groups) ---------------------------------------------------
 
     /// <summary>Why this host cannot send an app group's traffic through the group's own exit node, or null when it can (Linux on

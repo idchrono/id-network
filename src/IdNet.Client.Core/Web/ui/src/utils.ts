@@ -259,6 +259,13 @@ export function wireExitNodes(rules: ExitRule[], groups: ExitGroup[]): { groups:
   return { groups: wireGroups, rules: wireRules };
 }
 
+// A rule's identity as the SAVED document knows it: the pattern trimmed (a regex — case is significant, only whitespace
+// is not) plus its group ref, case-insensitive on the group side — the same resolution wireExitNodes uses. The capture
+// add-only save keys the re-fetched rules with it, so the draft rows it just persisted take their server-minted ids.
+export function exitRuleKey(r: Pick<ExitRule, "pattern" | "group">): string {
+  return `${r.pattern.trim()}\u0000${String(r.group || "").trim().toLowerCase()}`;
+}
+
 // ---- dry-run check (POST /api/routing/check) -------------------------------------------------
 // Plan traffic-rules-switches: each rule names its group, `groups` lists the draft's switched-off groups (the server never matches their
 // rules, still validates them), and `domainRulesEnabled: false` while the draft's Domain rules switch is off (the answer then says rulesOff).

@@ -1,0 +1,31 @@
+{
+  "method": "GET",
+  "path": "/api/state",
+  "status": 200,
+  "contentType": "application/json; charset=utf-8",
+  "body": {
+    "stateSeq": -1,
+    "state": "connecting",
+    "status": "connecting to 127.0.0.1 (control :@port@, data udp :@port@)…",
+    "profile": "golden-live",
+    "exitNode": false,
+    "meshOnly": false,
+    "routeMode": "full",
+    "transport": "udp",
+    "requestedTransport": "udp",
+    "subnet": "100.64.0.0/16",
+    "nodeId": "@id@",
+    "appVersion": "@app-version@",
+    "platform": {
+      "name": "recording",
+      "exitNode": true,
+      "localExit": true,
+      "apps": false,
+      "appExitNodes": false,
+      "appLocal": false,
+      "appPaths": false
+    },
+    "peers": [],
+    "gateways": []
+  }
+}

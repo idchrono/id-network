@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:45:00+05:00 }
 sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
@@ -36,6 +36,9 @@ sources:
   - id: counters
     resource: src/IdNet.Core/Mesh/TrafficStats.cs
     title: traffic counters (UDP + link frames)
+  - id: client-host-cli
+    resource: src/IdNet.Client.Core/App/ClientHost.cs
+    title: shared client program — command dispatch, the bare-start / deep-link gates and cleanup-routing's leftover verification (plan #71)
 ---
 
 # Node agent (`MeshNode`)
@@ -116,7 +119,7 @@ The Linux **`idnet-client-linux`** client binary (separate from the server's `id
 # a web-UI-generated config file (carries the node key + the server's public key + server/ports + network id):
 sudo idnet-client-linux --config office-phone.json --web off
 
-idnet-client-linux cleanup-routing                          # remove full-tunnel ip rules/table left behind (crash recovery)
+idnet-client-linux cleanup-routing                          # remove full-tunnel ip rules/table left behind (crash recovery); verifies afterwards — idnet rules still present (e.g. run without rights) exit 1 with a sudo hint instead of claiming success (plan #71)
 ```
 
 With `--config`, identity comes from the config's `nodeKeyHex` (the server-minted key) and the server's identity from

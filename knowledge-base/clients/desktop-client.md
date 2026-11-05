@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:00:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:40:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -195,6 +195,18 @@ sources:
   - id: add-app-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
     title: AddAppModal — "+ add app" picker with a group select and search over the inventory minus the apps already in a group; with platform.appPaths (macOS) an "add by path" row (#add-app-path)
+  - id: plan-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/71
+    title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
+  - id: import-modal
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ImportModal.tsx
+    title: ImportModal — import latch (POST /api/import-link in flight) + backdrop/Escape close opt-outs while a field holds a half-used one-time link
+  - id: kit-modal
+    resource: packages/ui/src/components/Modal.tsx
+    title: kit Modal — closeOnBackdrop / closeOnEscape opt-out props (default true = unchanged for every other caller)
+  - id: update-badge
+    resource: src/IdNet.Client.Core/Web/ui/src/components/UpdateBadge.tsx
+    title: UpdateBadge — the Updates nav item's "new" chip (own store subscriber on updateAvailable), rendered by NavBar in both forms
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -220,7 +232,12 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
    on the server) and connects immediately; the same binary then runs unattended as a systemd service with nothing
    else to configure.
 3. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
-   `~/.config/idnet/ctl.sock` (see below).
+   `~/.config/idnet/ctl.sock` (see below) — with nothing running to hand the link to it **refuses** (exit 2), it never
+   starts a second instance to import into.
+
+Running with **no arguments** is the plain start: the client launches with the default start options `CliOptions.Parse`
+yields (web UI + token line, single-instance gate applied; since plan #71 — the old bare-run "print Usage, exit 0" is gone;
+`Usage` prints only for `-h`/`--help`).
 
 No protocol code lives in this project; `Engine` is a state machine (`Idle → Connecting → Connected`) that runs
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
@@ -338,7 +355,7 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, active `profile`, `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, `profile` (the **LIVE** session's profile label — `Engine.ProfileLabel`; omitted while idle, like every null — the hero's server chip and the Connect toggle read it, plan #71), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
  | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` means "not an exit node", so a mesh-only session reports both true),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, as resolved by `DesktopApp.ConnectRouteMode`); **400** `no profile — import a config first` (`DesktopApp.NoProfileError`) when the store has no profile at all; **409** + `error` for every other refusal — unknown profile id, a missing or malformed server key (`profile '<name>': missing or malformed server key — import a fresh config from the server's web ui`), no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
@@ -376,7 +393,7 @@ forward each, managed through a `PortForwardModal` with client-side validation m
 see [port forwarding](../features/port-forwarding/port-forwarding.md)),
 **Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
 history, plus a "clear" button that resets the persistent journal), **Updates** (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`,
-`#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the update source, connected or not) and an **Update sources** section — the single announcement-fed source as one read-only row (`#update-source`, mono URL) with an "HTTP — not protected by TLS" badge on an `http://` root and a no-source hint until the first connect (plan #53: the source list and its `POST /api/update/sources[/select|/remove]` editing routes are gone), [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden)
+`#page-updates`: the self-update card on its own tab — version state + Update button + a plain **check now** button (`#check-update` → `POST /api/update/check`, one immediate check of the update source, connected or not) and an **Update sources** section — the single announcement-fed source as one read-only row (`#update-source`, mono URL) with an "HTTP — not protected by TLS" badge on an `http://` root and a no-source hint until the first connect (plan #53: the source list and its `POST /api/update/sources[/select|/remove]` editing routes are gone), [client self-update](../features/client-updates/client-self-update.md#update-sources-plan-38)); its 10 s `/api/update` poll and SSE refetch keep running while hidden; while an offer stands the collapsed card's summary row also carries the **Update CTA** (`#run-update-cta` — applying an announced update never hides behind the details toggle, plan #71), and every fetched snapshot is mirrored into the store's `updateAvailable` slice (`update-offer`, a same-value dispatch stays silent): the Updates nav item then carries a "new" chip in BOTH NavBar forms — strip and ☰ sheet — driven live by the SSE `update` frame's refetch (`components/UpdateBadge.tsx`, plan #71), so an offered update warns from every tab)
 
 and **Logs** (`pages/LogsPage.tsx`, `#/logs` — plan #42 made it the same page shape as the server admin Logs tab, plan #66 P4/P6 renders it as the kit `Card page` strip): the shared management strip (`LogManagement`, `@idnet/ui`'s `src/logconsole/` since #66 P6) — log-level selector (`GET /api/logs/level` at mount, hidden when the read fails; PUT on change adopts the answer; `#logs-level-source` badge + flag/env re-assert warning), **download .log** / **download .gz** of the committed filters (`/api/logs/download` → `idnet-client-<stamp>.log`, `/api/logs/archive` → `idnet-client-<stamp>.log.gz`) and clean-older-than-7-days (bounded preview query → accessible confirm dialog naming count + oldest doomed line → POST → deleted-count toast) — above ONE shared LogConsole against the client's own `/api/logs`: level facets, contains/exclude + ci/re filters, preset time chips, match highlighting with n-m navigation, newest-first pages (every request carries `sort=newest`) with load-older cursor paging, a pinned row-detail pane with ±20 context lines, and a follow toggle polling `from=<lastTs>&sort=newest&limit=200` every ~2 s. The page body lazy-mounts on first visit and then stays mounted; a legacy `#/logs/search` link still lands here with its `?…` query kept ([logging](../features/observability/file-logging.md)). All views share one SSE stream, so stats and peer
 updates keep flowing while another page is shown; every page stays mounted and is only class-hidden, so form drafts survive
@@ -442,10 +459,15 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   re-renders consumers; thunks read the current state through `getState()` at call time instead of closing over it.
 - **Page / card layout.** Each page file under `pages/` is a thin composition of self-subscribing cards:
   `pages/connection/` (`StatusHero` — state dot, large `#status`, a chip row replacing the old glued summary string
-  (`ServerChip` `#chip-server` · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
+  (`ServerChip` `#chip-server` — while a session is connected and the frame names a profile it shows the **live session's**
+  profile label (`st.profile`, plan #71 — selecting a different profile no longer re-labels the live connection); it falls
+  back to the selected profile's `host:port` while idle · `TransportChip` `#hero-transport`, which shows the LIVE plane and keeps warn colouring on a
   TCP→UDP fallback · `ModeChip` `#chip-mode` with exit-role + tunnel wording), then its own overlay IP line (+ copy) and exit
   line, rates + sparkline and the `#hero-ping` control-link RTT badge; `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px; `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile) plus three
+  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px — while a
+  session is up and the selection names a **different** profile than the session's, the toggle reads
+  `Connect with <selected>` and its click routes to that profile instead of hiding a switch behind a plain "Disconnect"
+  (plan #71); otherwise unchanged (`Disconnect` / `Connecting…` / `Connect`); `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile) plus three
   stacked `.conn-settings` lines (the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
@@ -453,7 +475,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
    client id, plus the server key (`#f-host`, `#f-tcp`, `#f-udp`, `#f-device`, `#f-client`, `#f-server-key` — the
    `serverPubHex`, or "— (outdated config: import a fresh one)" when empty; `ProfilesTable`'s identity badge reads
    "server key" / "no server key — re-import"); save sends `PUT /api/profiles/{id}`
-   with exactly `{name}`; `ImportModal`). **Zero-profile state** (plan #20): `#profile-select` holds only the placeholder
+   with exactly `{name}`; `ImportModal`) — "Import device": paste a one-time join link (or raw config JSON in the details
+   row); while a `POST /api/import-link` is in flight the modal latches — the import button reads `importing…` and both
+   buttons are disabled, so a second click sends nothing while the one-time link burns (plan #71) — and backdrop click /
+   Escape do not close it while any field is non-empty (the kit `Modal`'s `closeOnBackdrop`/`closeOnEscape` opt-outs; an
+   empty dialog still closes). **Zero-profile state** (plan #20): `#profile-select` holds only the placeholder
    "no profile — import a config", `#toggle` is disabled ("import a config first") unless a session is up — a live
    session can still be disconnected — and `ProfilesTable` gives way to `#profiles-empty`, a "no profiles yet" line with an
    `#profiles-empty-import` button that opens the same `ImportModal`. The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
@@ -463,8 +489,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
   (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), and the
-  two page-level components the app still owns — `components/GatewayOptions.tsx` and `components/UnsavedDot.tsx`.
-  Everything else shared is a kit primitive (#66): the `Modal` (`role="dialog"`, focus trap, Escape, focus restore),
+  three page-level components the app still owns — `components/GatewayOptions.tsx`, `components/UnsavedDot.tsx` and
+  `components/UpdateBadge.tsx` (the Updates nav item's "new" chip — its own subscriber on the store's `updateAvailable`
+  slice, plan #71, so the 10 s update poll never re-renders the shell).
+  Everything else shared is a kit primitive (#66): the `Modal` (`role="dialog"`, focus trap, Escape/backdrop close — both
+  opt-outable via `closeOnEscape`/`closeOnBackdrop`, default true (#71) — focus restore),
   `useConfirm()` instead of `window.confirm`, the `Toasts` stack (identical repeats folded to `×N`, errors sticky until
   dismissed), `TableWrap`, the collapsible `Hint`, the `Overlay` the restart flow shows after `POST /api/update/run` and
   the `Banner` the reconnect strip renders. Exit-rule rows carry a
@@ -488,11 +517,18 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   groups by name + gateway + `enabled` in order with their apps as sets, and both section switches; while dirty the Traffic rules bar's `#save-traffic-rules` is highlighted (it is disabled
   while nothing is dirty and in Mesh only), its **discard** (`#discard-traffic-rules`, confirmed) restores the switches,
   app groups, domain groups and rules together, `components/UnsavedDot.tsx` puts a `•` ("unsaved traffic rules") on the Routing nav
-  button and a `beforeunload` guard warns before leaving the page. The save (`saveTrafficRules`, also run by the Capture
-  tab's "add selected to rules") is ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?,
+  button and a `beforeunload` guard warns before leaving the page. The Save bar's save (`saveTrafficRules`) is the
+  WHOLE-DRAFT `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?,
   domainRulesEnabled? }`, with `appGroups` only when the groups themselves changed and each section switch only when it
   differs from the saved value (an App-rules-switch-only save sends `appRulesEnabled` alone) — [route modes](../features/exit-routing/route-modes.md#interface)
-  has the toasts and the client-side "needs an exit node or this device" check.
+  has the toasts and the client-side "needs an exit node or this device" check. The Capture tab's "add selected to rules"
+  has its own **add-only** path since plan #71 — no longer a whole-draft save in disguise: the target group must resolve in
+  the SAVED groups (a draft-only group toasts "is not saved yet — press Save on Traffic rules first"), and the PUT is built
+  from the SAVED snapshot plus the new patterns — no `appGroups`, no section switches (absent = kept server-side) — so a
+  pending Traffic-rules draft is neither silently sent nor lost; on success `/api/routing` is re-read and `add-rules-saved`
+  dispatched: the snapshot becomes the fresh server truth, the draft keeps every pending edit, and draft rows still without
+  ids take their server-minted ones (matched by pattern + group) so the next full save re-writes them instead of re-minting
+  duplicates; a failed PUT keeps the selection for a retry — [domain capture mode](../features/exit-routing/domain-capture-mode.md).
 - **Rules editor.** ↑/↓ buttons reorder rules inside their block and whole groups (the table stays canonical, so top to
   bottom is still match priority); `hooks/useRoutingCheck.ts` posts the working set to `POST /api/routing/check` 300 ms after
   the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
@@ -939,7 +975,12 @@ reconnect) — and on a
 failed initial connect **stays up**: the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting the
 service. A `http://`/`https://` value is a join link, fetched (and thereby consumed) over HTTP; anything else is a
 config file. The `cleanup-routing` subcommand = crash recovery for leftover full-tunnel rules, including the
-[per-app tunnel](#per-app-tunnel-linux) chains and rules (the tunnel-app rule at 97, the "this device" rules at 98 / 97; also wired as the systemd `ExecStopPost`). `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
+[per-app tunnel](#per-app-tunnel-linux) chains and rules (the tunnel-app rule at 97, the "this device" rules at 98 / 97; also wired as the systemd `ExecStopPost`). Since plan #71 it **verifies afterwards**: the
+Linux platform probes read-only (`ip rule show`, `iptables -t nat/-t mangle -S`, `ip6tables -S`) and
+`NetConfig.RoutingLeftoversPresent` flags any rule left in idnet's own priority slots 96–100 or any of its named chains
+(the exit-node IDNET/IDFWD chains never count — cleanup never claims to remove them; a probe that cannot run reads clean, other
+platforms default clean); leftovers → exit **1** + a `re-run with sudo: sudo idnet-client-linux cleanup-routing` hint instead of
+the "…left behind removed." success line — an unprivileged run can no longer claim a removal it was not permitted to do. `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent, then `<config dir>/settings.json`, then the default `debug`
 during trial operation; invalid value = usage error, exit 2); the stderr mirror — the journal for a service — always
 starts at info, so debug lines are read from the Logs page / `idnet.db`. The same level can be changed live from the
@@ -962,14 +1003,19 @@ the URL-scheme handler, but the scheme handler **spawns a fresh process** — so
   tail over SSE). A running instance **only imports — it never auto-connects**, so a hand-off can't yank a live
   session. A second process **without** a URL exits with a clear "already running" error (instead of a TUN/port
   clash).
-- A **fresh** instance with a URL imports **and auto-connects** (the `--config URL` semantics) — that's the
-  "open the link on a machine with nothing running" path.
+- A **bare** `idnet://` argument is marked a deep link (`StartOptions.ConfigFromDeepLink` — an explicit `--config FILE|URL`
+  never sets it). When no running instance was reachable to take the hand-off, the process **stops where it stands**: stderr
+  `error: no running client instance — start it first …`, **exit 2**, before any TUN/port/web-port work (plan #71 — the old
+  "fresh instance imports and auto-connects" path died with it: starting a full client from a scheme click looked like
+  nothing had happened once the unprivileged bind failed far from here). Service mode's `--config URL` import-and-connect on
+  a machine with nothing running is unchanged — that flag IS the instance.
 - The socket is unlinked on shutdown.
 
 **URL-scheme registration (Linux)** — `scripts/url-scheme.sh`: writes
 `~/.local/share/applications/idnet.desktop` (`Exec=idnet-client-linux %u`, `MimeType=x-scheme-handler/idnet;`,
 `NoDisplay=true`), then `update-desktop-database` + `xdg-mime default`. `--remove` unregisters. After that, a
-browser link tap routes straight to the running (or fresh) client.
+browser link tap routes straight to the running client — with none running it gets the honest exit-2 refusal above,
+never a silent doomed second start.
 
 `scripts/install-service-linux.sh desktop --config FILE` installs it: unit `idnet-client-linux.service`, `User=root` (TUN +
 routing need `CAP_NET_ADMIN`; `setcap cap_net_admin+ep` on the binary is the unprivileged alternative for

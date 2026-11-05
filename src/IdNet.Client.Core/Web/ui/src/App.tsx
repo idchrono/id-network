@@ -18,10 +18,11 @@ import UpdatesPage from "./pages/UpdatesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
 import UnsavedDot from "./components/UnsavedDot";
+import UpdateBadge from "./components/UpdateBadge";
 import { AppHeader, Banner, Button, ConfirmProvider, NavBar, Overlay, Toasts, TokenGate, copyText as copyToClipboard, useToasts, type NavBarItem } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
   AppGroupDraft,
@@ -40,10 +41,12 @@ import type {
 import {
   ALL_NODES,
   LOCAL_EXIT,
+  appendRulesToGroups,
   canonicalizeExitRules,
   capturedFamilies,
   activeAppGroups,
   appGroupsEdited,
+  groupRefResolves,
   isAppGroupsDirty,
   isTrafficDirty,
   nextUid,
@@ -58,17 +61,45 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. The unsaved-traffic dot rides on Routing in both.
+// label + badge and never the attrs. The unsaved-traffic dot rides on Routing and the update-available chip on Updates in both —
+// each badge is its own store subscriber (UnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
   { id: "connection", label: "Connection" },
   { id: "dns", label: "DNS" }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
   { id: "routing", label: "Routing", badge: <UnsavedDot /> },
   { id: "firewall", label: "Firewall" },
   { id: "statistics", label: "Statistics" },
-  { id: "updates", label: "Updates" },
+  { id: "updates", label: "Updates", badge: <UpdateBadge /> }, // plan 71-silent-state-traps task 05: an available update warns from every tab
   { id: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
   { id: "logs", label: "Logs" },
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
+
+// GET /api/routing → the working-set shape "routing-settings" carries: groups and rules get their client uids, the rules
+// are canonicalized into per-group blocks. Shared by refreshRoutingSettings and the capture add-only merge — both must
+// read a freshly fetched doc exactly the same way for the snapshot and the dirty comparison to agree.
+function routingSettingsFrom(data: RoutingResponse): RoutingSettings {
+  // plan traffic-rules-switches: each group carries its own switch (GET always sends a boolean)
+  const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway, enabled: g.enabled !== false }));
+  const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
+  const canon = canonicalizeExitRules(rules, groups); // display order == match priority; a rule naming no group (a hand edit) is dropped
+  // plan traffic-rules-app-groups: the app groups are the app part's truth; [] when none; gateway "" = not chosen (the group follows the Connection page target)
+  const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])], enabled: g.enabled !== false }));
+  return {
+    localSubnets: data.localSubnets || [],
+    advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
+    observeDns: data.observeDns === true,
+    dnsMode: data.dnsMode || "system",
+    dohProvider: data.dohProvider || "cloudflare",
+    routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
+    transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
+    exitDefault: (data.exitNodes && data.exitNodes.default) || "",
+    exitGroups: canon.groups,
+    exitRules: canon.rules,
+    appGroups,
+    appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
+    domainRulesEnabled: data.domainRulesEnabled !== false,
+  };
+}
 
 export default function App() {
   const [store] = useState(() => createStore(reducer, initStore())); // created once — its identity never changes
@@ -113,30 +144,7 @@ export default function App() {
   const refreshRoutingSettings = useCallback(async () => {
     try {
       const data = await api<RoutingResponse>("/api/routing");
-      // plan traffic-rules-switches: each group carries its own switch (GET always sends a boolean)
-      const groups = ((data.exitNodes && data.exitNodes.groups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway, enabled: g.enabled !== false }));
-      const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ ...r, uid: nextUid() })); // a client-only row key — stripped again on save
-      const canon = canonicalizeExitRules(rules, groups); // display order == match priority; a rule naming no group (a hand edit) is dropped
-      // plan traffic-rules-app-groups: the app groups are the app part's truth; [] when none; gateway "" = not chosen (the group follows the Connection page target)
-      const appGroups: AppGroupDraft[] = ((data.exitNodes && data.exitNodes.appGroups) || []).map((g) => ({ uid: nextUid(), name: g.name, gateway: g.gateway || "", apps: [...(g.apps || [])], enabled: g.enabled !== false }));
-      d({
-        type: "routing-settings",
-        settings: {
-          localSubnets: data.localSubnets || [],
-          advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
-          observeDns: data.observeDns === true,
-          dnsMode: data.dnsMode || "system",
-          dohProvider: data.dohProvider || "cloudflare",
-          routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
-          transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
-          exitDefault: (data.exitNodes && data.exitNodes.default) || "",
-          exitGroups: canon.groups,
-          exitRules: canon.rules,
-          appGroups,
-          appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
-          domainRulesEnabled: data.domainRulesEnabled !== false,
-        },
-      });
+      d({ type: "routing-settings", settings: routingSettingsFrom(data) });
     } catch {
       /* idle / unreachable: keep what we have */
     }
@@ -217,14 +225,14 @@ export default function App() {
     [api, toast],
   );
 
-  // The ONE save path of the Traffic rules sub-tab (plan traffic-rules-app-groups: its single Save bar — domain groups, rules and app
-  // groups in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part writes nothing). "add selected to rules"
-  // (the capture section) appends rows into the same editor and calls this, so there is no second save endpoint — and it saves pending
-  // app edits with them. exitNodes.appGroups rides along ONLY when the app groups themselves changed, so a rules-only (or switch-only) save
+  // The Traffic rules sub-tab's WHOLE-DRAFT save (plan traffic-rules-app-groups: its single Save bar — domain groups, rules and app
+  // groups in ONE PUT /api/routing, validated atomically server-side: a 400 caused by any part writes nothing). Since plan
+  // 71-silent-state-traps the Capture section's "add selected to rules" has its own add-only path (see addSelectedToRules) — only this
+  // bar persists the draft. exitNodes.appGroups rides along ONLY when the app groups themselves changed, so a rules-only (or switch-only) save
   // never re-validates app groups the user did not touch. Plan traffic-rules-switches: each section switch (appRulesEnabled /
   // domainRulesEnabled, top level) rides along only when it differs from the snapshot (absent = keep), a group's switch through the wire
   // builders (enabled:false on an off group) — all in the SAME PUT, validated and written together. The toast reads the effective views
-  // (activeAppGroups) before and after. dispatch is synchronous, so rows the caller just appended are already in getState() — no hand-off needed.
+  // (activeAppGroups) before and after.
   const saveTrafficRules = useCallback(
     async (): Promise<boolean> => {
       const st = getState();
@@ -268,6 +276,9 @@ export default function App() {
       // the picked group implies its own gateway
       const gateway = st0.exitGroups.find((g) => g.name === target.groupName)!.gateway;
       if (!gateway) { toast("the group has no exit-node yet — pick one in its row first", true); return; }
+      // The add-only save writes the SAVED groups — a group that exists only in the draft has no saved block to append to,
+      // so its new rules would silently fall off the PUT: point at the Save bar instead.
+      if (!groupRefResolves(target.groupName, st0.exitSaved.groups)) { toast(`“${target.groupName}” is not saved yet — press Save on Traffic rules first`, true); return; }
       const families = capturedFamilies(st0.capturedDomains).filter((fam) => st0.captureGroupSelected[fam.key]); // everything selected, not just what the current filter shows
       const chosen = st0.capturedDomains.filter((dd) => st0.captureSelected[dd.domain]);
       if (families.length + chosen.length === 0) {
@@ -298,8 +309,25 @@ export default function App() {
       }
 
       d({ type: "add-rules", rules: toAdd }); // the rows are now in the EXISTING editor…
-      const ok = await saveTrafficRules(); // …and saved through its ONE path (hot-applied without reconnect) — pending app-group edits ride along
-      if (!ok) return; // keep the selection for a retry — nothing was persisted
+      // …and persisted ADD-ONLY (plan 71-silent-state-traps): the PUT is built from the SAVED snapshot plus the new
+      // patterns — never from the pending draft, so an edited app group or switch can no longer ride along. appGroups and
+      // the section switches stay absent, which RoutingApi keeps server-side (the same wire half as the draft save, minus
+      // the draft).
+      const wire = wireExitNodes(appendRulesToGroups(st0.exitSaved.rules, st0.exitSaved.groups, toAdd), st0.exitSaved.groups);
+      try {
+        await api("/api/routing", { method: "PUT", body: JSON.stringify({ exitNodes: { groups: wire.groups, rules: wire.rules } }) }); // hot-applied without reconnect
+      } catch (e) {
+        toast((e as Error).message, true); // nothing was written: the selection stays for a retry, the rows stay an unsaved draft edit
+        return;
+      }
+      // The added rows are rules now: re-read the server truth so they carry their minted ids (the same re-fetch the draft
+      // save does), merged into the snapshot WITHOUT wiping the still-dirty draft — the plain refreshRoutingSettings would.
+      try {
+        const saved = routingSettingsFrom(await api<RoutingResponse>("/api/routing"));
+        d({ type: "add-rules-saved", exitSaved: { groups: saved.exitGroups, rules: saved.exitRules, appGroups: saved.appGroups, appRulesEnabled: saved.appRulesEnabled, domainRulesEnabled: saved.domainRulesEnabled } });
+      } catch {
+        /* keep what we have: the rows stay an unsaved draft edit — the next save or refresh re-keys them */
+      }
 
       // they are rules now: uncheck on the next render — the family AND every member it covers
       const famKeys: string[] = [];
@@ -312,7 +340,7 @@ export default function App() {
       d({ type: "capture-uncheck", domains: doms, familyKeys: famKeys });
       toast(`added ${added} rule(s)${skipped ? `, skipped ${skipped} already covered` : ""}`);
     },
-    [d, getState, saveTrafficRules, toast],
+    [api, d, getState, toast],
   );
 
   // The per-peer quick toggle keeps exactly one all-ports rule for the node: flip it in place, or normalize a

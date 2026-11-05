@@ -32,42 +32,51 @@ public static class ClientHost
     /// session-0 process — which has no console signals — still runs the exact existing teardown.</summary>
     public static async Task<int> RunAsync(string[] args, ClientHostOptions o, CancellationToken? stopRequest = null)
     {
-        if (args.Length == 0)
+        // Plan silent-state-traps task 04: a bare run is the plain `start` every platform's usage text promises — the old
+        // early "print Usage, exit 0" is gone, so no args fall through to CliOptions.Parse's defaults (exactly the `--web`
+        // desktop path) and start the host. The one-shot commands, -h/--help and -v/--version below are unchanged and
+        // reachable with any first argument; Usage is still exactly what -h/--help print.
+        if (args.Length > 0)
         {
-            Console.WriteLine(o.Usage);
-            return 0;
-        }
+            switch (args[0])
+            {
+                case "cleanup-routing":
+                    o.Platform.CleanupRouting();
+                    // Task 04: the teardown is best-effort — verify it actually drained what idnet owns, so an
+                    // unprivileged run says so (exit 1 + the sudo hint) instead of claiming "removed.".
+                    if (o.Platform.RoutingLeftoversPresent())
+                    {
+                        Console.Error.WriteLine($"error: idnet routing rules are still present — the best-effort teardown was not permitted; re-run with sudo: sudo {o.Binary} cleanup-routing");
+                        return 1;
+                    }
 
-        switch (args[0])
-        {
-            case "cleanup-routing":
-                o.Platform.CleanupRouting();
-                Console.WriteLine("full-tunnel routing rules and any system-DNS redirection left behind removed.");
-                return 0;
+                    Console.WriteLine("full-tunnel routing rules and any system-DNS redirection left behind removed.");
+                    return 0;
 
-            // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
-            // One-shot commands: `peers` reads the RUNNING instance's web API, `access-rules` edits the shared rule
-            // file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
+                // ---- mesh peers + per-peer access control (plan mesh-inter-device-access) -----------------
+                // One-shot commands: `peers` reads the RUNNING instance's web API, `access-rules` edits the shared rule
+                // file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms.
 
-            case "peers": return await PeersCommand.RunAsync(args, o.Binary);
-            // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
-            case "doctor": return await DiagCommand.RunAsync(args, o.Binary);
-            case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
-            // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
-            case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
-            // Route mode (plan route-mode-selector): prints/sets full|apps|domains|mesh in the shared routing file — applies at the next connect.
-            case "route-mode": return RouteModeCommand.Run(args, o.Binary);
-            // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
-            case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
+                case "peers": return await PeersCommand.RunAsync(args, o.Binary);
+                // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
+                case "doctor": return await DiagCommand.RunAsync(args, o.Binary);
+                case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
+                // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
+                case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
+                // Route mode (plan route-mode-selector): prints/sets full|apps|domains|mesh in the shared routing file — applies at the next connect.
+                case "route-mode": return RouteModeCommand.Run(args, o.Binary);
+                // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
+                case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
-            case "-h":
-            case "--help":
-                Console.WriteLine(o.Usage);
-                return 0;
-            case "-v":
-            case "--version":
-                Console.WriteLine($"{o.Binary} v{AppVersion.Current}");
-                return 0;
+                case "-h":
+                case "--help":
+                    Console.WriteLine(o.Usage);
+                    return 0;
+                case "-v":
+                case "--version":
+                    Console.WriteLine($"{o.Binary} v{AppVersion.Current}");
+                    return 0;
+            }
         }
 
         var (opts, parseError) = CliOptions.Parse(args, o.Usage);
@@ -110,6 +119,17 @@ public static class ClientHost
             }
             Console.Error.WriteLine($"error: {o.Binary} is already running — one instance per machine (open its web ui, or stop it and start again)");
             return 1;
+        }
+
+        // Plan silent-state-traps task 04: a bare idnet:// deep link that reached this point means NO running instance was
+        // reachable on this user's control channel — the scheme handler's click while the client is down (or while it runs
+        // as another user; the desktop service installs as root and ctl.sock is per-user). Starting now would reach TUN/port
+        // bind and die far from here, visually "nothing happened" — so stop honestly, before anything is opened. An explicit
+        // --config run is NOT a deep link (it IS the instance): unchanged below.
+        if (opts.ConfigFromDeepLink)
+        {
+            Console.Error.WriteLine($"error: no running client instance — start it first (an idnet:// link imports its profile into the running {o.Binary}; there is nothing to import into until one is up)");
+            return 2;
         }
 
         // plan sqlite-storage-and-server-dashboard task 12: desktop processes persist every log line into the host-supplied SQLite

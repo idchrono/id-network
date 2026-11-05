@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -45,6 +46,22 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task State_Unauthorized_Golden()
         => await CaptureAsync("state-unauthorized", HttpMethod.Get, "/api/state", fx => fx.Http.GetAsync("/api/state"));
+
+    // Plan #71 task 02: `profile` (DesktopApp.GetState: the live session's Engine.ProfileLabel) is the ADDITIVE /api/state field the
+    // Connection hero names the SESSION with — state-idle pins it absent (null is serialized away), this pins it present on a live-
+    // session frame. The session stays Connecting for the capture: the listener accepts the dial into its backlog but never Accept()s,
+    // so the Noise handshake only gives up at the node's 10 s m2 timeout — GET /api/state lands milliseconds after the 202, far inside.
+    [Fact]
+    public async Task State_Connecting_Golden()
+        => await CaptureAsync("state-connecting", HttpMethod.Get, "/api/state", async fx =>
+        {
+            using var hanging = new TcpListener(IPAddress.Loopback, 0);
+            hanging.Start();
+            var id = fx.AddProfile("golden-live", tcpPort: ((IPEndPoint)hanging.LocalEndpoint).Port); // the listener's port is ephemeral — Normalize folds it
+            var accepted = await fx.SendAsync(HttpMethod.Post, "/api/connect", new { profileId = id });
+            Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode); // the frame below is meaningless unless the session was accepted
+            return await fx.SendAsync(HttpMethod.Get, "/api/state");
+        });
 
     // ---- connect (success 202 + the error shapes: validation refusal 409, no profile 400, auth 401) --
 
@@ -474,6 +491,10 @@ public sealed class ApiContractGoldenTests
         // that counts up with every request/frame in ANY run; collapse it to -1 so the "number here" shape stays pinned. The key appears
         // only in state frames, so no older fixture is touched.
         body = System.Text.RegularExpressions.Regex.Replace(body, "\"stateSeq\":-?\\d+", "\"stateSeq\":-1");
+        // plan #71 task 02: a Connecting frame's status quotes the dialed endpoint, and state-connecting's control port is the OS-assigned
+        // one of its hanging loopback listener — fold the two port numbers, the host and the words around them stay pinned. No other
+        // golden carries a "control :" text, so older fixtures are untouched.
+        body = System.Text.RegularExpressions.Regex.Replace(body, @"control :\d+, data udp :\d+", "control :@port@, data udp :@port@");
         return body;
     }
 
@@ -551,14 +572,15 @@ public sealed class ApiContractGoldenTests
         }
 
         /// <summary>A profile straight into the store (the same object the endpoints drive); returns its id for connect bodies.
-        /// A non-null serverPubHex is stored verbatim ("" = the refused missing-server-key case), null gets a valid one.</summary>
-        public string AddProfile(string name, string? serverPubHex = null)
+        /// A non-null serverPubHex is stored verbatim ("" = the refused missing-server-key case), null gets a valid one. The control
+        /// port defaults to the deliberately dead 1; only the connecting-state scenario dials a live (hanging) listener instead.</summary>
+        public string AddProfile(string name, string? serverPubHex = null, int tcpPort = 1)
         {
             var p = App.AddProfile(new Profile
             {
                 Name = name,
                 Host = "127.0.0.1",
-                TcpPort = 1, // a deliberately dead control port: deterministic "never really connects" without a server fixture
+                TcpPort = tcpPort, // default: a deliberately dead control port: deterministic "never really connects" without a server fixture
                 UdpPort = 1,
                 ServerPubHex = serverPubHex ?? new string('e', 64),
                 NodeKeyHex = new string('b', 64),

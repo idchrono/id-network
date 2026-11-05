@@ -32,12 +32,13 @@ export interface ClientCtx {
   reconnect: () => Promise<boolean>;
   /** POST /api/gateway/select — accepts the "local" sentinel without a gateway check (plan local-exit-node). */
   selectGateway: (nodeIdHex: string | null) => Promise<void>;
-  /** The ONE save path of the Traffic rules sub-tab (plan traffic-rules-app-groups): domain groups + rules, plus the app groups only
+  /** The whole-draft save of the Traffic rules sub-tab's Save bar (plan traffic-rules-app-groups): domain groups + rules, plus the app groups only
    *  when they changed, in ONE PUT /api/routing + a re-fetch for minted ids. A changed app group without a gateway on a host that
    *  picks a node per app is refused before any request (toast). true = saved. */
   saveTrafficRules: () => Promise<boolean>;
-  /** Captured domains → rules: `groupName` must name an existing group (it implies its own gateway); no groups yet = a toast, nothing
-   *  appended. Saves through saveTrafficRules, so pending app-group edits are saved with the new rules. */
+  /** Captured domains → rules: `groupName` must name an existing, SAVED group (it implies its own gateway); otherwise a toast,
+   *  nothing appended. Persists ADD-ONLY (plan 71-silent-state-traps): the PUT carries the saved snapshot + the new rules —
+   *  pending draft edits are neither sent nor lost. */
   addSelectedToRules: (target: { groupName: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;

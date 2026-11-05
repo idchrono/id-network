@@ -4,8 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:50:00+05:00 }
 sources:
+  - id: plan-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/71
+    title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -734,8 +737,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     `#app-groups-local-unavailable` shows the `appLocalReason` ("… — a group sends its apps through an exit node for now")
     while `appLocal === false`, and a new group then defaults to the first node, else `""` (`defaultAppGateway` never picks
     `local` there). Apply badges: next connect, plus live on Linux and macOS.
-  - **Save** (`saveTrafficRules` in `App.tsx`; Capture's "add selected to rules" runs it too, so it saves pending app edits
-    as well): ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?, domainRulesEnabled? }`,
+  - **Save** (`saveTrafficRules` in `App.tsx` — the Save bar's WHOLE-DRAFT save; since plan #71 Capture's "add selected to
+    rules" no longer runs it but has its own add-only PUT, so pending app edits never ride along — [domain capture mode](domain-capture-mode.md)): ONE `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?, domainRulesEnabled? }`,
     with `appGroups` only when the groups themselves changed (`appGroupsEdited`) and each section flag only when it differs
     from the saved one, so a rules-only save — or an App-rules-switch-only save — never re-validates app groups the user
     did not touch. Off groups go out as `enabled: false`; on groups carry no field. A dirty app

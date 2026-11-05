@@ -5,12 +5,14 @@
 // The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
 // different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
-// collapsed behind a one-line state summary; the 10 s poll stays mounted regardless of open/closed. "check now" posts
+// collapsed behind a one-line state summary — while an offer stands the summary row also carries the Update CTA itself
+// (plan 71-silent-state-traps task 05), and every fetched snapshot is mirrored into the store for the nav badge; the 10 s
+// poll stays mounted regardless of open/closed. "check now" posts
 // /api/update/check (plan off-mesh-updates #28) — an immediate check of the announced source, answered with the fresh snapshot.
 // Update source (plan #53): ONE read-only source — the downloads address announced by the server this client last connected
 // to, refreshed on every connect and persisted (update-settings.json). Nothing here edits it: the card shows the mono URL with
 // an "HTTP — not protected by TLS" badge while it is an http root, and says "no source yet" until a connect announces one.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ApplyBadge, Badge, Button, Checkbox, Hint, Section, SectionHead } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
@@ -24,24 +26,35 @@ export default function UpdatesCard() {
   const [checking, setChecking] = useState(false);
   const [savingAuto, setSavingAuto] = useState(false);
 
+  // One funnel for every fetched snapshot (poll, "check now", the auto-save and failed-run re-reads): the card renders it AND mirrors
+  // the offer into the store, so the nav badge (plan 71-silent-state-traps task 05) speaks from the same truth the card shows.
+  // Reducer-side, a same-value dispatch is silent — the 10 s poll never wakes the badge.
+  const applyOffer = useCallback(
+    (next: UpdateResponse) => {
+      setU(next);
+      d({ type: "update-offer", available: next.state === "update-available" });
+    },
+    [d],
+  );
+
   useEffect(() => {
     // the announcement arrives with registration — poll while open (silent like the access-rules poll), plus a refetch after every run;
     // updateRev makes an SSE "update" frame trigger that pull right away, and the interval stays as fallback while SSE is down
     let dead = false;
-    const pull = () => api<UpdateResponse>("/api/update").then((d) => !dead && setU(d)).catch(() => {});
+    const pull = () => api<UpdateResponse>("/api/update").then((res) => !dead && applyOffer(res)).catch(() => {});
     void pull();
     const t = setInterval(pull, 10000);
     return () => {
       dead = true;
       clearInterval(t);
     };
-  }, [api, updateRev]);
+  }, [api, updateRev, applyOffer]);
 
   const setAuto = async (on: boolean) => {
     setSavingAuto(true);
     try {
       await api("/api/update/settings", { method: "POST", body: JSON.stringify({ autoUpdate: on }) }); // persists the file; the poll keeps the displayed value honest vs any CLI/env override
-      void api<UpdateResponse>("/api/update").then(setU).catch(() => {});
+      void api<UpdateResponse>("/api/update").then(applyOffer).catch(() => {});
     } catch (e) {
       toast((e as Error).message, true);
     } finally {
@@ -58,7 +71,7 @@ export default function UpdatesCard() {
       d({ type: "restart-begin", version: u?.version || "?" }); // the shell's overlay covers the gap until the new process is live
     } catch (e) {
       toast((e as Error).message, true); // the server's actionable error verbatim (hash mismatch, unwritable path, …)
-      void api<UpdateResponse>("/api/update").then(setU).catch(() => {}); // show the failed state line right away
+      void api<UpdateResponse>("/api/update").then(applyOffer).catch(() => {}); // show the failed state line right away
     } finally {
       setBusy(false);
     }
@@ -69,7 +82,7 @@ export default function UpdatesCard() {
     try {
       // POST /api/update/check runs one off-mesh manifest check when allowed and always answers with the fresh GET snapshot; while a
       // session stands it fetches nothing and just returns the current state (silent no-op by contract, plan #28)
-      setU(await api<UpdateResponse>("/api/update/check", { method: "POST" }));
+      applyOffer(await api<UpdateResponse>("/api/update/check", { method: "POST" }));
     } catch (e) {
       toast((e as Error).message, true);
     } finally {
@@ -83,7 +96,8 @@ export default function UpdatesCard() {
     stateLine =
       u.state === "update-available" ? `update available — v${u.version}` : u.state === "error" ? u.error || "the last update run failed" : "up to date";
   }
-  // content diet: the collapsed <summary> shows just this plain-string state line (no nested markup) from the polled offer
+  // content diet: the collapsed <summary> shows this plain-string state line from the polled offer — plus, while an offer stands,
+  // the Update CTA itself (plan 71-silent-state-traps task 05): applying an announced update must not hide behind the details toggle
   const summaryLine = !u ? "updates: checking…" : available ? `update available v${u.version}` : u.state === "error" ? "updates: last run failed — open for details" : "updates: up to date";
 
   return (
@@ -92,7 +106,16 @@ export default function UpdatesCard() {
       <SectionHead title="Updates" />
       {/* content diet: the body collapses behind the state summary; a closed <details> keeps its children in the DOM, so every id below stays queryable and the poll effect above runs regardless of open/closed */}
       <details>
-        <summary>{summaryLine}</summary>
+        <summary>
+          {summaryLine}
+          {/* the run-update CTA also rides the summary row while an offer stands — the apply path is reachable without expanding;
+              preventDefault keeps the click on the button from toggling the details (interactive-content suppression isn't universal) */}
+          {available && (
+            <Button id="run-update-cta" variant="primary" disabled={busy} onClick={(e) => { e.preventDefault(); void runUpdate(); }}>
+              {busy ? "updating…" : "update"}
+            </Button>
+          )}
+        </summary>
         {/* kit SectionHead, title-less (plan #66 P5): the info line is not a heading — the head renders no title, actions right */}
         <SectionHead
           actions={
