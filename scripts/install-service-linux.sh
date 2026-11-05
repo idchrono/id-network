@@ -383,5 +383,5 @@ cat <<EOF
 $( [[ "$ROLE" == server ]] && echo "  NOTE: open TCP/UDP ${TCP_PORT}/${UDP_PORT} in your firewall; add clients via the web ui" )
 $( [[ "$ROLE" == server ]] && echo "        exit node: BUILT IN — the server NATs the mesh's internet out of the box (forwarding persisted in /etc/sysctl.d/90-idnet.conf)" )
 $( [[ "$ROLE" == server && "$WEB_PORT" != off ]] && echo "        (admin code: $( [[ -n "$WEB_TOKEN" ]] && echo "the one you passed with --web-token; stored in ${WEB_ENV_FILE}" || echo "generated at startup and logged MASKED (first 4 chars) — pin your own with --web-token, or write one into ${WEB_ENV_FILE} + restart"))." )
-$( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : journalctl -u ${UNIT}.service | grep 'web ui' — the token is printed there (also with --web-token; that value comes from ${WEB_ENV_FILE})." )
+$( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : $( [[ -n "$WEB_TOKEN" ]] && echo "the token you passed with --web-token; it lives in ${WEB_ENV_FILE}." || echo "the generated token lives in ~${RUN_AS}/.config/idnet/web-token (0600) — read it with: sudo cat ~${RUN_AS}/.config/idnet/web-token, then open http://127.0.0.1:${WEB_PORT:-8788}/?token=<its contents>. It is never printed to the journal." )" )
 EOF

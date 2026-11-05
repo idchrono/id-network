@@ -11,57 +11,52 @@ internal static class DiagCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var port = CliOptions.DefaultWebPort;
-        string? token = Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
-        var json = false;
-        for (var i = 1; i < args.Length; i++)
+        var usage = $"usage: {binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json] — run the layered active connectivity checklist suite against the running instance's web ui (status only echoes state); exit 0 = no failing check, --json prints the raw report";
+        if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
+
+        // Plan manage-running-client task 10: the shared OneShotClient chain — --web-token > $IDNET_WEB_TOKEN > the
+        // token file <config dir>/web-token. Unlike peers' quick 5 s read, the run is awaited synchronously and
+        // capped at ~20 s server-side (the runner's global cap), so the request window sits just above it — a
+        // wedged web ui still surfaces as an error. --json is no flag of the shared parser: it surfaces as a
+        // positional, like the profile name does for connect.
+        var (client, openExit, positional) = OneShotClient.Open(args, binary, TimeSpan.FromSeconds(25));
+        if (client is null)
         {
-            if (args[i] == "--web-port" && ++i < args.Length) { if (!int.TryParse(args[i], out port)) { Console.Error.WriteLine($"error: bad --web-port '{args[i]}'"); return 2; } }
-            else if (args[i] == "--web-token" && ++i < args.Length)
+            return openExit;
+        }
+
+        var json = positional.Contains("--json");
+        using (client)
+        {
+            var res = await client.PostAsync("/api/diag/run", json: null);
+            if (res is null)
             {
-                token = args[i];
+                return 1; // the established "cannot reach the running … web ui" line already went to stderr
             }
-            else if (args[i] == "--json")
+
+            using (res)
             {
-                json = true;
+                var body = await res.Content.ReadAsStringAsync();
+                if (!res.IsSuccessStatusCode)
+                {
+                    return client.ReportFailure(res, "/api/diag/run");
+                }
+
+                if (json)
+                {
+                    Console.WriteLine(body); // verbatim passthrough of the API body — pipe it straight into jq
+                    return TryHasFail(body) ? 1 : 0;
+                }
+
+                DiagCliView view;
+                try { view = ParseReport(body); }
+                catch (JsonException ex) { Console.Error.WriteLine($"error: /api/diag/run returned a malformed report: {ex.Message}"); return 1; }
+                if (view.Rows.Length == 0) { Console.WriteLine("no checks reported."); return 0; }
+
+                CliOutput.PrintTable(new[] { "LAYER", "CHECK", "STATUS", "DETAIL" }, view.Rows, view.Notes);
+                return view.HasFail ? 1 : 0;
             }
         }
-
-        // Unlike peers' quick 5 s read, the run is awaited synchronously and capped at ~20 s server-side (the runner's
-        // global cap), so this client timeout must sit just above it — a wedged web ui still surfaces as an error.
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(25) };
-        if (!string.IsNullOrEmpty(token))
-        {
-            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        }
-
-        HttpResponseMessage? res = null;
-        try { res = await http.PostAsync($"http://127.0.0.1:{port}/api/diag/run", content: null); }
-        catch (Exception ex) { Console.Error.WriteLine($"error: cannot reach the running {binary} web ui at 127.0.0.1:{port}: {ex.Message}"); return 1; }
-
-        using var response = res!;
-        var body = await response.Content.ReadAsStringAsync();
-        if (!response.IsSuccessStatusCode)
-        {
-            Console.Error.WriteLine(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? $"error: unauthorized — pass --web-token TOKEN (printed when {binary} started) or set IDNET_WEB_TOKEN"
-                : $"error: /api/diag/run returned {(int)response.StatusCode}");
-            return 1;
-        }
-
-        if (json)
-        {
-            Console.WriteLine(body); // verbatim passthrough of the API body — pipe it straight into jq
-            return TryHasFail(body) ? 1 : 0;
-        }
-
-        DiagCliView view;
-        try { view = ParseReport(body); }
-        catch (JsonException ex) { Console.Error.WriteLine($"error: /api/diag/run returned a malformed report: {ex.Message}"); return 1; }
-        if (view.Rows.Length == 0) { Console.WriteLine("no checks reported."); return 0; }
-
-        CliOutput.PrintTable(new[] { "LAYER", "CHECK", "STATUS", "DETAIL" }, view.Rows, view.Notes);
-        return view.HasFail ? 1 : 0;
     }
 
     /// <summary>The rendered checklist view: one table row per check in layer order plus an optional hint note riding

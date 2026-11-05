@@ -12,9 +12,11 @@ using IdNet.Core.Settings;
 namespace IdNet.Client.App;
 
 /// <summary>What a platform binary tells <see cref="ClientHost"/> about itself: its name (used in the one-shot
-/// commands' messages), its own usage text, the OS layer the tunnel engine drives — and, in service mode only, the
-/// file an auto-generated web token is persisted to (plan windows-client-real-service: a session-0 process has no
-/// console to print the token to, so the service's operator retrieves it from disk; null on interactive runs).
+/// commands' messages), its own usage text, the OS layer the tunnel engine drives — and the file the web token
+/// persists to and is read back from (plan windows-client-real-service: the Windows service's operator has no
+/// console, so the installer pre-creates an ACL-restricted file beside the exe; plan manage-running-client task 04:
+/// Linux and macOS always pass <c>~/.config/idnet/web-token</c> — an auto token lands there 0600 and the next
+/// start reuses it; an operator token never does. null only where neither applies, e.g. Android).
 /// <paramref name="LogStore"/> is the desktop SQLite log store the host opened at its entry point (plan
 /// sqlite-storage-and-server-dashboard task 12; `<ConfigPaths.Directory>/idnet.db`) — ClientHost attaches/detaches it around
 /// the run; null (Android hosts, or a host whose store failed to open) keeps AppLog ring-only.</summary>
@@ -60,6 +62,11 @@ public static class ClientHost
                 case "peers": return await PeersCommand.RunAsync(args, o.Binary);
                 // Diagnostics (plan diagnostics-doctor-page): one-shot checklist through the running instance's POST /api/diag/run.
                 case "doctor": return await DiagCommand.RunAsync(args, o.Binary);
+                // Plan manage-running-client task 03: manage the RUNNING instance from the terminal — `status` echoes GET /api/state,
+                // `connect [name]` / `disconnect` drive POST /api/connect|/api/disconnect (OneShotClient: the same plumbing as peers/doctor).
+                case "status": return await StatusCommand.RunAsync(args, o.Binary);
+                case "connect": return await ConnectCommand.RunAsync(args, o.Binary);
+                case "disconnect": return await DisconnectCommand.RunAsync(args, o.Binary);
                 case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
                 // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
                 case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
@@ -74,7 +81,21 @@ public static class ClientHost
                     return 0;
                 case "-v":
                 case "--version":
-                    Console.WriteLine($"{o.Binary} v{AppVersion.Current}");
+                    // plan manage-running-client task 06: an optional trailing --verbose adds the environment block
+                    // (version, config dir, uid, cgroup v2, routing.json transport); bare -v/--version stays the one
+                    // line it has always printed, byte-identical.
+                    if (args.Length == 2 && args[1] == "--verbose")
+                    {
+                        foreach (var line in VersionInfo.CurrentRun(o.Binary))
+                        {
+                            Console.WriteLine(line);
+                        }
+                    }
+                    else
+                    {
+                        Console.WriteLine($"{o.Binary} v{AppVersion.Current}");
+                    }
+
                     return 0;
             }
         }
@@ -198,19 +219,45 @@ public static class ClientHost
         // ---- web control plane (same pattern as the server's admin UI) -------------------------
         ClientWebServer? web = null;
         string url = "";
+        // plan manage-running-client task 04: token precedence — flag > env IDNET_WEB_TOKEN (CliOptions folds both
+        // into opts.WebToken) > the token file > a fresh generate. Reusing the file's token keeps every one-shot
+        // command's auth and any open browser session valid across restarts instead of minting a new secret.
         var webToken = opts.WebToken;
-        var autoToken = false;
+        // plan manage-running-client task 06: one TUN-capability probe per start, asked before the web plane comes
+        // up — a "no" with the UI serving prints one advisory line beside the banner (StartupWarnings) and the run
+        // keeps going; the connect path keeps its own EPERM message. --web off: nothing would read it.
+        var canGetTun = true;
         if (!opts.WebOff)
         {
-            autoToken = webToken is null;
+            canGetTun = StartupWarnings.ProbeTunCapability();
+            webToken = ResolveWebToken(opts.WebToken, ReadTokenFileContents(o.TokenFile));
             webToken ??= Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             try
             {
                 web = new ClientWebServer(new WebOptions(opts.WebHost, opts.WebPort, webToken!, app));
                 web.Start();
                 url = web.BaseUrl;
-                Console.WriteLine($"web ui    : {url}   token: {webToken}");
-                Console.WriteLine($"open      : {url}/?token={webToken}   (SSH-tunnel in from another machine, like the server ui)");
+                // stdout honesty: this run's own secret (generated now or reused from the file, about to be
+                // persisted to TokenFile below) is never printed — an operator-supplied token is their own value
+                // and keeps the ready-to-open lines (pure helper FormatWebUiBanner, pinned by UnixTokenFileTests).
+                foreach (var line in FormatWebUiBanner(url, webToken!, opts.WebToken is null ? o.TokenFile : null))
+                {
+                    Console.WriteLine(line);
+                }
+
+                // plan manage-running-client task 06: the two once-per-start lines beside the banner — the
+                // capability line (the probe said no TUN here) and the exposure line (non-loopback bind). Started
+                // web plane by definition, so the webRunning input is true; the token itself still never reaches
+                // stdout (task 04's honesty stands).
+                if (StartupWarnings.CapabilityWarningFor(canGetTun, webRunning: true) is { } capWarning)
+                {
+                    Console.Error.WriteLine(capWarning);
+                }
+
+                if (StartupWarnings.ExposureWarningFor(opts.WebHost) is { } exposureWarning)
+                {
+                    Console.Error.WriteLine(exposureWarning);
+                }
             }
             catch (Exception ex)
             {
@@ -343,6 +390,70 @@ public static class ClientHost
     internal static TokenFileAction TokenFileActionFor(bool webOff, bool userSuppliedToken, bool webStarted) =>
         webOff || userSuppliedToken || !webStarted ? TokenFileAction.Clear : TokenFileAction.Write;
 
+    /// <summary>Web-token precedence at start (plan manage-running-client task 04, pure + unit-tested): the
+    /// operator's token — <c>--web-token</c> or env IDNET_WEB_TOKEN, folded together by CliOptions — beats the
+    /// token file, which beats generating: a null return tells the caller to mint a fresh token. Pure over the
+    /// file's CONTENTS so the precedence tests never touch a filesystem.</summary>
+    internal static string? ResolveWebToken(string? operatorToken, string? tokenFileContents) =>
+        string.IsNullOrWhiteSpace(operatorToken) ? TokenFileToken(tokenFileContents) : operatorToken;
+
+    /// <summary>The ONE token-file content contract (plan manage-running-client task 04; shared with
+    /// <see cref="Cli.OneShotClient"/> so reader and writer cannot drift): the token is the file's LAST non-empty
+    /// line — the <c>{url}\n{token}</c> shape <see cref="WriteTokenFile"/> persists and a token-only file read
+    /// identically, and the per-line trim eats Windows line endings. Every read failure is the caller's unset
+    /// (null): a missing, empty or unreadable file means "no token from the file", never an error.</summary>
+    internal static string? TokenFileToken(string? contents)
+    {
+        if (string.IsNullOrWhiteSpace(contents))
+        {
+            return null;
+        }
+
+        var lines = contents.Split('\n');
+        for (var i = lines.Length - 1; i >= 0; i--)
+        {
+            var line = lines[i].Trim();
+            if (line.Length > 0)
+            {
+                return line;
+            }
+        }
+
+        return null;
+    }
+
+    // The read-if-absent read of TokenFile — the same best-effort contract as the writes beside it: absent,
+    // unreadable or empty all read as unset (null) and fall through to generating.
+    internal static string? ReadTokenFileContents(string? path)
+    {
+        try
+        {
+            return path is null || !File.Exists(path) ? null : File.ReadAllText(path);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The web-ui start banner (plan manage-running-client task 04, pure so the honesty is unit-asserted
+    /// without hosting the web plane): an operator-supplied token (null <paramref name="tokenFile"/>) keeps the
+    /// ready-to-open lines verbatim — it is their own secret and no file was written. A token this run made its
+    /// own is persisted 0600 at <paramref name="tokenFile"/> and NEVER printed: URL without token plus the file
+    /// path, so journals and scrollback carry no secret.</summary>
+    internal static string[] FormatWebUiBanner(string url, string token, string? tokenFile) =>
+        tokenFile is null
+            ? new[]
+            {
+                $"web ui    : {url}   token: {token}",
+                $"open      : {url}/?token={token}   (SSH-tunnel in from another machine, like the server ui)",
+            }
+            : new[]
+            {
+                $"web ui    : {url}   token file: {tokenFile} (0600) — this run generated the token, so it lives there instead of on stdout",
+                $"open      : {url}/?token=<token read from {tokenFile}>   (SSH-tunnel in from another machine, like the server ui)",
+            };
+
     // plan windows-client-real-service: the persistence behind TokenFile — best-effort by contract, never fatal;
     // the success and the failure both land in the web log tail an operator can still reach in service mode.
     internal static void WriteTokenFile(string path, string url, string token)
@@ -350,6 +461,16 @@ public static class ClientHost
         try
         {
             File.WriteAllText(path, $"{url}\n{token}");
+
+            // plan manage-running-client task 04: the file holds a secret, so on Unix it is 0600 — this also
+            // tightens an existing file a restart rewrites. Guarded because File.SetUnixFileMode is NOT a Windows
+            // no-op: the net10.0 runtime's File.Windows.cs throws PlatformNotSupportedException (verified against
+            // dotnet/runtime release/10.0), while Windows keeps the installer's ACL-restricted file untouched.
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
             AppLog.Info($"web token persisted to {path}");
         }
         catch (Exception ex) { AppLog.Warn($"web token file not written ({path}): {ex.Message}"); }

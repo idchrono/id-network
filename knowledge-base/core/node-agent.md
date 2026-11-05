@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:45:00+05:00 }
 sources:
+  - id: tun-errno
+    resource: src/IdNet.Core/Tun/Tun.cs
+    title: LinuxTun.Describe — errno translation for /dev/net/tun open + TUNSETIFF failures (EPERM/EACCES → root/CAP_NET_ADMIN, ENOENT/ENODEV → sudo modprobe tun), plan manage-running-client #73
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -62,7 +65,7 @@ The UDP socket is bound to an ephemeral local port in the constructor (so receiv
 
 ## TUN device (`Tun.cs`)
 
-- **`LinuxTun`** — opens `/dev/net/tun`, issues `ioctl(TUNSETIFF)` with flags `IFF_TUN | IFF_NO_PI` (raw IP packets, no extra header), then does blocking `read()`/`write()`. The reader runs on a dedicated long-running thread so it never starves the ThreadPool; `Dispose()` closes the fd, which unblocks the pending read. Requires **root or CAP_NET_ADMIN**.
+- **`LinuxTun`** — opens `/dev/net/tun`, issues `ioctl(TUNSETIFF)` with flags `IFF_TUN | IFF_NO_PI` (raw IP packets, no extra header), then does blocking `read()`/`write()`. The reader runs on a dedicated long-running thread so it never starves the ThreadPool; `Dispose()` closes the fd, which unblocks the pending read. Requires **root or CAP_NET_ADMIN**; open/TUNSETIFF failures translate the errno into the actionable hint (`LinuxTun.Describe`, plan [#73](https://github.com/idchrono/id-network/issues/73)): `EPERM`/`EACCES` → "need root or CAP_NET_ADMIN", `ENOENT` (no `/dev/net/tun`) and `ENODEV` (module not loaded) → "try: sudo modprobe tun" — and callers add no blanket root suffix on top (a module-less failure must not be told to use sudo alone).
 - **Fault isolation** — `MeshNode` wraps the packet callback so an exception inside one packet's handling (e.g. a queued `SocketException` when the kernel reports an ICMP port-unreachable for a frame sent to a dead endpoint) is logged and skipped, never allowed to kill the reader loop: the control plane staying green must not hide a silent data-plane death.
 - **`LoopbackTun`** — an in-memory pair (via `System.Threading.Channels`) used by tests and single-host experiments with no privileges: writing to one end makes the packet readable on the other.
 
@@ -147,7 +150,7 @@ ip link set   idnetN     up mtu 1400
 ip route replace 100.64.0.0/16 dev idnetN      # one aggregate route; TUN is layer-3, no ARP needed
 ```
 
-Ctrl+C leaves the mesh (disposes node + closes the fd). Running without privileges fails fast with a clear "need root/CAP_NET_ADMIN" message when TUN creation is refused.
+Ctrl+C leaves the mesh (disposes node + closes the fd). Running without privileges fails fast when TUN creation is refused, with the translated errno message ("EPERM — not permitted: need root or CAP_NET_ADMIN", or the `sudo modprobe tun` hint when the module is missing) — never a generic one.
 
 **Overlay-IP reassignment.** The server allocates overlay IPs from an in-memory counter, so a server restart hands out *different* addresses on (re)registration (a quick eviction+rejoin without a server restart instead gets the same IP back from the short lease). A long-lived client process therefore watches `MeshNode.OverlayIp`: when a (re)registration assigns a new one, the client re-runs the `ip addr add … / route replace …` wiring for it. The old address is left on the interface — harmless, and peers whose directory is not yet updated keep reaching the node on it. Without this, a node would silently keep only its pre-restart IP after the server comes back and become unreachable to the mesh under its new address.
 

@@ -23,7 +23,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Clients (`clients/`)
 
-* [Linux desktop client (idnet-client-linux)](clients/desktop-client.md) — Linux desktop client: profiles, embedded React web UI (every primitive from the shared `@idnet/ui` kit), service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.
+* [Linux desktop client (idnet-client-linux)](clients/desktop-client.md) — Linux desktop client: profiles, embedded React web UI (every primitive from the shared `@idnet/ui` kit), service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2), the local DNS resolver, and managing the running client from the terminal (`status` / `connect` / `disconnect`, 0600 web-token file).
 * [macOS client (idnet-client-mac)](clients/macos-client.md) — macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.
 * [Windows client (idnet-client-win)](clients/windows-client.md) — Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 * [Android client (IdNet.Client.Droid)](clients/android-client.md) — .NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.

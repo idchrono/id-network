@@ -67,12 +67,16 @@ internal static class CliOptions
                     configFromDeepLink = false; // an explicit --config always wins over an earlier bare deep link
                     break;
                 case "--web":
-                    if (i + 1 < args.Length && (args[i + 1] == "off" || int.TryParse(args[i + 1], out _)))
+                    // plan manage-running-client #73 task 05: a following non-flag argument IS the value — `--web abc`
+                    // used to read as bare --web and then swallowed `abc` as the config path; now it is a usage error.
+                    if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
                     {
-                        if (args[i + 1] == "off") { webOff = true; i++; }
-                        else { webPort = int.Parse(args[i + 1]); i++; }
+                        var value = args[++i];
+                        if (value == "off") { webOff = true; }
+                        else if (int.TryParse(value, out var port)) { webPort = port; }
+                        else { return (null, $"error: bad --web port '{value}'"); }
                     }
-                    break; // bare --web = default port
+                    break; // bare --web, or --web followed by another flag, = default port
                 case "--web-host":
                     if (++i >= args.Length)
                     {
@@ -127,7 +131,7 @@ internal static class CliOptions
                 default:
                     if (args[i].StartsWith('-'))
                     {
-                        return (null, $"unknown option: {args[i]}\n{usage}");
+                        return (null, $"error: unknown option: {args[i]}\n{usage}");
                     }
 
                     if (configPath is null)

@@ -8,48 +8,47 @@ internal static class PeersCommand
 {
     public static async Task<int> RunAsync(string[] args, string binary)
     {
-        var port = CliOptions.DefaultWebPort;
-        string? token = Environment.GetEnvironmentVariable("IDNET_WEB_TOKEN");
-        for (var i = 1; i < args.Length; i++)
+        var usage = $"usage: {binary} peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] — list connected mesh peers with overlay IP + DNS name, read from the running instance's web ui";
+        if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(usage); return 0; }
+
+        // Plan manage-running-client task 10: the shared OneShotClient chain — --web-token > $IDNET_WEB_TOKEN > the
+        // token file <config dir>/web-token — so the generated usage table's advertised token sources are all true.
+        var (client, openExit, _) = OneShotClient.Open(args, binary);
+        if (client is null)
         {
-            if (args[i] == "--web-port" && ++i < args.Length) { if (!int.TryParse(args[i], out port)) { Console.Error.WriteLine($"error: bad --web-port '{args[i]}'"); return 2; } }
-            else if (args[i] == "--web-token" && ++i < args.Length)
+            return openExit;
+        }
+
+        using (client)
+        {
+            var res = await client.GetAsync("/api/peers");
+            if (res is null)
             {
-                token = args[i];
+                return 1; // the established "cannot reach the running … web ui" line already went to stderr
+            }
+
+            using (res)
+            {
+                var body = await res.Content.ReadAsStringAsync();
+                if (!res.IsSuccessStatusCode)
+                {
+                    return client.ReportFailure(res, "/api/peers");
+                }
+
+                using var resDoc = JsonDocument.Parse(body);
+                var peersArr = resDoc.RootElement.GetProperty("peers").EnumerateArray().ToArray();
+                if (peersArr.Length == 0) { Console.WriteLine("no other devices connected."); return 0; }
+
+                CliOutput.PrintTable(new[] { "NAME", "OVERLAY IP", "DNS NAME", "LAN SUBNETS", "STATUS" }, peersArr.Select(p => new[] {
+                    PeerName(p),
+                    p.TryGetProperty("overlayIp", out var ip) ? ip.ToString() : "—",
+                    p.TryGetProperty("dnsName", out var dn) ? dn.ToString() : "—",
+                    LanSubnetsOf(p), // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching — empty for non-gateways
+                    p.TryGetProperty("online", out var on) && !on.GetBoolean() ? "offline" : "online",
+                }).ToArray());
             }
         }
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-        if (!string.IsNullOrEmpty(token))
-        {
-            http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        }
-
-        HttpResponseMessage? res = null;
-        try { res = await http.GetAsync($"http://127.0.0.1:{port}/api/peers"); }
-        catch (Exception ex) { Console.Error.WriteLine($"error: cannot reach the running {binary} web ui at 127.0.0.1:{port}: {ex.Message}"); return 1; }
-
-        using var response = res!;
-        var body = await response.Content.ReadAsStringAsync();
-        if (!response.IsSuccessStatusCode)
-        {
-            Console.Error.WriteLine(response.StatusCode == System.Net.HttpStatusCode.Unauthorized
-                ? $"error: unauthorized — pass --web-token TOKEN (printed when {binary} started) or set IDNET_WEB_TOKEN"
-                : $"error: /api/peers returned {(int)response.StatusCode}");
-            return 1;
-        }
-
-        using var resDoc = JsonDocument.Parse(body);
-        var peersArr = resDoc.RootElement.GetProperty("peers").EnumerateArray().ToArray();
-        if (peersArr.Length == 0) { Console.WriteLine("no other devices connected."); return 0; }
-
-        CliOutput.PrintTable(new[] { "NAME", "OVERLAY IP", "DNS NAME", "LAN SUBNETS", "STATUS" }, peersArr.Select(p => new[] {
-            PeerName(p),
-            p.TryGetProperty("overlayIp", out var ip) ? ip.ToString() : "—",
-            p.TryGetProperty("dnsName", out var dn) ? dn.ToString() : "—",
-            LanSubnetsOf(p), // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching — empty for non-gateways
-            p.TryGetProperty("online", out var on) && !on.GetBoolean() ? "offline" : "online",
-        }).ToArray());
         return 0;
 
         // The advertised-LAN column: comma-joined CIDRs, or the usual dash (non-gateway peers and old running instances without the field).

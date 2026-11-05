@@ -10,6 +10,7 @@ internal static class ExitRulesCommand
 
     public static int Run(string[] args, string binary, string? routingPath = null) // routingPath: tests redirect; null = the default shared file
     {
+        if (args.Length >= 2 && args[1] is "-h" or "--help") { Console.WriteLine(Usage.Replace("{binary}", binary)); return 0; }
         if (args.Length < 2) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
         using var store = new RoutingSettings(routingPath); // default path — a running instance watches this file and hot-reloads
 
@@ -168,7 +169,7 @@ internal static class ExitRulesCommand
                     var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
                     Console.WriteLine(res.Added > 0
                         ? $"+{res.Added} rule(s) in group '{group.Trim()}' for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
-                        : $"nothing to add — all ${res.Skipped} selected domain(s) already have a rule with the same pattern");
+                        : $"nothing to add — all {res.Skipped} selected domain(s) already have a rule with the same pattern");
                     if (res.Added > 0)
                     {
                         PrintOffNotes(store, group);

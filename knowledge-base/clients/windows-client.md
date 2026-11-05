@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:48:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:50:00+05:00 }
 sources:
+  - id: plan-manage-running-client
+    resource: https://github.com/idchrono/id-network/issues/73
+    title: 'Client UX 3/4: manage the running client from the terminal (token-file read-back precedence; status/connect/disconnect dispatch on every desktop binary)'
   - id: plan-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/71
     title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
@@ -169,7 +172,11 @@ output — and `ServiceArgs.Load` (IdNet.Client.Core) parses it at start-up (a m
 service ever reports RUNNING). Re-running the installer regenerates it. An empty **`web-token.txt`** is pre-created beside
 the exe: when the service auto-generates its web UI token and the web UI actually came up, the client persists
 `<url>\n<token>` there, so the operator can retrieve it without a service console (the file is deleted when the web UI is
-off, the token was user-supplied, or the web start failed — no stale token is left behind). Both files get their inherited
+off, the token was user-supplied, or the web start failed — no stale token is left behind). Since plan
+[#73](https://github.com/idchrono/id-network/issues/73) the file is also **read back** at start — token precedence
+`--web-token` > env `IDNET_WEB_TOKEN` > file > generate — so a restart reuses the stored token instead of minting a new
+one; a one-shot command's own fallback still reads `<config dir>/web-token`, not this installer file, so on Windows pass
+`--web-token`/env explicitly. Both files get their inherited
 ACLs stripped after every write: full access only to SYSTEM and Administrators (raw SIDs, locale-independent;
 best-effort — on failure the installer warns and the file keeps the Program Files ACL).
 
