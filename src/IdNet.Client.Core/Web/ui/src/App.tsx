@@ -191,12 +191,14 @@ export default function App() {
   const doConnect = useCallback(async () => {
     const active = getState().activeId;
     if (!active) return;
+    d({ type: "connect-error", message: null }); // a fresh attempt supersedes the last refusal the hero may be showing
     try {
       await api("/api/connect", { method: "POST", body: JSON.stringify({ profileId: active }) });
     } catch (e) {
-      toast((e as Error).message, true);
+      d({ type: "connect-error", message: (e as Error).message }); // the hero decodes the known refusals into actions (plan 72-state-to-action task 01)
+      toast((e as Error).message, true); // …and the toast stays exactly as before
     }
-  }, [api, toast, getState]);
+  }, [api, toast, getState, d]);
 
   // The reconnect banner's button: disconnect → wait for the drop → connect, ~20 s overall (see reconnect.ts).
   const reconnect = useCallback(() => runReconnect({ store, api, doConnect, toast }), [store, api, doConnect, toast]);

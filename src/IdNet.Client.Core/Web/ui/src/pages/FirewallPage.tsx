@@ -49,8 +49,12 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
     return p && p.name ? p.name : null;
   };
 
+  // The rule's target in the node cell's own words: peer name, the ALL NODES badge wording, or the short hex fallback.
+  const ruleTargetFor = (r: AccessRule): string =>
+    isAllNodesRule(r.nodeId) ? allNodesLabel() : peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…";
+
   const onDeleteRule = async (r: AccessRule) => {
-    if (!(await ask({ title: "Delete access rule", message: "delete this access rule?", confirmLabel: "delete", danger: true }))) return;
+    if (!(await ask({ title: "Delete access rule", message: `delete the ${r.action} rule for ${ruleTargetFor(r)} (${fmtPorts(r.ports)})?`, confirmLabel: "delete", danger: true }))) return;
     try {
       await api("/api/access-rules/" + encodeURIComponent(r.id), { method: "DELETE" });
       toast("rule deleted");

@@ -14,6 +14,10 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
   const sess = st?.session || null;
   const c = st?.cumulative || {};
   const drops = st?.drops || [];
+  // plan #72: before any session ever ran, four "—" tiles explain nothing — show a placeholder instead. The gate is the
+  // cumulative journal (EndSession bumps it, so a live FIRST session is not counted yet — that one keeps the tiles) and
+  // needs the first frame (st); from cumulative.sessions ≥ 1 on the tiles render as today, "—" while the tunnel is down.
+  const noSessionsYet = !!st && !sess && !c.sessions;
 
   const lossOf = (c.drops || {}) as Record<string, number | undefined>;
   const loss = [lossOf.noPeer, lossOf.noExit, lossOf.unroutable, lossOf.queueOverflow, lossOf.rxAuthFailed, lossOf.staleSessions, lossOf.accessBlocked, lossOf.spoofedSource].reduce<number>(
@@ -62,13 +66,17 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
           </span>
         </div>
         {spark && <Sparkline className="st-spark" {...spark} />}
-        <div className="stats-grid">
-          {/* plan #66 P3: the four tiles are kit StatTiles — same DOM (label span + mono <b>), the id-anchored values keep addressing the same node */}
-          <StatTile label="session ↓" value={sess ? fmtBytes(sess.rxBytes) : "—"} valueId="st-rx-bytes" />
-          <StatTile label="session ↑" value={sess ? fmtBytes(sess.txBytes) : "—"} valueId="st-tx-bytes" />
-          <StatTile label="packets ↓" value={sess ? sess.rxPackets.toLocaleString() : "—"} valueId="st-rx-pkts" />
-          <StatTile label="packets ↑" value={sess ? sess.txPackets.toLocaleString() : "—"} valueId="st-tx-pkts" />
-        </div>
+        {noSessionsYet ? (
+          <EmptyState id="stats-empty">no sessions yet — the traffic tiles fill in once the first session has run.</EmptyState>
+        ) : (
+          <div className="stats-grid">
+            {/* plan #66 P3: the four tiles are kit StatTiles — same DOM (label span + mono <b>), the id-anchored values keep addressing the same node */}
+            <StatTile label="session ↓" value={sess ? fmtBytes(sess.rxBytes) : "—"} valueId="st-rx-bytes" />
+            <StatTile label="session ↑" value={sess ? fmtBytes(sess.txBytes) : "—"} valueId="st-tx-bytes" />
+            <StatTile label="packets ↓" value={sess ? sess.rxPackets.toLocaleString() : "—"} valueId="st-rx-pkts" />
+            <StatTile label="packets ↑" value={sess ? sess.txPackets.toLocaleString() : "—"} valueId="st-tx-pkts" />
+          </div>
+        )}
         <p id="cum-line" className="dim mono">
           {cumLine}
         </p>

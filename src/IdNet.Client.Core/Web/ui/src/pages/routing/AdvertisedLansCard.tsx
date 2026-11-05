@@ -6,6 +6,7 @@ import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
 import type { RoutingResponse } from "../../types";
+import { validateCidrList } from "../../utils";
 
 export default function AdvertisedLansCard() {
   const { api } = useClient();
@@ -35,6 +36,9 @@ export default function AdvertisedLansCard() {
     );
   };
 
+  // inline gate (plan 72-state-to-action task 07): the server's own LanCidr refusal for the first bad segment, before any 400 round-trip
+  const err = validateCidrList(draft);
+
   return (
     <Section id="advertised-lans-card" className={s.exitNode ? undefined : "hidden"}>
       {/* a non-exit device never advertises — don't offer the field at all */}
@@ -49,7 +53,7 @@ export default function AdvertisedLansCard() {
             </>
           }
           actions={
-            <Button id="save-advertised-subnets" variant="primary" onClick={() => void save()}>
+            <Button id="save-advertised-subnets" variant="primary" disabled={!!err} onClick={() => void save()}>
               save
             </Button>
           }
@@ -64,9 +68,13 @@ export default function AdvertisedLansCard() {
           aria-label="advertised LANs (comma-separated CIDRs)"
           placeholder="192.168.50.0/24, 10.10.0.0/16"
           spellCheck="false"
+          className={err ? "input-error" : undefined}
+          aria-invalid={err ? true : undefined}
+          title={err ?? undefined}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
+        {err && <p id="advertised-subnets-error" className="warn-text">{err}</p>}
         <Hint>
           Comma-separated CIDRs of the physical networks behind this machine (its LAN, a second NIC's network…). While
           this device runs as an exit node they are announced in the mesh directory at registration, and peers send

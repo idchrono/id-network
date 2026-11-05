@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:56:00+05:00 }
 sources:
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -68,7 +71,8 @@ modes](../features/system-dns/client-dns-modes.md)).
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle reflecting the *effective* state
   (a peer covered only by an all-nodes block reads as blocked; toggling it creates a per-peer exception rule). Below that:
   the *Access rules* table: add (node id, or tick **all nodes**, + allow/block + optional ports) / delete; wildcard rows
-  show an **ALL NODES** badge instead of a hex id.
+  show an **ALL NODES** badge instead of a hex id. Deleting asks a confirmation that names the rule — `delete the <allow|block> rule for
+  <peer name or ALL NODES> (<ports>)?` — reusing the table's own peer and port wordings (plan #72).
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same
   command, shared code) — reads the running instance's web API
   (default port 8788; the token is printed at startup).

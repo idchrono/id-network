@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:50:00+05:00 }
 sources:
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
     title: Unify server & client web-UI log viewers into one shared console page
@@ -370,7 +373,12 @@ strip, below). Its `LogConsole.css` is component-local — imported by the compo
 barrel — and carries only the console's own dense facet look; its chips, dialog, buttons, level badge and select are
 the kit `ChipGroup` / `Modal`+`Confirm` / `Button` / `Badge` / `Select`. Each host injects its own auth'd fetcher plus
 optional context/follow sources. Behavior contract: searches commit ONLY on submit (button/Enter), mount
-fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Sort is not console state: every page request carries
+fires exactly one load, server error texts show verbatim, `truncated` renders as a flag-only banner. Plan #72 added the one empty-result
+state: when a **committed** filter set (q / exclude / preset chip, or a non-empty strict level subset) loaded an empty page with no error
+and no truncation, a dim `no entries match — relax the filters.` line (`.log-console-no-match`, `LogConsole.css`) renders after the match
+counter — the three states (error / truncated / no-match) are mutually exclusive, and an uncommitted first load (a follow-mode empty tail,
+nothing searched yet) never claims it; the note reversed #49's blanket hint only for this committed-filter case. Purely additive for both
+hosts — the DOM is byte-identical whenever rows render (the server admin Logs tab included); Storybook carries the `NoMatches` story. Sort is not console state: every page request carries
 `sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
 hash or stored search is ignored; committed queries persist to localStorage per
 host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).

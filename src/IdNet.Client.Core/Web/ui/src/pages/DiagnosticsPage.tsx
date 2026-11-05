@@ -1,6 +1,8 @@
 // The Diagnostics page (plan diagnostics-doctor-page task 08): one "Run diagnostics" button over the layer-ordered doctor
 // checklist. On mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
-// and waits for the full report (the server bounds it at ~20 s). Live progress rides the shared SSE channel as tiny
+// and waits for the full report (the server bounds it at ~20 s). The Connection hero can also start one through
+// diagRunRequested (plan 72-state-to-action task 01) — this page consumes that flag when it becomes visible.
+// Live progress rides the shared SSE channel as tiny
 // "diag-progress" frames into the store (App wires the listener; diagRunning + diagLive live there) — so the button also flips
 // to its disabled spinner state when a run starts ELSEWHERE (the CLI), and rows recolor frame by frame. For a foreign run the
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
@@ -23,6 +25,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const { d, api, toast } = useClient();
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
+  const runRequested = useStore((x) => x.diagRunRequested); // the hero's one-shot "run the doctor" hand-off (plan 72-state-to-action task 01)
   const [report, setReport] = useState<DiagRunReport | null>(null);
   const [loaded, setLoaded] = useState(false); // the first GET /api/diag/last answered (or failed) — before that show nothing but the button
   const [localRun, setLocalRun] = useState(false); // OUR POST /api/diag/run is in flight
@@ -68,7 +71,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     return () => clearInterval(t);
   }, [localRun, storeRunning, api, d, applyReport]);
 
-  const run = async () => {
+  const run = useCallback(async () => {
     setLocalRun(true);
     d({ type: "diag-idle" }); // drop last run's live overlay so its colors don't leak into this one (a foreign run re-arms on its next frame)
     try {
@@ -80,7 +83,15 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     } finally {
       setLocalRun(false);
     }
-  };
+  }, [api, d, toast, applyReport]);
+
+  // The hero's "Run diagnostics" navigated here (plan 72-state-to-action task 01): consume the one-shot flag on becoming
+  // visible and start the existing run — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked.
+  useEffect(() => {
+    if (hidden || !runRequested) return;
+    d({ type: "diag-run-requested", on: false });
+    void run();
+  }, [hidden, runRequested, d, run]);
 
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>

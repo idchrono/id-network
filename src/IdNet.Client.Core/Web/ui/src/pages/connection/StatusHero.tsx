@@ -2,9 +2,13 @@
 // (#chip-server · transport badge #hero-transport · #chip-mode), the overlay IP with a copy button, the exit-node line (the Exit
 // Node panel's gatewayStatusLine words), the live ↓/↑ rates + sparkline and the control-link ping badge. The hero itself never
 // reads stats: the rates, the sparkline and the ping badge are their own tiny subscribers — so is every chip, each selecting only
-// its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed.
-import { Badge, ConnState, CopyButton, fmtRate, Section, Sparkline } from "@idnet/ui";
+// its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed. Since plan 72-state-to-action task 01
+// the hero ends in an action slot: a "Run diagnostics" button while the session is down, and the decoded action for a known
+// refused connect (onImport is the card head's #import-cfg callback, owned by ConnectionPage and passed down here).
+import { Badge, Button, ConnState, CopyButton, fmtRate, Section, Sparkline } from "@idnet/ui";
+import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
+import { decodeConnectError } from "../../connectErrors";
 import { connStateKind, gatewayStatusLine, rateSparkProps } from "../../utils";
 
 function HeroRates() {
@@ -106,8 +110,10 @@ function HeroSpark() {
   return <Sparkline height={28} className="hero-spark" {...spark} />;
 }
 
-export default function StatusHero() {
+export default function StatusHero({ onImport }: { onImport: () => void }) {
+  const { d } = useClient();
   const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
+  const connectError = useStore((x) => x.connectError); // the last refused connect (App.doConnect records it) — tiny slice, never stats
 
   const up = st.state === "connected";
   const kind = connStateKind(st);
@@ -115,6 +121,15 @@ export default function StatusHero() {
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
   // the live session's exit: a mesh-only session has none; otherwise the Exit node line's own #gateway-status words (ExitNodeSetting)
   const exitLine = up ? (st.meshOnly ? "none — mesh only" : gatewayStatusLine(st)) : "";
+  // Known refusal → decoded one-liner + its action; unknown texts stay null, leaving today's raw rendering untouched (plan §Risks).
+  const fix = connectError ? decodeConnectError(connectError) : null;
+
+  // The doctor suite, reachable from the point of failure: navigate to "#/diagnostics" (the App hash effect mirrors the
+  // dispatch) and hand the run over through the one-shot flag the page consumes when it becomes visible.
+  const runDiagnostics = () => {
+    d({ type: "diag-run-requested", on: true });
+    d({ type: "page", page: "diagnostics" });
+  };
 
   return (
     <Section className="status-hero" id="status-hero">
@@ -132,6 +147,19 @@ export default function StatusHero() {
         <TransportChip />
         <ModeChip />
       </div>
+      {(!up || kind === "error") && (
+        <div className="hero-line" id="hero-actions">
+          <Button id="hero-run-diagnostics" variant="ghost" onClick={runDiagnostics}>Run diagnostics</Button>
+        </div>
+      )}
+      {fix && (
+        <p className="hero-line" id="hero-connect-error">
+          <span>{fix.decoded}</span>{" "}
+          <Button id="hero-import-cfg" variant="ghost" onClick={onImport}>
+            Import config
+          </Button>
+        </p>
+      )}
       {up && st.overlayIp && (
         <p className="hero-line">
           <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}

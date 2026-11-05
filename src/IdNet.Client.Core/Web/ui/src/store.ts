@@ -43,6 +43,8 @@ export interface Store {
   st: StateFrame;
   stats: StatsFrame | null;
   rateHistory: RateSample[]; // the sparkline's ring: one {rx,tx} per stats frame of a live session, RATE_HISTORY_CAP newest; [] when no session
+  connectError: string | null; // the last POST /api/connect refusal (plan 72-state-to-action task 01) — the hero decodes the
+  // known texts into an action; cleared by the next connect attempt and by a state frame showing connected
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   localSubnets: string[];
@@ -92,6 +94,8 @@ export interface Store {
   // live while POST /api/diag/run is still in flight. The page clears both via "diag-idle" once a completed report lands.
   diagRunning: boolean;
   diagLive: Record<string, DiagStatus>; // checkId → latest progress status since the run start ("diag-idle" resets it)
+  diagRunRequested: boolean; // plan 72-state-to-action task 01: the hero's one-shot "start a doctor run" hand-off — DiagnosticsPage
+  // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
 }
 
 export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
@@ -158,6 +162,7 @@ export function initStore(): Store {
     st: { state: "idle", status: "idle", peers: [] },
     stats: null,
     rateHistory: [],
+    connectError: null,
     localSubnets: [],
     advertisedSubnets: [],
     observeDns: false,
@@ -185,6 +190,7 @@ export function initStore(): Store {
     updateAvailable: false,
     diagRunning: false,
     diagLive: {},
+    diagRunRequested: false,
   };
 }
 
@@ -262,7 +268,11 @@ export type Action =
   // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
   | { type: "diag-progress"; checkId: string; status: DiagStatus }
-  | { type: "diag-idle" };
+  | { type: "diag-idle" }
+  // The Connection hero's action slot (plan 72-state-to-action task 01): the refused connect's message (null = cleared — the
+  // next connect attempt, or a state frame showing connected), and the one-shot doctor-run hand-off (hero sets, page clears).
+  | { type: "connect-error"; message: string | null }
+  | { type: "diag-run-requested"; on: boolean };
 
 export function reducer(s: Store, a: Action): Store {
   switch (a.type) {
@@ -297,7 +307,9 @@ export function reducer(s: Store, a: Action): Store {
       const next = a.st.stateSeq;
       if (cur != null && next != null && next < cur) return s;
       // a session that (re)connects picked up every next-connect setting — the reconnect banner's reasons are spent
-      if (a.st.state === "connected" && s.st.state !== "connected" && s.pendingReconnect.length) return { ...s, st: a.st, pendingReconnect: [] };
+      if (a.st.state === "connected" && s.st.state !== "connected" && s.pendingReconnect.length) return { ...s, st: a.st, pendingReconnect: [], connectError: null };
+      // …and a live session buries the last refused connect: the hero's decoded error names a session that no longer stands
+      if (a.st.state === "connected" && s.connectError !== null) return { ...s, st: a.st, connectError: null };
       return { ...s, st: a.st };
     }
     case "peers":
@@ -491,6 +503,12 @@ export function reducer(s: Store, a: Action): Store {
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };
     case "diag-idle": // the page saw the completed report (its own POST or a poll of GET /api/diag/last) — clear the live overlay
       return s.diagRunning || Object.keys(s.diagLive).length ? { ...s, diagRunning: false, diagLive: {} } : s;
+
+    case "connect-error": // the identical refusal is silent — a retried connect refused the same way must not re-render the hero
+      return s.connectError === a.message ? s : { ...s, connectError: a.message };
+
+    case "diag-run-requested":
+      return s.diagRunRequested === a.on ? s : { ...s, diagRunRequested: a.on };
   }
 }
 

@@ -4,8 +4,11 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T00:58:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:45:00+05:00 }
 sources:
+  - id: plan-state-to-action
+    resource: https://github.com/idchrono/id-network/issues/72
+    title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -17,7 +20,7 @@ sources:
     title: DiagSuite — the check registry (v1's eight checks in display order)
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
-    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
+    title: 'Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead'
   - id: peer-path-check
     resource: src/IdNet.Client.Core/Diagnostics/Checks/PeerPathCheck.cs
     title: peer-path check — online/offline + drop-counter growth (no per-peer path since the relay-only data plane)
@@ -77,6 +80,8 @@ During a run each completed check pushes an SSE frame on `/api/events`: `event: 
 ## SPA page
 
 "Diagnostics" tab (`#/diagnostics`) after DNS/Updates in the client web UI ([desktop client](../../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
+
+Since plan [#72](https://github.com/idchrono/id-network/issues/72) the suite is reachable **from the point of failure**: while the session is down or its state carries an error, the Connection hero shows a **Run diagnostics** button (`StatusHero`'s `#hero-run-diagnostics`). It navigates to `#/diagnostics` (the App hash effect mirrors the page dispatch) and hands the run over through a one-shot store flag (`diag-run-requested` → `diagRunRequested`) that `DiagnosticsPage` consumes when it becomes visible — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked; the page then starts its existing `run()` (the `POST /api/diag/run` + SSE progress path is not duplicated).
 
 # Dependencies
 
