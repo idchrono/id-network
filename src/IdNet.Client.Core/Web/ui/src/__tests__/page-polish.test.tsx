@@ -234,7 +234,7 @@ describe("updates card disclosure", () => {
     stubServer({ "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", latestVersion: "2.0", autoUpdate: false } });
     const { view } = await renderAuthed();
     await settle();
-    expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("update available v2.0");
+    expect(view.container.querySelector("#updates-card summary")?.textContent).toContain("update available v2.0");
   });
 
   it("check now posts /api/update/check and renders the snapshot it answers (plan off-mesh-updates #28)", async () => {

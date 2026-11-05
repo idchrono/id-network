@@ -9,6 +9,8 @@ import { Card } from "./Card";
 // the backdrop itself (the old showModal/closeModal pair); on unmount focus returns to whatever
 // had it before (the opener). The `id`s and `.modal-backdrop`/`.card` classes are the names BOTH
 // hosts already carry (server ModalHost included), so app-side rules keep matching through the kit.
+// The Escape / backdrop dismissal is opt-out via closeOnEscape / closeOnBackdrop (plan #71): both
+// default true, so every existing caller keeps today's behaviour byte-for-byte.
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
 
 // Focusable controls in DOM order — minus the ones folded away inside a closed <details> (its <summary> stays reachable).
@@ -23,14 +25,18 @@ export interface ModalProps {
   title: ReactNode; // renders in the labelling <h2>
   onClose: () => void; // Escape, backdrop click — the caller unmounts the dialog
   children: ReactNode;
+  closeOnBackdrop?: boolean; // default true (plan #71: a dialog holding a half-typed one-time credential passes false)
+  closeOnEscape?: boolean; // default true — same opt-out for the Escape path
 }
 
-export function Modal({ title, onClose, children }: ModalProps) {
+export function Modal({ title, onClose, children, closeOnBackdrop = true, closeOnEscape = true }: ModalProps) {
   const titleId = useId();
   const cardRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose); // the key handler is bound once — always call the latest onClose
+  const closeOnEscapeRef = useRef(closeOnEscape); // likewise: the once-bound handler must read the LATEST gate
   useEffect(() => {
     onCloseRef.current = onClose;
+    closeOnEscapeRef.current = closeOnEscape;
   });
 
   useEffect(() => {
@@ -41,6 +47,7 @@ export function Modal({ title, onClose, children }: ModalProps) {
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (!closeOnEscapeRef.current) return; // the caller keeps Escape for the dialog's own content
         e.preventDefault();
         onCloseRef.current();
         return;
@@ -72,7 +79,7 @@ export function Modal({ title, onClose, children }: ModalProps) {
       id="modal"
       className="modal-backdrop"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose(); // vanilla: only a click ON the backdrop closes
+        if (closeOnBackdrop && e.target === e.currentTarget) onClose(); // vanilla: only a click ON the backdrop closes
       }}
     >
       <Card id="modal-card" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} ref={cardRef}>

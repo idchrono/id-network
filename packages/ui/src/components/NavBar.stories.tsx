@@ -35,6 +35,12 @@ const dirtyBadge = (
 );
 const dirtyItems = NAV_ITEMS.map((i) => (i.id === "routing" ? { ...i, badge: dirtyBadge } : i));
 
+// The client's UpdateBadge markup (an accent chip, exactly what the kit Badge renders), replicated locally: the "new"
+// badge on Updates while an offer stands (plan 71-silent-state-traps task 05). One badge — the strip and the ☰ sheet
+// render the same `badge` node, so both forms share it.
+const updateBadge = <span className="badge accent" title="update available — apply it on the Updates page">new</span>;
+const updateItems = NAV_ITEMS.map((i) => (i.id === "updates" ? { ...i, badge: updateBadge } : i));
+
 // Meta-level defaults keep every story's `render` valid under strict tsc (CSF3 requires the
 // component's required props somewhere; each story overrides items/current via its render).
 const meta = {
@@ -60,6 +66,16 @@ export const Dirty: Story = {
   render: () => (
     <Sample>
       <NavBar items={dirtyItems} current="connection" onSelect={() => {}} />
+    </Sample>
+  ),
+};
+
+// …or with the update-available badge on Updates (plan 71-silent-state-traps task 05): the same `badge` node the client's
+// UpdateBadge puts on the nav item — a kit Badge chip, styled by ui.css, rendered after the label in every form.
+export const UpdateBadge: Story = {
+  render: () => (
+    <Sample>
+      <NavBar items={updateItems} current="connection" onSelect={() => {}} />
     </Sample>
   ),
 };
@@ -125,6 +141,16 @@ export const CompactOpen: Story = {
     canvasElement.querySelector<HTMLButtonElement>(".page-menu-toggle")?.click();
   },
   render: () => <CompactSample items={dirtyItems} current="connection" footer={footer} />,
+};
+
+// The update-available badge in the sheet too (the client's ☰ form while an offer stands): the UpdateBadge chip rides the
+// Updates item exactly as on the strip — one badge node, both forms. Play opens the sheet (same event the reader triggers);
+// only reads below 600 px, like CompactOpen.
+export const CompactUpdateBadge: Story = {
+  play: ({ canvasElement }) => {
+    canvasElement.querySelector<HTMLButtonElement>(".page-menu-toggle")?.click();
+  },
+  render: () => <CompactSample items={updateItems} current="connection" footer={footer} />,
 };
 
 // CompactDirty: the `dirty` flag's warn dot on the closed toggle — what the client shows for unsaved

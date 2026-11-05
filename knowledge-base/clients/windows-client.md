@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T22:49:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T18:48:00+05:00 }
 sources:
+  - id: plan-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/71
+    title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
   - id: plan-join-link-origin
     resource: https://github.com/idchrono/id-network/issues/13
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
@@ -137,6 +140,9 @@ Single instance is behind one seam, `IInstanceChannel`: Unix binds a UDS (`~/.co
 listens on the named pipe **`\\.\pipe\idnet-ctl`** plus a `CreateMutexW` liveness marker — the pipe alone can't distinguish
 "running" from "crashed mid-start", so the mutex is what makes double-start detection reliable. A second instance with an
 `idnet://join?url=…` URL hands it to the running one and exits 0; without a URL it fails with a clear "already running".
+A deep link that finds **no** running instance never starts one — it exits 2 with "no running client instance — start it
+first", before any TUN/pipe/web-port work (shared `ClientHost`, plan #71; an explicit `--config` run is service mode, not a
+deep link).
 
 ## Service mode (LocalSystem)
 

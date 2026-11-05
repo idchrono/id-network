@@ -36,10 +36,13 @@ function HeroPing() {
   );
 }
 
-// The active profile's server endpoint — the first fact of the old glued #summary string, now its own chip. A tiny subscriber on
-// profiles/activeId only: neither stats nor state frames touch it unless the selected profile changes.
+// The server the user sees — the first fact of the old glued #summary string, now its own chip. While a session is live the chip names
+// the SESSION's profile (st.profile, like the transport/mode chips name the live plane and mode): selecting a different profile in the
+// dropdown must not silently re-label the live connection (plan #71 task 02). Idle, it falls back to the selected profile's host:port.
+// A tiny subscriber on st/profiles only: neither stats nor state frames touch it unless the named fact changes.
 function ServerChip() {
   const text = useStore((x) => {
+    if (x.st.state === "connected" && x.st.profile) return x.st.profile; // the live session's server, not the current selection
     const p = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0]; // app.js's selectedProfile()
     return p ? `${p.host}:${p.tcpPort}` : null;
   });

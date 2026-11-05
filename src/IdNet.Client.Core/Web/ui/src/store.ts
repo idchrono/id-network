@@ -18,7 +18,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, nextUid, pushRateSample, type RateSample } from "./utils";
+import { appendRulesToGroups, canonicalizeExitRules, exitRuleKey, nextUid, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the route mode
@@ -84,6 +84,8 @@ export interface Store {
 
   updateRev: number; // bumped on every SSE "update" frame (plan update-push-on-publish) — the Updates card refetches /api/update
   // on it instead of waiting for its 10 s poll (the routingRev counter precedent, kept apart because updates are machine-wide, not per-profile)
+  updateAvailable: boolean; // the latest GET /api/update offer says "update-available" (plan 71-silent-state-traps task 05) — the
+  // UpdatesCard dispatches it on every fetched snapshot; the nav badge (UpdateBadge) and the collapsed card's summary CTA read it
 
   // Diagnostics (plan diagnostics-doctor-page task 08): a "diag-progress" SSE frame marks a doctor run active wherever it was
   // started (this tab's button or the CLI), and diagLive accumulates each check's latest terminal status so the page flips rows
@@ -180,10 +182,15 @@ export function initStore(): Store {
     restarting: null,
     restartSawDown: false,
     updateRev: 0,
+    updateAvailable: false,
     diagRunning: false,
     diagLive: {},
   };
 }
+
+// The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
+// capture add-only merge to refresh the snapshot from server truth).
+export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitGroups" | "exitRules" | "appGroups" | "appRulesEnabled" | "domainRulesEnabled">;
 
 export type Action =
   // auth / shell
@@ -202,8 +209,8 @@ export type Action =
   // profiles
   | { type: "profiles"; profiles: Profile[]; activeId: string | null }
   | { type: "active-id"; id: string | null }
-  // routing settings
-  | { type: "routing-settings"; settings: Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitGroups" | "exitRules" | "appGroups" | "appRulesEnabled" | "domainRulesEnabled"> }
+  // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
+  | { type: "routing-settings"; settings: RoutingSettings }
   | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault">> }
   // exit-rules editor (working set — nothing persists until save)
   | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
@@ -214,6 +221,9 @@ export type Action =
   | { type: "set-group-gateway"; uid: string; gateway: string }
   | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — every rule belongs to a group
   | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
+  // The capture add-only save (plan 71-silent-state-traps) persisted: the snapshot becomes the fresh server truth while the
+  // draft keeps every pending edit — its still-idless rows that the server now has take their minted ids.
+  | { type: "add-rules-saved"; exitSaved: Store["exitSaved"] }
   | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
   | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
   | { type: "set-group-enabled"; uid: string; on: boolean } // plan traffic-rules-switches: one domain group's switch (its rules stay, editable)
@@ -246,6 +256,9 @@ export type Action =
   | { type: "restart-dismiss" }
   // SSE "update" frame (plan update-push-on-publish): the service's observable state moved — bump updateRev so UpdatesCard refetches now
   | { type: "update-changed" }
+  // The UpdatesCard's fetched snapshot (plan 71-silent-state-traps task 05): mirrors whether an offer stands into the store so the
+  // nav badge can warn from any tab — the card is the single reader of GET /api/update, it dispatches every answer here.
+  | { type: "update-offer"; available: boolean }
   // SSE "diag-progress" frame (plan diagnostics-doctor-page task 08): one doctor check reached a terminal status — mark a run active
   // (even when this tab didn't start it) and remember the flip for live row coloring; "diag-idle" resets both once the report lands.
   | { type: "diag-progress"; checkId: string; status: DiagStatus }
@@ -307,6 +320,20 @@ export function reducer(s: Store, a: Action): Store {
         exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules, appGroups: a.settings.appGroups, appRulesEnabled: a.settings.appRulesEnabled, domainRulesEnabled: a.settings.domainRulesEnabled },
         routingRev: s.routingRev + 1,
       };
+    case "add-rules-saved": {
+      // The capture "add selected to rules" add-only save landed (plan 71-silent-state-traps): the snapshot is the fresh
+      // server truth, the draft keeps every pending edit. Only the rows still without a server id take the minted ids the
+      // re-fetch carried, so the next full save writes them as the rules they already are — never as fresh duplicates.
+      // routingRev stays: the other cards' drafts are not re-synced by an add.
+      const ids = new Map<string, string>();
+      for (const r of a.exitSaved.rules) if (r.id) ids.set(exitRuleKey(r), r.id);
+      const exitRules = s.exitRules.map((r) => {
+        if (r.id) return r;
+        const id = ids.get(exitRuleKey(r));
+        return id ? { ...r, id } : r;
+      });
+      return { ...s, exitRules, exitSaved: a.exitSaved };
+    }
     case "routing-patch":
       return { ...s, ...a.patch };
 
@@ -456,6 +483,9 @@ export function reducer(s: Store, a: Action): Store {
 
     case "update-changed": // SSE "update" frame — the card's fetch effect refetches /api/update on the rev bump (routingRev precedent)
       return { ...s, updateRev: s.updateRev + 1 };
+
+    case "update-offer": // same answer is silent — the 10 s poll re-dispatches every offer without waking the badge's subscribers
+      return s.updateAvailable === a.available ? s : { ...s, updateAvailable: a.available };
 
     case "diag-progress": // tiny {checkId,status} frame — merge the flip; any frame means SOME run is in flight until its report lands
       return { ...s, diagRunning: true, diagLive: { ...s.diagLive, [a.checkId]: a.status } };

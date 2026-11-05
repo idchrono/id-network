@@ -366,6 +366,20 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes)
 
+    /// <inheritdoc />
+    public bool RoutingLeftoversPresent() =>
+        // `cleanup-routing` verification (plan silent-state-traps task 04): re-read the read-only kernel state the best-effort
+        // teardown just tried to drain — the ip-rule slots 96–100 and idnet's named chains. A failing/absent probe (no
+        // ip6tables, no permission to read the ruleset) reads as clean: this only ever upgrades a claimed success into an
+        // honest failure, never the other way.
+        NetConfig.RoutingLeftoversPresent(TryCapture("ip", "rule show"),
+            [TryCapture("iptables", "-t nat -S"), TryCapture("iptables", "-t mangle -S"), TryCapture("ip6tables", "-S")]);
+
+    private static string? TryCapture(string fileName, string arguments)
+    {
+        try { return Capture(fileName, arguments); } catch { return null; } // probe-only: unreadable ≠ leftover
+    }
+
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: `ip` invocations here never mutate anything (all installs live in NetConfig). Parsing is pure and
     // unit-tested off-host in LinuxProbe; these methods just capture stdout and phrase the verdict for the doctor report.

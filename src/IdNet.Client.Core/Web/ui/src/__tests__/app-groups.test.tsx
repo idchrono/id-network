@@ -502,7 +502,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(dot(c)).not.toBeNull();
   });
 
-  it("the Capture tab's 'add selected to rules' saves pending app edits in the same PUT", async () => {
+  it("the Capture tab's 'add selected to rules' persists only the added rule, leaving pending app edits unsaved", async () => {
     const fetchMock = stubServer({
       "/api/state": state(LINUX),
       "/api/routing": routing(),
@@ -520,10 +520,14 @@ describe("Traffic rules → one Save / Discard bar", () => {
     await act(async () => c.querySelector<HTMLButtonElement>("#capture-add")!.click());
     await settle();
     const body = puts(fetchMock);
-    expect(body).toHaveLength(1); // …rides along with the new rule in ONE request
-    expect(body[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", "(?:^|\\.)example\\.com$"]);
-    expect(body[0].exitNodes.appGroups[0]).toEqual({ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] });
-    expect(dot(c)).toBeNull();
+    expect(body).toHaveLength(1); // ONE request for the add…
+    expect(body[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", "(?:^|\\.)example\\.com$"]); // the SAVED rules + the added one…
+    expect(body[0].exitNodes.appGroups).toBeUndefined(); // …and no appGroups key — absent = kept server-side, so the app edit neither rides along nor is lost (plan 71-silent-state-traps)
+    act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click()); // back on Traffic rules: the pending app edit survived…
+    await settle();
+    expect(gwSelect(c, "Browsers").value).toBe("local"); // …still shows the unsaved pick — the app-rules draft was NOT committed…
+    expect(saveBtn(c).classList.contains("dirty")).toBe(true);
+    expect(dot(c)).not.toBeNull(); // …and still shows as unsaved
   });
 });
 

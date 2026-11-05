@@ -10,6 +10,9 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
   const [link, setLink] = useState("");
   const [json, setJson] = useState("");
   const [err, setErr] = useState("");
+  // import latch (plan #71): POST /api/import-link burns the one-time link — while it is in flight a
+  // second click must send nothing, so both buttons stay disabled until the request settles.
+  const [busy, setBusy] = useState(false);
 
   const ok = async () => {
     const l = link.trim();
@@ -19,6 +22,7 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
       setErr("paste the one-time link (or a config JSON) first");
       return;
     }
+    setBusy(true);
     try {
       let profile: Profile;
       if (l) {
@@ -33,12 +37,16 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
       d({ type: "active-id", id: profile.id });
       toast(`imported “${profile.name}” — select it and press Connect`);
     } catch (e) {
+      setBusy(false); // error → re-enable for a retry; on success the unmount already dropped the latch
       setErr((e as Error).message);
     }
   };
 
+  // a typed field holds a half-used one-time credential — backdrop/Escape must not discard it (empty dialog still closes)
+  const hasInput = !!link.trim() || !!json.trim();
+
   return (
-    <Modal title="Import device" onClose={onClose}>
+    <Modal title="Import device" onClose={onClose} closeOnBackdrop={!hasInput} closeOnEscape={!hasInput}>
       <p className="dim">
         Paste the one-time join link from the server's web ui (Add device → copy link), or scan its QR on this machine's
         browser.
@@ -75,10 +83,10 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
         </div>
       </details>
       <div className="btns">
-        <Button id="i-ok" variant="primary" onClick={() => void ok()}>
-          import
+        <Button id="i-ok" variant="primary" disabled={busy} onClick={() => void ok()}>
+          {busy ? "importing…" : "import"}
         </Button>
-        <Button id="i-cancel" variant="ghost" onClick={onClose}>
+        <Button id="i-cancel" variant="ghost" disabled={busy} onClick={onClose}>
           cancel
         </Button>
         <p id="i-error" className="error">
