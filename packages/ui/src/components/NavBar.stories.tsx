@@ -7,10 +7,10 @@ import { Sample } from "../story-support";
 
 // One NavBar family (plan #60): the canonical unified strip `nav.tab-bar > button.tab[.active]`,
 // `aria-current="page"` on the active button only — one look and one ARIA for both hosts (the old
-// Client*/Server* twin presets collapsed into `Default`/`Dirty`/`Focus`) — plus the `role="tablist"`
-// sub-tab mode and the compact ☰ form (`menu` + `menuInto`). Every item is a plain keyboard-focusable
-// button, so hover/focus show on interaction (Tab through the strip) against the rules ui.css owns —
-// check both toolbar themes via the preview's theme switcher.
+// Client*/Server* twin presets collapsed into `Default`/`Dirty`/`Focus`) — plus the compact ☰ form
+// (`menu` + `menuInto`). Every item is a plain keyboard-focusable button, so hover/focus show on
+// interaction (Tab through the strip) against the rules ui.css owns — check both toolbar themes via
+// the preview's theme switcher.
 
 // The eight client pages (App.tsx NAV) replicated locally — the kit never imports app code.
 // `data-page` stays per item: the client's twelve test files select through it.
@@ -74,42 +74,14 @@ export const Focus: Story = {
   ),
 };
 
-// ── Routing sub-tabs: div.subtabs[role=tablist], role="tab" + aria-selected and NO aria-current,
-// ids subtab-* + data-routing-sub (App RoutingPage) — an in-card segmented control, no compact form.
-const SUB_TAB_ITEMS: NavBarItem[] = [
-  { id: "rules", label: "Traffic rules", attrs: { id: "subtab-rules", "data-routing-sub": "rules" } },
-  { id: "dns", label: "DNS observation", attrs: { id: "subtab-dns", "data-routing-sub": "dns" } },
-  { id: "capture", label: "Capture", attrs: { id: "subtab-capture", "data-routing-sub": "capture" } },
-];
-
-export const SubTabs: Story = {
-  render: () => (
-    <Sample>
-      <NavBar tag="div" className="subtabs" role="tablist" ariaLabel="routing sections" items={SUB_TAB_ITEMS} current="dns" onSelect={() => {}} />
-    </Sample>
-  ),
-};
-
-export const SubTabsFocus: Story = {
-  render: () => (
-    <Sample>
-      <NavBar
-        tag="div"
-        className="subtabs"
-        role="tablist"
-        ariaLabel="routing sections"
-        items={SUB_TAB_ITEMS.map((i) => (i.id === "capture" ? { ...i, attrs: { ...i.attrs, autoFocus: true } } : i))}
-        current="rules"
-        onSelect={() => {}}
-      />
-    </Sample>
-  ),
-};
+// The Routing sub-tabs are just this NavBar inside a page (same component, `role="tablist"` mode) — no separate preset.
 
 // ── compact form: `menu` + `menuInto` portal the ☰ toggle/backdrop/sheet into the host's <header>
-// (scenario moved here with PageMenu). Below 600 px ui.css hides .tab-bar and shows the toggle, so
-// at the viewer's default width the ☰ parts paint NOTHING — shrink the viewport (viewer responsive
-// controls, or a narrow window) into the compact zone to see the sheet; no CSS is duplicated here.
+// (scenario moved here with PageMenu). Both apps read the header as a flex row (brand left, cluster
+// right), so the stub stands LEFT of the NavBar in one row and the ☰ parts land inside that row.
+// Below 600 px ui.css hides .tab-bar and shows the toggle, so at the viewer's default width the ☰
+// parts paint NOTHING — shrink the viewport (viewer responsive controls, or a narrow window) into
+// the compact zone to see the sheet; no CSS is duplicated here.
 // Open/closed is component-internal state (toggle click, backdrop click, Escape, close-on-page-change).
 const footer = (
   <>
@@ -120,16 +92,21 @@ const footer = (
   </>
 );
 
-// The host's <header> stub standing in for both apps': NavBar renders the strip below it and portals
-// the compact DOM into the header element once the ref resolves (hosts do this before paint too).
+// The host's <header> stub standing in for both apps': it shares ONE flex row with the NavBar (stub
+// `flex: none` on the left, the NavBar filling the rest) and NavBar portals the compact DOM into the
+// header element once the ref resolves (hosts do this before paint too).
 function CompactSample({ items, current, footer, dirty }: { items: NavBarItem[]; current: string; footer?: ReactNode; dirty?: boolean }) {
   const [header, setHeader] = useState<HTMLElement | null>(null);
   return (
     <Sample>
-      <header ref={setHeader} style={{ display: "flex", alignItems: "center", background: "var(--panel)", padding: "0 var(--s4)" }}>
-        <span style={{ color: "var(--dim)" }}>header</span>
-      </header>
-      <NavBar items={items} current={current} onSelect={() => {}} menu={{ footer, dirty }} menuInto={header} />
+      <div style={{ display: "flex" }}>
+        <header ref={setHeader} style={{ flex: "none", display: "flex", alignItems: "center", background: "var(--panel)", padding: "0 var(--s4)" }}>
+          <span style={{ color: "var(--dim)" }}>header</span>
+        </header>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <NavBar items={items} current={current} onSelect={() => {}} menu={{ footer, dirty }} menuInto={header} />
+        </div>
+      </div>
     </Sample>
   );
 }

@@ -2,9 +2,9 @@ import type { Meta, StoryObj } from "@storybook/react-vite";
 import { Dot } from "./Dot";
 import { Sample } from "../story-support";
 
-// The CSS status disc — the client `.hero-dot` way; the server's coloured ●/○ glyph converges to
-// it (plan decision). Decorative by default: the state word sits next to it, as in the server's
-// clients table below. Check all four states under both toolbar themes.
+// The CSS status disc — a coloured disc drawn with CSS, not a text glyph (plan decision).
+// Decorative by default: the state word sits next to it, as in the table cell below.
+// Check all four states under both toolbar themes.
 const meta = {
   title: "ui/Dot",
   component: Dot,
@@ -23,8 +23,8 @@ export const States: Story = {
   ),
 };
 
-export const ClientsTable: Story = {
-  // the server clients table after task 10: the glyph text moves beside the disc
+export const Table: Story = {
+  // the disc beside a state word in a table cell
   render: () => (
     <Sample>
       <table>
