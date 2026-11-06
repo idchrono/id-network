@@ -4,8 +4,11 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps — public index distinguishes fetch failure (server unreachable + retry) from an empty catalog; admin card unlocks after publish, delete-release busy while in flight, version shown per artifact row in compact mode"
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
@@ -61,7 +64,7 @@ Since [#40](https://github.com/idchrono/id-network/issues/40) it is **part of th
 
 | Route | Serves |
 |---|---|
-| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore |
+| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore. Its three states are honest (plan [#81](https://github.com/idchrono/id-network/issues/81)): a **failed fetch** reads `server unreachable — check your connection.` with a **retry** button (`#downloads-error`/`#downloads-retry`) — a network blip is not an empty catalog; a 404/absent or corrupt manifest still reads the "nothing published yet" empty state (the server answered; the catalog model never throws) |
 | `/downloads/manifest.json` | bytes of `<dl-dir>/manifest.json` verbatim (404 when absent) |
 | `/downloads/{version}/{file}` | one artifact: streamed straight from disk with exact Content-Length; served via `Results.File(path, contentType, fileDownloadName)` with an explicit download name (the last validated segment), so every byte response carries `Content-Disposition: attachment; filename=<name>; filename*=UTF-8''<name>` (plain-token form + its RFC 5987 twin, exactly as ASP.NET serializes it) — without it browsers save extensionless artifacts as `<name>.txt` (issue #27). The index page's links additionally carry a plain `download` attribute for parity with the admin card. Programmatic consumers are unaffected (`fetch()` ignores Content-Disposition) |
 

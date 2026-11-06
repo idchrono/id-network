@@ -1,0 +1,107 @@
+// The public downloads index (plan #81 item 13): a failed fetch renders a stated "server unreachable" with a
+// retry that can succeed, while "no manifest yet" — a 404 on manifest.json or an unreadable document — keeps
+// saying "nothing published yet", and a good manifest renders newest-first with the latest badge. Self-contained:
+// fetch is stubbed here, no shared fake server — this page has no store and speaks one absolute GET.
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Downloads } from "../downloads";
+
+const MANIFEST_PATH = "/downloads/manifest.json"; // the one absolute-path GET this page makes
+
+// Real DownloadsManifest.cs wire shape (camelCase), versions deliberately oldest-first — the page must sort them.
+const MANIFEST = {
+    latest: "2026.11.05-1812",
+    versions: [
+        {
+            version: "2026.11.03-0901",
+            artifacts: [
+                { platform: "linux-x64", file: "idnet-2026.11.03-0901-linux-x64.tar.gz", sha256: "a".repeat(64), size: 12345678 },
+            ],
+        },
+        {
+            version: "2026.11.05-1812",
+            artifacts: [
+                { platform: "linux-x64", file: "idnet-2026.11.05-1812-linux-x64.tar.gz", sha256: "b".repeat(64), size: 9876543 },
+                { platform: "windows-x64", file: "idnet-2026.11.05-1812-windows-x64.zip", sha256: "c".repeat(64), size: 54321 },
+            ],
+        },
+    ],
+};
+
+/** fetch stub for the single manifest GET, initially failing like a network blip; succeedWith() brings the server back. */
+function stubFetch() {
+    let respond: () => Promise<unknown> = () => Promise.reject(new TypeError("Failed to fetch"));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+        if (new URL(String(input), window.location.origin).pathname !== MANIFEST_PATH)
+            return Promise.reject(new Error("unexpected fetch to " + String(input)));
+        return respond();
+    }));
+    return {
+        failWith: (status: number, json?: () => Promise<unknown>) => {
+            respond = () => Promise.resolve({ ok: false, status, json: json ?? (async () => undefined) });
+        },
+        succeedWith: (doc: unknown) => {
+            respond = () => Promise.resolve({ ok: true, status: 200, json: async () => doc });
+        },
+        succeedWithUnreadableBody: () => {
+            respond = () => Promise.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError("Unexpected token '<', \"<!doctype\" is not valid JSON"); } });
+        },
+    };
+}
+
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
+
+describe("public downloads page", () => {
+    it("a failed fetch says the server is unreachable, not that nothing is published", async () => {
+        stubFetch(); // stays failing
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelector("#downloads-error")).not.toBeNull());
+
+        expect(view.container.textContent).toContain("unreachable");
+        expect(view.container.textContent).not.toContain("nothing published yet"); // the old collapse lied to the visitor
+        expect(view.container.querySelector("#downloads-retry")).not.toBeNull();
+    });
+
+    it("retry after the server comes back renders the catalog — newest first, latest badge, artifact links", async () => {
+        const stub = stubFetch();
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelector("#downloads-error")).not.toBeNull());
+
+        stub.succeedWith(MANIFEST);
+        fireEvent.click(view.container.querySelector("#downloads-retry") as HTMLButtonElement);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+
+        const headings = [...view.container.querySelectorAll("section.ver h2")].map((h) => h.textContent);
+        expect(headings[0]).toContain("2026.11.05-1812"); // sorted newest-first despite the manifest order
+        expect(headings[1]).toContain("2026.11.03-0901");
+        const badges = [...view.container.querySelectorAll("section.ver .badge")]; // the latest stamp carries the badge
+        expect(badges).toHaveLength(1);
+        expect(badges[0].textContent).toBe("latest");
+        expect(badges[0].closest("h2")?.textContent).toContain("2026.11.05-1812");
+        const hrefs = [...view.container.querySelectorAll("section.ver a")].map((a) => a.getAttribute("href"));
+        expect(hrefs).toContain("/downloads/2026.11.05-1812/idnet-2026.11.05-1812-windows-x64.zip");
+        expect(view.container.querySelector("#downloads-error")).toBeNull(); // the error is replaced by the catalog
+    });
+
+    it("a 404 manifest is no manifest yet — the unchanged empty message, not an error", async () => {
+        const stub = stubFetch();
+        stub.failWith(404);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.textContent).toContain("nothing published yet"));
+
+        expect(view.container.querySelector("#downloads-error")).toBeNull();
+    });
+
+    it("a 200 with an unreadable document is no manifest too — corrupt JSON never reads as unreachable", async () => {
+        const stub = stubFetch();
+        stub.succeedWithUnreadableBody();
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.textContent).toContain("nothing published yet"));
+
+        expect(view.container.querySelector("#downloads-error")).toBeNull();
+    });
+});

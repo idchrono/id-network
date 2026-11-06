@@ -6,10 +6,16 @@
 // mounted and the document visible — the first load per range is full, every later request a since= delta.
 // Plan #6 task 06: sparklines sit on a time axis over [generatedAtUtc − selected range, generatedAtUtc], break into
 // separate polylines across gaps of more than 2 buckets, and the CPU label's peak comes from cpuMaxPct.
-import { act, cleanup, fireEvent } from "@testing-library/react";
+// Plan #81 task 06: a poll that fails after a first success no longer pretends the numbers are live — a stale line
+// naming the reason (#dash-stale, and #mesh-stale on the mesh card) reads next to the data until a later poll succeeds;
+// the no-data path keeps its "…" placeholder / bare reason exactly as before.
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { AdminProvider } from "../store";
 import type { DashboardResponse } from "../types";
-import { DASHBOARD_EMPTY, renderAuthed, settle } from "./fakeServer";
+import { DASHBOARD_EMPTY, renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -417,5 +423,135 @@ describe("Dashboard refresh", () => {
         await settle();
         await advance(5_000);
         expect(dashUrls(fetchMock).length).toBe(before + 2);
+    });
+});
+
+// Plan #81 task 06: the honest stale signal. While the host head's actions slot showed "updated …" and silence on
+// failing polls, a poll failure WITH data on screen now renders "stale — <reason>" beside the age: numbers stay
+// visible, nothing pretends to be fresh, and a later success drops the line. Only the interval clock is faked here.
+describe("Dashboard stale signal", () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    const advance = async (ms: number): Promise<void> => {
+        await act(async () => {
+            vi.advanceTimersByTime(ms);
+        });
+        await settle();
+    };
+    // A switchable /api/dashboard failure installed after mount — api() rejects on the next poll exactly like a
+    // dropped connection does, and clearing the switch lets the following tick succeed.
+    const wirePollFailure = (fetchMock: ReturnType<typeof stubServer>): ((on: boolean) => void) => {
+        let fail = false;
+        const real = fetchMock.getMockImplementation()!;
+        fetchMock.mockImplementation(async (path: string | URL, init?: RequestInit) => {
+            if (fail && String(path).startsWith("/api/dashboard")) throw new Error("dashboard poll boom");
+            return real(path, init);
+        });
+        return (on: boolean) => {
+            fail = on;
+        };
+    };
+
+    it("a failing poll after a first success renders a stale line naming the reason; the numbers stay and a later success clears it", async () => {
+        const { fetchMock, view } = await renderAuthed({ "/api/dashboard": full });
+        const root = view.container;
+        const setFailing = wirePollFailure(fetchMock);
+        expect(root.querySelector("#dash-stale")).toBeNull(); // healthy polls say nothing
+        setFailing(true);
+        await advance(5_000);
+        const stale = root.querySelector("#dash-stale");
+        expect(stale?.textContent).toBe("stale — dashboard poll boom");
+        // it sits in the host head, so the age of the last good response and the reason read together …
+        expect(stale?.closest(".net-head")?.querySelector("span.dim")?.textContent).toContain("updated");
+        // … while the numbers from the last good response remain in the DOM
+        expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
+        setFailing(false);
+        await advance(5_000);
+        expect(root.querySelector("#dash-stale")).toBeNull(); // a later success clears the signal
+        expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
+    });
+
+    it("the no-data path is unchanged: … while the first response is in flight, the bare reason once it fails, numbers once it lands", async () => {
+        const base = stubServer({ "/api/dashboard": full });
+        // Hold every /api/dashboard GET pending until release() — the state DashboardPage renders before any data exists.
+        let release: (() => void) | null = null;
+        let fail = true;
+        const real = base.getMockImplementation()!;
+        base.mockImplementation(async (path: string | URL, init?: RequestInit) => {
+            if (String(path).startsWith("/api/dashboard")) {
+                await new Promise<void>((r) => (release = r));
+                if (fail) throw new Error("dashboard boom");
+            }
+            return real(path, init);
+        });
+        const view = render(createElement(AdminProvider, null, createElement(App)));
+        await settle();
+        expect(view.container.querySelector("section.dim")?.textContent).toBe("…"); // placeholder while the first GET is in flight
+        await act(async () => {
+            release?.();
+        });
+        await settle();
+        expect(view.container.querySelector("section.dim")?.textContent).toBe("dashboard boom"); // the bare reason, not a stale line
+        expect(view.container.querySelector("#dash-stale")).toBeNull();
+        expect(view.container.querySelector("#dash-cpu")).toBeNull();
+        fail = false;
+        await advance(5_000); // the next 5 s tick retries …
+        await act(async () => {
+            release?.();
+        });
+        await settle(); // … and the page shows real numbers with no leftover signal
+        expect(view.container.querySelector("section.dim")).toBeNull();
+        expect((view.container.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
+        expect(view.container.querySelector("#dash-stale")).toBeNull();
+    });
+});
+
+// Plan #81 task 06, mesh half: a failed GET /api/server/mesh after a good one keeps the last-known overlay URL — it
+// may well still work — but marks the card stale with the reason, on the same reason prop path MeshStatusView takes.
+describe("Mesh access card stale signal", () => {
+    const meshUp = { state: "up", overlayIp: "100.64.0.1", port: 8787 };
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+    const advance = async (ms: number): Promise<void> => {
+        await act(async () => {
+            vi.advanceTimersByTime(ms);
+        });
+        await settle();
+    };
+
+    it("a failing mesh poll after a good one keeps the URL and says stale with the reason; a later success clears it", async () => {
+        let fail = false;
+        const { fetchMock, view } = await renderAuthed({ "/api/server/mesh": meshUp });
+        const real = fetchMock.getMockImplementation()!;
+        fetchMock.mockImplementation(async (path: string | URL, init?: RequestInit) => {
+            if (fail && String(path).startsWith("/api/server/mesh")) throw new Error("mesh poll boom");
+            return real(path, init);
+        });
+        const card = view.container.querySelector("#mesh-access");
+        expect(card).toBeNull(); // the card lives on the Devices tab — not mounted on the landing Dashboard tab
+        const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
+        if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+        fireEvent.click(tab);
+        await settle(); // the card's mount-time GET lands → the up state with the overlay URL
+        const mesh = view.container.querySelector("#mesh-access")!;
+        expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
+        expect(mesh.querySelector("#mesh-stale")).toBeNull();
+        fail = true;
+        await advance(30_000); // the card's own 30 s cadence
+        expect(mesh.querySelector("#mesh-stale")?.textContent).toBe("stale — mesh poll boom");
+        expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787"); // last-known URL kept
+        fail = false;
+        await advance(30_000); // … and a later good poll clears the marker
+        expect(mesh.querySelector("#mesh-stale")).toBeNull();
+        expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
     });
 });

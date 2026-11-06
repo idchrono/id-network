@@ -350,10 +350,25 @@ public class WebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Join_Page_Unknown_Or_Expired_Token_Is_404()
+    public async Task Join_Page_Is_Served_For_Dead_Tokens_With_A_Stated_Reason()
     {
-        // The contract: dead links 404 on the page too — the browser lands on a 404, not a page whose buttons fail.
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA")).StatusCode);
+        // Plan #81 item 2 replaces the old contract ("dead links 404 on the page too"): the phone lands on the join
+        // shell — served verbatim — and the page renders WHY the link is dead from the /status probe. The reason
+        // strings are wire contract (pinned by the page): expired / already used / unknown / replaced.
+        using (var unknown = await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA"))
+        {
+            Assert.Equal(HttpStatusCode.OK, unknown.StatusCode); // was: 404 — consciously updated with plan #81
+            Assert.Contains("text/html", unknown.Content.Headers.ContentType?.ToString());
+            Assert.Equal("no-store", unknown.Headers.CacheControl?.ToString());
+        }
+
+        using (var unknownStatus = await SendAsync(HttpMethod.Get, "/join/AAAAAAAAAAAAAAAAAAAAAAAA/status"))
+        {
+            using var doc = JsonDocument.Parse(await unknownStatus.Content.ReadAsStringAsync());
+            Assert.False(doc.RootElement.GetProperty("live").GetBoolean());
+            Assert.Equal("unknown", doc.RootElement.GetProperty("reason").GetString());
+        }
+
         var (token, _) = _joinLinks.Create(new ClientConfig
         {
             Server = "127.0.0.1",
@@ -363,7 +378,42 @@ public class WebApiTests : IAsyncLifetime
             NodeKeyHex = Key32,
         }, TimeSpan.FromMilliseconds(200));
         Thread.Sleep(400);
-        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, $"/join/{token}")).StatusCode);
+        using var page = await SendAsync(HttpMethod.Get, $"/join/{token}");
+        Assert.Equal(HttpStatusCode.OK, page.StatusCode); // was: 404 — the shell itself explains expiry now
+        using var status = await SendAsync(HttpMethod.Get, $"/join/{token}/status");
+        using var statusDoc = JsonDocument.Parse(await status.Content.ReadAsStringAsync());
+        Assert.False(statusDoc.RootElement.GetProperty("live").GetBoolean());
+        Assert.Equal("expired", statusDoc.RootElement.GetProperty("reason").GetString()); // swept-out expiry stays honest
+    }
+
+    [Fact]
+    public async Task Join_Status_Probe_Reports_Live_And_Does_Not_Consume()
+    {
+        // The page's (and anything holding the url's) cheap liveness question: public, no Bearer, no-store, and
+        // NON-consuming — the device's only copy of its key must survive any number of probes.
+        var (_, token) = await CreateClientWithLinkAsync("probe-phone");
+        using var res = await SendAsync(HttpMethod.Get, $"/join/{token}/status");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("no-store", res.Headers.CacheControl?.ToString());
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        Assert.True(doc.RootElement.GetProperty("live").GetBoolean());
+        Assert.False(doc.RootElement.TryGetProperty("reason", out _)); // null-omitted while live
+
+        var probeWithBearer = new HttpRequestMessage(HttpMethod.Get, $"/join/{token}/status")
+        {
+            Headers = { Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "wrong-admin-token") },
+        };
+        Assert.Equal(HttpStatusCode.OK, (await _http.SendAsync(probeWithBearer)).StatusCode); // Bearer neither helps nor hurts
+
+        using (var cfg = await SendAsync(HttpMethod.Get, $"/join/{token}/config"))
+        {
+            Assert.Equal(HttpStatusCode.OK, cfg.StatusCode); // the very same token still redeems after the probes
+        }
+
+        using var after = await SendAsync(HttpMethod.Get, $"/join/{token}/status");
+        using var afterDoc = JsonDocument.Parse(await after.Content.ReadAsStringAsync());
+        Assert.False(afterDoc.RootElement.GetProperty("live").GetBoolean());
+        Assert.Equal("already used", afterDoc.RootElement.GetProperty("reason").GetString()); // redeemed -> honest why
     }
 
     [Fact]
@@ -424,6 +474,11 @@ public class WebApiTests : IAsyncLifetime
             using (var cfg = await http.GetAsync("/join/AAAAAAAAAAAAAAAAAAAAAAAA/config"))
             {
                 Assert.Equal(HttpStatusCode.ServiceUnavailable, cfg.StatusCode);
+            }
+
+            using (var status = await http.GetAsync("/join/AAAAAAAAAAAAAAAAAAAAAAAA/status"))
+            {
+                Assert.Equal(HttpStatusCode.ServiceUnavailable, status.StatusCode); // the page's probe fails loudly too
             }
 
             Assert.Equal(HttpStatusCode.NotFound, (await http.GetAsync("/join/AAAAAAAAAAAAAAAAAAAAAAAA")).StatusCode); // page: nothing can be live

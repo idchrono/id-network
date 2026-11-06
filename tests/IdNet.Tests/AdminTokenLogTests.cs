@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.RegularExpressions;
 using IdNet.Core.Logging;
 using IdNet.Storage;
 using Xunit;
@@ -12,10 +15,13 @@ namespace IdNet.Tests;
 /// LogLevelConfigTests / DownloadEndpointTests) with `--web 0` on ephemeral ports + a temp data dir, then asserts over BOTH captured console
 /// output AND the flushed `<data>/idnet.db` rows (plan sqlite-storage-and-server-dashboard task 05): no line — stdout or stored row — ever
 /// contains the full token, the masked form is present, the weak-token warn appears exactly once at level Warn for `--web-token short1`,
-/// and NOT AT ALL when the token is generated.</summary>
+/// and NOT AT ALL when the token is generated. Plan server-ux-silent-state-traps task 01 extends the live half: a generated code is
+/// persisted 0600 to <data>/web-token (never printed), one Warn names that path, the code authenticates the web API, and an
+/// operator-supplied code never touches disk.</summary>
 public class AdminTokenLogTests
 {
     private const string WeakMarker = "operator-supplied admin code is only"; // ASCII head of the Program.cs weak-token Warn line.
+    private const string TokenFileMarker = "generated admin code stored here"; // ASCII head of the Program.cs token-file Warn line.
 
     [Theory]
     [InlineData("SuperSecretAdminCode", "Supe…")] // long token → first 4 chars + ellipsis.
@@ -77,6 +83,79 @@ public class AdminTokenLogTests
 
             Assert.DoesNotContain(run.All(), l => l.Contains(WeakMarker)); // a generated token never trips the warning…
             Assert.Contains(run.OutSnapshot(), l => l.Contains("admin code:")); // …while the masked startup line still shows (the generator's 32-char hex is likewise never printed in full — proven by the sibling test's absence check).
+        }
+        finally
+        {
+            await run.DisposeAsync();
+            TryDelete(data);
+        }
+    }
+
+    [Fact]
+    public async Task Server_Start_With_Generated_Token_Persists_Authenticating_Token_File_And_Leaks_Nothing()
+    {
+        var data = TempDir();
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0"]); // no --web-token, IDNET_WEB_TOKEN scrubbed ⇒ generated 128-bit hex, persisted to <data>/web-token.
+        try
+        {
+            Assert.True(await run.WaitOut(l => l.Contains("admin code:"), 60_000), "server did not print the web-ui line:\n" + run.Dump());
+            Assert.True(await run.WaitOut(l => l.Contains(TokenFileMarker), 60_000), "server did not name the token file:\n" + run.Dump());
+
+            // Exactly one Warn (the console mirror prints raw lines ⇒ the unique marker pins it) and it names the file's full path.
+            var warn = Assert.Single(run.All(), l => l.Contains(TokenFileMarker));
+            var tokenPath = Path.Combine(data, "web-token");
+            Assert.Contains(Path.GetFullPath(tokenPath), warn, StringComparison.Ordinal);
+
+            // The file itself (written before the banner ⇒ already present once the Warn mirrored): 32-hex code, mode 0600.
+            var token = (await File.ReadAllTextAsync(tokenPath)).Trim();
+            Assert.Matches("^[0-9a-f]{32}$", token);
+            if (!OperatingSystem.IsWindows())
+            {
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(tokenPath));
+            }
+
+            // That exact token authenticates GET /api/clients on the SAME run (fresh data dir ⇒ 2FA off, the bare code is the Bearer credential).
+            var baseUrl = Regex.Match(run.OutSnapshot().First(l => l.Contains("admin code:")), @"http://127\.0\.0\.1:\d+").Value;
+            Assert.NotEmpty(baseUrl);
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl), Timeout = TimeSpan.FromSeconds(30) };
+            using (var anon = await http.GetAsync("/api/clients"))
+            {
+                Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode); // the gate is live — it is the file's code that opens it below
+            }
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, "/api/clients");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using (var auth = await http.SendAsync(req))
+            {
+                Assert.Equal(HttpStatusCode.OK, auth.StatusCode);
+            }
+
+            // No captured line — console (stdout AND stderr) nor stored rows — ever carries the full token; the Warn is the only one, leveled so in the store.
+            Assert.DoesNotContain(run.All(), l => l.Contains(token, StringComparison.Ordinal));
+            var dbPath = Path.Combine(data, "idnet.db");
+            var entries = await ReadEntriesAsync(dbPath, mustContain: TokenFileMarker); // bounded poll: the async store writer lags the mirror
+            Assert.DoesNotContain(entries, e => e.Message.Contains(token, StringComparison.Ordinal)); // GET /api/logs can never serve the code back
+            Assert.Single(entries, e => e.Level == LogLevel.Warn && e.Message.Contains(TokenFileMarker));
+        }
+        finally
+        {
+            await run.DisposeAsync();
+            TryDelete(data);
+        }
+    }
+
+    [Fact]
+    public async Task Server_Start_With_Operator_Token_Writes_No_Token_File()
+    {
+        const string token = "operator-supplied-long-enough-token"; // ≥16 chars: neither the weak-code Warn nor any token file.
+        var data = TempDir();
+        var run = await ServerRun.Start(["--data", data, "--tcp", "0", "--udp", "0", "--web", "0", "--web-token", token]);
+        try
+        {
+            // The generated path writes BEFORE the banner ⇒ waiting for the banner's last line puts us fully past the persist point.
+            Assert.True(await run.WaitOut(l => l.Contains("Ctrl+C to stop"), 60_000), "server did not finish startup:\n" + run.Dump());
+            Assert.False(File.Exists(Path.Combine(data, "web-token"))); // an operator-supplied code never touches disk…
+            Assert.DoesNotContain(run.All(), l => l.Contains(TokenFileMarker)); // …and the token-file Warn fires only for a generated code.
         }
         finally
         {

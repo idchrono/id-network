@@ -2,11 +2,12 @@
 // log-management.test.tsx; these tests drive it through the real tab + useAdmin() wiring — the level bar talks through the token'd api(),
 // "clean older than 7 days" asks in the shared accessible dialog (never a native confirm) BEFORE any POST and toasts through the app's
 // toast, and both attachment buttons go through the host's fetchBlob (Bearer token, committed filters, a 401 bounces to the gate).
-import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LOG_SEED_KEY, openLogs, renderAuthed, settle } from "./fakeServer";
+import { ADMIN_TOKEN, expireSession, LOG_SEED_KEY, openLogs, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
 
 afterEach(() => {
+    vi.useRealTimers(); // the follow-tail tests run on a fake clock — restore before the next test's settle(), like the client console suite
     vi.restoreAllMocks(); // anchor-click spy from the archive test
     delete (URL as unknown as Record<string, unknown>).createObjectURL; // object-URL fakes are assigned, not spied — drop any leak
     delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
@@ -89,6 +90,91 @@ describe("logs page — clean older than 7 days", () => {
     });
 });
 
+describe("logs page — follow tail", () => {
+    // Plan #81: follow must honour the COMMITTED search and a failing tail must say so. The real kit <LogConsole> drives the real host
+    // pollNewer through the fake endpoint's filter mirror, so a follow request that drops levels/q would genuinely stream the filtered
+    // rows back into the view — the assertions below are computed by the fake server, not by hand.
+    const T = (sec: number): string => new Date(Date.UTC(2026, 9, 19, 12, 0, sec)).toISOString(); // stable stamps
+    const rowsWith = (text: string): Element[] => // console rows whose combined text contains text (mark-split-safe)
+        Array.from(document.querySelectorAll(".log-console-row")).filter((el) => el.textContent?.includes(text));
+    const followNotice = (): Element | null => document.querySelector(".log-console-tailpaused");
+    // The seed array is the very reference stubServer answers /api/logs?<filters> from — typed so a test can append "new" lines to it.
+    type SeedRow = { tsUtc: string; level: "info" | "warn" | "error"; message: string };
+
+    // Commit a levels=warn + q=disk search through the console's own controls, like an admin does.
+    async function commitWarnDiskSearch(): Promise<void> {
+        fireEvent.change(qInput(), { target: { value: "disk" } });
+        for (const lv of ["debug", "info", "error"]) fireEvent.click(document.querySelector(`input[aria-label="level ${lv}"]`)!);
+        fireEvent.click(searchBtn());
+        await settle();
+    }
+
+    it("follow carries the committed levels/q alongside from/sort/limit and never prepends rows outside the filter", async () => {
+        const seed: SeedRow[] = [{ tsUtc: T(10), level: "warn", message: "disk 80% full" }];
+        const { fetchMock } = await renderAuthed({ [LOG_SEED_KEY]: seed });
+        await openLogs();
+        await commitWarnDiskSearch();
+
+        // The fake server "appends" log lines after the commit (same seed array reference it answers from): one row that matches the
+        // committed search and two outside it — all NEWER than the anchor, so only the committed filters keep them out of the tail.
+        seed.push({ tsUtc: T(40), level: "warn", message: "disk 99% full" }); // matches both filters → must stream in
+        seed.push({ tsUtc: T(50), level: "info", message: "disk quota rechecked" }); // wrong level — must never appear
+        seed.push({ tsUtc: T(55), level: "warn", message: "cache eviction burst" }); // misses q — must never appear
+
+        vi.useFakeTimers(); // after the real-timer settles above; the follow interval lands on the fake clock
+        fireEvent.click(screen.getByLabelText("follow"));
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+
+        const follows = callsTo(fetchMock, "/api/logs").filter(([u]) => String(u).includes("limit=")); // only the poll path sends limit
+        expect(follows.length).toBeGreaterThanOrEqual(1);
+        const p = paramsOf(String(follows[0][0]));
+        expect(p.get("levels")).toBe("warn"); // the follow request carries the committed filters…
+        expect(p.get("q")).toBe("disk"); // …exactly like the committed page request, alongside:
+        expect(p.get("from")).toBe(T(10)); // `from` advanced to the poll anchor (newest loaded stamp)
+        expect(p.get("sort")).toBe("newest");
+        expect(p.get("limit")).toBe("200");
+
+        expect(rowsWith("disk 99% full")).toHaveLength(1); // the matching new row streams into the filtered view
+        expect(rowsWith("disk quota rechecked")).toHaveLength(0); // rows outside the committed filter are never prepended…
+        expect(rowsWith("cache eviction burst")).toHaveLength(0); // …even when their timestamps are newer
+        expect(followNotice()).toBeNull(); // healthy tail → no pause notice
+    });
+
+    it("two consecutive failed polls render “tail paused — retrying…”; the next success drops it and rows stream again", async () => {
+        const seed: SeedRow[] = [{ tsUtc: T(10), level: "warn", message: "disk 80% full" }];
+        const { fetchMock } = await renderAuthed({ [LOG_SEED_KEY]: seed });
+        await openLogs();
+        await commitWarnDiskSearch();
+        seed.push({ tsUtc: T(40), level: "warn", message: "disk 99% full" }); // arrives on the first healthy poll
+
+        // Fail ONLY follow polls — the poll path is the sole /api/logs caller that sends limit= (paged requests never do).
+        let pollFail = false;
+        vi.stubGlobal("fetch", vi.fn(async (path: string | URL, init?: RequestInit) => {
+            if (pollFail && String(path).includes("limit=")) throw new Error("poll boom"); // like a dropped connection: api() rejects
+            return fetchMock(path, init);
+        }));
+
+        vi.useFakeTimers();
+        fireEvent.click(screen.getByLabelText("follow"));
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(rowsWith("disk 99% full")).toHaveLength(1); // a healthy tail streams…
+        expect(followNotice()).toBeNull(); // …and says nothing
+
+        pollFail = true;
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); }); // failure #1 — transient, stays quiet
+        expect(followNotice()).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); }); // failure #2 — a frozen tail now admits it
+        expect(followNotice()?.textContent).toContain("tail paused — retrying…");
+        expect(document.querySelector(".log-console-error")?.textContent).toBe(""); // the tail's own line, not the paged-error slot
+
+        pollFail = false;
+        seed.push({ tsUtc: T(50), level: "warn", message: "disk 100% full" });
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); }); // the next success clears the notice…
+        expect(followNotice()).toBeNull();
+        expect(rowsWith("disk 100% full")).toHaveLength(1); // …and rows stream again
+    });
+});
+
 describe("logs page — attachments", () => {
     it("download .gz fetches /api/logs/archive with the Bearer token and the committed filters, saving logs-<stamp>.log.gz", async () => {
         const rows = [
@@ -138,5 +224,26 @@ describe("logs page — attachments", () => {
         await waitFor(() => expect(document.querySelector("#gate-error")?.textContent).toBe("token rejected — enter a valid admin token"));
         expect(document.querySelector("#app")?.className).toContain("hidden");
         expect(createObjectURL).not.toHaveBeenCalled();
+    });
+
+    it("with 2FA on and the session expired, the attachment 401 says the session expired — never that the token was rejected", async () => {
+        const { view } = await renderAtGate({ requireTotp: true }); // the fake server runs the real central session gate on /api/*
+        const root = view.container;
+        fireEvent.change(root.querySelector("#token-input")!, { target: { value: ADMIN_TOKEN } });
+        fireEvent.change(root.querySelector("#code-input")!, { target: { value: VALID_CODE } });
+        fireEvent.submit(root.querySelector("#gate-form") as HTMLFormElement);
+        await settle(); // logged in: the SESSION credential is stored, the app opens
+        await openLogs();
+
+        expireSession(); // the sliding TTL runs out while the admin browses the Logs tab
+        const createObjectURL = vi.fn(() => "blob:never");
+        (URL as unknown as Record<string, unknown>).createObjectURL = createObjectURL;
+
+        fireEvent.click(document.querySelector("#logs-download")!); // the raw Bearer fetch now rides a dead session → real 401
+
+        await waitFor(() => expect(document.querySelector("#gate-error")?.textContent).toBe("session expired — sign in again"));
+        expect(document.body.textContent).not.toContain("token rejected"); // the admin token is fine — retyping it could never help
+        expect(document.querySelector("#app")?.className).toContain("hidden"); // same gate bounce as always
+        expect(createObjectURL).not.toHaveBeenCalled(); // the strip stops — nothing is saved
     });
 });

@@ -7,7 +7,7 @@ import { Badge, Button, Card, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, 
 import { getDownloadsSource, putDownloadsSource } from "../api";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
-import { useAdmin } from "../store";
+import { SESSION_EXPIRED_COPY, TOKEN_REJECTED_COPY, useAdmin } from "../store";
 
 const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.test((url ?? "").trim());
 
@@ -112,7 +112,7 @@ function UpdateSourceSection() {
 // (fetch has none); the Authorization header is the same Bearer token api() sends (XHR can set it, EventSource could not).
 function putArtifact(
     token: string | null, // read at call time like vanilla's state.token (:594)
-    showGate: (message?: string) => void,
+    onUnauthorized: () => void, // the caller bounces with the honest 401 copy (plan #81 task 09) — XHR bypasses api()'s wrapper
     version: string,
     file: File,
     onProgress: (loaded: number) => void,
@@ -133,7 +133,7 @@ function putArtifact(
                 data = null;
             }
             if (xhr.status === 401) {
-                showGate("token rejected — enter a valid admin token"); // :601 same bounce api() does, then rejects like it
+                onUnauthorized(); // :601 same bounce api() does, then rejects like it
                 reject(new Error("unauthorized"));
                 return;
             }
@@ -252,13 +252,17 @@ function UploadSection() {
                         setErr("");
                         const { version, files, manifestText } = review;
                         const token = store.token; // read now like vanilla reading state.token inside putArtifact (:594-595)
+                        // The raw XHR path bypasses api()'s wrapper, so the honest 401 reason is composed here from the same
+                        // store signals (plan #81 task 09): a live 2FA session can only EXPIRE mid-upload — only a bare admin
+                        // token is ever "rejected".
+                        const onUnauthorized = () => showGate(store.totpRequired ? SESSION_EXPIRED_COPY : TOKEN_REJECTED_COPY);
                         setRunning(true); // :653 — publish.disabled + pick.disabled for the run's duration (success reloads via loadDownloads())
                         setRows(files.slice()); // :654 render one progress line per file before any request goes out
                         void (async () => {
                             try {
                                 for (let i = 0; i < files.length; i++) {
                                     const f = files[i];
-                                    await putArtifact(token, showGate, version, f, (loaded) => {
+                                    await putArtifact(token, onUnauthorized, version, f, (loaded) => {
                                         // :658 — direct textContent mutation per progress event, exactly like vanilla's rows[i]
                                         const line = rowRefs.current[i];
                                         if (line) line.textContent = f.name + " · " + fmtBytes(loaded) + " / " + fmtBytes(f.size);
@@ -276,6 +280,13 @@ function UploadSection() {
                                 setRunning(false);
                                 return; // …and keep the card + progress lines visible like vanilla did (:666)
                             }
+                            // Plan #81 task 09: the success path unlocks too — vanilla left running=true and the staged
+                            // review/progress on screen until a full reload. Reset them like a fresh pick (:623) does so the
+                            // picker and a next publish are ready immediately; the published release lands via loadDownloads().
+                            setReview(null);
+                            setRows(null);
+                            setErr("");
+                            setRunning(false);
                             void loadDownloads(); // :668 — re-render: the published release appears in the table below, marked latest
                         })();
                     }}
@@ -292,6 +303,9 @@ export default function DownloadsPage() {
     const { api, toast, loadDownloads, store } = useAdmin();
     const ask = useConfirm();
     const data = store.downloadsData;
+    // Plan #81 task 09: per-release busy flag for the fire-and-forget delete — while a DELETE flies its button is
+    // disabled and reads "deleting…", so a second click can never issue a second request (which 404-toasted before).
+    const [deleting, setDeleting] = useState<Record<string, boolean>>({});
 
     // Load data on mount if not already present.
     useEffect(() => {
@@ -332,22 +346,30 @@ export default function DownloadsPage() {
                                                         <Button
                                                             variant="ghost"
                                                             className="danger"
+                                                            disabled={deleting[v.version] === true} // in-flight DELETE: the row's button is spent until it settles
                                                             title="roll this release back — drop its version dir and manifest entry" // :724 verbatim
                                                             onClick={() => {
+                                                                if (deleting[v.version]) return; // the button is spent until its DELETE settles — no re-ask, no second request
                                                                 void (async () => {
                                                                     const rollback = v.latest ? " It is the latest: after deletion the next-newest version is silently re-announced to new registrations." : "";
                                                                     if (!(await ask({ title: `delete release ${v.version}`, message: `its artifacts and manifest entry go away — this cannot be undone.${rollback}`, danger: true }))) return; // cancel / Escape / backdrop — no DELETE (:728's native confirm replaced, plan #66 P5)
+                                                                    if (deleting[v.version]) return; // the confirm raced another answer on the same release — one DELETE at a time
+                                                                    setDeleting((d) => ({ ...d, [v.version]: true }));
                                                                     void api(`/api/downloads/${encodeURIComponent(v.version)}`, { method: "DELETE" }).then(
                                                                         () => {
+                                                                            setDeleting(({ [v.version]: _gone, ...rest }) => rest);
                                                                             toast("deleted " + v.version); // :730-731 chain verbatim
                                                                             void loadDownloads();
                                                                         },
-                                                                        (e: Error) => toast(e.message, true),
+                                                                        (e: Error) => {
+                                                                            setDeleting(({ [v.version]: _gone, ...rest }) => rest); // the release is still there — let the operator retry
+                                                                            toast(e.message, true);
+                                                                        },
                                                                     );
                                                                 })();
                                                             }}
                                                         >
-                                                            delete
+                                                            {deleting[v.version] === true ? "deleting…" : "delete"}
                                                         </Button>
                                                     </Td>
                                                 )}
@@ -355,6 +377,10 @@ export default function DownloadsPage() {
                                                     whitespace JSXText child under <Tr>, which React 19 rejects in <tr> */}
                                                 <Td label="platform">{a.platform}</Td>
                                                 <Td label="file" className="mono dim">
+                                                    {/* plan #81 task 09 — the compact card tables (responsive.css) drop the rowSpan
+                                                        span, so artifact rows 2..n carry their release version themselves; row 1's
+                                                        card already shows it in its own version cell. Hidden on desktop (style.css). */}
+                                                    {i !== 0 && <span className="dl-row-version">{"release " + v.version}</span>}
                                                     {a.file}{" "}
                                                     {/* plan #27 — public /downloads/ link for this artifact; no query string or credential ever */}
                                                     <a

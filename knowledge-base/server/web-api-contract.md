@@ -4,8 +4,17 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
+  - id: join-links
+    resource: src/IdNet.Core/Coordination/JoinLinks.cs
+    title: JoinLinkStore — Status non-consuming why-dead probe (expired / already used / replaced / unknown via a RAM why-dead ledger, 24 h retention, cap 4096), ReissueFor burn-and-remint, Redeem the only consuming path
+  - id: client-store
+    resource: src/IdNet.Core/Coordination/ClientStore.cs
+    title: ClientStore.RotateClientIdentity — fresh node keypair for a never-connected client, same clientId/name/created; refused on revoked or assigned-IP (durable joined-once proof)
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -32,7 +41,7 @@ sources:
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: clients-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address
+    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link + GET /join/{token}/status (plan #81)
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -101,9 +110,10 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
   <session>` or, for SSE, `?session=<session>`. The raw admin token alone then answers `401` everywhere but login
   (also via `?token=`; the gate reads only the Bearer parameter and `?session=`). Any future route added under `/api/`
   inherits enforcement with no per-endpoint work.
-- **Join endpoints are public**: `GET /join/{token}` and `GET /join/{token}/config` take **no** Bearer token — the
-  token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on them. They stay public
-  regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static UI catch-all.
+- **Join endpoints are public**: `GET /join/{token}`, `GET /join/{token}/status` and `GET /join/{token}/config` take
+  **no** Bearer token — the token in the URL is the credential (single-use, 10-min TTL). Bearer is not accepted on
+  them. They stay public regardless of the 2FA state (they never match the gated `/api/` prefix), as does the static
+  UI catch-all.
 - **Public downloads are public** (issue #40): with downloads on (`--web --dl`), `GET /downloads/` (index page),
   `GET /downloads/manifest.json` and `GET /downloads/{version}/{file}` are mapped on both hosts (loopback and mesh) and
   take **no** credential in either 2FA state — they never match the gated `/api/` prefix. Read-only, served from
@@ -139,6 +149,13 @@ in; sessions stay inert until the gate goes up). Success → `200`:
 
 Every subsequent request authenticates with that session (`Authorization: Bearer` / SSE `?session=`); the SPA persists
 the *session*, never the admin token, and re-shows the login gate on expiry (a `401` bounces to the gate everywhere).
+Since plan #81 the bounce names the honest reason, composed client-side from what the browser holds (every unauthorized
+request answers one uniform `401`, so only the client knows which credential failed): a stored **session** — or any
+server whose `totpRequired` answered true — reads "session expired — sign in again", a bare admin token reads "token
+rejected — enter a valid admin token". A failed `GET /api/auth/status` at boot means UNKNOWN, not false: a `401` on the
+token-probe path then **re-probes** auth status before naming a rejection, and if 2FA is on the gate re-renders **with**
+the code field asking for token + code (the two exported copy constants `TOKEN_REJECTED_COPY` / `SESSION_EXPIRED_COPY`
+are shared with the Downloads/Logs tabs' raw-fetch bounces).
 
 Failure semantics are deliberately indistinguishable: wrong-token and wrong-code answers run both checks, cost the same
 uniform 1 s delay, and carry the same body `401 { "error": "invalid credentials" }` (a malformed JSON body or a
@@ -170,7 +187,9 @@ Wrong/absent code → `400` with no state change (retry within the window stays 
 
 Requires a **currently-valid** code (proves the operator still holds the device), then clears flag + secret from RAM
 and file and drops every session — including the caller's, so the next API call bounces to the login gate. Response
-`200 { "enabled": false }`; wrong/absent code → `400`, nothing changes.
+`200 { "enabled": false }`; wrong/absent code → `400`, nothing changes. Since plan #81 the Security tab states the
+consequence **before** the button is pressed (`#security-disable-warning`: "disabling two-factor authentication signs
+out every session, including this one"), so the gate bounce is expected, not a surprise.
 
 Recovery without an authenticator: host access + `--web-totp-reset` erases the stored state before startup (one log
 line, idempotent) — there are **no backup codes by design**. TOTP over plain HTTP defends a stolen static token but
@@ -232,7 +251,8 @@ Over plain HTTP an on-path attacker can read the config or swap its `serverPubHe
 
 The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
 (injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
-are rejected at redemption. An expired/used link is gone — no re-issue (revoke the device, add it again).
+are rejected at redemption. An expired/used link is gone — the recovery path is the re-issue endpoint below (never
+re-add — the taken name 409s).
 
 ### GET /api/server/address — the auto-detected WAN address (admin)
 
@@ -278,10 +298,37 @@ exit-capabilities line from this same object; same auth gate as every other `/ap
 
 Serves the embedded `static/join.html` verbatim — a React/Vite single-file build (sources in `src/IdNet.Server/Web/ui`,
 committed into `Web/static`; C# no longer substitutes templates, the page reads its own token client-side from
-`location.pathname`). **No admin auth, no config content** — the
-page only offers "Open in idnet app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from
-`location.origin` so reverse-proxied hosts work), "Download config (.json)" (an `<a href="…/config" download>`) and
-"Copy link". `Cache-Control: no-store`. Viewing the page does **not** consume the token. `404` for an unknown token.
+`location.pathname`). **No admin auth, no config content** — for a **live** link the page only offers "Open in idnet
+app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from `location.origin` so reverse-proxied
+hosts work), "Download config (.json)" and "Copy link"; for a **dead** one it renders the same shell stating *why*
+(plan #81 — instead of the phone landing on a bare 404). `Cache-Control: no-store`. Viewing the page does **not**
+consume the token. The route answers `404` (empty body) in exactly two cases: join links not wired on this server, or
+the embedded page missing — token liveness is never a 404 any more. The page itself first fetches
+`GET <url>/status` (non-consuming, see below): live → the controls; dead → the reason line (expired / already used /
+replaced / unknown) plus the advice to ask the admin for a new link, with no controls that could only fail; probe
+failure → "could not reach the server … reload". "Download config" is a `fetch()` click (no plain
+`<a href download>` any more): a link that died between probe and click surfaces the server's `{error}` on the page instead of saving
+the 404 body as a `.json` file.
+
+### GET /join/{token}/status — liveness probe (public, non-consuming; plan #81)
+
+`200 application/json`, `Cache-Control: no-store`, answered from `JoinLinkStore.Status(token)` — **never redeems, may
+be asked repeatedly without burning anything** (the same rule as viewing the page; the token in the URL is still the
+credential and is never logged):
+
+```json
+{ "live": true }
+{ "live": false, "reason": "expired" | "already used" | "replaced" | "unknown" }
+```
+
+`reason` explains why a dead link is dead: `expired` (past its TTL — observed lazily by this very probe, by a redeem,
+or by the store's 60 s sweep), `already used` (redeemed — even for a since-revoked device: the burn happened),
+`replaced` (burned by an admin re-issue, never redeemed), `unknown` (never minted here — including a server restart,
+which drops all pending links). The distinction is a RAM-only why-dead ledger next to the pending table: bounded at
+4096 entries (the stalest degrade back to `unknown`), reasons kept 24 h, swept on the same 60 s timer; it carries no
+config material. The probe does **not** check revocation — a minted-then-revoked client's live link reports
+`live: true`; only redemption refuses it. Join links not wired on this server → `503 { "error": … }` (the page then
+shows its unreachable state).
 
 ### GET /join/{token}/config — deliver the config (public)
 
@@ -331,6 +378,34 @@ transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for of
 Marks the record revoked and evicts the live session (the server closes the control connection and broadcasts
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
+
+### POST /api/clients/{clientId}/join-link — re-issue a join link (plan #81, IClientAdmin.RotateClientIdentity)
+
+Re-issue for a device whose one-time link was lost, spent or expired **while the device has never connected** (its
+identity has therefore never been used). Same auth gate as every other `/api` route (Bearer admin token with 2FA off,
+live session with it on — `401` otherwise); empty body; `503 { "error": "join links are not wired on this server" }`
+when the store is absent (test-only). Behavior, in order:
+
+1. unknown `clientId` → `404 { "error": "unknown client '<id>'" }`;
+2. `revoked: true` record → `409` "the device was revoked — its identity is in use and cannot be rotated; add a new
+   device instead";
+3. the registry has ever seen the record's `nodeIdHex` (live OR previously-connected members stay listed) → `409`
+   "the device has already connected — its identity is in use and cannot be rotated; add a new device instead" —
+   checked **before** anything is burned, so a refusal leaves existing links untouched;
+4. a **live pending link** for the client: atomically burned (its `/status` reason becomes `replaced`) and a fresh
+   token minted for the **same stored config** — the old link stops working the moment the new one exists;
+5. no live pending link (expired / used / never issued here): `IClientAdmin.RotateClientIdentity(clientId, serverHost)`
+   mints a **fresh node keypair** for the never-connected client — same `clientId`, name and created date, new
+   `nodeIdHex`/`pubKeyHex`, persisted before the response — and a link is minted for the new config. The store
+   re-checks the durable signals a restart could have wiped from the registry: a revoked record or a record with an
+   **assigned overlay IP** (the durable joined-once proof) → `409`.
+
+Success → `201` with **exactly the `POST /api/clients` body** — `{ client: { clientId, name, networkId }, joinLink,
+joinExpiresAtUtc }`, the link again built from the request origin — which is what lets the SPA open the same
+"device added" card (QR + countdown) from a row action. The `JoinLinkStore.Create` cap failure answers `503`.
+`IClientAdmin.RotateClientIdentity` is a **default interface member** (`Registry.cs`): implementations without a
+persisted store keep the default and it throws `NotSupportedException`. In the admin SPA the action renders as
+**"regenerate join link"** on rows with `lastSeenUtc == null` (never-joined devices), next to revoke.
 
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
@@ -693,7 +768,15 @@ The stream opens with a `: connected` comment line (flushed immediately so clien
 the first data), then a `: ping` comment line every 15 s to keep proxies from buffering the stream open-but-idle.
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
-a toast meanwhile).
+a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):
+`EventSource` reconnects on its own and `onerror` only flips the header indicator to "reconnecting" — while that
+indicator is down, the admin SPA's 30 s clients-table tick (runs only while rows exist; visible tab, one request in flight at a time) also
+**refetches `GET /api/clients`** — and until such a refetch lands, every status cell of the table carries a warn
+**"stale"** marker (kept rows older than the poll interval + stream down: "this state is from the last successful
+fetch"). With the stream live the tick only redraws relative times, exactly as before. The same honesty covers the
+polling feeds: a failing `GET /api/dashboard` or `GET /api/server/mesh` after a first success keeps the last data but
+renders `stale — <reason>` (`#dash-stale` / `#mesh-stale`), and the **Proxy** tab — no SSE event ever touches it —
+answers listener-status questions with a manual **refresh** button (re-`GET /api/proxy`, errors surfacing inline).
 
 ## Endpoint → interface map (for track B wiring)
 
@@ -702,8 +785,8 @@ a toast meanwhile).
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId} | `IClientAdmin` (clients.json store) + `INetworkRegistry` (presence merge, eviction) + `JoinLinkStore` (mint/redeem) |
-| GET /join/{token}, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use) + revocation check via `IClientAdmin` |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RotateClientIdentity` for the re-issue) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`) |
+| GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |

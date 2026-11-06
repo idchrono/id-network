@@ -1,0 +1,120 @@
+// Backups tab form persistence (plan #81 item 10): a store.backupsData refresh while the tab is open — the end of
+// "create now", a backup SSE frame — must not overwrite edited interval/keep/directory; a pristine form keeps
+// following the server; a discard control restores the server values while dirty; "save settings" still PATCHes
+// exactly the edited values and leaves the form pristine. Driven through the real page mounted in <AdminProvider>.
+import { cleanup, fireEvent } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { BackupsResponse } from "../types";
+import { FakeEventSource, renderAuthed, settle } from "./fakeServer";
+
+afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+});
+
+const FIRST = { fileName: "idnet-backup-2026-01-15.tar.gz", createdAtUtc: "2026-01-15T12:00:00.000Z", sizeBytes: 51_234, sha256: "ab".repeat(32) };
+const SECOND = { fileName: "idnet-backup-2026-01-16.tar.gz", createdAtUtc: "2026-01-16T09:00:00.000Z", sizeBytes: 51_999, sha256: "cd".repeat(32) };
+
+const PAYLOAD_1: BackupsResponse = { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [FIRST] };
+
+async function openTab(label: string): Promise<void> {
+    const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === label);
+    if (!btn) throw new Error(`the ${label} tab is missing from the tab bar`);
+    fireEvent.click(btn);
+    await settle(); // the page's mount-time GETs land before assertions run
+}
+
+/** Field(label, Input) rows: locate the page's input by its field label, the way the operator reads the form. */
+function fieldInput(label: string): HTMLInputElement {
+    const field = [...document.querySelectorAll<HTMLElement>(".field")].find((el) => el.querySelector("label")?.textContent === label);
+    const input = field?.querySelector("input");
+    if (!input) throw new Error(`the "${label}" field or its input is missing`);
+    return input;
+}
+
+const pageButton = (text: string): HTMLButtonElement | undefined =>
+    [...document.querySelectorAll<HTMLButtonElement>(".btns button")].find((b) => b.textContent?.includes(text));
+const createBtn = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".btns button")!; // first .btns button — "create now"/"creating…"
+
+/** Shadows GET/POST /api/backups with a live payload (POST = a snapshot landing, GET = the list after it), delegating
+ *  every other route to fakeServer's fetch. Each GET answers a fresh JSON round-trip — like fetch()+JSON.parse, a new
+ *  object per response, so the page sees refreshes exactly as it does against the real server. */
+function armBackups(fetchMock: ReturnType<typeof vi.fn>): { set(payload: BackupsResponse): void } {
+    let payload = PAYLOAD_1;
+    const ok = (obj: unknown) => ({ status: 200, ok: true, statusText: "OK", json: async () => obj });
+    const wrapper = vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
+        const p = String(path);
+        if (p === "/api/backups" && init?.method === "POST") return ok({ backup: SECOND }); // CreateBackupResult — what POST /api/backups answers
+        if (p === "/api/backups" && !init?.method) return ok(JSON.parse(JSON.stringify(payload)));
+        return fetchMock(path, init);
+    });
+    vi.stubGlobal("fetch", wrapper);
+    return { set: (p) => { payload = p; } };
+}
+
+describe("backups page form", () => {
+    it("keeps the edited interval across the loadBackups() refresh at the end of \"create now\" while the archives list follows the new payload", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Backups");
+        expect(fieldInput("interval (hours)").value).toBe("24"); // seeded from the first payload
+
+        fireEvent.change(fieldInput("interval (hours)"), { target: { value: "6" } });
+        srv.set({ config: PAYLOAD_1.config, running: false, backups: [SECOND, FIRST] }); // the snapshot lands server-side
+        fireEvent.click(createBtn());
+        await settle();
+
+        expect(fieldInput("interval (hours)").value).toBe("6"); // the refresh must not wipe the unsaved edit
+        expect(document.querySelectorAll("tbody tr")).toHaveLength(2); // …while the archives list updates from the new payload
+        expect(createBtn().disabled).toBe(false); // "creating…" cleared by the payload's running:false — creating stays server-driven
+    });
+
+    it("a backup SSE refresh re-seeds a pristine form when the server config changed elsewhere", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Backups");
+
+        srv.set({ config: { enabled: true, intervalHours: 48, keep: 5, directory: "/srv/bk" }, running: false, backups: [FIRST] });
+        FakeEventSource.last!.fire("backup", { status: "completed", fileName: SECOND.fileName });
+        await settle();
+
+        expect(fieldInput("interval (hours)").value).toBe("48"); // pristine → the form follows the server
+        expect(fieldInput("keep (count)").value).toBe("5");
+        expect(fieldInput("directory (optional)").value).toBe("/srv/bk");
+        expect(pageButton("discard")).toBeUndefined(); // and the form is pristine, so no discard control
+    });
+
+    it("shows discard while an edit is unsaved; pressing it restores the server values and hides itself", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock);
+        await openTab("Backups");
+
+        fireEvent.change(fieldInput("keep (count)"), { target: { value: "3" } });
+        const discard = pageButton("discard");
+        expect(discard).toBeDefined(); // dirty → the control appears
+
+        fireEvent.click(discard!);
+        expect(fieldInput("keep (count)").value).toBe("7"); // server values restored
+        expect(pageButton("discard")).toBeUndefined(); // pristine again → control gone
+    });
+
+    it("save settings PATCHes exactly the edited values and returns the form to pristine", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Backups");
+
+        fireEvent.change(fieldInput("interval (hours)"), { target: { value: "6" } });
+        fireEvent.change(fieldInput("directory (optional)"), { target: { value: "/mnt/bk" } });
+        // A real server stores the PATCH — answer the follow-up loadBackups() with the saved config, as the next GET would show it.
+        srv.set({ config: { enabled: false, intervalHours: 6, keep: 7, directory: "/mnt/bk" }, running: false, backups: [FIRST] });
+        fireEvent.click(pageButton("save settings")!);
+        await settle();
+
+        const patch = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+        expect(patch).toBeDefined(); // the PATCH went through the shared fake, recorded there
+        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ enabled: false, intervalHours: 6, keep: 7, directory: "/mnt/bk" });
+        expect(pageButton("discard")).toBeUndefined(); // snapshot advanced — the form is pristine again
+        expect(fieldInput("interval (hours)").value).toBe("6"); // and the refresh that followed the save kept the saved values
+        expect(fieldInput("directory (optional)").value).toBe("/mnt/bk");
+    });
+});

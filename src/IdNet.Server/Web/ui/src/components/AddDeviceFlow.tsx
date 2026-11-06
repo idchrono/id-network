@@ -4,7 +4,8 @@
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
 import { useEffect, useRef, useState } from "react";
 import { toCanvas } from "qrcode";
-import { Badge, Button, Field, Input, Modal, ModalFooter, MonoBlock, Text } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter
+import { Badge, Button, CopyButton, copyText, Field, Input, Modal, ModalFooter, MonoBlock, Text, useConfirm } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter; plan #81: CopyButton + copyText replace the raw navigator.clipboard, useConfirm gates the link card's close
+import type { CopyButtonProps } from "@idnet/ui";
 import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
 
@@ -16,6 +17,7 @@ export function AddDeviceCard() {
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
     const [addr, setAddr] = useState<ServerAddress | null>(null); // serverAddressEl content — "…" until a GET lands
     const [err, setErr] = useState(""); // ActionCard's inline error p (runAction's catch → e.message)
+    const [saving, setSaving] = useState(false); // plan #81 item 3 (ProxyPage's save pattern): one POST /api/clients in flight — a double-click minted two devices and two one-time links, the second card burying the first link
 
     useEffect(() => {
         // app.js refreshServerAddress (:350-361): called right after the card opens (:390) and on every SSE `address`
@@ -34,23 +36,30 @@ export function AddDeviceCard() {
 
     // ActionCard's runAction body, inline: error cleared on OK, a rejection lands in the footer's error line,
     // and success swaps the open node to the link card instead of closing (vanilla's `if (r) r()` trick).
+    // The saving flag clears on both paths — success swaps the modal away, failure re-enables the button.
     const onOk = () => {
+        if (saving) return; // the disabled button already swallows the second click; this is the belt
         const deviceName = name.trim(); // app.js:378 — the quirk is ported verbatim: only throws when BOTH tests fail
         if (!/^[a-z0-9][a-z0-9-]{0,30}[a-z0-9]$/.test(deviceName) && deviceName.length < 2) {
             setErr("device name must look like a DNS label (a-z, 0-9, '-')");
             return;
         }
         setErr("");
+        setSaving(true);
         const body = { name: deviceName };
         void api<AddClientResponse>("/api/clients", {
             method: "POST",
             body: JSON.stringify(body),
         }).then(
             (data) => {
+                setSaving(false);
                 openModal("device-added", <DeviceAddedCard resp={data} />); // showLink(data): the modal now shows the one-time link
                 void loadClients(); // app.js:386 — the new row appears behind the link dialog (unawaited)
             },
-            (e: Error) => setErr(e.message),
+            (e: Error) => {
+                setErr(e.message);
+                setSaving(false);
+            },
         );
     };
 
@@ -78,8 +87,8 @@ export function AddDeviceCard() {
                 )}
             </Field>
             <ModalFooter error={err}>
-                <Button variant="primary" onClick={onOk}>
-                    OK
+                <Button variant="primary" disabled={saving} onClick={onOk}>
+                    {saving ? "creating…" : "OK"}
                 </Button>
                 <Button variant="ghost" onClick={closeModal}>
                     cancel
@@ -103,8 +112,23 @@ function countdownText(joinExpiresAtUtc: string): { text: string; expired: boole
 // app.js showLink (:397-445): one-time join link + QR + live expiry countdown. The config (and the device's private
 // key) is NOT shown here — the link is the credential. Vanilla kept a global `linkTimer` that closeModal() cleared;
 // React stops it in this card's effect cleanup when the modal unmounts it instead.
+//
+// The close gate (plan #81 item 5): while the countdown runs this card is the link's only copy — closing it
+// silently burned the link and re-adding hit 409. Button, Escape and backdrop all arrive through Modal's onClose,
+// so ONE guarded handler gates all three through the kit Confirm (ClientsTable's revoke is the pattern); an
+// already-expired link is worthless, so that closes unwarned. The wording points at the task-05 re-issue button.
+const LINK_LOST_WARNING =
+    "This card holds the one-time join link — closing it now loses it, and the link stops working. Regenerate the link on the device row for a fresh one, or add the device again.";
+
+// CopyButton runs its built-in copy at an onClick placed BEFORE {...rest}, so the card's own click passed through
+// the rest spread takes over (its props type omits onClick — the 1500 ms flip alone can't report the outcome).
+// Same kit clipboard path (copyText: clipboard API + execCommand fallback for plain http), but copyText's boolean
+// reaches the toast: client App.tsx's copyText thunk is the precedent for toasting either outcome (plan #81 item 5).
+type CopyLinkProps = CopyButtonProps & { onClick: () => void };
+
 export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
     const { toast, closeModal } = useAdmin();
+    const ask = useConfirm();
     const name = (resp.client && resp.client.name) || "device"; // app.js:399 — guards a missing client object too
     const joinLink = resp.joinLink;
 
@@ -130,10 +154,29 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
         };
     }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only timer; `countdown.expired` is read once like vanilla did at showLink time
 
+    // The one close gate for the button, Escape and the backdrop: the kit Modal funnels all three into onClose and
+    // always calls the LATEST handler, so this reads the live countdown; cancel answers false and the link stays.
+    const guardedClose = () => {
+        if (countdown.expired) {
+            closeModal(); // the countdown already says the link is dead — nothing left to lose
+            return;
+        }
+        void ask({ title: "close the card — the join link will be lost", message: LINK_LOST_WARNING, danger: true }).then((ok) => {
+            if (ok) closeModal();
+        });
+    };
+
+    // app.js:438-441's copy, honest since plan #81 item 5: the kit copyText runs the execCommand fallback where the
+    // old raw navigator.clipboard silently rejected (plain http), and its boolean decides the toast's tone.
+    const copyLink = () => {
+        void copyText(joinLink).then((ok) => toast(ok ? "copied to clipboard" : "cannot copy to clipboard", !ok));
+    };
+    const copyBtn: CopyLinkProps = { id: "copy-link", text: joinLink, onClick: copyLink };
+
     return (
         // app.js:407-413 — the hand-built .card in showLink becomes the kit Modal body: the title moves to the
         // labelling <h2>, and with no inline error p the footer carries only the buttons.
-        <Modal title={"device added — " + name} onClose={closeModal}>
+        <Modal title={"device added — " + name} onClose={guardedClose}>
             <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device. Its private key is no longer shown in this ui.</p>
             <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
             <div className="qr-wrap">
@@ -145,11 +188,9 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
             </div>
             <p className={countdown.expired ? "error" : "dim"}>{countdown.text}</p>
             <ModalFooter>
-                {/* app.js:438-441 — copy ignores a clipboard rejection exactly like vanilla's unhandled .then */}
-                <Button variant="primary" onClick={() => void navigator.clipboard.writeText(joinLink).then(() => toast("copied to clipboard"))}>
-                    copy link
-                </Button>
-                <Button variant="ghost" onClick={closeModal}>
+                {/* app.js:438-441's copy button on the kit CopyButton (see CopyLinkProps above for why its click is passed through the spread) */}
+                <CopyButton {...copyBtn}>copy link</CopyButton>
+                <Button variant="ghost" onClick={guardedClose}>
                     close
                 </Button>
             </ModalFooter>

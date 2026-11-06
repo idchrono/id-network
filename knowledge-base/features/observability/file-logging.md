@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps — server admin follow polls the committed filters (buildParams + advanced from-anchor); kit follow failure line tail paused — retrying… (2 consecutive failures)"
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
@@ -101,7 +104,7 @@ sources:
     title: Client Logs page (#/logs) — the page root IS the card (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
-    title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box
+    title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
   - id: kit-logconsole
     resource: packages/ui/src/logconsole/
     title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
@@ -413,8 +416,16 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
   is full or `truncated`) and the oldest doomed line → `POST /api/logs/clean` → deleted-count toast.
 
 Both hosts render **one page shape** — the strip above one LogConsole inside the kit `Card variant="page"` strip (the
-identical `.card.page` geometry of #49, a kit container since #66 P4) — with a follow source that polls
-`from=<lastTs>&sort=newest&limit=200` every ~2 s while the toggle is on (the console dedupes and prepends):
+identical `.card.page` geometry of #49, a kit container since #66 P4) — with a follow source polling every ~2 s while
+the toggle is on (the console dedupes and prepends). The poll shape differs per host: the **client** page keeps the
+pre-#81 `from=<lastTs>&sort=newest&limit=200` newest-since query; the **server admin** tab follows the **committed**
+filter set (plan #81) — its host rebuilds the exact committed page request's params (`levels/q/qnot/ci/re/from/to`,
+constant `sort=newest&limit=200`) and advances only `from` to the poll anchor (the newest loaded timestamp; inclusive
+server-side, so the anchor row returns and the console dedupes it), and answers are reversed to chronological — so a
+followed tail streams ONLY rows matching the search that is committed. A failing follow poll keeps retrying on the
+interval, and after **two consecutive** failures the console renders a dim `tail paused — retrying…` line
+(`.log-console-tailpaused`) — the tail never reads live while frozen; any successful poll drops the line (the kit
+console owns this, so the client page gets it too).
 
 * **Client Logs page** (`pages/LogsPage.tsx`, `#/logs`) — against the client's own `/api/logs`; the page body
   lazy-mounts on first visit and stays mounted, so drafts and loaded pages survive tab switches. A legacy

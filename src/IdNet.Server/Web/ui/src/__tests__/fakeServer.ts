@@ -8,6 +8,10 @@
 // untouched, and filtered requests still echo it when no seed was given, so every pre-existing consumer keeps working unchanged.
 // Since task-05 of server-web-2fa-totp it also answers /api/auth/status from a live totpRequired toggle and runs POST /api/auth/login
 // against ADMIN_TOKEN [+ VALID_CODE], handing out SESSION_TOKEN on success — see renderAtGate/stubServer({signedIn,requireTotp}).
+// Since plan #81 task 11 the requireTotp mode enforces the real central session gate: every /api/* except the exempt /api/auth/* pair
+// answers 401 {error:"unauthorized"} unless Authorization carries the LIVE session — expireSession() expires it (sliding TTL), and the
+// stubServer/renderAtGate option failAuthStatus:N makes the next N GET /api/auth/status answer 500 (probe-failure tests). A table row
+// of the form `401` (any numeric status) answers that path with the error status + {error:"unauthorized"} instead of a canned 200.
 import { fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { vi, expect } from "vitest";
@@ -169,6 +173,17 @@ export const setTotpRequired = (on: boolean): void => {
     totpRequiredMode = on;
 };
 
+// Plan #81 task 11 knobs (reset by every stubServer):
+// requireTotp enforces the central session gate like AuthEndpoints.UseSessionGate — a live session credential or 401.
+// expireSession() flips the issued SESSION_TOKEN to the expired state: the sliding TTL ran out while the operator
+// browsed, so the NEXT /api/* call carrying it bounces to the gate. failAuthStatus counts down GET /api/auth/status
+// failures (500) to drive the "probe failed on boot, re-probe later" flows.
+let sessionLive = true;
+let authStatusFailures = 0;
+export const expireSession = (): void => {
+    sessionLive = false;
+};
+
 interface SeedEntry {
     tsUtc?: string | null;
     level?: "info" | "warn" | "error" | null;
@@ -263,10 +278,15 @@ function renderDownload(rows: SeedEntry[]): string {
 }
 
 /** Signs the SPA in with a stored token against `overrides` on top of { "/api/clients": [] }; returns the fetch mock (calls = [path, init]). */
-export function stubServer(overrides: Record<string, unknown> = {}, opts: { signedIn?: boolean; requireTotp?: boolean } = {}) {
+export function stubServer(
+    overrides: Record<string, unknown> = {},
+    opts: { signedIn?: boolean; requireTotp?: boolean; failAuthStatus?: number } = {},
+) {
     localStorage.clear(); // also drops LogConsole's persisted query — every test boots the console from defaults unless it seeds one
     if (opts.signedIn !== false) localStorage.setItem(TOKEN_KEY, "t"); // a stored token signs in on load — same path as a returning admin
     totpRequiredMode = opts.requireTotp === true; // auth mode starts off unless the test asks for the 2FA gate
+    sessionLive = true; // plan #81 task 11: the gate (when on) starts with a live session; expireSession() ends it
+    authStatusFailures = opts.failAuthStatus ?? 0; // next N GET /api/auth/status answer 500 — a failed probe, not a "false" one
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
     // The dashboard row is defaulted since plan sqlite-storage-and-server-dashboard task 10 made DashboardPage the
     // landing tab — every renderAuthed mounts and polls it; overrides replace it wholesale like every other entry.
@@ -289,6 +309,17 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
     };
     const fetchMock = vi.fn(async (path: string | URL, _init?: RequestInit) => {
         const p = String(path);
+        // Plan #81 task 11 — mirror of the central session gate (AuthEndpoints.UseSessionGate): while 2FA is on, every
+        // /api/* except the exempt /api/auth/* pair opens only on the live session credential; the rest get the gate's
+        // uniform 401 {error:"unauthorized"} — same body for a bare admin token and for an expired session.
+        if (totpRequiredMode && !p.startsWith("/api/auth/")) {
+            const auth = (_init?.headers as Record<string, string> | undefined)?.Authorization;
+            if (!(sessionLive && auth === "Bearer " + SESSION_TOKEN)) return jsonErr(401, "unauthorized");
+        }
+        if (p === "/api/auth/status" && authStatusFailures > 0) {
+            authStatusFailures -= 1;
+            return jsonErr(500, "auth status unavailable"); // a probe failure — the client must not read it as totpRequired:false
+        }
         if (p.startsWith("/api/security/")) return answerSecurity(security, p, _init);
         if (p === "/api/downloads/source") return answerDownloadsSource(dlSource, _init);
         if (p === "/api/logs/level") {
@@ -320,6 +351,7 @@ export function stubServer(overrides: Record<string, unknown> = {}, opts: { sign
             const row = table["/api/dashboard"];
             body = typeof row === "function" ? (row as DashboardAnswer)(new URLSearchParams(dash[1] ?? "")) : row;
         }
+        if (typeof body === "number") return jsonErr(body, "unauthorized"); // numeric row (plan #81 task 11): the path answers the error status
         if (body === undefined) {
             // ---- /api/auth/* (plan server-web-2fa-totp): status answers the live toggle, login validates token [+ code] ----
             if (p === "/api/auth/status")
@@ -378,9 +410,11 @@ export async function renderAuthed(overrides: Record<string, unknown> = {}) {
     return { fetchMock, view };
 }
 
-/** Renders App with NO stored token — boots straight to #gate; requireTotp drives the /api/auth/status answer. */
-export async function renderAtGate(opts: { requireTotp?: boolean } = {}) {
-    const fetchMock = stubServer({}, { signedIn: false, ...opts });
+/** Renders App with NO stored token — boots straight to #gate; requireTotp drives the /api/auth/status answer (and the
+ *  session gate), failAuthStatus fails that first probe, overrides seed the table (plan #81 task 11). */
+export async function renderAtGate(opts: { requireTotp?: boolean; failAuthStatus?: number; overrides?: Record<string, unknown> } = {}) {
+    const { overrides, ...auth } = opts;
+    const fetchMock = stubServer(overrides ?? {}, { signedIn: false, ...auth });
     const view = render(createElement(Root));
     await settle(); // let the mount-time GET /api/auth/status land before the test inspects the gate
     return { fetchMock, view };

@@ -1,22 +1,46 @@
 // The clients table — app.js renderClients (:146-189) incl. exit traffic rendering (:134), the empty-state line and
 // the +30 s relative-time refresh (app.js:189). All text goes through React's escaping, like vanilla's textContent.
-import { useEffect, useState } from "react";
+// Plan #81 item 7: presence events are the freshness source, so while the SSE stream is down that same 30 s tick also
+// refetches the rows and the status cells say "stale" until a refetch lands — the table never asserts "online" on data
+// older than the poll interval. Plan #81 item 4: a device that has never joined gets "regenerate join link" next to revoke.
+import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Dot, EmptyState, fmtBytes, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in)
-import type { ClientRow, ExitTrafficStats } from "../types";
+import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
+import { DeviceAddedCard } from "./AddDeviceFlow";
+
+const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
 
 export default function ClientsTable() {
-    const { store } = useAdmin();
-    // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching.
+    const { store, loadClients } = useAdmin();
+    // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching —
+    // and plan #81 item 7, refetch while the presence stream is down: after a gateway drop nothing invalidates the
+    // cache anymore, so this tick is the only freshness left. One request per tick (inFlight), none while the tab is
+    // hidden (DashboardPage's visibility handling), and it stops the moment the stream is live again — with SSE up
+    // behaviour is exactly today's: events invalidate, the tick only redraws relative times.
     const [, setTick] = useState(0);
+    const connLiveRef = useRef(store.connLive); // live mirror for the stable interval callback (DashboardPage's cacheRef idiom)
+    connLiveRef.current = store.connLive;
+    const pollInFlight = useRef(false);
     useEffect(() => {
         if (!store.clients.length) return;
-        const t = setInterval(() => setTick((n) => n + 1), 30_000);
+        const t = setInterval(() => {
+            setTick((n) => n + 1);
+            if (connLiveRef.current === "live" || document.visibilityState !== "visible" || pollInFlight.current) return;
+            pollInFlight.current = true;
+            void loadClients().finally(() => {
+                pollInFlight.current = false;
+            });
+        }, POLL_MS);
         return () => clearInterval(t);
-    }, [store.clients.length]);
+    }, [store.clients.length, loadClients]);
 
     // app.js:150-151 — revoked rows are filtered out of the visible list; the empty hint shows when none remain.
     const visible = store.clients.filter((c) => !c.revoked);
+    // The honest-stale marker (plan #81 task 06's idiom, per row): the stream is down AND the kept rows predate the
+    // poll interval — i.e. at least one fallback poll was due and has not landed fresh data. A successful refetch
+    // re-stamps store.clientsAt and it disappears; while the stream is live this is never true.
+    const stale = store.connLive !== "live" && store.clientsAt !== null && Date.now() - store.clientsAt > POLL_MS;
 
     return (
         // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
@@ -24,7 +48,7 @@ export default function ClientsTable() {
         <Card page>
             <TableWrap>
                 <Table id="clients" columns={["name", "status", "overlay ip", "version", "last seen", "exit traffic", "created", ""]}>
-                    {visible.map((c) => <ClientRowView key={c.clientId} c={c} />)}
+                    {visible.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>
             <EmptyState id="clients-empty" className={visible.length > 0 ? "hidden" : undefined}>
@@ -34,9 +58,9 @@ export default function ClientsTable() {
     );
 }
 
-function ClientRowView({ c }: { c: ClientRow }) {
+function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
     // app.js confirmRevoke(c) — the promise dialog + DELETE it runs (:447-458), on kit useConfirm since plan #66 P5.
-    const { api, toast, loadClients } = useAdmin();
+    const { api, toast, loadClients, openModal } = useAdmin();
     const ask = useConfirm();
     const revoke = async () => {
         if (!(await ask({ title: "revoke " + c.name, message: REVOKE_WARNING(c), danger: true }))) return; // cancel / Escape / backdrop — no DELETE
@@ -46,6 +70,17 @@ function ClientRowView({ c }: { c: ClientRow }) {
             void loadClients();
         } catch (e) {
             toast((e as Error).message, true); // the card's inline error p became a sticky error toast (plan #66 decision 6)
+        }
+    };
+    // plan #81 item 4: a device that never joined lost its one-time link with no way back (re-adding hits 409).
+    // POST /api/clients/{id}/join-link (task 02) mints a fresh one and burns the old; its response is the
+    // AddClientResponse shape, so the same DeviceAddedCard from the add flow shows the link.
+    const regenerate = async () => {
+        try {
+            const data = await api<AddClientResponse>(`/api/clients/${encodeURIComponent(c.clientId)}/join-link`, { method: "POST" });
+            openModal("device-added", <DeviceAddedCard resp={data} />);
+        } catch (e) {
+            toast((e as Error).message, true); // 404/409 carry the server's own explanation — the same sticky error toast revoke uses
         }
     };
     return (
@@ -70,8 +105,16 @@ function ClientRowView({ c }: { c: ClientRow }) {
                     <Badge tone="err">revoked</Badge>
                 ) : (
                     // plan #66 P3: the ●/○ glyph span becomes the kit CSS disc with the state word beside it (accepted look change).
+                    // plan #81 item 7: while the stream is down and the rows predate the poll interval the state word carries
+                    // the warn "stale" marker (task 06's #dash-stale/#mesh-stale idiom) — the number is kept, but it stops pretending.
                     <>
                         <Dot state={c.online ? "on" : "off"} /> {c.online ? "online" : "offline"}
+                        {stale && (
+                            <span className="warn" title="the presence stream is down and a poll is overdue — this state is from the last successful fetch">
+                                {" "}
+                                stale
+                            </span>
+                        )}
                     </>
                 )}
             </Td>
@@ -81,6 +124,17 @@ function ClientRowView({ c }: { c: ClientRow }) {
             <ExitTrafficCell c={c} />
             <Td label="created" className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</Td>
             <Td className="row-actions">
+                {!c.revoked && c.lastSeenUtc == null && (
+                    // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
+                    // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
+                    <Button
+                        variant="ghost"
+                        title="regenerate this device's join link — the old link stops working"
+                        onClick={() => void regenerate()}
+                    >
+                        regenerate join link
+                    </Button>
+                )}
                 {!c.revoked && (
                     // app.js:163-165 — the revoke button opens confirmRevoke's action card.
                     // plan #52 task 05 pilot: @idnet/ui Button — variant "ghost" + className "danger" render the very same class list.

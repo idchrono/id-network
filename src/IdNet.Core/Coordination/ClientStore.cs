@@ -166,6 +166,56 @@ public sealed class ClientStore : IClientAdmin
         return true;
     }
 
+    /// <summary>Re-issue support (plan #81, see <see cref="IClientAdmin.RotateClientIdentity"/>): replaces a
+    /// NEVER-CONNECTED client's node keypair in place — same clientId, name and created date, fresh identity — and
+    /// returns the new one-time config. Refused (<see cref="InvalidOperationException"/>) when the record is revoked
+    /// or carries an assigned overlay IP: an assigned IP survives restarts, so it is the durable proof that the old
+    /// identity already joined at least once and must not be silently rotated. Throws
+    /// <see cref="KeyNotFoundException"/> for an unknown clientId.</summary>
+    public ClientConfig RotateClientIdentity(string clientId, string serverHost)
+    {
+        if (string.IsNullOrWhiteSpace(serverHost))
+        {
+            throw new ArgumentException("serverHost is required: the address clients dial (the web layer passes its request Host)");
+        }
+
+        string nodeKeyHex;
+        ClientEntry entry;
+        lock (_gate)
+        {
+            var row = _rows.FirstOrDefault(r => r.ClientId == clientId)
+                ?? throw new KeyNotFoundException($"unknown client '{clientId}'");
+            if (row.Revoked)
+            {
+                throw new InvalidOperationException($"client '{clientId}' was revoked — its identity is in use and cannot be rotated");
+            }
+
+            if (row.AssignedIp is not null)
+            {
+                throw new InvalidOperationException($"client '{clientId}' has already joined the network — its identity is in use and cannot be rotated; add a new device instead");
+            }
+
+            var kp = KeyPair.Generate();
+            nodeKeyHex = kp.Private.ToHex(); // the fresh private key leaves the server exactly once, inside this config
+            row.NodeIdHex = Identity.Display(kp.Id);
+            row.PubKeyHex = kp.Public.ToHex();
+            entry = row.Entry;
+            PersistLocked(); // the rotated record must survive a restart — a stale key must never come back
+        }
+
+        return new ClientConfig
+        {
+            Server = serverHost.Trim(),
+            TcpPort = _tcpPort,
+            UdpPort = _udpPort,
+            ServerPubHex = _serverPubHex,
+            Name = entry.Name,
+            Network = NetworkInfo.DefaultNetworkId,
+            ClientId = entry.ClientId,
+            NodeKeyHex = nodeKeyHex,
+        };
+    }
+
     /// <summary>Registers an EXISTING keypair as a client record — one not minted through CreateClient (e.g. a device
     /// whose identity was generated elsewhere) — idempotently across restarts, like any per-client device. Matched by
     /// node id: an existing row is returned as-is (a revoked one stays revoked — its registration is then refused as

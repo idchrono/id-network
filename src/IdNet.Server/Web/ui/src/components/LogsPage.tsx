@@ -6,12 +6,30 @@
 // kit Confirm dialog) is the kit LogManagement; the host supplies api() as its JSON wrapper and a token-auth raw fetch for the
 // attachments (a plain link cannot carry the Bearer header) that bounces a 401 to the gate like every other route.
 import { useCallback, useMemo, useState } from "react";
-import { Card, LogConsole, LogManagement } from "@idnet/ui"; // page strip on the kit Card (plan #66 P4); console + strip into the kit (plan #66 P6)
-import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
-import { useAdmin } from "../store";
+import { buildParams, Card, LogConsole, LogManagement } from "@idnet/ui"; // page strip on the kit Card (plan #66 P4); console + strip into the kit (plan #66 P6)
+import type { ConsoleQueryState, PageParams, PageResult, WireLogEntry } from "@idnet/ui";
+import { SESSION_EXPIRED_COPY, TOKEN_REJECTED_COPY, useAdmin } from "../store";
 
 const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
 const FOLLOW_LIMIT = 200; // small newest-first page per ~2 s tick — the interval itself lives inside LogConsole
+
+// PageParams → query string using exactly task-05's buildParams output keys (the console omits every default filter, so a plain
+// load is "/api/logs?sort=newest" — the constant page order). Mirrors the client host's fetchPage (task 07). One builder shared by
+// the paged path and the follow poll (plan #81) — a follow request must carry exactly the committed page request's params.
+function logsQuery(p: PageParams): string {
+    const q = new URLSearchParams();
+    if (p.from) q.set("from", p.from);
+    if (p.to) q.set("to", p.to);
+    if (p.levels?.length) q.set("levels", p.levels.join(","));
+    if (p.q) q.set("q", p.q);
+    if (p.qnot) q.set("qnot", p.qnot);
+    if (p.ci) q.set("ci", "1"); // FlagOn semantics server-side: present means on — mirror serializeQuery's "1"
+    if (p.re) q.set("re", "1");
+    if (p.sort) q.set("sort", p.sort);
+    if (typeof p.limit === "number") q.set("limit", String(p.limit));
+    if (p.cursor) q.set("cursor", p.cursor);
+    return q.toString();
+}
 
 export default function LogsPage() {
     const { api, toast, showGate, store } = useAdmin();
@@ -19,21 +37,8 @@ export default function LogsPage() {
     // Mount-time snapshot for the console (a reloaded "#/logs?q=…" link restores); the console reads it once, at mount.
     const [bootHash] = useState(() => window.location.hash || "");
 
-    // PageParams → query string using exactly task-05's buildParams output keys (the console omits every default filter, so a plain
-    // load is "/api/logs?sort=newest" — the constant page order). Mirrors the client host's fetchPage (task 07).
     const fetchPage = useCallback(async (p: PageParams): Promise<PageResult> => {
-        const q = new URLSearchParams();
-        if (p.from) q.set("from", p.from);
-        if (p.to) q.set("to", p.to);
-        if (p.levels?.length) q.set("levels", p.levels.join(","));
-        if (p.q) q.set("q", p.q);
-        if (p.qnot) q.set("qnot", p.qnot);
-        if (p.ci) q.set("ci", "1"); // FlagOn semantics server-side: present means on — mirror serializeQuery's "1"
-        if (p.re) q.set("re", "1");
-        if (p.sort) q.set("sort", p.sort);
-        if (typeof p.limit === "number") q.set("limit", String(p.limit));
-        if (p.cursor) q.set("cursor", p.cursor);
-        const qs = q.toString();
+        const qs = logsQuery(p);
         const res = await api<{ entries?: WireLogEntry[]; truncated?: boolean; nextCursor?: string }>(`/api/logs${qs ? "?" + qs : ""}`);
         return {
             entries: Array.isArray(res?.entries) ? res.entries : [],
@@ -50,13 +55,16 @@ export default function LogsPage() {
         return Array.isArray(res?.entries) ? res.entries : [];
     }, [api]);
 
-    // Follow source: newest-since query (`from=<lastTs>&sort=newest&limit small`). `from` is inclusive server-side so the anchor row comes
-    // back too — LogConsole dedupes on ts|level|message before prepending. The endpoint answers newest-first; pollNewer's contract is
-    // chronological, hence the reverse. Poll ticks (~2 s while toggled) are owned by the console component.
-    const pollNewer = useCallback(async (sinceTs: string): Promise<WireLogEntry[]> => {
-        const q = new URLSearchParams({ sort: "newest", limit: String(FOLLOW_LIMIT) });
-        if (sinceTs) q.set("from", sinceTs);
-        const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + q.toString());
+    // Follow source: exactly the committed page request's params (plan #81) — the console hands over its committed state, buildParams
+    // rebuilds levels/q/qnot/ci/re/from/to/sort like a committed search, and the poll anchor ADVANCES `from` past the snapshot's window
+    // start (inclusive server-side, so the anchor row comes back too — LogConsole dedupes it before prepending). No committed state →
+    // the pre-#81 newest-since shape. The endpoint answers newest-first; pollNewer's contract is chronological, hence the reverse.
+    // Poll ticks (~2 s while toggled) are owned by the console component.
+    const pollNewer = useCallback(async (sinceTs: string, committed?: ConsoleQueryState): Promise<WireLogEntry[]> => {
+        const p: PageParams = committed ? buildParams(committed, undefined, Date.now()) : { sort: "newest" };
+        p.limit = FOLLOW_LIMIT;
+        if (sinceTs) p.from = sinceTs; // advance the committed `from` to the poll anchor; "" keeps the window/absent bound
+        const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + logsQuery(p));
         const rows = Array.isArray(res?.entries) ? res.entries : [];
         return [...rows].reverse();
     }, [api]);
@@ -66,11 +74,13 @@ export default function LogsPage() {
     const fetchBlob = useCallback(async (url: string): Promise<Response | null> => {
         const res = await fetch(url, { headers: { Authorization: "Bearer " + store.token } });
         if (res.status === 401) {
-            showGate("token rejected — enter a valid admin token");
+            // The store's own honest bounce (plan #81 task 11) composed from the live auth mode: with 2FA on the stored credential
+            // is a SESSION, so a 401 means it EXPIRED — only a bare admin token can be rejected. Same composition as DownloadsPage.
+            showGate(store.totpRequired ? SESSION_EXPIRED_COPY : TOKEN_REJECTED_COPY);
             return null;
         }
         return res;
-    }, [store.token, showGate]);
+    }, [store.token, store.totpRequired, showGate]);
 
     return (
         <Card page>

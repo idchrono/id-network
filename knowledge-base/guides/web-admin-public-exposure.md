@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
@@ -44,7 +47,7 @@ sources:
     title: repeatable --trust-proxy → per-entry --web-trust-proxy in the server unit's ExecStart (other roles note + ignore); --web-token written atomically to /etc/idnet/web.env (0600 root:root), units read it via EnvironmentFile=-
   - id: server-program
     resource: src/IdNet.Server/Program.cs
-    title: --web/--web-token/--web-trust-proxy flags + envs; AdminToken.MaskToken; weak-code Warn; trust-list parse exit 2
+    title: --web/--web-token/--web-trust-proxy flags + envs; AdminToken.MaskToken; weak-code Warn; trust-list parse exit 2; WriteWebTokenFile — generated code persisted 0600 to <data>/web-token (atomic tmp+move) + the one startup Warn naming the path
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: UseForwardedHeaders atop MapRoutes for both hosts, KnownProxies/KnownIPNetworks cleared then operator list
@@ -79,17 +82,33 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 
 ## Server side: flags to set before creating the proxy host
 
-- **Pin a strong admin code**: `--web-token CODE` / `IDNET_WEB_TOKEN`. The server **never writes the full
-  code to any log line anymore** — all three startup lines print the masked form (`AdminToken.MaskToken`:
-  first 4 chars + `…`; ≤4 chars → just `…`; empty → `(none)`), e.g. `web ui : http://127.0.0.1:8787/   admin code: S3cr…`
-  (`src/IdNet.Server/Program.cs`). If you don't pin one, a generated 32-char hex code exists but is never
-  shown in full either — with `--web` on, pinning is effectively mandatory for an operator who wants to
-  know their own credential. An **operator-supplied** code shorter than 16 chars earns one non-fatal
-  startup `Warn` carrying only its length ("use >=32 random characters"); the generated code can never
-  trip it. On hosts installed by [install-service-linux.sh](../../scripts/install-service-linux.sh) the pinned value
+- **Pin a strong admin code**: `--web-token CODE` / `IDNET_WEB_TOKEN`. An operator-supplied code is **never written to
+  disk** and never leaves the mask in logs: every admin-code line prints only `AdminToken.MaskToken` (first 4 chars +
+  `…`; ≤4 chars → just `…`; empty → `(none)`), e.g. `web ui : http://127.0.0.1:8787/   admin code: S3cr…`
+  (`src/IdNet.Server/Program.cs`). An **operator-supplied** code shorter than 16 chars earns one non-fatal
+  startup `Warn` carrying only its length ("use >=32 random characters"); the generated code can never trip it.
+  On hosts installed by [install-service-linux.sh](../../scripts/install-service-linux.sh) the pinned value
   is stored in **`/etc/idnet/web.env`** (written atomically, `0600 root:root`) and both unit templates carry
   `EnvironmentFile=-/etc/idnet/web.env` — the code never appears in `ExecStart`, `ps` or the journal, and re-running
   the installer keeps it there (`--remove --purge-data` deletes `/etc/idnet`, hence the file).
+
+  - **No pin? The generated code is readable from a file, never from the log** (plan
+    [#81](https://github.com/idchrono/id-network/issues/81)). With `--web` on and no flag/env code, the server mints a
+    32-char hex code and persists it to **`<data>/web-token`** — written atomically (tmp + rename, mode `0600` set
+    before the move publishes it) — and prints **one** `Warn` naming the path right under the banner:
+    `token file  : <path>   generated admin code stored here (0600) — the full code is never shown in the log; …`.
+    The login gate says the same. Read it with e.g. `sudo cat /var/lib/idnet/web-token`.
+  - **The file is an output, not an input.** The server never reads it back: precedence is flag > env > freshly
+    generated, and a web start *without* an operator code re-mints the code and **replaces** the file (the old code
+    stops working the moment the process starts; a stale file beside a pinned code is simply ignored). Pinning via
+    `--web-token` / `IDNET_WEB_TOKEN` therefore stays the only way to keep one code across restarts — and remains
+    recommended, but it is no longer the only way to *know* your own credential.
+  - **Backup/rotation consequences.** `<data>/web-token` lives in the data dir, so it **rides in every backup
+    archive** (the exclusions are only `security.json`, `idnet.db*`, the backup dir and `*.tmp`): the archive is a
+    credential dump including the generated admin code of the boot it snapshot. Treat archives like secrets, and
+    remember a restored server re-mints on its next start unless a code is pinned — so a pinned code (`web.env`) is
+    also what makes an archive's admin credential durable. Rotating a generated code = restart (fresh code, file
+    rewritten) or deploy with `--web-token`; rotating a pinned one = change `web.env` + restart.
 - **Tell the server which proxy to believe**: `--web-trust-proxy <IP|CIDR>` (plan
   admin-public-exposure-hardening task 04). Repeatable; entries may also be comma-separated; env
   `IDNET_WEB_TRUST_PROXY` carries the same list and applies only when no flag occurrence exists (flags
@@ -339,7 +358,9 @@ from openresty instead of the files).
 
 1. **Pin a strong token first**: `--web-token` / `IDNET_WEB_TOKEN`, ≥32 random characters (below 16 the
    server Warns at start). Remember the code lives only in your env file now — logs show just the mask; on
-   script-installed hosts that file is `/etc/idnet/web.env`. A re-run of `scripts/deploy-server.sh` without
+   script-installed hosts that file is `/etc/idnet/web.env`. Without a pin the generated code is not in the log
+   either: read it from `<data>/web-token` (0600, one Warn names the path) — but it is re-minted on every such
+   restart, so pin before exposing anything. A re-run of `scripts/deploy-server.sh` without
    `--web-token` keeps the token already stored there (`--web-token` replaces it), so upgrades never rotate or lose
    your code.
 2. **Rotate any code that ever appeared in pre-fix logs.** Masking protects fresh boots only: day files and

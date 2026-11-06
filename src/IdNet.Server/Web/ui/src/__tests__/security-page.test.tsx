@@ -38,6 +38,7 @@ describe("security page", () => {
         expect(text("#security-status")).toBe("Two-factor authentication: disabled");
         expect(document.querySelector("#security-enable")).not.toBeNull();
         expect(document.querySelector("#security-disable-code")).toBeNull();
+        expect(document.querySelector("#security-disable-warning")).toBeNull(); // no disable form rendered → no warning either
         expect(document.querySelector("#security-setup")).toBeNull();
     });
 
@@ -100,6 +101,22 @@ describe("security page", () => {
         expect(posts(fetchMock, "/api/security/totp/setup")).toEqual([{}]); // Setup replaces the pending secret server-side
         expect(document.querySelector("#security-qr")?.tagName).toBe("CANVAS");
         expect(document.querySelector("#security-pending")).toBeNull();
+    });
+
+    it("warns BEFORE any click that disabling signs out every session, including this one", async () => {
+        const { fetchMock } = await openSecurity(securityStatus(true));
+        // plan #81 item 11: the admin learns of the sign-out from the page, not from the gate bounce — so the
+        // warning must already be readable with the form rendered and the Disable button untouched.
+        const warn = document.querySelector("#security-disable-warning");
+        expect(warn).toBeInstanceOf(HTMLParagraphElement); // a real rendered paragraph…
+        expect(warn!.className).toBe("warn"); // …in the warn tone, per the #security-lockout-warning idiom
+        expect(warn!.hasAttribute("hidden")).toBe(false); // …not a hidden template line
+        const copy = warn!.textContent!.toLowerCase();
+        expect(copy).toContain("every session");
+        expect(copy).toContain("including this one");
+        expect(copy).toMatch(/signs out|signed out/);
+        expect((document.querySelector("#security-disable") as HTMLButtonElement).disabled).toBe(true); // still untouched…
+        expect(posts(fetchMock, "/api/security/totp/disable")).toEqual([]); // …nothing reached the endpoint
     });
 
     it("disable requires a code: empty input never reaches the server; a wrong one errors; the valid one disables", async () => {

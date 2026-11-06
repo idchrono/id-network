@@ -4,7 +4,11 @@
 // the .btns error line, a toast on success. The password is write-only on the wire (`hasPassword` only), so the one
 // moment the full `socks5h://user:pass@ip:port` string is knowable is right after a save that set it: it is shown
 // once in this component's local state (never the store) and is gone on dismiss, the next save, or leaving the tab.
-import { useEffect, useState } from "react";
+// Since plan #81 task 07 the status block has a manual "refresh": nothing else re-reads /api/proxy after mount/PUT (SSE
+// never touches proxy), so a bind failure or an overlay-IP change used to keep reading "listening" forever. A refresh
+// re-fetches the status and re-seeds the form only while it is pristine — edited fields are never clobbered — and a
+// failing refresh surfaces in the errText line like any other error.
+import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
@@ -64,15 +68,22 @@ export default function ProxyPage() {
     const [data, setData] = useState<ProxySettings | null>(null);
     const [meshIp, setMeshIp] = useState<string | null>(null); // the bind ip while the listener is down (status has no endpoint then)
     const [form, setForm] = useState<Form | null>(null);
+    // Pristine test for refresh: every edit setForms a fresh object, so the form is untouched exactly while it is
+    // still the one seeded from the loaded payload. Compared by identity — never through `data`, which the operator's
+    // edits were never part of.
+    const seededForm = useRef<Form | null>(null);
     const [saving, setSaving] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
     const [errText, setErr] = useState("");
     const [once, setOnce] = useState<string | null>(null); // the full credential string — shown once after a password save
 
     useEffect(() => {
         void getProxy(api).then(
             (d) => {
+                const f = formOf(d);
                 setData(d);
-                setForm(formOf(d));
+                setForm(f);
+                seededForm.current = f;
             },
             (e: Error) => setErr(e.message),
         );
@@ -108,6 +119,32 @@ export default function ProxyPage() {
     const toggleDevice = (id: string, on: boolean) =>
         setForm({ ...form, allowed: on ? [...form.allowed, id] : form.allowed.filter((x) => x !== id) });
 
+    // Re-read the live status (plan #81: bind failures and overlay-IP changes are invisible otherwise). Only a
+    // pristine form re-seeds from the new payload — an edited one is kept, the same rule the backups form gets.
+    const refresh = () => {
+        setErr("");
+        setRefreshing(true);
+        const pristine = form === seededForm.current;
+        void Promise.all([
+            getProxy(api),
+            api<MeshStatus>("/api/server/mesh").then(
+                (m) => m?.overlayIp || null,
+                () => null, // best effort, like the mount probe — a failed one keeps the current placeholder host
+            ),
+        ]).then(
+            ([d, ip]) => {
+                setData(d);
+                if (ip) setMeshIp(ip);
+                if (pristine) {
+                    const f = formOf(d);
+                    setForm(f);
+                    seededForm.current = f;
+                }
+            },
+            (e: Error) => setErr(e.message), // a failing refresh says so — never a silent no-op
+        ).finally(() => setRefreshing(false));
+    };
+
     const save = () => {
         setErr("");
         const body = diff(data, form);
@@ -119,8 +156,10 @@ export default function ProxyPage() {
         setOnce(null);
         void putProxy(api, body).then(
             (d) => {
+                const f = formOf(d); // also clears the typed password — it never outlives the save
                 setData(d);
-                setForm(formOf(d)); // also clears the typed password — it never outlives the save
+                setForm(f);
+                seededForm.current = f;
                 toast("proxy settings saved");
                 if (body.password) {
                     // the one-time reveal is about the SOCKS string — HTTP clients get their env-var hint below, without a password in it
@@ -145,6 +184,12 @@ export default function ProxyPage() {
                 <p id="proxy-status-socks5">{statusLineFor("socks5", "SOCKS5", data.enabled)}</p>
                 <p id="proxy-status-http">{statusLineFor("http", "HTTP", data.httpEnabled)}</p>
             </div>
+            <p className="dim">
+                <Button variant="ghost" id="proxy-refresh" disabled={refreshing} onClick={refresh}>
+                    {refreshing ? "refreshing…" : "refresh"}
+                </Button>{" "}
+                {"re-reads the listener status — unsaved edits stay put"}
+            </p>
             {user && (
                 <>
                     <p>

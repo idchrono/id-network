@@ -72,9 +72,12 @@ function persist(storageKeyPrefix: string, s: ConsoleQueryState): void {
   try { localStorage.setItem(`${storageKeyPrefix}:logconsole`, serializeQuery(s)); } catch { /* non-fatal */ }
 }
 
-/** Optional live-tailing source: cursor/timestamp polling only (the client SSE Live mode deliberately stays outside this component). */
+/** Optional live-tailing source: cursor/timestamp polling only (the client SSE Live mode deliberately stays outside this component).
+ *  `committed` is the console's committed filter state at poll time (plan #81): a host that builds its own request must honour it exactly
+ *  like a committed page request, so the tail never streams rows the user filtered away. Optional in the signature — hosts that ignore it
+ *  (the client SPA predating #81, the Storybook story) keep compiling and streaming unfiltered. */
 export interface LogConsoleFollow {
-  pollNewer: (sinceTs: string) => Promise<WireLogEntry[]>;
+  pollNewer: (sinceTs: string, committed?: ConsoleQueryState) => Promise<WireLogEntry[]>;
 }
 
 export interface LogConsoleProps {
@@ -116,12 +119,14 @@ export function LogConsole(props: LogConsoleProps) {
   const [matchIndex, setMatchIndex] = useState<number | null>(null); // global index into matchInfo.rowsFlat
   const [detail, setDetail] = useState<Detail | null>(null);
   const [followOn, setFollowOn] = useState(false);
+  const [tailPaused, setTailPaused] = useState(false); // dim "tail paused — retrying…" line while the follow polls keep failing (plan #81)
   const [scroll, setScroll] = useState({ top: 0, h: 0 });
 
   const listRef = useRef<HTMLDivElement | null>(null);
   const entriesRef = useRef(entries);
   const adjustRef = useRef(0); // px to add to scrollTop after a follow-prepend (viewport anchoring)
   const pollBusyRef = useRef(false);
+  const pollFailsRef = useRef(0); // consecutive poll failures — the 2nd renders the dim pause line, any success clears the streak
   const bootedRef = useRef(false);
   useEffect(() => { entriesRef.current = entries; }, [entries]);
 
@@ -192,7 +197,9 @@ export function LogConsole(props: LogConsoleProps) {
         const t = tsMsOf(e.tsUtc);
         if (!Number.isNaN(t) && (sinceTs === "" || t > Date.parse(sinceTs))) sinceTs = String(e.tsUtc);
       }
-      const fresh = await follow.pollNewer(sinceTs);
+      const fresh = await follow.pollNewer(sinceTs, committed); // committed filter state rides along — the tail honours the search (plan #81)
+      pollFailsRef.current = 0; // a successful poll ends any failure streak — the pause line (if any) drops with it
+      setTailPaused(false);
       if (!Array.isArray(fresh) || fresh.length === 0) return;
       const seen = new Set(prev.map(entryKey));
       const add: WireLogEntry[] = [];
@@ -205,10 +212,15 @@ export function LogConsole(props: LogConsoleProps) {
       const el = listRef.current;
       if (el && el.scrollTop > 0) adjustRef.current += add.length * LOG_ROW_HEIGHT; // anchor the viewport unless already at top
       setEntries([...add, ...prev]);
-    } catch { /* transient poll failures are swallowed — the next tick retries */ } finally {
+    } catch {
+      // failures stay non-fatal — the interval keeps ticking and retries — but a frozen tail no longer reads as live: the second
+      // consecutive failure surfaces a dim pause line (plan #81). A 401 has already bounced the gate through the host's api() wrapper.
+      pollFailsRef.current += 1;
+      if (pollFailsRef.current >= 2) setTailPaused(true);
+    } finally {
       pollBusyRef.current = false;
     }
-  }, [follow]);
+  }, [follow, committed]);
 
   useEffect(() => {
     if (!followOn || !follow) return; // toggle-off AND unmount both clear the interval here
@@ -383,6 +395,8 @@ export function LogConsole(props: LogConsoleProps) {
         </div>
       )}
       {showNoMatch && <p className="log-console-no-match">no entries match — relax the filters.</p>}
+      {/* failed follow tail (plan #81) — borrows the dim no-match note look, own hook class; gone as soon as a poll succeeds again */}
+      {tailPaused && <p className="log-console-no-match log-console-tailpaused">tail paused — retrying…</p>}
 
       {/* tabIndex so Enter/Shift+Enter can cycle matches while results are focused; rows stay fixed-height for the window math */}
       <div ref={listRef} className="log-console-list" tabIndex={0} onScroll={measure} onKeyDown={onListKeys}>

@@ -86,6 +86,81 @@ describe("proxy page", () => {
         expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // …while a disabled protocol still just says "stopped"
     });
 
+    // Plan #81 task 07 — manual refresh. A switchable GET /api/proxy payload, the dashboard test's wirePollFailure
+    // idiom turned to live status: until a test calls the setter the canned table row answers, afterwards every GET
+    // answers the freshly installed object — a new reference, exactly what fresh JSON from the real server is.
+    const wireProxyStatus = (fetchMock: ReturnType<typeof stubServer>): ((p: ProxySettings) => void) => {
+        let swapped: ProxySettings | null = null;
+        const real = fetchMock.getMockImplementation()!;
+        fetchMock.mockImplementation(async (path: string | URL, init?: RequestInit) => {
+            const payload = swapped;
+            if (payload && String(path) === "/api/proxy" && !init?.method)
+                return { status: 200, ok: true, statusText: "OK", json: async () => payload };
+            return real(path, init);
+        });
+        return (p: ProxySettings) => {
+            swapped = p;
+        };
+    };
+
+    const gets = (fetchMock: ReturnType<typeof stubServer>): number =>
+        fetchMock.mock.calls.filter(([u, init]) => String(u) === "/api/proxy" && !init?.method).length;
+
+    it("refresh re-fetches GET /api/proxy and re-renders the status lines from the new payload", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+        const setStatus = wireProxyStatus(fetchMock);
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active");
+        const before = gets(fetchMock);
+
+        setStatus({ ...proxy, username: "bob", status: { state: "unavailable", reason: "port 1080 is taken", listeners: [] } });
+        fireEvent.click(document.querySelector("#proxy-refresh")!);
+        await settle();
+
+        expect(gets(fetchMock)).toBe(before + 1); // one fresh GET /api/proxy
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: unavailable — port 1080 is taken"); // the dead bind shows…
+        expect(text("#proxy-status")).not.toContain("listening"); // …and the stale "listening on …" line is gone
+        expect((document.querySelector("#proxy-username") as HTMLInputElement).value).toBe("bob"); // pristine form followed the new payload
+    });
+
+    it("refresh keeps an edited field and still updates the status lines", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+        const setStatus = wireProxyStatus(fetchMock);
+
+        fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "1081" } }); // dirty the form
+        setStatus({ ...proxy, status: { state: "listening", listeners: [{ protocol: "socks5", endpoint: "100.64.0.9:1080", activeConnections: 0 }] } }); // server restart, new overlay ip
+        fireEvent.click(document.querySelector("#proxy-refresh")!);
+        await settle();
+
+        expect((document.querySelector("#proxy-port") as HTMLInputElement).value).toBe("1081"); // the edit is not clobbered
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.9:1080 · 0 active"); // the status moved on anyway
+    });
+
+    it("a failing refresh says so in the error line and keeps the page usable", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+        let fail = false;
+        const real = fetchMock.getMockImplementation()!;
+        fetchMock.mockImplementation(async (path: string | URL, init?: RequestInit) => {
+            if (fail && String(path) === "/api/proxy" && !init?.method) throw new Error("proxy status fetch boom");
+            return real(path, init);
+        });
+
+        fail = true;
+        fireEvent.click(document.querySelector("#proxy-refresh")!);
+        await settle();
+
+        expect(document.querySelector(".btns .error")?.textContent).toBe("proxy status fetch boom"); // errText line — no silent no-op
+        expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active"); // last known status kept…
+        expect((document.querySelector("#proxy-port") as HTMLInputElement).value).toBe("1080"); // …and the form intact
+
+        fail = false;
+        fireEvent.click(document.querySelector("#proxy-refresh")!);
+        await settle();
+        expect(document.querySelector(".btns .error")?.textContent).toBe(""); // a good refresh clears the line
+    });
+
     it("save sends a partial PUT with only the changed fields", async () => {
         const { fetchMock } = await renderAuthed(seed);
         await openTab("Proxy");
