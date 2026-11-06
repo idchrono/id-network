@@ -102,17 +102,17 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#capture-count")?.textContent).toBe("1"); // the badge did update, outside the table
   });
 
-  it("a live stats frame re-renders the hero's rates + sparklines, not the hero itself or the profile table", async () => {
+  it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {
     const { view, es } = await renderAuthed();
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session }));
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, session }));
     const spark = view.container.querySelector(".hero-spark"); // the kit Sparkline (plan #66 P3): it appears once the ring has 2 samples
-    expect(spark).not.toBeNull(); // the ring grew — both sparklines (hero + Statistics) follow it
+    expect(spark).not.toBeNull(); // the ring grew — the hero's spark follows it (the ONE sparkline; plan #74 dropped the Statistics page's duplicate)
     expect(spark?.getAttribute("aria-label")).toContain("last 2 s"); // and it re-rendered with the grown ring
     expect(view.container.querySelector("#hero-rates")?.textContent).toContain("100 B/s"); // the rates did update
-    expect(view.container.querySelector(".st-spark")).not.toBeNull(); // the Statistics page's spark followed too
+    expect(view.container.querySelector(".st-spark")).toBeNull(); // no second live sparkline on Statistics
     expect(count("hero")).toBe(0);
     expect(count("profiles")).toBe(0);
   });
@@ -150,7 +150,7 @@ describe("render isolation", () => {
 
   it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
     const { view, es } = await renderAuthed();
-    expect(view.container.querySelector(".conn-settings #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in the card
+    expect(view.container.querySelector("#connect-bar #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in the connect bar (plan #74 hierarchy move)
     act(() => es.emit("stats", { rxBps: 1, dns: { dnsMode: "system" } }));
     reset();
     act(() => es.emit("stats", { rxBps: 2, dns: { dnsMode: "direct-doh", dohProvider: "quad9", port: 5353 } }));

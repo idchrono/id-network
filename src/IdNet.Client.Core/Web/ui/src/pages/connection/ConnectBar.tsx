@@ -1,12 +1,21 @@
 // THE primary action of the Connection page, hoisted out of the card into a slim sub-bar under the hero (plan dashboard-redesign item 13):
-// at ≥1200px it sticks to the viewport top while scrolling so Connect/Disconnect never scrolls away. It owns #profile-select + #toggle only —
-// the machine-wide setting lines stay in ConnectionCard below, and ProfilesTable stays a sibling of that card (the 1 Hz stats frames must not re-render it).
-// With no profile at all (plan import-only-profiles #20: nothing is seeded, a profile comes only from an import) the select holds just a
-// placeholder option and the toggle cannot connect — a live session can still be disconnected.
+// at ≥1200px it sticks to the viewport top while scrolling so Connect/Disconnect never scrolls away. It owns #profile-select + #toggle,
+// since plan #74 also the Exit-node target picker (#gateway-select, the live switch of a connected session belongs next to the primary
+// action) — the machine-wide Advanced setting lines stay collapsed in ConnectionCard below, and ProfilesTable stays a sibling of that
+// card (the 1 Hz stats frames must not re-render it). The picker keeps its own store subscription and mounts memo()'d, so a frame this
+// bar follows re-renders it only through its own selector. With no profile at all (plan import-only-profiles #20: nothing is seeded, a
+// profile comes only from an import) the select holds just a placeholder option and the toggle cannot connect — a live session can still
+// be disconnected, and the machine-wide lines incl. the picker stay hidden until the first import (plan state-to-action #72).
+import { memo } from "react";
 import { Button, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
+import ExitNodeSetting from "./ExitNodeSetting";
+
+// plan #74: a prop-less-by-value memo (the "picker" string is stable) — this bar's re-renders never reach the picker; its own store
+// subscription still re-renders it on a state frame, exactly like ConnectionCard's memo()'d status half does
+const ExitNodePicker = memo(ExitNodeSetting);
 
 export default function ConnectBar() {
   const { api, toast, doConnect } = useClient();
@@ -52,6 +61,9 @@ export default function ConnectBar() {
       >
         {switchTo ? `Connect with ${sel!.name}` : up ? "Disconnect" : busy ? "Connecting…" : "Connect"}
       </Button>
+      {/* plan #74: the Exit-node select line joins the bar (hidden with the other machine-wide lines until the first profile exists);
+          its status/hint lines stay in the Connection card. Sticky-bar geometry on touch pointers is a manual check. */}
+      {!none && <ExitNodePicker part="picker" />}
     </div>
   );
 }

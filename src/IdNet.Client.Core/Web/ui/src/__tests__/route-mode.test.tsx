@@ -4,7 +4,9 @@
 // another mode gets a status line (Android's "this device" + no selected apps runs mesh only, which never reads as pending). Full tunnel's
 // "Exit node" line is the unmatched-traffic TARGET picker (auto, the nodes, "this device (direct)" where the host can send traffic out its
 // own internet) that persists ExitNodes.Default and live-selects; hidden in Mesh only. Plan exit-node-picker-in-connection-card moved it
-// from its own Exit Node card into the Connection card's .conn-settings, under Transport. The app list no longer renders on the Connection
+// from its own Exit Node card into the Connection card's .conn-settings; plan #74 moved the select line itself into #connect-bar (its
+// status/hint lines stay in the card, the Mesh-only hint rides with the select) and collapsed Routing mode + Transport into a closed
+// "Advanced · applies at the next connect" details. The app list no longer renders on the Connection
 // page. The Routing page's rule/group/observation/capture controls act in Full tunnel and are disabled in Mesh only.
 // Plan traffic-rules-app-groups: the flat app list became app groups — every next-connect prediction (the Android "this device" + no
 // tunnel app → mesh only fallback, the pending line, the reconnect banner) reads the SAVED app groups, never an unsaved draft.
@@ -89,7 +91,7 @@ describe("route-mode helpers", () => {
     expect(unmatchedTarget(null)).toBe("");
     expect(unmatchedTarget("local")).toBe("local");
     expect(unmatchedTarget("gw1")).toBe("gw1");
-    expect(unmatchedTargetLabel("", GATEWAYS)).toBe("auto");
+    expect(unmatchedTargetLabel("", GATEWAYS)).toBe("auto (first available)");
     expect(unmatchedTargetLabel("local", GATEWAYS)).toBe("this device (direct)");
     expect(unmatchedTargetLabel("gw1", GATEWAYS)).toBe("frankfurt");
     expect(localTargetOffered(PLATFORM_ALL)).toBe(true);
@@ -232,8 +234,11 @@ describe("exit-node target picker", () => {
     expect(label.contains(gwSel(c))).toBe(true);
     expect(label.title).toContain("unmatched traffic goes");
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
-    expect(gwSel(c).closest(".conn-settings")).not.toBeNull();
-    expect(gwSel(c).closest(".section")?.querySelector("#import-cfg")).not.toBeNull(); // the only card around it is the Connection card
+    // plan #74: the select line sits in #connect-bar beside the toggle; the Connection card keeps only its status/hint lines
+    expect(gwSel(c).closest("#connect-bar")).not.toBeNull();
+    const card = c.querySelector(".conn-settings")!.closest(".section")!;
+    expect(card.contains(gwSel(c))).toBe(false);
+    expect(card.querySelector("#import-cfg")).not.toBeNull(); // the card still owns the import entry point
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
@@ -297,15 +302,17 @@ describe("exit-node target picker", () => {
     expect(c.querySelector("#gateway-local-hint")?.textContent).toBe("this device (direct): only the selected apps use the tunnel");
   });
 
-  it("the picker's status, hint lines and 'how it works' render inside the Connection card, after the Exit node line", async () => {
+  it("the picker's status, hint lines and 'how it works' stay inside the Connection card, after the select line in the bar", async () => {
     const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
-    const card = gwSel(c).closest(".section")!;
-    const settings = card.querySelector(".conn-settings")!;
+    const settings = c.querySelector(".conn-settings")!;
+    const card = settings.closest(".section")!;
+    expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
+    expect(card.contains(gwSel(c))).toBe(false); // plan #74: the select itself lives in #connect-bar
     for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
       const el = c.querySelector(id)!;
       expect(el, id).not.toBeNull();
-      expect(el.parentElement, id).toBe(settings); // dim hint lines directly under the setting line, like #route-mode-desc
-      expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy();
+      expect(el.parentElement, id).toBe(settings); // dim hint lines stay in the card's setting lines, like #route-mode-desc
+      expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy(); // the bar sits above the card — the status still follows the select
     }
     const hint = [...settings.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
     expect(hint?.parentElement?.textContent).toContain("everything else goes to the target picked here");
@@ -351,11 +358,12 @@ describe("exit-node target picker", () => {
     expect(selects(r.fetchMock)).toEqual([]);
   });
 
-  it("mesh: no picker, the mesh-only hint instead — inside the Connection card's setting lines", async () => {
+  it("mesh: no picker, the mesh-only hint instead — with the select's spot in the connect bar, none left in the card", async () => {
     const { c } = await boot(connected(), routing({ routeMode: "mesh" }));
     expect(c.querySelector("#gateway-select")).toBeNull();
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // no separate Exit Node card either
-    expect(c.querySelector(".conn-settings")!.textContent).toContain(MESH_ONLY_HINT);
+    expect(c.querySelector("#connect-bar")!.textContent).toContain(MESH_ONLY_HINT); // plan #74: the replacement line stayed with the moved select
+    expect(c.querySelector(".conn-settings")!.textContent).not.toContain(MESH_ONLY_HINT);
   });
 });
 
@@ -386,7 +394,7 @@ describe("Routing page gating", () => {
     expect(c.querySelector("#capture-inert")).toBeNull();
     expect(c.querySelector("#dns-obs-inert")).toBeNull();
     expect(c.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
-    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto");
+    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
     // ONE merged "how it works" for the sub-tab: the order (app groups, then domain rules, then the target) and where each applies
     const panel = c.querySelector("#routing-panel-rules")!;
     expect(panel.querySelectorAll("details.hint")).toHaveLength(1);
@@ -404,25 +412,30 @@ describe("Routing page gating", () => {
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.title).toBe(title);
   });
 
-  // plan traffic-rules-switches: the unmatched-traffic target is the fallback of BOTH sections, so its read-only mirror is the first
-  // block under the Traffic rules bar — above App rules, no longer inside Domain rules — and it shows in every mode
-  it.each(["full", "mesh"] as const)("%s: #exit-default is the first block under the bar, above App rules, not inside Domain rules", async (mode) => {
+  // plan traffic-rules-switches: the unmatched-traffic target is the fallback of BOTH sections, so its read-only mirror sits under the
+  // Traffic rules bar — above App rules, no longer inside Domain rules — and it shows in every mode. Plan #74: in Mesh only the bar's
+  // visible Save-reason line (#save-traffic-rules-reason) sits between the bar and the mirror
+  it.each(["full", "mesh"] as const)("%s: #exit-default sits under the bar, above App rules, not inside Domain rules", async (mode) => {
     const { c } = await openRouting(withApps({ routeMode: mode }));
     const def = c.querySelectorAll("#exit-default");
     expect(def).toHaveLength(1);
-    const first = c.querySelector("#traffic-rules-bar")!.nextElementSibling!;
-    expect(first.contains(def[0])).toBe(true);
-    expect(first.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
-    expect(first.nextElementSibling!.id).toBe("app-groups-editor");
+    const bar = c.querySelector("#traffic-rules-bar")!;
+    const target = c.querySelector("#unmatched-target")!;
+    const reason = c.querySelector("#save-traffic-rules-reason");
+    expect(reason !== null).toBe(mode === "mesh"); // the visible mesh-only Save reason joins the bar area (plan #74)
+    expect(bar.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    if (reason) expect(reason.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // it moves between them in Mesh only
+    expect(target.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
+    expect(target.nextElementSibling!.id).toBe("app-groups-editor");
     // the Domain rules section starts at its head (h3) — the mirror precedes it, so nothing of the section holds it
     const domainHead = [...c.querySelectorAll("#routing-panel-rules h3")].find((h) => h.textContent === "Domain rules")!;
-    expect(def[0].compareDocumentPosition(domainHead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto");
+    expect(target.compareDocumentPosition(domainHead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.title).toBe("auto — the first available exit-node");
     expect(c.querySelector("#traffic-rules-bar")!.textContent).toContain("app rules first, then the domain rules");
   });
 
-  it("mesh: everything disabled with the mesh-only hint (app groups and DNS observation included)", async () => {
+  it("mesh: everything disabled with the one page-level mesh-only banner (app groups and DNS observation included)", async () => {
     const { c } = await openRouting(withApps({ routeMode: "mesh" }));
     expect(disabled(c)).toEqual(controls.map((id) => [id, true]));
     expect(appDisabled(c)).toEqual(appControls.map((id) => [id, true]));
@@ -430,19 +443,20 @@ describe("Routing page gating", () => {
     act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // folding stays available
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!.disabled).toBe(true);
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(true);
-    expect(c.querySelector("#exit-rules-inert")?.textContent).toBe(MESH_ONLY_HINT);
-    expect(c.querySelector("#app-groups-inert")?.textContent).toBe(MESH_ONLY_HINT);
-    expect(c.querySelector("#capture-inert")?.textContent).toBe(MESH_ONLY_HINT);
-    expect(c.querySelector("#dns-obs-inert")?.textContent).toBe(MESH_ONLY_HINT);
+    // plan #74: the why lives ONCE — the page-level #routing-inert banner, no per-section copies
+    const page = c.querySelector("#page-routing")!;
+    expect(page.querySelectorAll("#routing-inert")).toHaveLength(1);
+    expect(page.querySelector("#routing-inert")!.textContent).toBe(MESH_ONLY_HINT);
+    expect(["#exit-rules-inert", "#app-groups-inert", "#capture-inert", "#dns-obs-inert"].filter((id) => page.querySelector(id))).toEqual([]);
   });
 
-  it("full on a host without per-destination routing (Android): domain controls disabled with the host's own reason — app groups stay live", async () => {
+  it("full on a host without per-destination routing (Android): domain controls disabled with the host's own reason in the page banner — app groups stay live", async () => {
     const { c } = await openRouting(withApps(), connected({ platform: ANDROID }));
     expect(disabled(c)).toEqual(controls.map((id) => [id, true]));
-    expect(c.querySelector("#exit-rules-inert")?.textContent).toBe(
+    expect(c.querySelector("#routing-inert")?.textContent).toBe(
       "domain rules are not available on Android — VpnService routes are fixed at connect; rules are kept, not applied",
     );
     expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false])); // the per-app tunnel is exactly what Android CAN do
-    expect(c.querySelector("#app-groups-inert")).toBeNull();
+    expect(c.querySelector("#app-groups-inert")).toBeNull(); // plan #74: no per-section hint copies left
   });
 });

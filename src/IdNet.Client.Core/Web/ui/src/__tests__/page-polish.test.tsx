@@ -329,22 +329,27 @@ describe("profile rows", () => {
 });
 
 describe("connection card rows", () => {
-  it("profile select + the big toggle share .conn-primary; Routing mode, Transport and Exit node are stacked setting lines outside it", async () => {
+  it("profile select + the big toggle + the Exit-node picker share .conn-primary; Routing mode and Transport collapse in the card below it", async () => {
     stubServer(); // a stored token signs in on load — renderAuthed needs the fetch/EventSource stubs first
     const { view } = await renderAuthed();
     const c = view.container;
     const primary = c.querySelector(".conn-primary")!;
     expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
     expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
-    for (const id of ["#route-mode", "#transport-select", "#gateway-select"]) {
+    expect(primary.contains(c.querySelector("#gateway-select"))).toBe(true); // plan #74: the Exit-node select line joins the bar
+    // plan #74: Routing mode + Transport collapse into a closed "Advanced" details in the card's .conn-settings
+    const advanced = c.querySelector<HTMLDetailsElement>(".conn-settings > details.conn-advanced")!;
+    expect(advanced.open).toBe(false);
+    for (const id of ["#route-mode", "#transport-select"]) {
       const el = c.querySelector(id)!;
       expect(el, id).not.toBeNull();
-      expect(primary.contains(el)).toBe(false); // no four-controls-in-one-wrap anymore
-      expect(el.closest(".conn-setting")?.parentElement).toBe(c.querySelector(".conn-settings"));
+      expect(primary.contains(el)).toBe(false); // machine-wide settings never join the primary row
+      expect(el.closest(".conn-setting")?.parentElement).toBe(advanced); // stacked setting lines live inside the details
     }
-    // plan exit-node-picker-in-connection-card: the exit-node picker is the third line, directly under Transport
-    const lines = [...c.querySelectorAll(".conn-settings > label.conn-setting")].map((l) => l.querySelector("select")?.id);
-    expect(lines).toEqual(["route-mode", "transport-select", "gateway-select"]);
+    // plan exit-node-picker-in-connection-card, reshaped by plan #74: the picker left, its status line stayed
+    const settings = c.querySelector(".conn-settings")!;
+    expect(settings.contains(c.querySelector("#gateway-status"))).toBe(true);
+    expect(settings.contains(c.querySelector("#gateway-select"))).toBe(false);
     expect(c.querySelectorAll("#profile-select, #toggle, #route-mode, #transport-select, #gateway-select")).toHaveLength(5); // all ids present and unique
   });
 });

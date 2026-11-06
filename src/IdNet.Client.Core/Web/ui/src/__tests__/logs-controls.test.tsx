@@ -28,6 +28,13 @@ const cleanBtn = () => document.querySelector<HTMLButtonElement>("#logs-clean")!
 // The console's own controls (ids/labels live in the shared LogConsole.tsx) — used to commit a filtered search like logs-page does.
 const qInput = () => document.querySelector<HTMLInputElement>(".log-console-q")!;
 const searchBtn = () => document.querySelector(".log-console-search")!;
+// exclude hides behind the collapsed "advanced" disclosure (plan #74 task 03) — open it like a user, then fill it.
+const openAdvanced = () => {
+  const adv = document.querySelector("details.log-console-advanced") as HTMLDetailsElement;
+  expect(adv.open).toBe(false); // collapsed by default
+  fireEvent.click(adv.querySelector("summary")!);
+  return adv;
+};
 
 const isoDaysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
@@ -127,6 +134,8 @@ describe("client logs page — archive download", () => {
       { tsUtc: isoDaysAgo(2), level: "warn" as const, message: "two" },
     ];
     const { fetchMock } = await openLogs({ [LOG_SEED_KEY]: rows });
+    const adv = openAdvanced(); // plan #74 task 03: exclude rides the committed search from behind the disclosure
+    fireEvent.change(adv.querySelector<HTMLInputElement>(".log-console-exclude")!, { target: { value: "noise" } });
     fireEvent.change(qInput(), { target: { value: "two" } }); // commit a filtered search so the carried filters are non-trivial
     fireEvent.click(searchBtn());
     await settle();
@@ -147,7 +156,8 @@ describe("client logs page — archive download", () => {
     expect(ar.length).toBe(1); // plain <a href> can't carry auth — fetched with headers…
     expect(((ar[0][1] as RequestInit).headers as Record<string, string>).Authorization).toBe("Bearer t");
     const p = paramsOf(String(ar[0][0]));
-    expect(p.get("q")).toBe("two"); // …carrying exactly the committed search's filters
+    expect(p.get("q")).toBe("two"); // …carrying exactly the committed search's filters…
+    expect(p.get("qnot")).toBe("noise"); // …including exclude, entered through the advanced disclosure, under its wire name
     expect(p.has("sort")).toBe(false); // paging never rides on an attachment
     expect(p.has("limit")).toBe(false);
     expect(downloadName.endsWith(".log.gz")).toBe(true); // gzipped sibling naming per task 13

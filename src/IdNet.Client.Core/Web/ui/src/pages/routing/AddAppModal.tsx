@@ -7,9 +7,14 @@
 // a backdrop click, the shared Modal's behaviour) ends it. With `appPaths` (macOS: CLI tools have no bundle) an "add by path" row takes
 // an absolute executable path (it must start with "/"; the server resolves symlinks and refuses a missing file at save) and adds it to
 // the draft exactly like a pick — same note, and a path already in ANY group is refused with the group's name.
+// Plan #74 (misc UI): the list RENDERS at most ADD_APP_RENDER_CAP candidates — a full inventory is ~1500 apps and every keystroke
+// re-rendered them all (the CaptureTable CAPTURE_RENDER_CAP idiom, with its "…and N more" tail line). The cap is on RENDER only:
+// the search query still filters the WHOLE inventory, so refining it surfaces candidates beyond the cap, and a pick adds as before.
 import { useRef, useState } from "react";
 import { Button, EmptyState, Field, Input, Modal, Select } from "@idnet/ui";
 import type { AppEntry, AppGroupDraft } from "../../types";
+
+const ADD_APP_RENDER_CAP = 200; // ~1500 <Button>s per keystroke on a full inventory — never build that many at once
 
 // Case-insensitive substring match on the label or the id; a blank query keeps everything.
 function matchesAppQuery(a: AppEntry, query: string): boolean {
@@ -42,6 +47,8 @@ export default function AddAppModal({
   const target = groups.find((g) => g.uid === groupUid) ?? groups[0];
   const taken = new Set(groups.flatMap((g) => g.apps));
   const candidates = (inventory ?? []).filter((a) => !taken.has(a.package) && matchesAppQuery(a, query));
+  const shown = candidates.slice(0, ADD_APP_RENDER_CAP); // the cap is on RENDER, not on the filtering above — refining the query reaches past it
+  const hiddenCount = candidates.length - shown.length;
   const pathId = path.trim();
   const pathOk = pathId.startsWith("/");
 
@@ -82,7 +89,7 @@ export default function AddAppModal({
         </EmptyState>
       ) : (
         <ul id="add-app-candidates" className="apps-list app-picker" aria-label="apps you can add">
-          {candidates.map((a) => (
+          {shown.map((a) => (
             <li key={a.package}>
               <Button
                 id={"add-app-pick-" + a.package}
@@ -101,6 +108,11 @@ export default function AddAppModal({
               </Button>
             </li>
           ))}
+          {hiddenCount > 0 && (
+            <li id="add-app-more" className="dim">
+              …and {hiddenCount} more — refine the search
+            </li>
+          )}
         </ul>
       )}
       {appPaths && (

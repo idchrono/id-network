@@ -77,8 +77,10 @@ export function TokenGate({ product, subtitle, error, tokenPlaceholder = "token"
             onChange={(e) => setCode(e.target.value)}
           />
         )}
+        {/* plan #74 glossary sweep: the canonical submit wording is "Sign in" — the gate authenticates, it connects nothing
+            (the Connection page's toggle is the connect action). Shared by both SPAs; pinned by the client's glossary-sweep test. */}
         <Button type="submit" variant="primary">
-          Connect
+          Sign in
         </Button>
         <p id="gate-error" className="error">
           {error}

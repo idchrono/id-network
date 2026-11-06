@@ -128,12 +128,16 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
 
 /* ---- nav strip (plan #60 task 02) — ONE client-look rule set for both apps' nav.tab-bar,
    the client's id-keyed navbar block and the server's legacy raw-px .tab-bar/.tab collapsed
-   into it: token padding/gap, transparent borderless buttons, active = accent + inset ::after underline ---- */
-.tab-bar { display: flex; gap: var(--s1); padding: 0 var(--s4); background: var(--panel); border-bottom: 1px solid var(--line); }
-.tab-bar .tab { position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
+   into it: token padding/gap, transparent borderless buttons, active = accent + inset ::after underline.
+   Plan #74 task 03 — the 8-item client nav overflows below ~820 px (above the compact ☰ breakpoint):
+   the strip scrolls horizontally instead of clipping. Tabs keep their natural width (flex: none),
+   the underline moves to bottom: 0 because a scroll container also clips vertically at its padding
+   box (the old bottom: -1px half-over the border would be cut in half at every width). ---- */
+.tab-bar { display: flex; gap: var(--s1); padding: 0 var(--s4); overflow-x: auto; scrollbar-width: thin; background: var(--panel); border-bottom: 1px solid var(--line); }
+.tab-bar .tab { flex: none; position: relative; border: none; border-radius: 0; background: transparent; color: var(--dim); font-size: var(--fs-md); padding: var(--s2) var(--s3); }
 .tab-bar .tab:hover { color: var(--text); }
 .tab-bar .tab.active { color: var(--accent); }
-.tab-bar .tab.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; background: var(--accent); }
+.tab-bar .tab.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; background: var(--accent); }
 
 /* Routing sub-tabs — segmented control inside the card, same visual language as .tab-bar buttons (active = accent + underline);
    own div outside .tab-bar, so the strip rules above never reach these buttons */

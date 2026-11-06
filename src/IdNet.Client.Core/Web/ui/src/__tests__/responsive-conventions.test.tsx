@@ -3,6 +3,8 @@
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -156,5 +158,21 @@ describe("responsive conventions", () => {
     expect(root.querySelector("#capture-table tr.cap-family")?.classList.contains("rt-section")).toBe(true);
     expect(root.querySelectorAll("#exit-rules tbody tr:not(.er-group)").length, "exit-rule member rows").toBeGreaterThan(0);
     expect(root.querySelectorAll("#capture-table tbody tr.cap-member").length, "capture member rows").toBeGreaterThan(0);
+  });
+
+  it("the kit .tab-bar rule scrolls horizontally instead of clipping at 600–820 px (plan #74 — jsdom has no layout, so the rule text is pinned; physical sweep: NavBar story OverflowScroll/Default)", () => {
+    // overflow-x alone also clips vertically, so the pair that keeps an 8-item bar whole is the scroller plus non-shrinking tabs
+    let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
+    let css = "";
+    for (let up = 0; up < 8 && !css; up++) {
+      const p = join(dir, "packages/ui/src/ui.css");
+      if (existsSync(p)) css = readFileSync(p, "utf8");
+      else dir = join(dir, "..");
+    }
+    expect(css.length, "packages/ui/src/ui.css located").toBeGreaterThan(0);
+    const bar = /\.tab-bar \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(bar).toContain("overflow-x: auto");
+    const tab = /\.tab-bar \.tab \{[^}]*\}/.exec(css)?.[0] ?? "";
+    expect(tab).toContain("flex: none"); // tabs keep their width — one line, the strip scrolls
   });
 });

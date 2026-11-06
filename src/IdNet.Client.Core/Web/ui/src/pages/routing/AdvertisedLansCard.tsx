@@ -6,10 +6,10 @@ import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
 import type { RoutingResponse } from "../../types";
-import { validateCidrList } from "../../utils";
+import { cidrDraftDirty, validateCidrList } from "../../utils";
 
 export default function AdvertisedLansCard() {
-  const { api } = useClient();
+  const { api, d } = useClient();
   const putRouting = useRoutingPut();
   const s = useStore((x) => ({ exitNode: x.st.exitNode, advertisedSubnets: x.advertisedSubnets, routingRev: x.routingRev }), shallowEqual);
 
@@ -18,6 +18,13 @@ export default function AdvertisedLansCard() {
     setDraft(s.advertisedSubnets.join(", "));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.routingRev]);
+
+  // The unsaved guard (plan #74): keep store.draftDirty.advertisedLans exactly "this draft differs from the stored
+  // truth" on every edit, re-sync and save (the save's re-read patches the canonical list back into the draft + store).
+  const dirty = cidrDraftDirty(draft, s.advertisedSubnets);
+  useEffect(() => {
+    d({ type: "draft-dirty", key: "advertisedLans", dirty });
+  }, [d, dirty]);
 
   const save = async () => {
     const list = draft.split(",").map((x) => x.trim()).filter(Boolean);

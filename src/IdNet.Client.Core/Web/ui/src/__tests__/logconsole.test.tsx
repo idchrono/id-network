@@ -26,6 +26,10 @@ const rowsWith = (container: HTMLElement, text: string): Element[] => // row cou
 const chip = (root: ParentNode, name: string): HTMLElement =>
   [...root.querySelectorAll<HTMLElement>(".chips .chip")].find((b) => b.textContent === name)!;
 
+// exclude + ci/re sit behind a collapsed "advanced" disclosure (plan #74 task 03) — a real user opens it before touching them.
+const advanced = (root: ParentNode): HTMLDetailsElement => root.querySelector("details.log-console-advanced") as HTMLDetailsElement;
+const openAdvanced = (root: ParentNode): void => { fireEvent.click(advanced(root).querySelector("summary") as HTMLElement); };
+
 // jsdom has no layout: pin the strip's clientHeight and drive scrollTop explicitly, then fire a real scroll event — fully deterministic.
 function scrollTo(container: HTMLElement, top: number): void {
   const el = container.querySelector(".log-console-list") as HTMLElement;
@@ -47,11 +51,15 @@ describe("LogConsole mount + commit semantics", () => {
 
   it("restores draft from initialHashState and still loads once on mount", async () => {
     const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([]));
-    const { container } = render(<LogConsole fetchPage={fetchPage} initialHashState="#/logs?q=boot&preset=15m" storageKeyPrefix="lc-hash" />);
+    const { container } = render(<LogConsole fetchPage={fetchPage} initialHashState="#/logs?q=boot&preset=15m&exclude=noise" storageKeyPrefix="lc-hash" />);
     expect((container.querySelector(".log-console-q") as HTMLInputElement).value).toBe("boot"); // controls reflect the hash
+    const adv = advanced(container);
+    expect(adv.open).toBe(false); // the restored exclude lives in the still-closed advanced disclosure (plan #74 task 03)…
+    expect((adv.querySelector(".log-console-exclude") as HTMLInputElement).value).toBe("noise"); // …yet its value is restored
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(1));
     const p = fetchPage.mock.calls[0][0] as PageParams;
     expect(p.q).toBe("boot"); // …and the single boot load already carries it
+    expect(p.qnot).toBe("noise"); // restore → committed → wire, unchanged by the disclosure
     expect(Boolean(p.from && p.to)).toBe(true); // preset resolved to a window
   });
 
@@ -67,14 +75,22 @@ describe("LogConsole mount + commit semantics", () => {
     expect(container.querySelectorAll('input[type="datetime-local"]').length).toBe(2); // custom shows from/to
     fireEvent.click(chip(container, "custom") as HTMLElement); // click again → back to all-time
 
+    // exclude + ci/re hide behind the collapsed "advanced" disclosure (plan #74 task 03) — one open, the commit rides them unchanged.
+    const adv = advanced(container);
+    expect(adv.open).toBe(false);
+    expect(adv.querySelector(".log-console-exclude")).not.toBeNull();
+    expect(adv.querySelectorAll('input[type="checkbox"]').length).toBe(2); // ci + re live inside…
+    openAdvanced(container);
+
     fireEvent.change(screen.getByLabelText("contains"), { target: { value: "err" } });
     fireEvent.change(screen.getByLabelText("exclude"), { target: { value: "noise" } });
     fireEvent.click(screen.getByLabelText("case insensitive")); // checkboxes flip via click — React derives change from it
+    fireEvent.click(screen.getByLabelText("regex"));
     fireEvent.click(screen.getByText("search"));
     await waitFor(() => expect(fetchPage).toHaveBeenCalledTimes(2));
-    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "err", qnot: "noise", ci: true, sort: "newest" }); // wire names, defaults omitted
-    expect(window.location.hash).toBe("#/logs?q=err&exclude=noise&ci=1"); // serializeQuery's names under the host-provided base — no sort
-    expect(localStorage.getItem("lc-commit:logconsole")).toBe("q=err&exclude=noise&ci=1"); // persisted search carries no sort either
+    expect(fetchPage.mock.calls[1][0]).toEqual({ q: "err", qnot: "noise", ci: true, re: true, sort: "newest" }); // wire names, defaults omitted
+    expect(window.location.hash).toBe("#/logs?q=err&exclude=noise&ci=1&re=1"); // serializeQuery's names under the host-provided base — no sort
+    expect(localStorage.getItem("lc-commit:logconsole")).toBe("q=err&exclude=noise&ci=1&re=1"); // persisted search carries no sort either
   });
 });
 

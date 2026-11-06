@@ -10,7 +10,7 @@
 import { useEffect, useState } from "react";
 import { LocalExitOption, type GatewayOption } from "../../components/GatewayOptions";
 import { useClient } from "../../client";
-import { Badge, Button, ChevronDownIcon, ChevronRightIcon, Input, Select, Td, TrSection, useConfirm } from "@idnet/ui";
+import { Badge, Button, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, IconButton, Input, Select, Td, TrSection, useConfirm } from "@idnet/ui";
 import { shallowEqual, useStore } from "../../store";
 import type { ExitGroup } from "../../types";
 import { nextUid } from "../../utils";
@@ -93,7 +93,7 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
           <span className="dim">→</span>
           <Select
             className="er-gateway er-ggw"
-            aria-label={`exit-node for group ${g.name}`}
+            aria-label={`exit node for group ${g.name}`}
             value={g.gateway}
             disabled={inert}
             onChange={(e) => d({ type: "set-group-gateway", uid: g.uid, gateway: e.target.value })}
@@ -113,14 +113,17 @@ export default function GroupHeaderRow({ g, gwOpts, first, last, collapsed, onTo
               d({ type: "add-rules", rules: [{ uid: nextUid(), id: "", pattern: "", gateway: g.gateway, group: g.name }] }); // manual pattern straight into this group's block (gateway inherited from the header)
             }}
           >
-            + pattern
+            + add rule
           </Button>
-          <Button variant="ghost" aria-label={`move group ${g.name} up`} disabled={inert || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
-            ↑
-          </Button>
-          <Button variant="ghost" aria-label={`move group ${g.name} down`} disabled={inert || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
-            ↓
-          </Button>
+          {/* plan #74: the group ↑/↓ became the kit chevron IconButtons the member rows already use — the aria-labels are unchanged, they ARE the accessible names */}
+          <IconButton className="ghost" label={`move group ${g.name} up`} title={`move group ${g.name} up`} disabled={inert || first} onClick={() => d({ type: "move-group", uid: g.uid, dir: -1 })}>
+            <ChevronUpIcon />
+            <span className="btn-label">{`move group ${g.name} up`}</span>
+          </IconButton>
+          <IconButton className="ghost" label={`move group ${g.name} down`} title={`move group ${g.name} down`} disabled={inert || last} onClick={() => d({ type: "move-group", uid: g.uid, dir: 1 })}>
+            <ChevronDownIcon />
+            <span className="btn-label">{`move group ${g.name} down`}</span>
+          </IconButton>
           <Button variant="danger" className="ghost" disabled={inert} onClick={() => void deleteGroup()}>
             delete group
           </Button>

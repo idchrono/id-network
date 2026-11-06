@@ -61,6 +61,20 @@ export const Default: Story = {
   ),
 };
 
+// Plan #74 task 03 — the eight client tabs overflow the narrow end of the medium zone: ui.css gives
+// .tab-bar `overflow-x: auto` (tabs keep their width, the active underline stays inside the bar), so
+// the strip scrolls sideways instead of clipping. This story pins the bar to 600 px (the compact ☰
+// breakpoint) where the overflow is certain; drag the viewer width 600–820 px on Default for the sweep.
+export const OverflowScroll: Story = {
+  render: () => (
+    <Sample>
+      <div style={{ width: 600 }}>
+        <NavBar items={NAV_ITEMS} current="diagnostics" onSelect={() => {}} />
+      </div>
+    </Sample>
+  ),
+};
+
 // …and with the unsaved-changes badge on Routing (.tab-bar .dirty-dot, coloured by ui.css).
 export const Dirty: Story = {
   render: () => (

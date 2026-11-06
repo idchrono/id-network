@@ -1,5 +1,5 @@
 // The new-group modal (app.js's openNewGroupModal): the group starts empty — its block renders with no rows until
-// patterns land in it from the capture section or "+ pattern".
+// patterns land in it from the Capture sub-tab or the group row's "+ add rule".
 import { useState } from "react";
 import { Button, Field, Input, Modal, Select } from "@idnet/ui";
 import { LocalExitOption, gatewayOptions } from "../../components/GatewayOptions";
@@ -40,8 +40,12 @@ export default function NewGroupModal({ onClose }: { onClose: () => void }) {
         htmlFor="ng-name"
       >
         <Input id="ng-name" placeholder="group name" value={name} onChange={(e) => setName(e.target.value)} />
+        {/* plan #74: the refusal sits under the field it rejects — the id and class stay, only the place moved (was below the buttons) */}
+        <p id="ng-error" className="error">
+          {err}
+        </p>
       </Field>
-      <Field label="exit-node for the whole group" htmlFor="ng-gateway">
+      <Field label="exit node for the whole group" htmlFor="ng-gateway">
         <Select id="ng-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
           <LocalExitOption platform={s.st.platform} />
           {gwOpts.map((o) => (
@@ -52,8 +56,8 @@ export default function NewGroupModal({ onClose }: { onClose: () => void }) {
         </Select>
       </Field>
       <p className="dim hint">
-        Every pattern in this group leaves through that gateway. Fill it from Captured domains below (pick this group as
-        the target) or with “+ pattern” on its row — nothing is stored until you press save.
+        Every pattern in this group leaves through that exit node. Fill it from the Capture sub-tab (pick this group as
+        the target) or with “+ add rule” on its row — nothing is stored until you press save.
       </p>
       <div className="btns">
         <Button id="ng-save" variant="primary" onClick={create}>
@@ -62,9 +66,6 @@ export default function NewGroupModal({ onClose }: { onClose: () => void }) {
         <Button id="ng-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="ng-error" className="error">
-          {err}
-        </p>
       </div>
     </Modal>
   );

@@ -4,6 +4,8 @@
 // Plan state-to-action (#72): that empty state is the card's single first-run onboarding block — it names where the one-time JSON
 // comes from (the server's web UI, Add device), and until the first profile exists the head's #import-cfg and the machine-wide
 // .conn-settings lines (Routing mode, Transport, Exit node) stay hidden, so the eye lands on exactly one "import config" CTA.
+// Plan #74 keeps that count honest in BOTH states: with a profile the single CTA is the card head's #import-cfg — the duplicated
+// where-it-comes-from Hint under the profile table is gone (its words now live only in the onboarding block).
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_PROFILES, renderAuthed, stubServer } from "./fakeServer";
@@ -63,6 +65,18 @@ describe("zero profiles: the Connection page's empty state", () => {
     expect(page.querySelector(".conn-settings")).toBeNull(); // no settings wall before the first profile exists
     expect(page.querySelector("#route-mode")).toBeNull();
     expect(page.querySelector("#transport-select")).toBeNull();
+    expect(page.querySelector("#gateway-select")).toBeNull(); // plan #74: the select line joins the connect bar only once a profile exists
+  });
+
+  it("with a profile: exactly one import config CTA — the card head — and no duplicated where-it-comes-from text", async () => {
+    // plan #74: the non-empty counterpart of the empty-state count above — ProfilesTable's bottom Hint re-said it, now the
+    // entry point is exactly once per state and the one-time-JSON words survive only inside the onboarding block
+    stubServer({ "/api/state": IDLE });
+    const { view } = await renderAuthed();
+    const page = view.container.querySelector<HTMLElement>("#page-connection")!;
+    const ctas = [...page.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "import config");
+    expect(ctas.map((b) => b.id)).toEqual(["import-cfg"]);
+    expect(page.textContent).not.toMatch(/one-time JSON/i);
   });
 
   it("the empty state's import config opens the ImportModal", async () => {

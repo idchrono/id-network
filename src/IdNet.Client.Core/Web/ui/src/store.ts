@@ -28,6 +28,13 @@ export type Transport = "udp" | "tcp";
 
 export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
 
+// Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the Routing page's Local
+// subnets / Advertised LANs inputs and the DNS page's mode/provider form. Each card compares its draft against the
+// stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
+// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns: localSubnets/advertisedLans
+// live on Routing, dns on the DNS tab.
+export type DraftDirtyKey = "localSubnets" | "advertisedLans" | "dns";
+
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
 export interface Store {
@@ -64,6 +71,10 @@ export interface Store {
   domainRulesEnabled: boolean;
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
   // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
+  // Plan #74: the three card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
+  // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
+  // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
+  draftDirty: Record<DraftDirtyKey, boolean>;
   // The last server truth of the Traffic rules sub-tab (domain groups + rules + app groups + the section switches) — isTrafficDirty compares
   // against it, discard restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner) or reads
   // what is APPLIED (the DNS-observation rule count) uses it, never the draft. The two switches are optional only so a snapshot built by
@@ -177,6 +188,7 @@ export function initStore(): Store {
     appRulesEnabled: true, // plan traffic-rules-switches: both sections on until /api/routing says otherwise
     domainRulesEnabled: true,
     routingRev: 0,
+    draftDirty: { localSubnets: false, advertisedLans: false, dns: false },
     exitSaved: { groups: [], rules: [], appGroups: [], appRulesEnabled: true, domainRulesEnabled: true },
     pendingReconnect: [],
     capturedDomains: [],
@@ -245,6 +257,9 @@ export type Action =
   | { type: "set-app-rules-enabled"; on: boolean } // plan traffic-rules-switches: the App rules section switch (a draft)
   | { type: "set-domain-rules-enabled"; on: boolean } // plan traffic-rules-switches: the Domain rules section switch (a draft)
   | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved: domain groups, rules, app groups AND both section switches) — the other routing drafts are untouched
+  // Plan #74: one card-local draft's "differs from the stored truth" flag — dispatched by its card on every edit,
+  // re-sync and save; the identical answer is silent (no listener wakes). The drafts themselves never move here.
+  | { type: "draft-dirty"; key: DraftDirtyKey; dirty: boolean }
   // apply semantics
   | { type: "reconnect-pending"; reason: ReconnectReason } // a next-connect setting was saved — counts only while connected
   // captured domains
@@ -451,6 +466,10 @@ export function reducer(s: Store, a: Action): Store {
         appRulesEnabled: s.exitSaved.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches go back too
         domainRulesEnabled: s.exitSaved.domainRulesEnabled !== false,
       };
+
+    case "draft-dirty": // the card re-dispatches its comparison on every edit — an unchanged flag stays completely silent
+      if (s.draftDirty[a.key] === a.dirty) return s;
+      return { ...s, draftDirty: { ...s.draftDirty, [a.key]: a.dirty } };
 
     case "reconnect-pending":
       if (s.st.state !== "connected" || s.pendingReconnect.includes(a.reason)) return s; // idle: the next connect applies it anyway

@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:20:00+05:00 }
 sources:
   - id: plan-single-update-source
     resource: https://github.com/idchrono/id-network/issues/53
@@ -243,6 +243,9 @@ sources:
   - id: tun-errno
     resource: src/IdNet.Core/Tun/Tun.cs
     title: LinuxTun.Describe translates open/TUNSETIFF errno (EPERM/EACCES root, ENOENT/ENODEV modprobe tun); LinuxPlatform.CreateTun adds no blanket hint
+  - id: plan-74-dedupe-hints
+    resource: https://github.com/idchrono/id-network/issues/74
+    title: "Deduped hints, one glossary, action-first hierarchy: Connection Advanced fold + exit-node picker in the connect bar + profiles first, one Routing inert banner, single App-rules badge, Capture export + zero-groups link, Statistics sparkline dedup + labelled all-time lines, all-draft unsaved guard, tab-bar scroll, canonical wordings"
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -424,12 +427,14 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
-**Connection** (the status hero; below it the hoisted connect bar with `#profile-select` + the big Connect toggle (`#toggle`), then the card carrying profiles plus three stacked machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from, while the setting lines and the card head's `#import-cfg` wait for the first profile (plan #72) — the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, the `#transport-select` UDP | TCP selector, also next-connect, and under Transport the "Exit node" line (`#gateway-select`, no apply badge) — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, with `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` as dim hint lines under it and a collapsed "how it works" Hint; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the line's place. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app groups live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app-group/rule/group/switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only, stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (collapsed local-subnets / advertised-LANs sections above Traffic rules | DNS observation | Capture sub-tabs — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
+**Connection** (the status hero; below it the hoisted connect bar with `#profile-select`, the big Connect toggle (`#toggle`) and — since plan [#74](https://github.com/idchrono/id-network/issues/74) — the "Exit node" target picker (`#gateway-select`, hidden while no profile), then the profiles table (first after the bar, plan #74, so the list is above the fold at first paint), then the card carrying the machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from, while the setting lines and the card head's `#import-cfg` wait for the first profile (plan #72; the profiles table's duplicate where-it-comes-from hint is gone with plan #74 — the import entry point is exactly once per state) — inside a collapsed `<details>` summarised "Advanced · applies at the next connect" (plan #74): the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; the "Exit node" line sits in the connect bar — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, while `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` stay dim hint lines in the card with a collapsed "how it works" Hint; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the picker's place in the bar. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app groups live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app-group/rule/group/switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only (the reason stated once in the page-level banner, plan #74), stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable), **Routing** (Traffic rules | DNS observation | Capture sub-tabs above the collapsed local-subnets / advertised-LANs sections — the order flipped by plan #74, which also collapsed the inert-state notice into ONE page-level `#routing-inert` banner — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md);
 plus the **Port forwards** card (`FirewallPage.tsx`): a rules list of one listen port → one `targetIp:port` LAN
 forward each, managed through a `PortForwardModal` with client-side validation mirroring the API's 400 messages —
 see [port forwarding](../features/port-forwarding/port-forwarding.md)),
-**Statistics** (live speed/traffic counters with an rx/tx sparkline, the drop
+**Statistics** (live speed/traffic counters — the page's own duplicate rx/tx sparkline is gone with plan #74, the hero
+keeps the only one — the all-time totals as short labelled mono lines under `#cum-line` (plan #74; one packed wall
+before), the drop
 history, plus a "clear" button that resets the persistent journal; while no session has ever run — stats frame arrived,
 no live session, `cumulative.sessions` 0 — the four traffic tiles give way to the kit `EmptyState` `#stats-empty`
 ("no sessions yet — the traffic tiles fill in once the first session has run."), plan #72; the tiles including "—"
@@ -445,6 +450,12 @@ navigation. At ≥1200px only Firewall lays out as a two-column grid — the fir
 connect bar, Connection card), DNS, Routing, Logs, Statistics and Updates keep one centred column (below that
 width everything is single-column; `style.css` media block). Tablets and phones get their own zones — see
 [Responsive layout](#responsive-layout-phones-tablets-touch).
+
+Canonical UI wordings (plan #74 glossary sweep, pinned by `__tests__/glossary-sweep.test.tsx`): pickers and mirrors read
+**"this device (direct)"** and **"auto (first available)"** (exported once as `utils.ts` `LOCAL_OPTION_LABEL` /
+`AUTO_OPTION_LABEL`), the Routing rules column and every related label say **"exit node"** (never "gateway" as a
+visible word), the group/rule add buttons say **"+ add rule"** (never "+ pattern"), and the token gate's submit reads
+**"Sign in"** (the gate authenticates, it connects nothing — the kit `TokenGate`, so in both SPAs).
 
 ### SPA architecture (`Web/ui/src`)
 
@@ -489,7 +500,7 @@ width everything is single-column; `style.css` media block). Tablets and phones 
   `UnsavedDot` badge via `badge`), the Routing sub-tab strip being the same component in `role="tablist"` mode
   (`tag="div" className="subtabs"`, buttons `role="tab"` + `aria-selected`, no `aria-current`), and `menu`/`menuInto`
   adding the compact ☰ toggle + backdrop + sheet portaled into the `<header>`; the host keeps page + hash wiring (the
-  page menu is covered under [Responsive layout](#responsive-layout-phones-tablets-touch)).
+  page menu is covered under [Responsive layout](#responsive-layout-phones-tablets-touch)); in the 600–820 px medium zone the strip scrolls horizontally instead of clipping the 8-item client nav (plan #74 — `overflow-x: auto` on `.tab-bar`, `flex: none` on the tabs, in the kit `ui.css`).
 - **Selector store, no whole-app re-render.** The state lives OUTSIDE React state: `store.ts` `createStore(reducer, init)`
   (synchronous `dispatch`, subscribers notified only when the reducer returns a new state object) and
   `useStore(selector, isEqual = Object.is)` on `useSyncExternalStore` — each component subscribes to exactly the slices it
@@ -517,11 +528,11 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   (`#hero-import-cfg`, the same `ImportModal` callback as the card head's) — unknown refusal texts keep today's raw
   rendering (the store's `connectError` slice, recorded by `App.doConnect`, clears on the next attempt and on a
   `connected` state frame; the toast stays as before); `ConnectBar` — THE primary action hoisted out of the card:
-  `#profile-select` + `#toggle`, sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px — while a
+  `#profile-select` + `#toggle` + `ExitNodeSetting part="picker"` (the "Exit node" target select moved into the bar by plan #74), sticky to the viewport top at ≥1200px and fixed to the viewport bottom below 600px — while a
   session is up and the selection names a **different** profile than the session's, the toggle reads
   `Connect with <selected>` and its click routes to that profile instead of hiding a switch behind a plain "Disconnect"
-  (plan #71); otherwise unchanged (`Disconnect` / `Connecting…` / `Connect`); `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile) plus three
-  stacked `.conn-settings` lines (at first run — zero profiles, the store's `noProfiles` selector — this head button and the whole `.conn-settings` block are NOT rendered; the single onboarding block below is then the page's only import CTA, plan #72 — otherwise: the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, then `ExitNodeSetting` — the "Exit node" line with its own store subscription, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rows
+  (plan #71); otherwise unchanged (`Disconnect` / `Connecting…` / `Connect`); `ConnectionCard` — head ("import config" `#import-cfg`, the only way to add a profile; `ProfilesTable`'s duplicate bottom import hint deleted by plan #74) plus the machine-wide
+  setting lines (at first run — zero profiles, the store's `noProfiles` selector — this head button and the whole settings block are NOT rendered; the single onboarding block below is then the page's only import CTA, plan #72 — otherwise: the "Routing mode" select with its `#route-mode-desc` description line, which replaced plan mesh-only-mode's "Full tunnel" checkbox, and the transport selector, each with its ApplyBadge, folded by plan #74 into a closed `<details className="conn-advanced">` whose summary reads "Advanced · applies at the next connect", and `ExitNodeSetting part="status"` — the status/hint half of the "Exit node" line; one component split by a required `part: "picker" | "status"` prop, its own store subscription kept, mounted `memo()`'d so the card's 1 Hz DNS-mode line never re-renders it); `ProfilesTable` — rendered ABOVE the card since plan #74 (list first after the connect bar); rows
   clickable/keyboard-selectable through `hooks/useSelectProfile.ts`, edit/delete row actions are icon glyphs whose `title` +
   `aria-label` keep the words;
    `ProfileModal` — "Edit profile": one `#f-name` input plus read-only rows for server host, tcp/udp port, device name and
@@ -540,13 +551,13 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
    CTA opening the same `ImportModal` (the collapsible `Hint` with the same words renders only once a profile exists; the head's
    `#import-cfg` and the `.conn-settings` lines wait for the first profile too). The UI demo shows it with `IDNET_UI_DEMO_PROFILES=none`; the DNS page (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx` — machine-wide egress, mesh-only warns in-card instead of hiding)
    and the Updates page (`pages/UpdatesPage.tsx` → `pages/updates/UpdatesCard.tsx`) are their own thin compositions (plan web-ui-dns-updates-pages); `pages/routing/` has `LocalSubnetsCard` and
-  `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked above the sub-tabs; both validate the
+  `AdvertisedLansCard` — collapsed-by-default `<details>` sections whose summary shows the current count, stacked BELOW the sub-tabs (order flipped by plan #74); both validate the
   comma-separated CIDR draft live through `utils.ts` `validateCidrList` — a bad segment is quoted with the server's own LanCidr refusal verbatim
   under the field (`#local-subnets-error` / `#advertised-subnets-error`, the input `input-error` + `aria-invalid`) and the save button stays
   disabled until fixed — clearing stays legal (plan #72);
   `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal`; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel` — without a live `dns` slice in the stats frame (no session) the section is no longer a hidden blank panel but the kit
   `EmptyState` `#dns-obs-empty`, "DNS observation starts with a session — once the tunnel is live, names resolved through the local resolver
-  show up here." (plan #72; the populated view and its `#dns-obs-inert` hint are unchanged), `CaptureTable`). Card heads are unified under one
+  show up here." (plan #72; the populated view is unchanged, its `#dns-obs-inert` hint went with plan #74's single page-level banner), `CaptureTable`). Card heads are unified under one
   `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
   Shared pieces: `hooks/useRoutingPut.ts` (PUT `/api/routing` → patch → toast), `hooks/useOptimisticRoutingFlag.ts`
   (optimistic checkbox flips reverted on failure — since the route mode only the `observeDns` toggle uses it), and the
@@ -576,9 +587,10 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
 - **Unsaved traffic rules.** `isTrafficDirty` (memoized) compares the Traffic rules working set with the last loaded/saved
   snapshot — the domain groups and rules uid-blind (order, patterns, gateways, groups, each group's `enabled`), the app
   groups by name + gateway + `enabled` in order with their apps as sets, and both section switches; while dirty the Traffic rules bar's `#save-traffic-rules` is highlighted (it is disabled
-  while nothing is dirty and in Mesh only), its **discard** (`#discard-traffic-rules`, confirmed) restores the switches,
+  while nothing is dirty and in Mesh only — in Mesh only the Save reason additionally reads as a visible dim `#save-traffic-rules-reason` line under the bar, plan #74), its **discard** (`#discard-traffic-rules`, confirmed) restores the switches,
   app groups, domain groups and rules together, `components/UnsavedDot.tsx` puts a `•` ("unsaved traffic rules") on the Routing nav
-  button and a `beforeunload` guard warns before leaving the page. The Save bar's save (`saveTrafficRules`) is the
+  button and a `beforeunload` guard warns before leaving the page. Since plan #74 the guard covers EVERY routing draft, not just the Traffic rules set: the Local subnets / Advertised LANs / DNS cards register their card-local draft state in the store's `draftDirty` registry (a `draft-dirty` action carrying the "draft differs from stored truth" comparison, kept on every edit / re-sync / save) and `utils.ts` `isAnyRoutingDraftDirty` (= `isTrafficDirty` or any flag) drives the dot and the guard — a DNS-only draft dots the **DNS** nav item instead, and `beforeunload` stays registered in exactly one place (`UnsavedDot`).
+  The Save bar's save (`saveTrafficRules`) is the
   WHOLE-DRAFT `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?,
   domainRulesEnabled? }`, with `appGroups` only when the groups themselves changed and each section switch only when it
   differs from the saved value (an App-rules-switch-only save sends `appRulesEnabled` alone) — [route modes](../features/exit-routing/route-modes.md#interface)
@@ -590,7 +602,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   dispatched: the snapshot becomes the fresh server truth, the draft keeps every pending edit, and draft rows still without
   ids take their server-minted ones (matched by pattern + group) so the next full save re-writes them instead of re-minting
   duplicates; a failed PUT keeps the selection for a retry — [domain capture mode](../features/exit-routing/domain-capture-mode.md).
-- **Rules editor.** ↑/↓ buttons reorder rules inside their block and whole groups (the table stays canonical, so top to
+- **Rules editor.** ↑/↓ reorder rules inside their block and whole groups — the group moves became chevron `IconButton`s with plan #74, accessible names unchanged (the table stays canonical, so top to
   bottom is still match priority); `hooks/useRoutingCheck.ts` posts the working set to `POST /api/routing/check` 300 ms after
   the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
   authority); the "test domain" field (`#exit-test-domain`) shows which rule and gateway would win plus the candidate list.
@@ -727,7 +739,7 @@ server stays a pure relay; the selection is per-client state:
 
 - **Discovery** — gateways arrive with `PeerJoined`/peer refreshes (`Register.Gateway` flag); Core keeps them in
   `_gateways`, exposed as `MeshNode.GetAvailableGateways()` (node id, hostname, overlay IP, client version) and
-  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI's "Exit node" line (the Connection card's third setting, under Transport) is shaped by the
+  surfaced by the Engine to `/api/state` + `/api/gateways`. The web UI's "Exit node" picker (in the connect bar since plan #74; its status line stays in the Connection card) is shaped by the
   [route mode](../features/exit-routing/route-modes.md):
   - In Full tunnel (connected or not) it is the target for unmatched traffic: "auto (first available)", one entry per
     gateway, and "this device (direct)" where the host can route per destination (`platform.localExit`) or per app
@@ -901,7 +913,7 @@ routes, each with its group's mark".
   connect.
 - Already-open connections are never moved either way: tagging is NEW-only, and a tagged flow keeps its connmark — its old
   slot, its old node.
-- The App rules section shows both badges on Linux (`next-connect` + `live`), and the Traffic rules hint names
+- The App rules section shows ONE apply badge on Linux (plan #74: `live`, its tooltip also naming the next-connect boundary — the kit `ApplyBadge` gained an optional `wording` override for exactly this), and the Traffic rules hint names
   `idnet-client-linux run`.
 
 **Teardown & crash recovery.**

@@ -75,7 +75,7 @@ async function save(c: HTMLElement) {
 }
 
 describe("section switches", () => {
-  it("both exist in their section heads, checked by default, labelled 'on' — with the App rules apply badges kept", async () => {
+  it("both exist in their section heads, checked by default, labelled 'on' — with the App rules apply badge kept", async () => {
     const { c } = await openTraffic(LINUX);
     expect(appSwitch(c)!.checked).toBe(true);
     expect(domainSwitch(c)!.checked).toBe(true);
@@ -83,7 +83,7 @@ describe("section switches", () => {
     expect(domainSwitch(c)!.closest(".net-head")!.querySelector("h3")!.textContent).toBe("Domain rules");
     expect(appSwitch(c)!.closest("label.toggle-line")!.textContent).toContain("on");
     expect(domainSwitch(c)!.closest("label.toggle-line")!.querySelector('[data-apply="live"]')).not.toBeNull();
-    expect([...c.querySelectorAll("#app-groups-editor h3 .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect", "live"]);
+    expect([...c.querySelectorAll("#app-groups-editor h3 .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: the pair merged into one live badge
     expect(c.querySelector("#app-rules-off")).toBeNull();
     expect(c.querySelector("#domain-rules-off")).toBeNull();
     expect(saveBtn(c).disabled).toBe(true);
@@ -237,7 +237,9 @@ describe("disabled states", () => {
     const { c } = await openTraffic(ANDROID10);
     expect(domainSwitch(c)!.disabled).toBe(true);
     expect(groupSwitch(domainRow(c)).disabled).toBe(true);
-    expect(c.querySelector("#exit-rules-inert")).not.toBeNull();
+    // plan #74: the host's own reason sits in the single page-level banner, not in the section
+    expect(c.querySelector("#exit-rules-inert")).toBeNull();
+    expect(c.querySelector("#routing-inert")!.textContent).toContain("domain rules are not available on Android");
     expect(appSwitch(c)!.disabled).toBe(false);
     expect(groupSwitch(appRow(c)).disabled).toBe(false);
   });

@@ -4,6 +4,7 @@
 // lost, and the added row becomes a SAVED rule (its server-minted id known, so the later full save re-writes it instead
 // of re-minting it). Both states of the criterion: a dirty draft (the trap) and a clean draft (add persists, selection
 // clears). Driven through the real App against a stateful /api/routing that mints rule ids the way RoutingApi does.
+// A second describe covers the Capture section's "export" button (plan #74): the client-side .txt of the CURRENT FILTER.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -11,6 +12,9 @@ import { renderAuthed, settle, stubServer } from "./fakeServer";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks(); // the export tests' anchor-click spy
+  delete (URL as unknown as Record<string, unknown>).createObjectURL; // …and their object-URL stubs (jsdom ships none)
+  delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
   document.body.innerHTML = ""; // toasts / modals rendered outside the container go too
 });
 
@@ -160,5 +164,84 @@ describe("Capture → add selected to rules: add-only persistence (plan 71-silen
     expect(puts(fetchMock)).toEqual([]); // the snapshot has no block for “Fresh” — nothing is written behind the user's back…
     expect(document.body.textContent).toContain("“Fresh” is not saved yet — press Save on Traffic rules first");
     expect((c.querySelector(".cap-gcheck") as HTMLInputElement).checked).toBe(true); // …and the selection stays for the retry after a save
+  });
+});
+
+// The Capture section's "export" action (plan #74): the captured list AS SHOWN through the current filter, as a
+// client-side .txt — `domain<TAB>count<TAB>suggestedPattern` per member line with "# family" headers — written without
+// any server round trip. The download is captured the way the logs page tests capture theirs: anchor-click spy +
+// createObjectURL stub (jsdom ships no object URLs; the Blob is read back through FileReader).
+describe("Capture → export of the captured list (plan #74)", () => {
+  // TWO families, unlike the single-family fixture above — the filter criterion needs a family the filter hides.
+  const CAPTURED = [
+    { domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "(?:^|\\.)x\\.example\\.com$", domainGroup: "example.com", groupSuggestedPattern: ADDED },
+    { domain: "deep.other.io", count: 7, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:02Z", suggestedPattern: "(?:^|\\.)deep\\.other\\.io$", domainGroup: "other.io", groupSuggestedPattern: "(?:^|\\.)other\\.io$" },
+  ];
+
+  // The same sign-in as openRouting(), only the capture list varies; opens the Capture sub-tab like a user would.
+  async function openCapture(domains: Record<string, unknown>[]) {
+    stubServer({
+      "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: LINUX, gateways: GATEWAYS, routeMode: "full" },
+      "/api/routing": routing(),
+      "/api/apps": { apps: [] },
+      "/api/domains": { domains },
+    });
+    history.replaceState(null, "", "/#/routing");
+    const { view } = await renderAuthed();
+    act(() => sub(view.container, "capture").click());
+    await settle();
+    return view.container;
+  }
+
+  function stubDownload() {
+    let downloadName = "";
+    let saved: Blob | null = null;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download;
+    });
+    (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn((b: Blob) => {
+      saved = b;
+      return "blob:captured";
+    });
+    (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
+    return {
+      name: () => downloadName,
+      text: () =>
+        new Promise<string>((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result));
+          fr.onerror = () => reject(fr.error);
+          fr.readAsText(saved!);
+        }),
+    };
+  }
+
+  it("exports the captured list as idnet-captured-<stamp>.txt — domain, count and suggested pattern per line", async () => {
+    const c = await openCapture(CAPTURED);
+    const dl = stubDownload();
+    fireEvent.click(c.querySelector("#capture-export")!);
+
+    expect(dl.name()).toMatch(/^idnet-captured-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.txt$/); // the kit LogManagement's stamp shape
+    const text = await dl.text();
+    expect(text).toContain("x.example.com\t3\t(?:^|\\.)x\\.example\\.com$");
+    expect(text).toContain("deep.other.io\t7\t(?:^|\\.)deep\\.other\\.io$");
+    expect(text).toContain("# example.com\t(?:^|\\.)example\\.com$"); // family header — eye-parseable, # lines separate it from the TSV rows
+    expect((URL as unknown as { revokeObjectURL: ReturnType<typeof vi.fn> }).revokeObjectURL).toHaveBeenCalledWith("blob:captured"); // no object URL leaks
+  });
+
+  it("exports the CURRENT FILTER, not the whole registry", async () => {
+    const c = await openCapture(CAPTURED);
+    fireEvent.change(c.querySelector("#capture-filter")!, { target: { value: "example" } }); // only the example.com family stays visible
+    const dl = stubDownload();
+    fireEvent.click(c.querySelector("#capture-export")!);
+    const text = await dl.text();
+    expect(text).toContain("x.example.com\t3\t");
+    expect(text).not.toContain("other.io");
+  });
+
+  it("nothing captured → export is disabled", async () => {
+    const c = await openCapture([]);
+    expect(c.querySelector("#capture-empty")).not.toBeNull(); // sanity: the fresh-device empty state is showing
+    expect((c.querySelector("#capture-export") as HTMLButtonElement).disabled).toBe(true);
   });
 });
