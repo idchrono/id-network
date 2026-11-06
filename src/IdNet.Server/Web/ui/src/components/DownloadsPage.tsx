@@ -58,14 +58,15 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
     const effective = data?.effectiveBaseUrl || "";
     const shown = pinned ? effective : url; // the pin is what clients get — the stored value is ignored meanwhile
     const off = !data || pinned || saving;
+    // Plan #84 finding 3 — one hint per meaning. While nothing is set and the mesh default itself is cleartext, the mesh
+    // caveat and the plain-http warning say one thing together in the single .warn below; the dim hint covers only a
+    // non-cleartext default, so the two never stack.
+    const meshDefault = data !== null && !pinned && !data.publicUrl;
+    const cleartextWarn = isCleartext(shown) || (!shown.trim() && isCleartext(effective));
 
     return (
         <div id="dl-source">
-            <p>
-                The downloads root this server announces to clients as their update source — they read its manifest.json for
-                new releases. Behind a reverse proxy use its public https address (e.g. https://vpn.example.com/downloads/);
-                clear the field to fall back to this server's own mesh address.
-            </p>
+            {/* plan #84 finding 6 — the section opens with the effective URL; the explanation follows below */}
             <p>
                 {"clients get: "}
                 <span className="mono" id="dl-source-effective">{effective || "— (exit node not up yet)"}</span>
@@ -77,7 +78,12 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
                     </>
                 )}
             </p>
-            {data && !pinned && !data.publicUrl && (
+            <p>
+                The downloads root this server announces to clients as their update source — they read its manifest.json for
+                new releases. Behind a reverse proxy use its public https address (e.g. https://vpn.example.com/downloads/);
+                clear the field to fall back to this server's own mesh address.
+            </p>
+            {meshDefault && !cleartextWarn && (
                 <p className="dim" id="dl-source-default">
                     nothing set: the default is this server&apos;s mesh address on the web port, reachable only by clients that are
                     already connected — set a public address for clients to update from anywhere.
@@ -100,10 +106,13 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
                     {data?.publicUrl ? ` (the stored ${data.publicUrl} is ignored meanwhile)` : ""}
                 </p>
             )}
-            {(isCleartext(shown) || (!shown.trim() && isCleartext(effective))) && (
+            {cleartextWarn && (
+                // plan #84 findings 3+4 — one line carries both halves when it is the unset mesh default that is cleartext;
+                // a typed/pinned cleartext value warns on its own. The wording names the consequence, not just the mechanism.
                 <p className="warn" id="dl-source-http-warning">
-                    plain http: the manifest and the artifacts travel unencrypted and can be read or altered on the way — prefer an
-                    https address.
+                    {meshDefault && !shown.trim()
+                        ? "nothing set: the default is this server's mesh address on the web port, reachable only by clients that are already connected — and over plain http the manifest and the artifacts travel unencrypted, so clients could install binaries an attacker swapped on the way; set a public https address."
+                        : "plain http: the manifest and the artifacts travel unencrypted, so clients could install binaries an attacker swapped on the way — prefer an https address."}
                 </p>
             )}
             <div className="btns">
@@ -345,7 +354,8 @@ export default function DownloadsPage() {
                 </>
             ) : (
                 <>
-                    {/* app.js:756-763 enabled card order — h2, intro p, versions, upload section */}
+                    {/* plan #84 finding 6 — enabled card order by frequency of use: intro + the shareable link, the frequent
+                        upload release first, the versions catalog next, the set-once update source for clients last */}
                     <h2>downloads</h2>
                     <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
                     {/* plan #82 t06 — the /downloads/ page itself, for sharing with end users: the pin when the server pins
@@ -357,8 +367,10 @@ export default function DownloadsPage() {
                             copy link
                         </CopyButton>
                     </p>
-                    {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
-                        <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`}</p>
+                    <h3>upload release</h3> {/* app.js:760; plan #84: the frequent action leads the page */}
+                    <UploadSection />
+                    {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line (the folder now sits above, not below)
+                        <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder above to publish one.`}</p>
                     ) : (
                         // kit TableWrap scrolls inside this box; kit Table/Td emit rt, the roles and the compact-card labels themselves (plan #66 P4, AC3)
                         <TableWrap>
@@ -446,10 +458,8 @@ export default function DownloadsPage() {
                             {`staged leftovers: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — interrupted uploads; folders older than a day are pruned automatically on restart`}
                         </p>
                     )}
-                    <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on */}
+                    <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on; plan #84: set once, so last */}
                     <UpdateSourceSection onEffectiveUrl={setSourceLink} />
-                    <h3>upload release</h3> {/* app.js:760 */}
-                    <UploadSection />
                 </>
             )}
         </Card>

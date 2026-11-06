@@ -18,17 +18,17 @@ describe("NavBar's compact ☰ menu in the server App", () => {
         const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement; // found in <header> — the menu form is portaled into the portal target (plan #60)
         expect(t).not.toBeNull();
         expect(t.textContent).toContain("Dashboard"); // the toggle names the current tab — Dashboard is the landing tab now
-        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Dashboard", "Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]);
+        expect([...root.querySelectorAll(".tab-bar .tab")].map((b) => b.textContent)).toEqual(["Dashboard", "Devices", "Logs", "Proxy", "Security", "Downloads", "Backups"]); // ordered by frequency of use — plan #84 finding 6
 
         fireEvent.click(t);
         expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
             "dashboard",
             "devices",
-            "backups",
-            "downloads",
-            "proxy",
             "logs",
+            "proxy",
             "security",
+            "downloads",
+            "backups",
         ]);
         expect(root.querySelector("#page-menu .tab, #page-menu [data-page]")).toBeNull();
 

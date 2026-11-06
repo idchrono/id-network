@@ -25,6 +25,20 @@ const snapshotOf = (d: BackupsResponse): FormFields => ({
 const sameFields = (a: FormFields, b: FormFields): boolean =>
     a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
 
+// The partial PATCH body (ProxyPage's diff() is the named pattern): only fields that differ from the `loaded`
+// snapshot; omitted fields keep the server's values — BackupConfigBody reads a missing field as null and
+// BackupService.UpdateConfig keeps those. Matches the server record BackupConfigBody(bool?, int?, int?, string?).
+type ConfigPatch = { enabled?: boolean; intervalHours?: number; keep?: number; directory?: string };
+
+function diffSettings(loaded: FormFields, f: FormFields): ConfigPatch {
+    const body: ConfigPatch = {};
+    if (f.enabled !== loaded.enabled) body.enabled = f.enabled;
+    if (f.intervalHours !== loaded.intervalHours) body.intervalHours = parseInt(f.intervalHours, 10);
+    if (f.keep !== loaded.keep) body.keep = parseInt(f.keep, 10);
+    if (f.directory.trim() !== loaded.directory) body.directory = f.directory.trim();
+    return body;
+}
+
 // Plan #82 item 5: inline human validation BEFORE the PATCH — the inputs' min/max don't fire outside a <form>, so
 // out-of-range values used to reach BackupService.UpdateConfig and come back as a developer-toned 400 ("intervalHours
 // must be 1..8760, got 0"). Same bounds in operator words; returns "" when the form can be saved.
@@ -118,12 +132,11 @@ export default function BackupsPage() {
                             setErr(problem); // plain words, before the round trip — the PATCH would only echo the server's 400
                             return;
                         }
-                        const body = {
-                            enabled: form.enabled,
-                            intervalHours: parseInt(form.intervalHours, 10),
-                            keep: parseInt(form.keep, 10),
-                            directory: form.directory.trim(),
-                        };
+                        const body = loaded === null ? {} : diffSettings(loaded, form);
+                        if (Object.keys(body).length === 0) {
+                            toast("nothing to save"); // ProxyPage's path — an unchanged config needs no round trip
+                            return;
+                        }
                         setSaving(true);
                         void api("/api/backups/config", { method: "PATCH", body: JSON.stringify(body) }).then(
                             () => {

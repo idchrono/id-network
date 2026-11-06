@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-07T01:10:00+05:00 }
+generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-07T03:20:00+05:00 }
 sources:
+  - id: plan-server-ux-dedupe-glossary
+    resource: https://github.com/idchrono/id-network/issues/84
+    title: "Server UX 4/4: dedupe texts and columns, one glossary, honest hierarchy (UI-side only — no wire-shape changes: devices table re-cut + row detail, traffic table on Devices, Backups diff PATCH body, Proxy overlay-first line, tab order, ADMIN_TOKEN_TERM glossary)"
   - id: plan-server-ux-mesh-tiles
     resource: https://github.com/idchrono/id-network/issues/83
     title: "Server UX 3/4: add what's missing — mesh tiles on the dashboard, device table tools, public page helpers (auth-status version/uptime, PATCH rename, downloads staging + startup prune, device tools + rename modal, dashboard mesh-summary strip, public page chips/fallback, favicon, SSH banner)"
@@ -168,7 +171,9 @@ the *session*, never the admin token, and re-shows the login gate on expiry (a `
 Since plan #81 the bounce names the honest reason, composed client-side from what the browser holds (every unauthorized
 request answers one uniform `401`, so only the client knows which credential failed): a stored **session** — or any
 server whose `totpRequired` answered true — reads "session expired — sign in again", a bare admin token reads "token
-rejected — enter a valid admin token". A failed `GET /api/auth/status` at boot means UNKNOWN, not false: a `401` on the
+rejected — enter a valid admin token" (the term is pinned — plan #84's `ui/src/glossary.ts` exports `ADMIN_TOKEN_TERM`
+= "admin token", feeding this copy, the gate subtitle/placeholder and the Security page; server log lines keep their
+own masked "admin code" wording, deliberately out of the UI sweep). A failed `GET /api/auth/status` at boot means UNKNOWN, not false: a `401` on the
 token-probe path then **re-probes** auth status before naming a rejection, and if 2FA is on the gate re-renders **with**
 the code field asking for token + code (the two exported copy constants `TOKEN_REJECTED_COPY` / `SESSION_EXPIRED_COPY`
 are shared with the Downloads/Logs tabs' raw-fetch bounces).
@@ -318,11 +323,12 @@ starting/disabled node has no serving address. `port` is the mesh admin listener
 while that listener is bound** (it binds once the node is up — an overlay-IP reassignment rebinds it — and is omitted
 while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
 — no `/dev/net/tun`, refused join, NAT/iptables failure, …). There is no `exit` sub-object: the single node IS the
-exit. Read-only — no control surface exists. The UI's "Mesh access" card renders the one node's URL line and the
+exit. Read-only — no control surface exists. The UI's "Mesh access" card (since plan #84 on the **Dashboard** tab,
+moved off Devices) renders the one node's URL line and the
 exit-capabilities line from this same object, and since plan #83 so does the dashboard's **exit node** summary tile
-(`#dash-exit`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, overlay IP as the detail line
-while up, `reason` while disabled; a failed fetch leaves the tile on its `…` placeholder — the card stays the full
-mesh-access story). Same auth gate as every other `/api` route (`401` without a valid credential — the admin token
+(`#dash-exit`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, `reason` while disabled; a
+failed fetch leaves the tile on its `…` placeholder — the card stays the full mesh-access story, and since #84 the tile
+shows no overlay IP, so the address is stated exactly once, in the card's admin URL). Same auth gate as every other `/api` route (`401` without a valid credential — the admin token
 with 2FA off, a live session with it on).
 
 ### GET /join/{token} — join page (public)
@@ -414,8 +420,12 @@ case-insensitive name or overlay-IP fragment, filtered client-side; a search mat
 the search", distinct from the zero-device state) and an **online first** toggle (default on: online → waiting to
 join → offline, stable, so creation order survives inside each group; off restores plain creation order) — the overlay
 IP cell has a kit `CopyButton`, the relative "last seen" carries the full timestamp as its `title`, and a non-revoked
-row with a node id gets a **traffic** action jumping to the dashboard's traffic table (scrolls onto the device's row
-by `nodeIdHex`, or onto the table when it has none, briefly outlined). Revoked rows — still answered here for audit —
+row with a node id gets a **traffic** action scrolling onto the per-device `#traffic` table rendered on the same
+**Devices** tab below the client list (plan #84 moved it off the Dashboard; the scroll is in-page — onto the device's
+row by `nodeIdHex`, or onto the table when it has none, briefly outlined). The table's own columns are name / status /
+overlay ip / last seen / version / actions since plan #84 — the two that left the column set, **exit traffic** (the
+`exitTraffic` map rendered per exit as `label: ↑tx ↓rx`) and **created** (`createdAtUtc` date), read in an expandable
+detail line under the row, collapsed by default. Revoked rows — still answered here for audit —
 are no longer invisible: they render in a collapsed **revoked (N)** `<details>` below the table (name + revoked
 badge + last-seen/added date), absent when there are none.
 
@@ -526,7 +536,9 @@ reason as `error`; a missing/malformed body (absent Content-Type included) → `
 settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03). The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
 change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
 1..100 / directory empty or absolute — the number inputs' min/max don't fire outside a `<form>`), so the 400 text
-stays the server's last resort rather than the operator's first message (plan #82). Response: `{ "config": { …the updated settings… } }`.
+stays the server's last resort rather than the operator's first message (plan #82); since plan #84 its body is a
+**diff** — only the fields that differ from the loaded snapshot (ProxyPage's pattern; a missing field keeps the
+server's value) — and an unchanged form toasts **nothing to save** without a request. Response: `{ "config": { …the updated settings… } }`.
 
 ### POST /api/backups — create now
 
@@ -604,7 +616,9 @@ OR a freshly typed password counts as the password), gets "a username and a pass
 not start the proxy", and an out-of-range port gets "the port must be a whole number between 1024 and 65535" (the
 same integer 1024..65535 rule `ProxyService.ValidatePort` applies). The forgotten-password dead end is named too: a
 dim hint under the password field — repeated on the one-time credential panel — says just save a new password, the
-server never asks for the previous one.
+server never asks for the previous one. Since plan #84 the tab states its scope **first**: `#proxy-status` opens with
+the line **"The proxies are available only inside the mesh (overlay address)."** (`#proxy-overlay-note`) — the
+restriction moved out of the intro paragraph to sit directly above the per-protocol listener lines it qualifies.
 
 ### Downloads — read the catalog + publish/roll back releases
 
@@ -638,7 +652,11 @@ partial sum and never fails the answer. A `ReleasePublisher` construction (serve
 process — logging `pruned stale staging dir …` (Info) or, on a dir that refuses to die, a Warn; a fresher dir may
 still be streaming and survives. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
 leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
-no delete button. Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
+public link, **upload release** first, the versions catalog, then the set-once **update source for clients** last
+(the on-but-empty catalog line points "up" at the folder pick) — and its update-source section says each thing once
+(one merged warn when the unset mesh default is itself cleartext — [downloads-endpoint → Public update
+source](../features/client-updates/downloads-endpoint.md#public-update-source)). Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 
 ### PUT /api/downloads/artifact/{version}/{name} — stage one artifact (write)
 
@@ -786,9 +804,12 @@ admin UI drives it preview-first (bounded query → confirm naming count + oldes
 
 ### GET /api/dashboard — host gauges + per-device monthly traffic
 
-The Dashboard tab's single feed (plan sqlite-storage-and-server-dashboard; ranges, minute buckets and deltas per
+The admin SPA's host + traffic feed (plan sqlite-storage-and-server-dashboard; ranges, minute buckets and deltas per
 [#6](https://github.com/idchrono/id-network/issues/6); server doc:
-[server.md](server.md#dashboard-traffic--host-metrics)):
+[server.md](server.md#dashboard-traffic--host-metrics)). The host half renders on the Dashboard tab with its 5 s
+visibility-gated polling; since plan #84 the `traffic` rows render on the **Devices** tab (the per-device `#traffic`
+table below the device list), which reads the same store slice and fires one full load per mount while it is empty —
+a failure there stays silent, and the delta/poll machinery belongs to the Dashboard alone:
 
 `GET /api/dashboard?range=1h|4h|12h[&since=<ISO-8601>]`
 

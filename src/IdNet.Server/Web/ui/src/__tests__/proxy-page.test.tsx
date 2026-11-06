@@ -52,6 +52,13 @@ describe("proxy page", () => {
 
         expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active");
         expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // enabled=false and unbound → the protocol's own line says so
+        // Plan #84: the overlay-only fact is its own statement at the status block, ahead of the listener lines it
+        // qualifies — and nowhere else, the intro no longer buries it mid-sentence.
+        const note = document.querySelector("#proxy-overlay-note")!;
+        expect(text("#proxy-overlay-note")).toContain("available only inside the mesh (overlay address)");
+        expect(document.querySelector("#proxy-status")!.contains(note)).toBe(true);
+        expect(note.compareDocumentPosition(document.querySelector("#proxy-status-socks5")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(document.body.textContent!.match(/available only inside the mesh/g)!.length).toBe(1);
         expect(text("#proxy-conn")).toBe("socks5h://alice@100.64.0.1:1080"); // no password — it is write-only on the wire
         expect(text("#proxy-http-hint")).toContain(`HTTP_PROXY=http://alice@<server-mesh-ip>:3128`); // env-var hint, never a password
         expect(document.querySelector("#proxy-pw-set")).not.toBeNull(); // hasPassword → "password set"

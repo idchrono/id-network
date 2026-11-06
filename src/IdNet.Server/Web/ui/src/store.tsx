@@ -10,6 +10,7 @@ import type { ToastItem as KitToastItem } from "@idnet/ui";
 import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
 import { createApi, type ApiFn, type AuthStatusResponse } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
+import { ADMIN_TOKEN_TERM } from "./glossary";
 
 export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works.
 // Semantics since plan server-web-2fa-totp: this key holds the admin token OR a live login SESSION token — whatever
@@ -19,7 +20,7 @@ export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a tok
 // The gate's two honest 401 reasons (plan #81 task 12/1): the server answers every unauthorized request with one
 // uniform {error}, so the copy is chosen from what the client holds — a live login session can only EXPIRE (sliding
 // TTL), while a bare admin token is simply wrong when it stops opening the API.
-export const TOKEN_REJECTED_COPY = "token rejected — enter a valid admin token"; // bare-token mode (unchanged wording)
+export const TOKEN_REJECTED_COPY = `token rejected — enter a valid ${ADMIN_TOKEN_TERM}`; // bare-token mode (wording unchanged; the term is pinned in glossary.ts)
 export const SESSION_EXPIRED_COPY = "session expired — sign in again"; // a session credential (2FA on) that stopped working
 
 // Toast items are the kit's (plan #66 P5): id + msg + isErr + the fold count, owned by @idnet/ui's useToasts.

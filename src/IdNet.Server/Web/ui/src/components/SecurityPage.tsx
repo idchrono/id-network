@@ -13,7 +13,7 @@
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
 import { useEffect, useRef, useState } from "react";
-import { Button, Card, Field, Input, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead
+import { Badge, Button, Card, Field, Input, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead; plan #84 task 06: the 2FA state word on the kit Badge (the ProxyPage password-state idiom)
 import { toCanvas } from "qrcode";
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
 import type { SecurityStatus, TotpSetupResponse } from "../api";
@@ -120,7 +120,8 @@ export default function SecurityPage() {
         <Card page>
             <h2>security</h2>
             <p id="security-status" className={status.enabled ? undefined : "warn"}>
-                {"Two-factor authentication: " + (status.enabled ? "enabled" : "disabled")}
+                {"Two-factor authentication: "}
+                <Badge tone={status.enabled ? undefined : "err"}>{status.enabled ? "enabled" : "disabled"}</Badge>
             </p>
             <p className="dim">
                 With two-factor authentication on, every login needs the admin token <em>and</em> a 6-digit code from this

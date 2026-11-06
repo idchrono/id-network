@@ -6,7 +6,10 @@ import { createRoot } from "react-dom/client";
 // Port of the server-rendered index (Downloads.cs VersionsHtml) driven by a live fetch of /downloads/manifest.json —
 // every load reads the current catalog, so a publish is visible without a restart. Wire shape: DownloadsManifest.cs
 // (camelCase). The disk cross-check stays on the serving side; this page renders what the manifest document says and
-// degrades to the empty state like DownloadsCatalog.Load never throws.
+// degrades to the empty state like DownloadsCatalog.Load never throws. NOT a 1:1 port any more (plan #84 AC4, the
+// deliberate call "noise wins over 1:1 port"): the latest release leads the page while older versions collapse behind
+// a closed-by-default "older versions" toggle, and each sha256 cell shows the admin table's 16-char prefix with the
+// full hash as the cell title plus a copy button — a visitor sees one release, not ≤3 stacked tables of 64-char hashes.
 
 type Artifact = { platform?: string; file?: string; sha256?: string; size?: number }; // DownloadArtifact, camelCase wire keys
 type VersionEntry = { version: string; artifacts?: Artifact[] };
@@ -88,6 +91,35 @@ function installNote(platform: string | null): string {
     return "download the build for your device, make it executable (chmod +x) where applicable, and run — see the client docs for setup.";
 }
 
+// The one gesture to the full hash (plan #84 AC4): the cell shows the admin table's 16-char prefix, this button puts
+// the full 64-char hash on the clipboard. The page is dependency-light by design — no kit Button/toast here — so the
+// lightest honest feedback is the button's own label flipping to "copied" once the write resolves.
+function CopySha({ sha }: { sha: string }): ReactNode {
+    const [copied, setCopied] = useState(false);
+    return <button type="button" title="copy the full sha-256" onClick={() => { void navigator.clipboard.writeText(sha).then(() => setCopied(true)); }}>{copied ? "copied" : "copy"}</button>;
+}
+
+// One release: version heading, latest badge, artifact table. Rendered for the lead release above the fold and,
+// unchanged, for every older release inside the toggle — the badge and the "your device" mark work in both areas.
+function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: string | null; visitor: string | null }): ReactNode {
+    return (
+        <section className="ver">
+            <h2>{v.version}{v.version === latest && <>{" "}<span className="badge">latest</span></>}</h2>
+            <table>
+                <tr><th>platform</th><th>file</th><th>size</th><th>sha256</th></tr>
+                {(v.artifacts ?? []).map((a) => (
+                    <tr key={`${a.platform}/${a.file}`}>
+                        <td>{a.platform}{visitor !== null && a.platform === visitor && <>{" "}<span className="badge" title="the build for the device you are reading this page on">your device</span></>}</td>
+                        <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>{/* download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers. A JSX comment, not a // one — a line comment here is a text child of the tr, visible on the page and warned about by React on every mount */}</td>
+                        <td className="num">{formatSize(a.size ?? 0)}</td>
+                        <td className="sha" title={a.sha256}>{a.sha256 && <>{a.sha256.slice(0, 16) + "…"}{" "}<CopySha sha={a.sha256} /></>}{/* 16-char prefix (plan #84 AC4, the admin DownloadsPage convention) — the full hash rides the cell title and the copy button */}</td>
+                    </tr>
+                ))}
+            </table>
+        </section>
+    );
+}
+
 export function Downloads(): ReactNode {
     const [result, setResult] = useState<CatalogResult | null>(null); // null while in flight (the vanilla page was server-rendered — no loading state)
     const [attempt, setAttempt] = useState(0); // the retry control bumps this to re-run the fetch below
@@ -108,25 +140,20 @@ export function Downloads(): ReactNode {
     if (result.kind === "empty" || result.versions.length === 0) return <p className="empty">nothing published yet</p>;
     const catalog = result;
     const visitor = detectPlatform(navigator.userAgent, navigator.platform); // per render: the tests stub navigator between mounts
+    // Latest first (plan #84 AC4): the release resolveLatest marked leads the first screen; everything older sits in
+    // one closed-by-default toggle below it — the browser's own details/summary, so the page never gets heavier here.
+    const lead = catalog.versions.find((v) => v.version === catalog.latest) ?? catalog.versions[0]; // resolveLatest guarantees latest is among the versions; the fallback only keeps this total
+    const older = catalog.versions.filter((v) => v !== lead);
 
     return (
         <>
-            {catalog.versions.map((v) => (
-                <section key={v.version} className="ver">
-                    <h2>{v.version}{v.version === catalog.latest && <>{" "}<span className="badge">latest</span></>}</h2>
-                    <table>
-                        <tr><th>platform</th><th>file</th><th>size</th><th>sha256</th></tr>
-                        {(v.artifacts ?? []).map((a) => (
-                            <tr key={`${a.platform}/${a.file}`}>
-                                <td>{a.platform}{visitor !== null && a.platform === visitor && <>{" "}<span className="badge" title="the build for the device you are reading this page on">your device</span></>}</td>
-                                <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>{/* download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers. A JSX comment, not a // one — a line comment here is a text child of the tr, visible on the page and warned about by React on every mount */}</td>
-                                <td className="num">{formatSize(a.size ?? 0)}</td>
-                                <td className="sha" title={a.sha256}>{a.sha256}</td>
-                            </tr>
-                        ))}
-                    </table>
-                </section>
-            ))}
+            <VersionSection v={lead} latest={catalog.latest} visitor={visitor} />
+            {older.length > 0 && (
+                <details id="downloads-older">
+                    <summary>older versions ({older.length})</summary>
+                    {older.map((v) => <VersionSection key={v.version} v={v} latest={catalog.latest} visitor={visitor} />)}
+                </details>
+            )}
             <p id="downloads-install-note" className="dim">{installNote(visitor)}</p>
         </>
     );
