@@ -104,6 +104,33 @@ internal static class ClientsEndpoints
             return o.Clients.RevokeClient(clientId) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
         });
 
+        // Rename (plan #83 item 4): control-plane metadata only — the persisted record's name changes (the UI label and
+        // the DNS label of the NEXT registration); the node identity and the live session are untouched, and the live
+        // device keeps answering under the name it registered with until it rejoins. 204 like DELETE (the UI refetches
+        // the list); token-gated exactly like every other verb on the route.
+        app.MapPatch("/api/clients/{clientId}", async (HttpContext ctx, string clientId) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            ClientBody? body;
+            try { body = await ctx.Request.ReadFromJsonAsync<ClientBody>(ApiResults.Json); }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type or malformed JSON → the existing 400 below, not a 500
+            var name = body?.Name?.Trim() ?? "";
+            if (!NetworkInfo.IsSafeLabel(name))
+            {
+                return ApiResults.Err(ctx, "'name' must be a DNS-safe label: a-z, 0-9 and '-' (1..32 chars, no leading/trailing '-')", StatusCodes.Status400BadRequest);
+            }
+
+            try { o.Clients.RenameClient(clientId, name); }
+            catch (KeyNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); } // unknown id (KNFE derives from InvalidOperationException — catch order matters)
+            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // revoked: audit row stays as-is
+            catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, e.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase) ? StatusCodes.Status409Conflict : StatusCodes.Status400BadRequest); }
+            return Results.NoContent();
+        });
+
         // Re-issue (plan #81 item 4): a fresh working link for a client that has NEVER connected — its spent, lost or
         // expired link was the only copy and the device never joined. A live pending link for the client is burned and
         // replaced in place (same config); otherwise its never-used node keypair is rotated and a link minted for the

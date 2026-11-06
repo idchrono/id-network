@@ -11,14 +11,32 @@
 // cache was LOADED for (range=<loadedRangeHours>h), not the selected one, so after narrowing the wider cache stays
 // trimmed and re-widening up to it costs nothing. Polls every 5 s, only while this tab is mounted and the document is
 // visible — no SSE event exists for these numbers, so polling is the sibling pattern.
+// Plan #83 item 1: a mesh-summary strip above the host section answers the landing-page question without tab switches —
+// devices online/total from the store's SSE-fed clients (revoked excluded, ClientsTable's filter), exit-node state on
+// the same 30 s /api/server/mesh poll MeshAccessCard runs, server uptime from the auth-status probe advanced against
+// its receivedAt. Summary numbers only on kit StatTiles — 4/4 moves the full cards, these complement, never duplicate.
+// Plan #83 item 2: history buckets with no value pass null to the Sparkline, which breaks the polyline at holes —
+// a missing bucket is a gap, not a cliff to zero (peaks keep zero-coalescing; only the plotted series changed).
 import { useEffect, useRef, useState } from "react";
 import { Button, Card, ChipGroup, EmptyState, SectionHead, Sparkline, StatTile, Table, fmtBytes, relTime, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead, the table cells on kit Tr/Td inside a Card page strip (decision 3); P5: the traffic table shell is kit Table, totals row in its foot slot
-import type { DashboardHost, DashboardHostPoint, DashboardResponse, TrafficDeviceRow, TrafficMonthSide } from "../types";
+import type { DashboardHost, DashboardHostPoint, DashboardResponse, MeshStatus, TrafficDeviceRow, TrafficMonthSide } from "../types";
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
 
 const POLL_MS = 5_000; // the server samples the host every 5 s — polling faster would only re-read the same bucket
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
+const EXIT_STATE: Record<MeshStatus["state"], string> = { up: "up", starting: "joining", disabled: "disabled" }; // exit-node tile copy (plan #83 item 1)
+
+// Human uptime for the tile (plan #83 item 1): "3 d 4 h", "4 h 12 m" under a day, "7 m" under an hour.
+function fmtUptime(totalSeconds: number): string {
+    const sec = Math.max(0, Math.floor(totalSeconds));
+    const d = Math.floor(sec / 86_400);
+    const h = Math.floor((sec % 86_400) / 3_600);
+    const m = Math.floor((sec % 3_600) / 60);
+    if (d > 0) return `${d} d ${h} h`;
+    if (h > 0) return `${h} h ${m} m`;
+    return `${m} m`;
+}
 
 export default function DashboardPage() {
     const { api, store, setRange, setTab, applyFull, applyDelta } = useAdmin();
@@ -28,6 +46,30 @@ export default function DashboardPage() {
     // While data exists it also drives the stale line in the host head (plan #81 task 06) — numbers stay, but the
     // page says out loud they are no longer fresh and why.
     const [reason, setReason] = useState<string | null>(null);
+
+    // Exit-node tile (plan #83 item 1): GET /api/server/mesh on MeshAccessCard's exact cadence — mount + 30 s, live
+    // guard — no SSE event exists for node state, so the tile keeps polling too. It reads only the state word (the
+    // card stays the full mesh-access story: URL, copy button, stale line); a failed fetch leaves the tile on "…".
+    const [mesh, setMesh] = useState<MeshStatus | null>(null);
+    useEffect(() => {
+        let live = true;
+        const load = (): void => {
+            void api<MeshStatus>("/api/server/mesh").then(
+                (d) => {
+                    if (live) setMesh(d);
+                },
+                () => {
+                    /* no answer yet — the tile keeps its placeholder until one lands */
+                },
+            );
+        };
+        load();
+        const t = setInterval(load, 30_000);
+        return () => {
+            live = false;
+            clearInterval(t);
+        };
+    }, [api]);
 
     // Live mirrors for the polling effect, whose deps are only [api, rangeHours]: the store's action identities change
     // with every store update, and the cache is also advanced eagerly below so a tick never reads a pre-render value.
@@ -105,8 +147,24 @@ export default function DashboardPage() {
     const history = trimHistory(dash.history, data.generatedAtUtc, rangeHours, bucketSeconds);
 
     const traffic = data.traffic ?? { currentMonth: "", previousMonth: "", rows: [] }; // defensive: partial payloads never blank the page
+
+    // Mesh-summary strip values (plan #83 item 1): devices counted from the store (revoked excluded from total — the
+    // same filter ClientsTable shows), uptime = the probe's snapshot advanced by the time since it landed (the store
+    // keeps receivedAt; every 5 s poll re-renders and refreshes the figure).
+    const active = store.clients.filter((c) => !c.revoked);
+    const online = active.filter((c) => c.online).length;
+    const auth = store.authStatus;
+    const uptimeText = auth != null && auth.uptimeSeconds != null ? fmtUptime(auth.uptimeSeconds + (Date.now() - auth.receivedAt) / 1000) : "…";
     return (
         <section className="dashboard">
+            <div className="dash-grid mesh-summary">
+                <StatTile stacked id="dash-devices" label="devices" value={`${online} online / ${active.length} total`} />
+                <StatTile stacked id="dash-exit" label="exit node" value={(mesh && EXIT_STATE[mesh.state]) ?? "…"}>
+                    {mesh?.state === "up" && mesh.overlayIp != null && <p className="dim dash-detail">{mesh.overlayIp}</p>}
+                    {mesh?.state === "disabled" && mesh.reason != null && <p className="dim dash-detail">{mesh.reason}</p>}
+                </StatTile>
+                <StatTile stacked id="dash-uptime" label="server uptime" value={uptimeText} />
+            </div>
             <SectionHead
                 title="host"
                 actions={
@@ -200,10 +258,10 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
     return (
         <div className="dash-grid">
             <StatTile stacked id="dash-cpu" label="cpu" value={pct(host.cpuPct)}>
-                <Sparkline series={[{ data: hist.map((s) => s.cpuPct ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`cpu % ${over} — peak ${peakCpu.toFixed(1)}%`} />
+                <Sparkline series={[{ data: hist.map((s) => s.cpuPct ?? null) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`cpu % ${over} — peak ${peakCpu.toFixed(1)}%`} />
             </StatTile>
             <StatTile stacked id="dash-ram" label="memory" value={`${fmtBytes(host.ramUsedBytes)} / ${fmtBytes(host.ramTotalBytes)}`}>
-                <Sparkline series={[{ data: hist.map((s) => s.ramUsedBytes ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`ram used ${over} — peak ${fmtBytes(peakRam)}`} />
+                <Sparkline series={[{ data: hist.map((s) => s.ramUsedBytes ?? null) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`ram used ${over} — peak ${fmtBytes(peakRam)}`} />
             </StatTile>
             {/* Plan #8: cloned from memory. Total 0 = the host has no swap (said plainly, no value and no sparkline); total
                 unknown (null/omitted) renders "— / —" like the other null gauges, also without a sparkline. */}
@@ -214,7 +272,7 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
             ) : (
                 <StatTile stacked id="dash-swap" label="swap" value={`${fmtBytes(host.swapUsedBytes)} / ${fmtBytes(host.swapTotalBytes)}`}>
                     {host.swapTotalBytes != null && (
-                        <Sparkline series={[{ data: hist.map((s) => s.swapUsedBytes ?? 0) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`swap used ${over} — peak ${fmtBytes(peakSwap)}`} />
+                        <Sparkline series={[{ data: hist.map((s) => s.swapUsedBytes ?? null) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`swap used ${over} — peak ${fmtBytes(peakSwap)}`} />
                     )}
                 </StatTile>
             )}

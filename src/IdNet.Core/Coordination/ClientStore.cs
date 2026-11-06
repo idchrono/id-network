@@ -166,6 +166,38 @@ public sealed class ClientStore : IClientAdmin
         return true;
     }
 
+    /// <summary>Rename (plan #83, see <see cref="IClientAdmin.RenameClient"/>): rewrites the persisted record's Name and
+    /// nothing else — the node keypair, assigned IP and revocation flag are untouched, so the client keeps registering
+    /// with its proven identity and the live session (and the DNS name assigned at its first appearance) keeps running;
+    /// clients.json feeds the next registration and the management projections, never the running registry. Same name
+    /// validation and active-uniqueness rules as <see cref="CreateClient"/>; renaming to the name the record already
+    /// holds is a no-op success (a row never collides with itself).</summary>
+    public void RenameClient(string clientId, string name)
+    {
+        if (!NetworkInfo.IsSafeLabel(name))
+        {
+            throw new ArgumentException($"client name '{name}' is not a safe DNS label (want a-z, 0-9 and '-', 1..32 chars)");
+        }
+
+        lock (_gate)
+        {
+            var row = _rows.FirstOrDefault(r => r.ClientId == clientId)
+                ?? throw new KeyNotFoundException($"unknown client '{clientId}'");
+            if (row.Revoked)
+            {
+                throw new InvalidOperationException($"client '{clientId}' was revoked — its record stays as-is for the audit trail and cannot be renamed");
+            }
+
+            if (_rows.Any(r => !r.Revoked && r.ClientId != clientId && string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new ArgumentException($"a client named '{name}' already exists (revoke it first)");
+            }
+
+            row.Name = name; // metadata-only: the identity columns (nodeIdHex, pubKeyHex) are never touched
+            PersistLocked();
+        }
+    }
+
     /// <summary>Re-issue support (plan #81, see <see cref="IClientAdmin.RotateClientIdentity"/>): replaces a
     /// NEVER-CONNECTED client's node keypair in place — same clientId, name and created date, fresh identity — and
     /// returns the new one-time config. Refused (<see cref="InvalidOperationException"/>) when the record is revoked

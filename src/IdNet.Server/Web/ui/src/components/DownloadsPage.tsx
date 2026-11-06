@@ -333,6 +333,7 @@ export default function DownloadsPage() {
     if (!data) return <Card page><p className="dim">loading…</p></Card>;
 
     const publicLink = sourceLink || `${window.location.origin}/downloads/`; // pin > announced default > this page's own root
+    const staging = data.staging ?? []; // plan #83 item 7: interrupted-upload debris reported under the versions table (absent on older answers)
 
     return (
         <Card page>
@@ -437,6 +438,13 @@ export default function DownloadsPage() {
                                     )}
                             </Table>
                         </TableWrap>
+                    )}
+                    {/* plan #83 item 7 — interrupted uploads leave <dl-dir>/.staging-* dirs the catalog never shows; the
+                        server prunes ones older than a day on restart, so the line reports and explains, no delete button */}
+                    {staging.length > 0 && (
+                        <p className="dim" id="dl-staging">
+                            {`staged leftovers: ${staging.map((s) => `${s.version} (${fmtBytes(s.sizeBytes)})`).join(" · ")} — interrupted uploads; folders older than a day are pruned automatically on restart`}
+                        </p>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on */}
                     <UpdateSourceSection onEffectiveUrl={setSourceLink} />

@@ -46,6 +46,8 @@ export function createApi(getToken: () => string | null, onUnauthorized: () => v
 
 export interface AuthStatusResponse {
     totpRequired: boolean; // true once TOTP is enabled: the raw admin token alone no longer opens any other endpoint
+    version?: string; // server build stamp (plan #83 item 1) — the header's #ver string; absent on pre-#83 servers
+    uptimeSeconds?: number; // whole seconds since the server process started (plan #83 item 1) — the dashboard uptime tile
 }
 
 // GET /api/auth/status — public, secret-free. A failure means UNKNOWN, not false: the gate keeps its token-only

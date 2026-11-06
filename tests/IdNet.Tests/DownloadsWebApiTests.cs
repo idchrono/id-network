@@ -10,9 +10,10 @@ namespace IdNet.Tests;
 
 /// <summary>The /api/downloads surface (plan client-auto-update) over real HTTP, against a fixture downloads dir in
 /// the temp space: Bearer auth 401s, the response shape ({enabled, dir, versions[{version, latest, artifacts[
-/// {platform,file,sha256,size}]}]}) with newest-first ordering and the latest marker, sha256/size verbatim from the
-/// manifest (here: real hashes of the fixture bytes), a manifest entry without its file on disk dropped by the
-/// catalog cross-check, and the empty/off states.</summary>
+/// {platform,file,sha256,size}]}], staging[{version,sizeBytes}] (plan #83 item 7)}) with newest-first ordering and
+/// the latest marker, sha256/size verbatim from the manifest (here: real hashes of the fixture bytes), a manifest
+/// entry without its file on disk dropped by the catalog cross-check, the staging leftovers of an interrupted upload
+/// (empty array when none), and the empty/off states.</summary>
 public class DownloadsWebApiTests : IAsyncLifetime
 {
     private const string Token = "downloads-web-test-token";
@@ -112,7 +113,10 @@ public class DownloadsWebApiTests : IAsyncLifetime
         Assert.True(d.TryGetProperty("enabled", out var enabled));
         Assert.True(enabled.GetBoolean());
         Assert.Equal(_dlDir, d.GetProperty("dir").GetString());
-        Assert.Equal(3, d.EnumerateObject().Count());
+        Assert.Equal(4, d.EnumerateObject().Count());
+
+        // no leftovers in the fixture dir: the additive staging field is present and empty (never absent-breaking)
+        Assert.Empty(d.GetProperty("staging").EnumerateArray());
 
         var versions = d.GetProperty("versions");
         Assert.Equal(2, versions.GetArrayLength());
@@ -144,6 +148,43 @@ public class DownloadsWebApiTests : IAsyncLifetime
         Assert.Equal(OldVersion, v1.GetProperty("version").GetString());
         Assert.False(v1.GetProperty("latest").GetBoolean());
         Assert.Equal(2, v1.GetProperty("artifacts").GetArrayLength());
+    }
+
+    // ---- staging leftovers (plan #83 item 7) --------------------------------------------------
+
+    [Fact]
+    public async Task Get_Downloads_Reports_Staging_Leftovers_With_Version_And_Size()
+    {
+        // The disk shape after an interrupted upload: <dl-dir>/.staging-<version>/ with partial bytes (nested dirs
+        // included — sizeBytes sums recursively) and a stray whose suffix is no release stamp, reported raw.
+        var staging = Path.Combine(_dlDir, ".staging-" + NewVersion);
+        Directory.CreateDirectory(Path.Combine(staging, "parts"));
+        File.WriteAllBytes(Path.Combine(staging, "idnet-client-linux-x64"), new byte[1000]);
+        File.WriteAllBytes(Path.Combine(staging, "parts", "part-2"), new byte[250]);
+        var stray = Path.Combine(_dlDir, ".staging-wip-upload");
+        Directory.CreateDirectory(stray);
+        File.WriteAllBytes(Path.Combine(stray, "idnet-client-mac"), new byte[40]);
+        try
+        {
+            using var res = await _http.SendAsync(Req(HttpMethod.Get, "/api/downloads"));
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var d = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement;
+
+            var entries = d.GetProperty("staging").EnumerateArray().ToList();
+            Assert.Equal(2, entries.Count);
+
+            // release stamps newest-first first, raw suffixes after; the leftover bytes are visible to the admin now
+            Assert.Equal(NewVersion, entries[0].GetProperty("version").GetString());
+            Assert.Equal(1250L, entries[0].GetProperty("sizeBytes").GetInt64());
+            Assert.Equal(2, entries[0].EnumerateObject().Count());
+            Assert.Equal("wip-upload", entries[1].GetProperty("version").GetString());
+            Assert.Equal(40L, entries[1].GetProperty("sizeBytes").GetInt64());
+        }
+        finally
+        {
+            Directory.Delete(staging, recursive: true);
+            Directory.Delete(stray, recursive: true);
+        }
     }
 
     // ---- empty / off states -----------------------------------------------------------------

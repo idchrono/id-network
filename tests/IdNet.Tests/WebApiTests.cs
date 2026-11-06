@@ -688,6 +688,20 @@ public class WebApiTests : IAsyncLifetime
         Assert.DoesNotContain("app.js", html); // the vanilla siblings are gone from the served page
     }
 
+    [Fact]
+    public async Task Favicon_Is_Served_As_A_Valid_Icon()
+    {
+        // Browsers request /favicon.ico on every page load — until plan #83 item 8 that was a silent 404 on every
+        // start. The icon rides the same embedded flat catch-all as the index, so the browser gets a real image.
+        using var res = await SendAsync(HttpMethod.Get, "/favicon.ico");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("image/x-icon", res.Content.Headers.ContentType?.MediaType);
+        var bytes = await res.Content.ReadAsByteArrayAsync();
+        Assert.NotEmpty(bytes);
+        Assert.Equal(new byte[] { 0x00, 0x00, 0x01, 0x00 }, bytes[..4]); // ICONDIR: reserved 0, type 1 (icon)
+        Assert.True(BitConverter.ToUInt16(bytes, 4) >= 1); // ICONDIRENTRY.wCount — at least one image entry
+    }
+
     /// <summary>In-memory IClientAdmin (plan SPLIT T1) for the web tests: mirrors ClientStore's semantics — name
     /// uniqueness among active clients, idempotent revoke, one-time config with a REAL keypair so the node id the
     /// server will expect matches what the web layer joins presence on.</summary>

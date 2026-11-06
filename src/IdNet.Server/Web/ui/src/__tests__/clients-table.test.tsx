@@ -8,7 +8,13 @@
 //      re-issue endpoint and feeds the AddClientResponse into the DeviceAddedCard, while a server 409 lands in the
 //      sticky error toast instead of a card;
 //   4. plan #82 task 01: the never-joined row reads "waiting to join" (seen rows keep online/offline), and the
-//      zero-device empty state is a "+ add device" button that opens the add-device card.
+//      zero-device empty state is a "+ add device" button that opens the add-device card;
+//   5. plan #83 items 3 + 5: the toolbar (search by name/IP fragment, online-first sort with its toggle), the kit
+//      CopyButton on the overlay IP, the full-timestamp "last seen" title, the row's traffic jump onto the
+//      dashboard's traffic table, and the collapsed revoked block fed from the same store rows;
+//   6. plan #83 item 4: the rename row action — the prefilled card PATCHes /api/clients/{id} (task 06), the 204
+//      closes it and the refetched list carries the new name, a 409 surfaces the server's message in the sticky
+//      error toast while the row keeps its old name, and a revoked device renders no rename action.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +33,7 @@ afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
     delete (document as { visibilityState?: unknown }).visibilityState; // drop any own-property override → jsdom's "visible"
+    delete (document as { execCommand?: unknown }).execCommand; // drop any own-property copy stub → jsdom's unimplemented original
 });
 
 // A canned fetch answer — the same shape stubServer hands back (api() reads .status/.ok/.json).
@@ -187,11 +194,12 @@ describe("waiting-to-join state and empty-state CTA (plan #82 task 01)", () => {
 
     it("renders the never-seen row as waiting to join while seen rows keep online/offline", async () => {
         const { view } = await bootDevices({ "/api/clients": { clients: [JOINED, SEEN_OFFLINE, WAITING] } });
+        // plan #83 item 3: rows render online-first by default, so the never-joined row precedes the seen-then-off one.
         const cells = statusCells(view);
         expect(cells[0].textContent).toBe(" online"); // the joined laptop keeps the plain kit cell
-        expect(cells[1].textContent).toBe(" offline"); // seen-then-off is still offline — not relabelled
-        expect(cells[2].textContent).toContain("waiting to join"); // never joined: the distinct state instead of "offline"…
-        expect(cells[2].textContent).not.toContain("offline"); // …so the two states are no longer indistinguishable
+        expect(cells[1].textContent).toContain("waiting to join"); // never joined: the distinct state instead of "offline"…
+        expect(cells[1].textContent).not.toContain("offline"); // …so the two states are no longer indistinguishable
+        expect(cells[2].textContent).toBe(" offline"); // seen-then-off is still offline — not relabelled
     });
 
     it("shows a + add device button on the zero-device table; clicking it opens the add-device card", async () => {
@@ -204,5 +212,208 @@ describe("waiting-to-join state and empty-state CTA (plan #82 task 01)", () => {
         fireEvent.click(btn);
         await settle();
         expect(document.querySelector("#modal-card h2")?.textContent).toBe("add device"); // the same card the head button opens
+    });
+});
+
+// Plan #83 items 3 + 5 — the devices-table toolbar (search by name/IP fragment + online-first sort with its toggle),
+// the kit CopyButton on the overlay IP with the execCommand fallback carrying the real bytes (the add-device-flow
+// clipboard probe), the full-timestamp "last seen" title, the per-row traffic jump that switches to the dashboard
+// and lands the highlight on the device's traffic row, and the collapsed revoked block fed from the same store
+// rows. All driven through the real App + store against fakeServer.
+describe("devices table tools (plan #83 items 3 + 5)", () => {
+    const OFFLINE: ClientRow = { clientId: "c-off", name: "tablet", nodeIdHex: "cc03", online: false, overlayIp: "100.64.0.5", lastSeenUtc: "2026-01-15T11:00:00.000Z" };
+    const REVOKED: ClientRow = { clientId: "c-rev", name: "oldphone", nodeIdHex: "ee05", revoked: true, overlayIp: "100.64.0.9", lastSeenUtc: "2026-01-10T09:00:00.000Z" };
+
+    const clientNames = (): string[] =>
+        [...document.querySelectorAll("#clients tbody tr td.name")].map((td) => td.textContent?.replace(/(exit|tcp)$/, "").trim() ?? "");
+    const rowFor = (name: string): HTMLTableRowElement => {
+        const row = [...document.querySelectorAll<HTMLTableRowElement>("#clients tbody tr")].find((r) => r.querySelector("td.name")?.textContent?.includes(name));
+        if (!row) throw new Error(`no client row named "${name}"`);
+        return row;
+    };
+    const rowButton = (row: Element, label: string): HTMLButtonElement | undefined =>
+        [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+
+    it("search filters by name or overlay-ip fragment case-insensitively; clearing restores every row", async () => {
+        await bootDevices({ "/api/clients": { clients: [JOINED, OFFLINE, WAITING] } }); // online, offline, waiting
+        const search = document.getElementById("clients-search") as HTMLInputElement;
+        expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // no query, online-first: online → waiting → offline
+
+        fireEvent.change(search, { target: { value: "pho" } }); // name fragment
+        expect(clientNames()).toEqual(["phone"]);
+        fireEvent.change(search, { target: { value: "PHO" } }); // case-insensitive
+        expect(clientNames()).toEqual(["phone"]);
+        fireEvent.change(search, { target: { value: "64.0.5" } }); // overlay-ip fragment → the offline tablet
+        expect(clientNames()).toEqual(["tablet"]);
+        fireEvent.change(search, { target: { value: "zzz" } });
+        expect(clientNames()).toEqual([]); // nothing matches
+        expect(document.getElementById("clients-empty")?.textContent).toContain("no devices match the search");
+
+        fireEvent.change(search, { target: { value: "" } });
+        expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // cleared → all rows back
+    });
+
+    it("renders online rows first by default and keeps creation order within each group; the toggle restores it", async () => {
+        await bootDevices({ "/api/clients": { clients: [OFFLINE, JOINED, WAITING] } }); // API order: offline, online, waiting
+        expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // online-first: online → waiting → offline
+        const toggle = document.getElementById("clients-online-first") as HTMLInputElement;
+        expect(toggle.checked).toBe(true); // default ON
+        fireEvent.click(toggle);
+        expect(clientNames()).toEqual(["tablet", "laptop", "phone"]); // off → the raw API/creation order
+    });
+
+    it("copies the overlay IP through the kit CopyButton and exposes the full last-seen timestamp as its title", async () => {
+        await bootDevices(); // JOINED: overlayIp 100.64.0.2, lastSeen 2026-01-15T11:59Z
+        expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined(); // jsdom = plain-http → execCommand fallback
+        let copied = "";
+        document.execCommand = vi.fn(() => {
+            copied = document.querySelector("textarea")?.value ?? ""; // the fallback's off-screen textarea, read at copy time
+            return true;
+        });
+        const copy = rowButton(rowFor("laptop"), "copy");
+        if (!copy) throw new Error("the overlay-ip cell renders no copy control");
+        fireEvent.click(copy);
+        await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
+        expect(copied).toBe("100.64.0.2"); // the exact IP went to the clipboard
+        expect(copy.textContent).toBe("copied"); // the kit's 1500 ms flip label
+
+        const seen = rowFor("laptop").querySelector("td[data-label='last seen']");
+        expect(seen?.getAttribute("title")).toBe(new Date("2026-01-15T11:59:00.000Z").toLocaleString()); // full local timestamp
+    });
+
+    it("the traffic action switches to the dashboard and highlights the device's traffic row by nodeIdHex", async () => {
+        // Seed the dashboard so the device's node id has a traffic row to land on (DashboardPage keys rows by
+        // nodeIdHex and its name cell carries title=nodeIdHex — the anchor showTraffic scrolls/highlights).
+        const dash = {
+            generatedAtUtc: "2026-01-15T12:00:00.000Z",
+            traffic: {
+                currentMonth: "2026-01",
+                previousMonth: "2025-12",
+                rows: [
+                    { nodeIdHex: "aa01", name: "laptop", current: { txBytes: 100, rxBytes: 200, exitTxBytes: 0, exitRxBytes: 0 }, previous: { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 } },
+                    { nodeIdHex: "ffff", name: "other", current: { txBytes: 1, rxBytes: 1, exitTxBytes: 0, exitRxBytes: 0 }, previous: { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 } },
+                ],
+            },
+        };
+        await bootDevices({ "/api/clients": { clients: [JOINED] }, "/api/dashboard": dash }); // JOINED.nodeIdHex === "aa01"
+        const traffic = rowButton(rowFor("laptop"), "traffic");
+        if (!traffic) throw new Error("the device row renders no traffic action");
+        expect(document.querySelector(".dashboard")).toBeNull(); // still on the Devices tab
+        fireEvent.click(traffic);
+        await settle(); // setTab("dashboard") re-renders; the highlight lands one macrotask later, with the scroll
+        expect(document.querySelector(".dashboard")).not.toBeNull(); // the dashboard tab is now active
+        const landed = document.querySelector('#traffic td[title="aa01"]')?.closest("tr") as HTMLTableRowElement | undefined;
+        if (!landed) throw new Error("the device's traffic row (td title=aa01) is missing");
+        expect(landed.style.outline).not.toBe(""); // that row is highlighted
+        expect(document.querySelector("#traffic td[title='ffff']")?.closest("tr")?.style.outline ?? "").toBe(""); // the other row is not
+    });
+
+    it("collapses revoked devices into a dated <details> block, absent from the table", async () => {
+        await bootDevices({ "/api/clients": { clients: [JOINED, REVOKED] } });
+        expect(clientNames()).toEqual(["laptop"]); // the revoked row never enters the visible table
+        const box = document.getElementById("clients-revoked");
+        if (!box) throw new Error("no revoked <details> block rendered");
+        expect(box.tagName).toBe("DETAILS");
+        expect((box as HTMLDetailsElement).open).toBe(false); // collapsed by default
+        expect(box.querySelector("summary")?.textContent).toBe("revoked (1)");
+        expect(box.textContent).toContain("oldphone");
+        expect(box.textContent).toContain(new Date("2026-01-10T09:00:00.000Z").toLocaleDateString()); // the date it carries
+    });
+
+    it("renders no revoked block when no device is revoked", async () => {
+        await bootDevices({ "/api/clients": { clients: [JOINED] } });
+        expect(document.getElementById("clients-revoked")).toBeNull(); // zero revoked → section absent
+    });
+});
+
+// Plan #83 item 4 — the rename row action: the ghost "rename" opens the kit card prefilled with the current name;
+// OK PATCHes /api/clients/{id} {name} (task 06) — the 204 closes the card and the loadClients() refetch lands the
+// name the (mutated) fake-server list now carries, the endpoint's own 409 message surfaces in the sticky error
+// toast while the row keeps its old name, the empty-name guard keeps a blank PATCH off the wire (the server 400s
+// it too), and the revoked audit block renders no rename action.
+describe("rename device (plan #83 item 4)", () => {
+    const REVOKED: ClientRow = { clientId: "c-rev", name: "oldphone", nodeIdHex: "ee05", revoked: true, overlayIp: "100.64.0.9", lastSeenUtc: "2026-01-10T09:00:00.000Z" };
+
+    const rowButton = (row: Element, label: string): HTMLButtonElement | undefined =>
+        [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
+    const rowFor = (name: string): HTMLTableRowElement => {
+        const row = [...document.querySelectorAll<HTMLTableRowElement>("#clients tbody tr")].find((r) => r.querySelector("td.name")?.textContent?.includes(name));
+        if (!row) throw new Error(`no client row named "${name}"`);
+        return row;
+    };
+    const clickRowAction = (row: Element, label: string): void => {
+        const btn = rowButton(row, label);
+        if (!btn) throw new Error(`the row renders no "${label}" action`);
+        fireEvent.click(btn);
+    };
+    const modalInput = (): HTMLInputElement => {
+        const i = document.querySelector<HTMLInputElement>("#modal-card input");
+        if (!i) throw new Error("the rename card renders no name input");
+        return i;
+    };
+    const modalButton = (label: string): HTMLButtonElement => {
+        const b = [...document.querySelectorAll<HTMLButtonElement>("#modal-card button")].find((x) => x.textContent === label);
+        if (!b) throw new Error(`the card renders no "${label}" button`);
+        return b;
+    };
+
+    it("renames through the row action: exactly PATCH /api/clients/{id} {name}; the refreshed table shows the new name", async () => {
+        // A live list behind both verbs: every GET answers a fresh snapshot (the client only ever sees what a
+        // refetch carries), and the PATCH persists into it exactly like the task-06 endpoint — mutate, answer 204.
+        const rows = [JOINED, WAITING].map((r) => ({ ...r }));
+        const { fetchMock } = await bootDevices({ "/api/clients": { clients: rows } }, (path, init) => {
+            if (path === "/api/clients/c-joined" && init?.method === "PATCH") {
+                const { name } = JSON.parse(String(init.body)) as { name: string };
+                rows[0] = { ...rows[0], name }; // persisted — the next GET answers the renamed list
+                return jsonResponse(204, undefined); // Results.NoContent(): no body, api() must not parse one
+            }
+            if (path === "/api/clients" && !init?.method) return jsonResponse(200, { clients: rows.map((r) => ({ ...r })) });
+            return undefined;
+        });
+
+        clickRowAction(rowFor("laptop"), "rename");
+        await settle();
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("rename laptop"); // the card names its device…
+        expect(modalInput().value).toBe("laptop"); // …and opens prefilled — the operator edits the name, never retypes it
+
+        fireEvent.change(modalInput(), { target: { value: "   " } });
+        fireEvent.click(modalButton("OK")); // the client-side empty guard…
+        expect(document.querySelector("#modal-card p.error")?.textContent).toContain("cannot be empty");
+        expect(fetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "PATCH")).toBe(false); // …keeps a blank name off the wire (the endpoint 400s it)
+
+        fireEvent.change(modalInput(), { target: { value: "workstation" } });
+        fireEvent.click(modalButton("OK"));
+        await waitFor(() => expect(document.querySelector("#modal-card")).toBeNull()); // the 204 closed the card
+        const patch = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === "PATCH");
+        if (!patch) throw new Error("OK sent no PATCH");
+        expect(String(patch[0])).toBe("/api/clients/c-joined"); // the exact path, id encoded through the shared api() wrapper
+        expect(JSON.parse(String((patch[1] as RequestInit).body))).toEqual({ name: "workstation" }); // the exact { name } body
+        expect(document.querySelector("#toasts")?.textContent).toContain("rename workstation");
+        await waitFor(() => expect(rowFor("workstation")).toBeDefined()); // the loadClients() refetch landed the new name…
+        expect(document.querySelector("#clients tbody")?.textContent).not.toContain("laptop"); // …and the old one is gone — the list, not the DOM, carries it
+    });
+
+    it("surfaces a 409 as the sticky error toast with the server's message and keeps the row's old name", async () => {
+        await bootDevices({}, (path, init) =>
+            path === "/api/clients/c-joined" && init?.method === "PATCH"
+                ? jsonResponse(409, { error: "a client named 'phone' already exists (revoke it first)" }) // ClientStore.RenameClient's own copy
+                : undefined,
+        );
+        clickRowAction(rowFor("laptop"), "rename");
+        await settle();
+        fireEvent.change(modalInput(), { target: { value: "phone" } });
+        fireEvent.click(modalButton("OK"));
+        await waitFor(() => expect(document.querySelector("#toasts .toast.err")?.textContent).toContain("a client named 'phone' already exists"));
+        expect(rowFor("laptop")).toBeDefined(); // the row still carries its old name — a refusal renames nothing…
+        expect(document.querySelector("#modal-card")).not.toBeNull(); // …and the card stays open for a corrected name
+    });
+
+    it("renders the rename action on non-revoked rows; the revoked audit block offers none", async () => {
+        await bootDevices({ "/api/clients": { clients: [JOINED, REVOKED] } });
+        expect(rowButton(rowFor("laptop"), "rename")).toBeDefined(); // every live row gets the action…
+        const box = document.getElementById("clients-revoked");
+        if (!box) throw new Error("the revoked <details> block is gone");
+        expect(box.textContent).toContain("oldphone"); // the revoked device lives in the audit block…
+        expect([...box.querySelectorAll("button")].some((b) => b.textContent === "rename")).toBe(false); // …which renders no rename action
     });
 });

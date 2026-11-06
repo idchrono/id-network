@@ -358,4 +358,55 @@ public class ClientStoreTests
         Assert.Null(subnet.OffsetOf("192.168.1.1")); // outside subnet
         Assert.Null(subnet.OffsetOf("not-an-ip"));
     }
+
+    [Fact]
+    public void Rename_Persists_Survives_Reload_And_Frees_The_Old_Name()
+    {
+        // The rename use case (plan #83): an admin renames a device and the record comes back renamed after a server
+        // restart (reload of the same clients.json) with its identity intact — metadata-only, the client can still register.
+        var path = TempPath();
+        try
+        {
+            var store = NewStore(path);
+            IClientAdmin admin = store;
+            var cfg = admin.CreateClient("phone", "vps.example.com");
+            var nodeIdBefore = Assert.Single(store.GetClients(), r => r.ClientId == cfg.ClientId).NodeIdHex;
+
+            admin.RenameClient(cfg.ClientId!, "phone"); // the name it already holds: a no-op success, never a self-collision
+            admin.RenameClient(cfg.ClientId!, "nanas-phone");
+            Assert.Equal("nanas-phone", Assert.Single(store.GetClients(), r => r.ClientId == cfg.ClientId).Name);
+
+            var reloaded = NewStore(path); // the restart AC: same file, fresh store
+            var record = Assert.Single(reloaded.GetClients());
+            Assert.Equal("nanas-phone", record.Name);
+            Assert.Equal(nodeIdBefore, record.NodeIdHex); // the rename never touched the identity
+            Assert.NotNull(reloaded.FindByNodeId(record.NodeIdHex)); // the registration lookup still finds the client
+
+            // The old name is free again: an active client's rename releases it for reuse by "Add device".
+            var fresh = store.CreateClient("phone", "vps.example.com");
+            Assert.NotEqual(cfg.ClientId, fresh.ClientId);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Rename_Refuses_Duplicate_Active_Name_Unknown_Id_And_Revoked_Record()
+    {
+        var store = NewStore(null);
+        IClientAdmin admin = store;
+        var a = CreateIn(store, "alpha");
+        CreateIn(store, "beta");
+        var b = Assert.Single(store.GetClients(), r => r.Name == "beta");
+
+        Assert.Throws<ArgumentException>(() => admin.RenameClient(b.ClientId, "alpha")); // a name an ACTIVE client already holds
+        Assert.Throws<ArgumentException>(() => admin.RenameClient(b.ClientId, "bad name")); // not a DNS-safe label
+        Assert.Throws<ArgumentException>(() => admin.RenameClient(b.ClientId, "")); // missing name
+        Assert.Throws<KeyNotFoundException>(() => admin.RenameClient("c-deadbeef", "free-name")); // unknown id
+        Assert.Equal("beta", Assert.Single(store.GetClients(), r => r.ClientId == b.ClientId).Name); // refusals changed nothing
+
+        admin.RevokeClient(a.ClientId!);
+        Assert.Throws<InvalidOperationException>(() => admin.RenameClient(a.ClientId!, "zombie")); // revoked rows are audit-only
+        admin.RenameClient(b.ClientId, "alpha"); // a revoked holder's name may be reused — and the identity survives the rename
+        Assert.Equal(b.NodeIdHex, Assert.Single(store.GetClients(), r => r.ClientId == b.ClientId).NodeIdHex);
+    }
 }

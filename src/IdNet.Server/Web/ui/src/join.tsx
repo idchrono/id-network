@@ -125,6 +125,9 @@ export function Join(): ReactNode {
             <button id="download" className="act" type="button" onClick={download}>Download config (.json)</button>
             {downloadError !== null && <Text tone="warn" as="p" id="download-error">{downloadError}</Text>}
             <CopyButton id="copy" className="act" text={location.href} copiedLabel="copied">Copy link</CopyButton>
+            {/* plan #83 item 6: the page cannot know what the device has installed, so the downloads index is always
+                offered as the not-installed fallback — absolute path, same style as the downloads page's own links. */}
+            <p>Don't have the idnet app on this device yet? <a id="get-app" href="/downloads/">Download it</a>, then open this link again to finish joining.</p>
             <Text tone="warn" as="p">The link carries this device's private key — keep it to yourself. If it stops working, generate a new one in the server web ui.</Text>
         </>
     );

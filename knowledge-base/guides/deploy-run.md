@@ -138,7 +138,10 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
   (CGNAT, no egress).
 - The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
-  (deliberately never public; the bind address is not configurable). The pinned admin token is the only guard; pass
+  (deliberately never public; the bind address is not configurable) — and since plan
+  [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the
+  `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
+  `<host>` a literal the operator replaces. The pinned admin token is the only guard; pass
   `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
   so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one, logs it **masked**

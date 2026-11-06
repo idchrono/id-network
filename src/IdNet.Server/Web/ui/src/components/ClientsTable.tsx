@@ -5,8 +5,14 @@
 // older than the poll interval. Plan #81 item 4: a device that has never joined gets "regenerate join link" next to revoke.
 // Plan #82 items 1-2: the never-joined row reads "waiting to join" instead of the misleading "offline", and the zero-device
 // empty state carries the "+ add device" button itself rather than pointing at the head button.
+// Plan #83 items 3 + 5: a toolbar above the table — search (case-insensitive name / overlay-IP fragment, linear client-side
+// filter) + online-first sort (online → waiting → offline, stable so creation order survives); the kit CopyButton on the
+// overlay IP; the full timestamp as the "last seen" title; a per-row "traffic" jump onto the dashboard's traffic table;
+// and the revoked rows, kept by the API for audit, surface in a collapsed <details> below the table instead of vanishing.
+// Plan #83 item 4: a non-revoked row also gets "rename" — a kit Modal with the device's current name prefilled, PATCHing
+// /api/clients/{id} (task 06) and refreshing the table from the refetched truth.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Dot, EmptyState, fmtBytes, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in)
+import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
@@ -39,36 +45,107 @@ export default function ClientsTable() {
 
     // app.js:150-151 — revoked rows are filtered out of the visible list; the empty hint shows when none remain.
     const visible = store.clients.filter((c) => !c.revoked);
+    const revoked = store.clients.filter((c) => c.revoked); // plan #83 item 5: kept by the API for audit — shown in the details block below
     // The honest-stale marker (plan #81 task 06's idiom, per row): the stream is down AND the kept rows predate the
     // poll interval — i.e. at least one fallback poll was due and has not landed fresh data. A successful refetch
     // re-stamps store.clientsAt and it disappears; while the stream is live this is never true.
     const stale = store.connLive !== "live" && store.clientsAt !== null && Date.now() - store.clientsAt > POLL_MS;
 
+    // Plan #83 item 3 — toolbar state: the search box filters rows client-side by a case-insensitive fragment of the
+    // name OR the overlay IP (linear filter, the plan's "no search index at mesh sizes"), and the online-first sort
+    // (default ON) groups online → waiting to join → offline; sort is stable, so creation order survives in each group.
+    const [query, setQuery] = useState("");
+    const [onlineFirst, setOnlineFirst] = useState(true);
+    const q = query.trim().toLowerCase();
+    const matched = q
+        ? visible.filter((c) => c.name.toLowerCase().includes(q) || (c.overlayIp || "").toLowerCase().includes(q))
+        : visible;
+    const stateRank = (c: ClientRow): number => (c.online ? 0 : c.lastSeenUtc == null ? 1 : 2); // online / waiting (never joined) / offline
+    const rows = onlineFirst ? [...matched].sort((a, b) => stateRank(a) - stateRank(b)) : matched;
+
     return (
         // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
         // The kit Table emits rt, the roles and the compact-card labels itself (AC3); TableWrap scrolls the 8 columns at medium widths.
         <Card page>
+            {/* plan #83 item 3: the devices toolbar, above the table — search input + online-first toggle. */}
+            <div className="field clients-tools">
+                <Input
+                    id="clients-search"
+                    type="search"
+                    placeholder="search by name or overlay ip"
+                    aria-label="search devices"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                />
+                <Checkbox id="clients-online-first" checked={onlineFirst} onChange={(e) => setOnlineFirst(e.target.checked)}>
+                    online first
+                </Checkbox>
+            </div>
             <TableWrap>
                 <Table id="clients" columns={["name", "status", "overlay ip", "version", "last seen", "exit traffic", "created", ""]}>
-                    {visible.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
+                    {rows.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>
             {/* plan #82 item 2: the textual pointer at the head button became the button itself — clicking runs the
-                exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated). */}
-            <EmptyState id="clients-empty" className={visible.length > 0 ? "hidden" : undefined}>
-                no devices in this network yet.{" "}
-                <Button variant="primary" onClick={() => openModal("add-device", <AddDeviceCard />)}>
-                    + add device
-                </Button>
+                exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated).
+                plan #83 item 3: with a search that matches nothing the sentence changes — the devices exist, the
+                fragment does not name one. */}
+            <EmptyState id="clients-empty" className={rows.length > 0 ? "hidden" : undefined}>
+                {visible.length > 0 ? (
+                    "no devices match the search."
+                ) : (
+                    <>
+                        no devices in this network yet.{" "}
+                        <Button variant="primary" onClick={() => openModal("add-device", <AddDeviceCard />)}>
+                            + add device
+                        </Button>
+                    </>
+                )}
             </EmptyState>
+            {/* plan #83 item 5: revoked devices used to vanish with no trace although GET /api/clients keeps them
+                (web-api-contract §clients) — they now read in a collapsed audit block fed from the same store rows. */}
+            {revoked.length > 0 && (
+                <details id="clients-revoked">
+                    <summary>revoked ({revoked.length})</summary>
+                    {revoked.map((c) => (
+                        <p key={c.clientId} className="dim">
+                            {c.name} <Badge tone="err">revoked</Badge> —{" "}
+                            {c.lastSeenUtc
+                                ? `last seen ${new Date(c.lastSeenUtc).toLocaleDateString()}`
+                                : c.createdAtUtc
+                                  ? `added ${new Date(c.createdAtUtc).toLocaleDateString()}`
+                                  : "no dates"}
+                        </p>
+                    ))}
+                </details>
+            )}
         </Card>
     );
 }
 
 function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
     // app.js confirmRevoke(c) — the promise dialog + DELETE it runs (:447-458), on kit useConfirm since plan #66 P5.
-    const { api, toast, loadClients, openModal } = useAdmin();
+    const { api, toast, loadClients, openModal, setTab } = useAdmin();
     const ask = useConfirm();
+    // Plan #83 item 3 — the traffic cross-link: per-device traffic lives on the dashboard, keyed by nodeIdHex (its
+    // name cell carries the title), and this SPA has no router. setTab switches, then one macrotask later the
+    // dashboard has committed (its traffic table renders from the store cache) — scroll onto the device's row, or
+    // onto the #traffic table when that device has no traffic row yet, and highlight it for 2 s with an inline
+    // outline (no CSS hook exists for it, and style.css is not this change's file).
+    const showTraffic = (): void => {
+        setTab("dashboard");
+        const nodeId = c.nodeIdHex;
+        setTimeout(() => {
+            const row = nodeId ? document.querySelector(`#traffic td[title="${nodeId}"]`)?.closest("tr") : null;
+            const target = (row ?? document.getElementById("traffic")) as HTMLElement | null;
+            if (!target) return; // dashboard data not in yet — the tab switch is the jump
+            target.scrollIntoView?.({ block: "center" });
+            target.style.outline = "2px solid";
+            setTimeout(() => {
+                target.style.outline = "";
+            }, 2000);
+        }, 0);
+    };
     const revoke = async () => {
         if (!(await ask({ title: "revoke " + c.name, message: REVOKE_WARNING(c), danger: true }))) return; // cancel / Escape / backdrop — no DELETE
         try {
@@ -138,12 +215,31 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                     </>
                 )}
             </Td>
-            <Td label="overlay ip" className="mono">{c.overlayIp || "—"}</Td>
+            <Td label="overlay ip" className="mono">
+                {c.overlayIp ? (
+                    // plan #83 item 3: one-click copy of the overlay IP via the kit CopyButton (MeshAccessCard's idiom —
+                    // clipboard API with the execCommand fallback + the 1500 ms "copied" flip, all inside the kit).
+                    <>
+                        {c.overlayIp} <CopyButton text={c.overlayIp} title="copy the overlay IP to the clipboard" />
+                    </>
+                ) : (
+                    "—"
+                )}
+            </Td>
             <Td label="version" className="mono dim">{c.clientVersion || "—"}</Td>
-            <Td label="last seen" className="dim">{relTime(c.lastSeenUtc)}</Td>
+            <Td label="last seen" className="dim" title={c.lastSeenUtc ? new Date(c.lastSeenUtc).toLocaleString() : undefined}>
+                {relTime(c.lastSeenUtc)}
+            </Td>
             <ExitTrafficCell c={c} />
             <Td label="created" className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</Td>
             <Td className="row-actions">
+                {!c.revoked && c.nodeIdHex && (
+                    // plan #83 item 3: the per-device traffic lives on the dashboard's traffic table — this jumps there
+                    // and lands on the row (GET /api/clients always carries nodeIdHex, the key that table's rows use).
+                    <Button variant="ghost" title="open this device's traffic on the dashboard" onClick={showTraffic}>
+                        traffic
+                    </Button>
+                )}
                 {!c.revoked && c.lastSeenUtc == null && (
                     // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
                     // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
@@ -153,6 +249,18 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                         onClick={() => void regenerate()}
                     >
                         regenerate join link
+                    </Button>
+                )}
+                {!c.revoked && (
+                    // plan #83 item 4: rename — a label-only change through PATCH /api/clients/{id} (task 06); the
+                    // device's identity and live session are untouched. Same ghost idiom as revoke/regenerate; the
+                    // card opens with the current name prefilled.
+                    <Button
+                        variant="ghost"
+                        title="rename this device — its label changes; its identity and live session are untouched"
+                        onClick={() => openModal("rename-device", <RenameCard c={c} />)}
+                    >
+                        rename
                     </Button>
                 )}
                 {!c.revoked && (
@@ -169,6 +277,59 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                 )}
             </Td>
         </Tr>
+    );
+}
+
+// plan #83 item 4 — the rename card: the kit Modal + form idiom AddDeviceCard set (the app has no inline-edit
+// precedent), one Input prefilled with the device's current name. PATCH /api/clients/{id} {name} (task 06) answers
+// 204 with no body: the card closes, a revoke-style toast reports it, and loadClients() re-reads the persisted
+// truth — the row shows the server's name, so it survives even a server restart. A 4xx (400 unsafe label, 404
+// unknown id, 409 duplicate/revoked) surfaces the server's own explanation in the sticky error toast (the
+// revoke/regenerate pattern); the card stays open so a corrected name can go straight back, saving already released.
+function RenameCard({ c }: { c: ClientRow }) {
+    const { api, toast, closeModal, loadClients } = useAdmin();
+    const [name, setName] = useState(c.name); // prefilled — the operator edits the current name, never retypes it
+    const [err, setErr] = useState(""); // client-side footer line; server errors take the sticky toast instead
+    const [saving, setSaving] = useState(false); // one PATCH in flight (AddDeviceCard's double-click guard)
+    const onOk = () => {
+        if (saving) return;
+        const next = name.trim(); // the endpoint trims before validating too
+        if (!next) {
+            setErr("device name cannot be empty"); // client-side guard — the endpoint 400s the same empty name
+            return;
+        }
+        setErr("");
+        setSaving(true);
+        void api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "PATCH", body: JSON.stringify({ name: next }) }).then(
+            () => {
+                closeModal();
+                toast("rename " + next); // 204 — nothing to read back; revoke's "revoke <name>" idiom
+                void loadClients(); // the table refreshes from truth — the backend persists the name
+            },
+            (e: Error) => {
+                toast(e.message, true); // the server's own 400/404/409 wording, verbatim — revoke/regenerate pattern
+                setSaving(false); // the card stays open for a corrected name (a 409 duplicate is one keystroke away)
+            },
+        );
+    };
+    return (
+        <Modal title={"rename " + c.name} onClose={closeModal}>
+            {/* AddDeviceCard's form card verbatim in shape: OK is the submit button, the Input's Enter guard drives
+                the same onOk, ModalFooter carries the client-side error line. */}
+            <form onSubmit={(e) => { e.preventDefault(); onOk(); }}>
+                <Field label="device name">
+                    <Input value={name} placeholder="new device name — a-z, 0-9, '-'" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onOk(); } }} />
+                </Field>
+                <ModalFooter error={err}>
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "renaming…" : "OK"}
+                    </Button>
+                    <Button type="button" variant="ghost" onClick={closeModal}>
+                        cancel
+                    </Button>
+                </ModalFooter>
+            </form>
+        </Modal>
     );
 }
 

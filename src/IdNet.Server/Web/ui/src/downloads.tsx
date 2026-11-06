@@ -58,6 +58,36 @@ async function fetchCatalog(): Promise<CatalogResult> {
     }
 }
 
+// Which artifact is "for the machine reading this page" (plan #83 item 6): a pure mapping from the visitor's
+// userAgent/platform strings onto the artifact-platform tokens ReleasePublisher.PlatformOf produces
+// (linux-x64 / linux-arm64 / osx-arm64 / win-x64 / android — the manifest's platform field carries exactly these).
+// Unknown → null, never a guess: a false "this one!" is worse than no mark (the plan's risk note), so anything the
+// heuristics cannot pin down (Linux of unknown arch, Windows on ARM with no arm artifact, iOS with no shipped
+// artifact) degrades to "no mark".
+function detectPlatform(userAgent: string, platform: string): string | null {
+    const ua = userAgent;
+    if (/android/i.test(ua)) return "android"; // checked before Linux/Mac: Android UAs carry "Linux" (and old ones "Mac OS X") too
+    if (/iphone|ipad|ipod/i.test(ua)) return null; // nothing ships for iOS — desktop-mode iPads spoofing a Mac UA stay unmarked below, the one string-detection blind spot
+    if (/macintosh|mac os x/i.test(ua)) return "osx-arm64"; // the only mac artifact shipped is arm64, so "the mac row" is the answer for every Mac visitor
+    if (/windows/i.test(ua)) return /arm64/i.test(ua) || /arm64/i.test(platform) ? null : "win-x64"; // Windows-on-ARM has no artifact — no mark beats an emulated one
+    if (/linux|x11/i.test(ua)) {
+        const arch = `${ua} ${platform}`; // Chrome/Firefox/Edge all spell the arch into the UA ("Linux x86_64" / "Linux aarch64")
+        if (/x86_64|amd64|x64/i.test(arch)) return "linux-x64";
+        if (/aarch64|arm64|armv8/i.test(arch)) return "linux-arm64";
+        return null; // Linux of unknown arch — a guess here is exactly the wrong-mark failure the plan forbids
+    }
+    return null; // unrecognized browser/OS — no mark
+}
+
+// The "how to install" line under the download controls (plan #83 item 6): static text, the same shape everywhere,
+// adapted per detected platform where cheap and generic otherwise.
+function installNote(platform: string | null): string {
+    if (platform === "win-x64") return "download the .exe and run it — no chmod on Windows; see the client docs for setup.";
+    if (platform === "android") return "open the .apk to install it — allow installs from unknown sources when Android asks.";
+    if (platform !== null) return "download, make executable (chmod +x), and run — see the client docs for setup.";
+    return "download the build for your device, make it executable (chmod +x) where applicable, and run — see the client docs for setup.";
+}
+
 export function Downloads(): ReactNode {
     const [result, setResult] = useState<CatalogResult | null>(null); // null while in flight (the vanilla page was server-rendered — no loading state)
     const [attempt, setAttempt] = useState(0); // the retry control bumps this to re-run the fetch below
@@ -77,6 +107,7 @@ export function Downloads(): ReactNode {
         );
     if (result.kind === "empty" || result.versions.length === 0) return <p className="empty">nothing published yet</p>;
     const catalog = result;
+    const visitor = detectPlatform(navigator.userAgent, navigator.platform); // per render: the tests stub navigator between mounts
 
     return (
         <>
@@ -87,8 +118,8 @@ export function Downloads(): ReactNode {
                         <tr><th>platform</th><th>file</th><th>size</th><th>sha256</th></tr>
                         {(v.artifacts ?? []).map((a) => (
                             <tr key={`${a.platform}/${a.file}`}>
-                                <td>{a.platform}</td>
-                                <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a></td> // download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers
+                                <td>{a.platform}{visitor !== null && a.platform === visitor && <>{" "}<span className="badge" title="the build for the device you are reading this page on">your device</span></>}</td>
+                                <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>{/* download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers. A JSX comment, not a // one — a line comment here is a text child of the tr, visible on the page and warned about by React on every mount */}</td>
                                 <td className="num">{formatSize(a.size ?? 0)}</td>
                                 <td className="sha" title={a.sha256}>{a.sha256}</td>
                             </tr>
@@ -96,6 +127,7 @@ export function Downloads(): ReactNode {
                     </table>
                 </section>
             ))}
+            <p id="downloads-install-note" className="dim">{installNote(visitor)}</p>
         </>
     );
 }

@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-07T01:10:00+05:00 }
 sources:
+  - id: plan-server-ux-mesh-tiles
+    resource: https://github.com/idchrono/id-network/issues/83
+    title: "Server UX 3/4: add what's missing — mesh tiles on the dashboard, device table tools, public page helpers (auth-status version/uptime, PATCH rename, downloads staging + startup prune, device tools + rename modal, dashboard mesh-summary strip, public page chips/fallback, favicon, SSH banner)"
   - id: plan-server-ux-actions
     resource: https://github.com/idchrono/id-network/issues/82
     title: "Server UX 2/4: from state to action — the admin SPA carries the next action on every state (waiting-to-join badge, expired-card regenerate, inline pre-validation, Security dead ends, copyable downloads link)"
@@ -17,13 +20,16 @@ sources:
     title: JoinLinkStore — Status non-consuming why-dead probe (expired / already used / replaced / unknown via a RAM why-dead ledger, 24 h retention, cap 4096), ReissueFor burn-and-remint, Redeem the only consuming path
   - id: client-store
     resource: src/IdNet.Core/Coordination/ClientStore.cs
-    title: ClientStore.RotateClientIdentity — fresh node keypair for a never-connected client, same clientId/name/created; refused on revoked or assigned-IP (durable joined-once proof)
+    title: ClientStore.RotateClientIdentity — fresh node keypair for a never-connected client, same clientId/name/created; refused on revoked or assigned-IP (durable joined-once proof); ClientStore.RenameClient — persisted-name rewrite, same label/uniqueness rules as CreateClient (plan #83)
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
   - id: downloads-source-api
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned; 400 for a loopback host)
+    title: GET/PUT /api/downloads/source — the public update source (publicUrl / effectiveBaseUrl / pinned; 400 for a loopback host); GET /api/downloads also answers the additive `staging` inventory (plan #83)
+  - id: release-publisher
+    resource: src/IdNet.Server/Web/ReleasePublisher.cs
+    title: ReleasePublisher — staging kernel; EnumerateStaging (the .staging-* leftover inventory behind `staging`) + the >24 h stale-staging prune at construction (plan #83 item 7)
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
@@ -44,7 +50,7 @@ sources:
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: clients-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link + GET /join/{token}/status (plan #81)
+    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link + GET /join/{token}/status (plan #81); PATCH /api/clients/{clientId} — rename (plan #83)
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -68,7 +74,7 @@ sources:
     title: GET /api/dashboard?range=1h|4h|12h&since= — {generatedAtUtc, host?{gauges from HostSampleStore.Latest, rangeHours, bucketSeconds, history = minute Buckets}, traffic{currentMonth, previousMonth, rows[]}}; names at read time; months = server-local yyyy-MM
   - id: auth-endpoints
     resource: src/IdNet.Server/Web/AuthEndpoints.cs
-    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp)
+    title: Central session gate + /api/auth/status|login + /api/security/* (plan server-web-2fa-totp); /api/auth/status also answers version + uptimeSeconds (plan #83)
   - id: security-service
     resource: src/IdNet.Server/SecurityService.cs
     title: TOTP secret lifecycle, RAM-only session store (30-min sliding TTL), per-source login lockout
@@ -136,10 +142,17 @@ there are any sessions). Login and the four security routes answer `503` "the se
 server" when no service is constructed (test-only — the shipped server always wires it); status simply reports
 `totpRequired: false`. Neither secret, code nor session token ever appears in a log line or an error body.
 
-#### GET /api/auth/status — second factor required? (public)
+#### GET /api/auth/status — second factor required? + server build stamp (public)
 
-`200 { "totpRequired": <bool> }` — true once TOTP has been confirmed enabled. Public by design: the SPA's login gate
-queries it before any credential exists, so the shape is secret-free by construction.
+`200 { "totpRequired": <bool>, "version": "<build stamp>", "uptimeSeconds": <int> }` — `totpRequired` is true once TOTP
+has been confirmed enabled. Since plan #83 the answer also carries **`version`** — `AppVersion.Current`, the same
+`YYYY.MM.DD.HHMMSS` stamp clients verify version parity against, rendered by the SPA header's `#ver` — and
+**`uptimeSeconds`** — whole seconds since the server process started (`Environment.TickCount64 / 1000`, monotonic,
+never negative; the dashboard's uptime tile advances it against the response's arrival time). Both ride the login-gate
+probe the SPA already fires at boot (one answer: gate flag + header version + tile); older pre-#83 servers simply
+omit the two fields and the SPA renders without them. Public by design: the SPA's login gate queries it before any
+credential exists, so the shape is secret-free by construction (a build stamp and an uptime say nothing an
+unauthenticated visitor could use).
 
 #### POST /api/auth/login — obtain a session `{ token, code }`
 
@@ -306,7 +319,11 @@ while that listener is bound** (it binds once the node is up — an overlay-IP r
 while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
 — no `/dev/net/tun`, refused join, NAT/iptables failure, …). There is no `exit` sub-object: the single node IS the
 exit. Read-only — no control surface exists. The UI's "Mesh access" card renders the one node's URL line and the
-exit-capabilities line from this same object; same auth gate as every other `/api` route (`401` without a valid credential — the admin token with 2FA off, a live session with it on).
+exit-capabilities line from this same object, and since plan #83 so does the dashboard's **exit node** summary tile
+(`#dash-exit`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, overlay IP as the detail line
+while up, `reason` while disabled; a failed fetch leaves the tile on its `…` placeholder — the card stays the full
+mesh-access story). Same auth gate as every other `/api` route (`401` without a valid credential — the admin token
+with 2FA off, a live session with it on).
 
 ### GET /join/{token} — join page (public)
 
@@ -314,7 +331,10 @@ Serves the embedded `static/join.html` verbatim — a React/Vite single-file bui
 committed into `Web/static`; C# no longer substitutes templates, the page reads its own token client-side from
 `location.pathname`). **No admin auth, no config content** — for a **live** link the page only offers "Open in idnet
 app" (`idnet://join?url=<origin>/join/<token>/config`, built client-side from `location.origin` so reverse-proxied
-hosts work), "Download config (.json)" and "Copy link"; for a **dead** one it renders the same shell stating *why*
+hosts work), "Download config (.json)" and "Copy link"; since plan #83 the live page also always offers the
+not-installed fallback — "Don't have the idnet app on this device yet? **Download it**" linking `/downloads/` (the
+page cannot know what the device has installed, so the public index is offered on every live link). For a **dead**
+link it renders the same shell stating *why*
 (plan #81 — instead of the phone landing on a bare 404). `Cache-Control: no-store`. Viewing the page does **not**
 consume the token. The route answers `404` (empty body) in exactly two cases: join links not wired on this server, or
 the embedded page missing — token liveness is never a 404 any more. The page itself first fetches
@@ -389,13 +409,45 @@ transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for of
 seen (`lastSeenUtc == null`, offline, not revoked) reads **waiting to join** (a Badge beside the status dot) instead of
 "offline" — added but never connected is a different state with a different next step — the wording never claiming the
 one-time join link still works (plan #82). The zero-device empty state is a sentence plus the **+ add device** button
-itself, not a pointer at the head button (plan #82).
+itself, not a pointer at the head button (plan #82). Since plan #83 the table carries a toolbar — a search box (a
+case-insensitive name or overlay-IP fragment, filtered client-side; a search matching nothing reads "no devices match
+the search", distinct from the zero-device state) and an **online first** toggle (default on: online → waiting to
+join → offline, stable, so creation order survives inside each group; off restores plain creation order) — the overlay
+IP cell has a kit `CopyButton`, the relative "last seen" carries the full timestamp as its `title`, and a non-revoked
+row with a node id gets a **traffic** action jumping to the dashboard's traffic table (scrolls onto the device's row
+by `nodeIdHex`, or onto the table when it has none, briefly outlined). Revoked rows — still answered here for audit —
+are no longer invisible: they render in a collapsed **revoked (N)** `<details>` below the table (name + revoked
+badge + last-seen/added date), absent when there are none.
 
 ### DELETE /api/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
 
 Marks the record revoked and evicts the live session (the server closes the control connection and broadcasts
 `PeerLeft`). Idempotent. Unknown id → `404`. Response `204` empty. A revoked client's config stops working: its next
 (re)registration is refused with `client revoked`.
+
+### PATCH /api/clients/{clientId} — rename (IClientAdmin.RenameClient; plan #83)
+
+Rename a device's **label** — control-plane metadata only. Request `{ "name": "laptop-2" }` (the only field, trimmed
+before validating). Same auth gate as every other verb on the route (Bearer admin token with 2FA off, live session
+with it on — `401` otherwise). Success → `204` empty (the UI refetches the list, like DELETE).
+
+What changes is the persisted record's `Name` in clients.json — the UI label everywhere and the DNS label **the next
+registration** projects. The node keypair / identity, the assigned overlay IP and the revocation flag are never
+touched; the live session keeps running and the live device keeps answering under the name it registered with until
+it rejoins (nothing on the wire or in the handshake carries a rename). Name validation is exactly
+`CreateClient`'s — `NetworkInfo.IsSafeLabel`, unique among ACTIVE clients (case-insensitive; renaming to the name the
+record already holds is a no-op success — a row never collides with itself). Failure map: malformed/absent JSON body
+or an unsafe label → `400` (the message names the DNS-safe rule); unknown `clientId` → `404`; `revoked: true` → `409`
+("… its record stays as-is for the audit trail and cannot be renamed"); a name another active client already holds →
+`409` ("a client named '<name>' already exists (revoke it first)"). A missing Content-Type or malformed JSON reads
+as an empty name → the same `400`, never a raw 500.
+
+`IClientAdmin.RenameClient(clientId, name)` is a **default interface member** (`Registry.cs`): implementations without
+a persisted store keep the default and it throws `NotSupportedException`. In the admin SPA the action renders as a
+**rename** ghost button on every non-revoked row — a kit `Modal` prefilled with the current name (the AddDeviceFlow
+idiom), empty-after-trim guarded client-side; a `204` closes the card, toasts `rename <name>` and reloads the table
+from the refetched truth; a 4xx surfaces the server's own wording in the sticky error toast and **keeps the card
+open** for a corrected name (a 409 duplicate is one keystroke away).
 
 ### POST /api/clients/{clientId}/join-link — re-issue a join link (plan #81, IClientAdmin.RotateClientIdentity)
 
@@ -569,12 +621,24 @@ GET-only (no write route under `/downloads/`); every write goes through these ga
 ```json
 { "enabled": true, "dir": "/var/lib/idnet-downloads",
   "versions": [ { "version": "2026.10.11.171500", "latest": true,
-    "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] } ] }
+    "artifacts": [ { "platform": "linux-x64", "file": "idnet-client-linux-x64", "sha256": "…", "size": 123 } ] } ],
+  "staging": [ { "version": "2026.10.11.171500", "sizeBytes": 45678912 } ] }
 ```
 
 `enabled`/`dir` mirror the `--dl` / `--dl-dir` resolution; `versions` is newest-first and cross-checked against disk
 (a manifest entry whose dir or files are gone never appears), `latest` marks the offered release. Empty/null-omitted
-fields follow the repo camelCase convention.
+fields follow the repo camelCase convention. **`staging`** (plan #83, additive) inventories the interrupted-upload
+debris — every `<dl-dir>/.staging-<suffix>/` dir with the recursive sum of its bytes, invisible to the `versions`
+scan: `version` is the dir name minus the `.staging-` prefix (a release stamp when the upload was for one, the raw
+suffix otherwise — unknown provenance, still bytes), ordered release stamps newest-first then raw suffixes. Always
+present, `[]` when nothing is left; consumers that ignore the new field keep working. The scan is static — the GET
+answers it even with no publisher wired — and is a report, not an integrity claim: an unreadable dir contributes its
+partial sum and never fails the answer. A `ReleasePublisher` construction (server start, one per dl dir) **prunes
+`.staging-*` dirs whose last write is over 24 h old** — debris whose in-memory staged records died with the old
+process — logging `pruned stale staging dir …` (Info) or, on a dir that refuses to die, a Warn; a fresher dir may
+still be streaming and survives. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
+leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
+no delete button. Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 
 ### PUT /api/downloads/artifact/{version}/{name} — stage one artifact (write)
 
@@ -799,7 +863,9 @@ the first data), then a `: ping` comment line every 15 s to keep proxies from bu
 Clients treat events as cache invalidation: on any `presence` event, refetch the clients list; on a `backup`
 event, refetch `GET /api/backups`; on a `downloads` event, refetch `GET /api/downloads` (the payloads are enough for
 a toast meanwhile). The stream is the freshness source, so its loss is now **stated, not silently absorbed** (plan #81):
-`EventSource` reconnects on its own and `onerror` only flips the header indicator to "reconnecting" — while that
+`EventSource` reconnects on its own and `onerror` only flips the header indicator to **"live data paused — retrying"**
+(warn disc; plan #83 renamed the label from "reconnecting" — what is actually paused is the pushed data, while the
+dashboard's polling keeps working). While that
 indicator is down, the admin SPA's 30 s clients-table tick (runs only while rows exist; visible tab, one request in flight at a time) also
 **refetches `GET /api/clients`** — and until such a refetch lands, every status cell of the table carries a warn
 **"stale"** marker (kept rows older than the poll interval + stream down: "this state is from the last successful
@@ -815,14 +881,14 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RotateClientIdentity` for the re-issue) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
 | GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
-| GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) |
+| GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) + static `ReleasePublisher.EnumerateStaging(DownloadsDir)` for the `staging` array (works with no publisher wired) |
 | GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |

@@ -389,6 +389,48 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     });
 });
 
+// Plan #83 task 10 — interrupted uploads leave .staging-* dirs the catalog never shows; GET /api/downloads answers them as
+// an additive `staging` array (task 02) and the enabled downloads tab reports each leftover with a human-readable size,
+// explaining that stale ones are pruned on restart. An empty array — or an older answer without the field at all — renders
+// no line.
+describe("downloads page — staging leftovers line", () => {
+    const line = () => document.querySelector("#dl-staging")?.textContent ?? null;
+
+    it("answers staging entries: the line names every version with its human-readable size and the restart prune", async () => {
+        await renderAuthed({
+            "/api/downloads": {
+                ...downloadsOn,
+                staging: [
+                    { version: "2026.11.06.101010", sizeBytes: 1_572_864 }, // fmtBytes → "1.5 MB"
+                    { version: "stray-suffix", sizeBytes: 209_715_200 }, // fmtBytes → "200 MB" — raw suffix, still bytes
+                ],
+            },
+        });
+        await openTab("Downloads");
+
+        const text = line();
+        expect(text).not.toBeNull();
+        expect(text).toContain("staged leftovers:");
+        expect(text).toContain("2026.11.06.101010 (1.5 MB)");
+        expect(text).toContain("stray-suffix (200 MB)");
+        expect(text?.indexOf("2026.11.06.101010")).toBeLessThan(text?.indexOf("stray-suffix") ?? -1); // reported in the server's order, joined
+        expect(text).toContain("interrupted uploads");
+        expect(text).toContain("pruned automatically on restart");
+    });
+
+    it("an empty staging array renders no line", async () => {
+        await renderAuthed({ "/api/downloads": { ...downloadsOn, staging: [] } });
+        await openTab("Downloads");
+        expect(line()).toBeNull();
+    });
+
+    it("an older answer without the staging field at all renders no line", async () => {
+        await renderAuthed({ "/api/downloads": downloadsOn }); // the seeded fixture predates the field
+        await openTab("Downloads");
+        expect(line()).toBeNull();
+    });
+});
+
 // Plan #82 task 06 — the admin can share the public /downloads/ page itself: the enabled tab's top carries a copy control
 // with the effective root (pin > stored/announced, never a credential or query), the clients-get line is copyable too, and
 // the link stays copyable when the source endpoint answers 503 — falling back to this page's own /downloads/ address.

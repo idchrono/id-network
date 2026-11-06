@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using IdNet.Core;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 
@@ -69,7 +70,12 @@ internal static class AuthEndpoints
     public static void Map(WebApplication app, WebOptions o)
     {
         app.MapGet("/api/auth/status", (HttpContext ctx) =>
-            ApiResults.Ok(ctx, new { totpRequired = o.Security?.Enabled ?? false })); // public, and secret-free by construction
+            ApiResults.Ok(ctx, new
+            {
+                totpRequired = o.Security?.Enabled ?? false,
+                version = AppVersion.Current, // the same build stamp clients verify version parity against (plan #83: UI header)
+                uptimeSeconds = Environment.TickCount64 / 1000, // whole seconds since the process started — monotonic, never negative
+            })); // public, and secret-free by construction
 
         app.MapPost("/api/auth/login", async (HttpContext ctx) =>
         {

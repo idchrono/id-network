@@ -85,6 +85,9 @@ describe("public downloads page", () => {
         const hrefs = [...view.container.querySelectorAll("section.ver a")].map((a) => a.getAttribute("href"));
         expect(hrefs).toContain("/downloads/2026.11.05-1812/idnet-2026.11.05-1812-windows-x64.zip");
         expect(view.container.querySelector("#downloads-error")).toBeNull(); // the error is replaced by the catalog
+        // regression guard: a // comment inside the row JSX once shipped as visible text — a row holds elements, never bare text
+        const strays = [...view.container.querySelectorAll("section.ver tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+        expect(strays).toHaveLength(0);
     });
 
     it("a 404 manifest is no manifest yet — the unchanged empty message, not an error", async () => {
@@ -103,5 +106,91 @@ describe("public downloads page", () => {
         await waitFor(() => expect(view.container.textContent).toContain("nothing published yet"));
 
         expect(view.container.querySelector("#downloads-error")).toBeNull();
+    });
+});
+
+// Visitor platform detection + install note (plan #83 item 6): the page must mark exactly the artifact row that
+// matches the browser it runs in, and never mark when it is not sure. Tests drive the real Downloads mount with a
+// stubbed navigator + fetch — the same entry point the served downloads.html uses.
+describe("public downloads — visitor platform mark + install note", () => {
+    // The five ReleasePublisher.PlatformOf tokens with the artifact names the real manifest ships (ReleasePublisher.cs:63-74),
+    // so a false mark anywhere below would be a real visitor downloading the wrong build.
+    const PLATFORMS = {
+        latest: "2026.11.05-1812",
+        versions: [
+            {
+                version: "2026.11.05-1812",
+                artifacts: [
+                    { platform: "linux-x64", file: "idnet-client-linux-x64", sha256: "d".repeat(64), size: 20000000 },
+                    { platform: "linux-arm64", file: "idnet-client-linux-arm64", sha256: "e".repeat(64), size: 19000000 },
+                    { platform: "osx-arm64", file: "idnet-client-mac", sha256: "f".repeat(64), size: 18000000 },
+                    { platform: "win-x64", file: "idnet-client-win.exe", sha256: "0".repeat(64), size: 17000000 },
+                    { platform: "android", file: "idnet-android.apk", sha256: "1".repeat(64), size: 16000000 },
+                ],
+            },
+        ],
+    };
+
+    /** The browser identity detectPlatform reads at render time. */
+    function stubNavigator(userAgent: string, platform: string) {
+        vi.stubGlobal("navigator", { userAgent, platform });
+    }
+
+    async function mountCatalog() {
+        const stub = stubFetch();
+        stub.succeedWith(PLATFORMS);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(1));
+        return view;
+    }
+
+    /** Platform cells carrying the "your device" chip. */
+    function markedPlatforms(container: HTMLElement): string[] {
+        return [...container.querySelectorAll("section.ver tr")]
+            .filter((tr) => tr.querySelector("th") === null)
+            .map((tr) => tr.querySelector("td")?.textContent ?? "")
+            .filter((t) => t.includes("your device"))
+            .map((t) => t.replace("your device", "").trim());
+    }
+
+    it("a Linux x86-64 visitor sees the linux-x64 row marked and every other row left alone", async () => {
+        stubNavigator("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Linux x86_64");
+        const view = await mountCatalog();
+
+        expect(markedPlatforms(view.container)).toEqual(["linux-x64"]);
+    });
+
+    it("a Linux aarch64 visitor gets linux-arm64 — the x64 row must never claim an ARM box", async () => {
+        stubNavigator("Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Linux aarch64");
+        const view = await mountCatalog();
+
+        expect(markedPlatforms(view.container)).toEqual(["linux-arm64"]);
+    });
+
+    it("an unrecognized userAgent marks nothing and keeps the note generic", async () => {
+        stubNavigator("Mozilla/5.0 (SymbianOS/9.4; U; Series60/5.0) AppleWebKit/525.13", "");
+        const view = await mountCatalog();
+
+        expect(markedPlatforms(view.container)).toEqual([]); // degrade to no mark, not a wrong one
+        expect(view.container.querySelector("#downloads-install-note")?.textContent).toContain("chmod +x");
+    });
+
+    it("an iPhone visitor is never marked as a Mac despite the 'like Mac OS X' in its UA", async () => {
+        stubNavigator("Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1", "iPhone");
+        const view = await mountCatalog();
+
+        expect(markedPlatforms(view.container)).toEqual([]); // no iOS artifact ships — the spoofed Mac UA must not hit the osx-arm64 row
+    });
+
+    it("the install note sits under the download controls and adapts to the detected platform", async () => {
+        stubNavigator("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36", "Win32");
+        const view = await mountCatalog();
+
+        const note = view.container.querySelector("#downloads-install-note");
+        expect(note).not.toBeNull();
+        expect(note?.textContent).toContain(".exe"); // the win-x64 note says run the exe, not chmod
+        expect(markedPlatforms(view.container)).toEqual(["win-x64"]);
+        const section = view.container.querySelector("section.ver") as HTMLElement;
+        expect(section.compareDocumentPosition(note as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under the table, not above it
     });
 });

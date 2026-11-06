@@ -133,6 +133,16 @@ public interface IClientAdmin
     /// an already-revoked record succeeds. False when the clientId is unknown.</summary>
     bool RevokeClient(string clientId);
 
+    /// <summary>Rename a client (plan server-ux-mesh-tiles-device-tools #83): control-plane metadata only — the persisted
+    /// record's <c>Name</c> (the UI label and the DNS label the NEXT registration projects) changes while the node
+    /// keypair/identity, the revocation flag and the live session stay untouched: a live device keeps answering under the
+    /// name it registered with until it rejoins. Validates the name exactly like <see cref="CreateClient"/> — throws
+    /// <see cref="ArgumentException"/> on an unsafe label or a name already held by another ACTIVE client (the same
+    /// message shape), <see cref="KeyNotFoundException"/> for an unknown clientId and <see cref="InvalidOperationException"/>
+    /// when the record is revoked. Implementations without a persisted store keep the default: it throws.</summary>
+    void RenameClient(string clientId, string name) =>
+        throw new NotSupportedException("this client store cannot rename a client");
+
     /// <summary>Re-issue support (plan server-ux-silent-state-traps #81): mints a FRESH node keypair for a client that
     /// has NEVER connected — its identity was never used by anyone (no registration, no session, no assigned IP) — and
     /// returns the ready <see cref="ClientConfig"/> under the SAME clientId/name, so a lost or spent join link can be

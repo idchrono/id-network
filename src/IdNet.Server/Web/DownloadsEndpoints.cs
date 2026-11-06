@@ -48,7 +48,14 @@ internal static class DownloadsEndpoints
                 });
             }
 
-            return ApiResults.Ok(ctx, new { enabled = o.DownloadsEnabled, dir = o.DownloadsDir ?? "", versions });
+            // Staging leftovers (plan #83 item 7): the bytes an interrupted upload leaves in <dl-dir>/.staging-* — invisible
+            // to the version scan above, so they ride their own additive array (empty when nothing is left; consumers that
+            // ignore the new field keep working). A static scan of the dir: this GET answers even with no publisher wired,
+            // and a server that HAS one already pruned anything older than 24 h when it constructed it at startup.
+            var staging = ReleasePublisher.EnumerateStaging(o.DownloadsDir)
+                .Select(s => new { version = s.Version, sizeBytes = s.SizeBytes });
+
+            return ApiResults.Ok(ctx, new { enabled = o.DownloadsEnabled, dir = o.DownloadsDir ?? "", versions, staging });
         });
 
         // Stage one artifact: the body streams straight into ReleasePublisher.Stage (SHA-256 computed on the fly —

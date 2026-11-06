@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-07T01:10:00+05:00 }
 sources:
+  - id: plan-server-ux-mesh-tiles
+    resource: https://github.com/idchrono/id-network/issues/83
+    title: "Server UX 3/4: add what's missing — mesh tiles on the dashboard, device table tools, public page helpers (dashboard mesh-summary strip, devices toolbar + rename + revoked block, header #ver, sparkline null gaps, SSH banner line, favicon)"
   - id: plan-server-ux-actions
     resource: https://github.com/idchrono/id-network/issues/82
     title: "Server UX 2/4: from state to action (waiting-to-join badge, empty-state CTAs, expired-link regenerate, inline pre-validation, in-panel QR regenerate, copyable downloads link, #/logs boot deep link)"
@@ -17,10 +20,10 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
-    title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81)
+    title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -107,7 +110,7 @@ sources:
     title: EmbeddedExitNode — the server's one embedded mesh member
   - id: program
     resource: src/IdNet.Server/Program.cs
-    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81)
+    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81); startup banner carries the ssh -L tunnel hint line under the web ui line (plan #83)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.StartMeshListener — the mesh admin listener
@@ -125,7 +128,7 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows; at zero devices the traffic empty state is a "+ add your first device" CTA onto the Devices tab (plan #82)
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows; at zero devices the traffic empty state is a "+ add your first device" CTA onto the Devices tab (plan #82); mesh-summary strip #dash-devices / #dash-exit / #dash-uptime above the host grid + sparkline null holes break the line (plan #83)
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -184,7 +187,9 @@ Pin and stored value are normalized like the client's source URLs (lower-cased s
 
 The admin SPA (`/`), the join page and the downloads index are **React 19 + TypeScript + Vite single-file builds** —
 sources in `src/IdNet.Server/Web/ui/`, generated trio committed into `src/IdNet.Server/Web/static/{index,join,downloads}.html`
-(JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`. Since
+(JS+CSS inlined by `vite-plugin-singlefile`) and embedded flat via `EmbeddedUi`; the dir also carries a static
+`favicon.ico` (plan #83) — the flat catch-all serves it at `/favicon.ico` (`image/x-icon` by extension), so browser
+tabs show an icon instead of a silent 404 on every open. Since
 [#66](https://github.com/idchrono/id-network/issues/66) every reusable part of them renders through
 [`@idnet/ui`](../../packages/ui/README.md) (atoms, forms, status, containers, overlays, shell, the LogConsole family and
 the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
@@ -266,6 +271,39 @@ status GET offers **Retry**. The enabled Downloads tab leads with the copyable *
 or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`), and the *clients get*
 effective-root line is copyable too. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
 restored — the one override of the dashboard landing (see [Dashboard](#dashboard-traffic--host-metrics)).
+
+**Device tools and mesh tiles (plan [#83](https://github.com/idchrono/id-network/issues/83)).** The dashboard now
+answers the landing-page question without tab switches: a **mesh-summary strip** above the host grid — three stacked
+kit `StatTile`s — `#dash-devices` (`N online / M total`, from the SSE-fed client store,
+revoked excluded exactly like the Devices filter), `#dash-exit` (the embedded node's state word `up` / `joining` /
+`disabled`, overlay IP as the detail line while up, the `reason` while disabled — read from `GET /api/server/mesh` on
+MeshAccessCard's exact cadence, mount + every 30 s while the tab is mounted; a failed fetch leaves the tile on `…`;
+no SSE event exists for node state, so the tile polls)
+and `#dash-uptime` (human uptime — "3 d 4 h" / "4 h 12 m" / "7 m" — the `GET /api/auth/status` `uptimeSeconds`
+snapshot advanced against the probe's received time, re-rendered by the tab's 5 s tick; `…` until the first answer).
+Summary numbers only — the tiles complement the full cards (Mesh access, host gauges), never duplicate them. The
+header's `#ver` renders the server's **build stamp** from the same auth-status probe (the kit `AppHeader` `version`
+prop), and the SSE-down connection indicator reads **"live data paused — retrying"** — the warn disc stays, the label
+now says what is actually paused (pushed events) while the polling feeds keep working. On the **Devices** tab a
+toolbar sits above the table: a **search** box (case-insensitive name or overlay-IP fragment, client-side linear
+filter; a no-match search says "no devices match the search", distinct from the zero-device state) and an **online
+first** toggle (default on — online → waiting to join → offline, a stable sort so creation order survives inside each
+group; toggling off restores plain creation order). Row tools: the overlay IP carries a kit `CopyButton`, the relative
+"last seen" carries the full timestamp as its `title`, a **traffic** action jumps to the dashboard's traffic table
+and outlines the device's row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a
+**rename** action opens a kit `Modal` prefilled with the current name — `PATCH /api/clients/{id}` (task 06 of the
+plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)); a `204`
+closes the card, toasts and refreshes the table from the refetched truth, a 4xx surfaces the server's wording in the
+sticky toast and keeps the card open. Revoked devices, kept by the API for audit, no longer vanish without a trace:
+a collapsed **`revoked (N)`** `<details>` below the table lists name + revoked badge + last-seen (or added) date,
+absent entirely when there are none. The **public pages** help the visitor too: the `/downloads/` index marks the
+artifact row matching the visitor's platform with a "your device" chip (client-side `navigator` detection; anything
+it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
+tables (`#downloads-install-note`), and the live join page offers **`/downloads/` as the not-installed fallback** —
+"Don't have the idnet app on this device yet? Download it". Host-side, the startup banner gained the tunnel line
+`(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line
+(`<host>` is a literal the operator replaces — the loopback-only bind makes the tunnel the only way in), and
+`Web/static/favicon.ico` ends the per-page-load silent 404.
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
 after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full description in
@@ -359,7 +397,10 @@ boots the SPA straight on the **Logs** tab with the shared filters restored, pla
   only widening past the cached range triggers one more full request. The tab polls every **5 s**, only while it is
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
-  points are > 2 buckets apart) — and the CPU label's peak comes from `cpuMaxPct`. The chart is the kit presentational
+  points are > 2 buckets apart), and since plan [#83](https://github.com/idchrono/id-network/issues/83) a bucket whose
+  **value** is missing plots as a hole the same way: the series passes `null` straight through to the kit `Sparkline`,
+  which breaks the polyline at it — a missing bucket is a gap, not a cliff to zero (the peak labels keep
+  zero-coalescing; only the plotted series changed) — and the CPU label's peak comes from `cpuMaxPct`. The chart is the kit presentational
   `Sparkline` ([#61](https://github.com/idchrono/id-network/issues/61), adopted in
   [#66](https://github.com/idchrono/id-network/issues/66) P3 — the page's hand-rolled `Spark` is gone; its time axis, gap
   break and isolated-point tick are exactly the primitive's) and the host cards are the kit `StatTile` in its `stacked`
@@ -587,5 +628,5 @@ The server raises `event Action<MeshPresence>` on genuine membership transitions
 
 ## Device naming & the initial roster
 
-A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster.
+A member's display name is its **device name** — the `name` from its web-UI config (sent in `Register.Hostname`) — stored on the server's `Member` and carried in every directory entry (`PeerEntry.Hostname`). It becomes the DNS label `<name>.default.idnet` (normalized, collisions suffixed with a short node id). When a node registers, the `Registered.Peers` snapshot lists all already-connected members (with names + overlay IPs), so a joining client can show the full current roster. A **rename** (`PATCH /api/clients/{id}`, plan [#83](https://github.com/idchrono/id-network/issues/83)) changes only the persisted record's `Name` — the UI label and the DNS label the *next* registration projects — never the wire identity: the live session and the name the device currently answers under stay until it rejoins (see [web-api-contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)).
 

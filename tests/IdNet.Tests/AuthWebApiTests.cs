@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using IdNet.Core;
 using IdNet.Core.Coordination;
 using IdNet.Core.Security;
 using IdNet.Server;
@@ -135,6 +136,8 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         var (status, json, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status");
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.False(json.GetProperty("totpRequired").GetBoolean());
+        Assert.Equal(AppVersion.Current, json.GetProperty("version").GetString()); // identity + freshness ride the status even with no security service wired
+        Assert.True(json.GetProperty("uptimeSeconds").GetInt64() >= 0);
 
         var (ls, lj, _) = await SendJsonAsync(http, HttpMethod.Post, "/api/auth/login", new { token = Token, code = "123456" });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, ls);
@@ -142,6 +145,19 @@ public sealed class AuthWebApiTests : IAsyncLifetime
 
         var (cs, _, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/clients", bearer: Token); // byte-identical legacy path
         Assert.Equal(HttpStatusCode.OK, cs);
+    }
+
+    [Fact]
+    public async Task Status_Exposes_Version_And_Uptime_Alongside_TotpRequired()
+    {
+        var (_, _, http) = StartServer();
+        var (status, json, _) = await SendJsonAsync(http, HttpMethod.Get, "/api/auth/status"); // the SPA's boot probe, no credential
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.False(json.GetProperty("totpRequired").GetBoolean()); // existing field unchanged
+
+        // camelCase lookups are case-sensitive, so these also pin the wire naming (plan #83 task 01).
+        Assert.Equal(AppVersion.Current, json.GetProperty("version").GetString()); // same stamp the version-parity check uses; "dev" on unstamped builds
+        Assert.True(json.GetProperty("uptimeSeconds").GetInt64() >= 0); // whole seconds since the process started
     }
 
     // ---- enabled: the gate ----------------------------------------------------------------------
@@ -157,7 +173,10 @@ public sealed class AuthWebApiTests : IAsyncLifetime
         {
             var res = await anon.GetAsync("/api/auth/status"); // no credential at all — must stay readable for the UI gate
             Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-            Assert.True(JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("totpRequired").GetBoolean());
+            var anonBody = JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement;
+            Assert.True(anonBody.GetProperty("totpRequired").GetBoolean());
+            Assert.Equal(AppVersion.Current, anonBody.GetProperty("version").GetString()); // the additive fields ride the same gate-exempt answer (plan #83 task 01)
+            Assert.True(anonBody.GetProperty("uptimeSeconds").GetInt64() >= 0);
         }
 
         foreach (var path in new[] { "/api/clients", "/api/logs" })
