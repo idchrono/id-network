@@ -223,3 +223,12 @@ describe("the expired link card offers the re-issue CTA (plan #82 task 02)", () 
         expect(buttons).not.toContain("regenerate join link"); // a live card keeps its buttons — the CTA belongs to the dead one
     });
 });
+
+describe("the link card copy is honest (plan #84 finding 2)", () => {
+    it("explains the one-time join link without narrating private-key internals", async () => {
+        await addDevice();
+        const copy = document.querySelector("#modal-card")?.textContent ?? "";
+        expect(copy).toContain("One-time join link"); // the honest explanation of the link stays on screen…
+        expect(copy.toLowerCase()).not.toContain("private key"); // …no sentence about what the ui does or does not show
+    });
+});

@@ -13,7 +13,7 @@ afterEach(() => {
     vi.unstubAllGlobals();
 });
 
-const TABS = ["Dashboard", "Devices", "Backups", "Downloads", "Proxy", "Logs", "Security"]; // every tab the TabBar lists (plan server-web-2fa-totp added Security; sqlite-storage-and-server-dashboard task 10 added Dashboard)
+const TABS = ["Dashboard", "Devices", "Logs", "Proxy", "Security", "Downloads", "Backups"]; // every tab the TabBar lists, in its #84 frequency-of-use order (NavBar.tsx owns the order; this sweep just follows the labels)
 
 const clients: ClientRow[] = [
     { clientId: "c-1", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "10.0.0.2", clientVersion: "1.0", gateway: true, transport: "tcp", exitTraffic: { aa01: { txBytes: 1, rxBytes: 2 } } },
@@ -154,7 +154,10 @@ describe("responsive conventions", () => {
 
     it("the seed renders each table-bearing tab with rows", async () => {
         const rows = await sweep(() => {});
-        expect(rows).toMatchObject({ Dashboard: 2, Devices: 2, Backups: 1, Downloads: 2 }); // the sweep is only meaningful if the tables had rows to check
+        // The sweep is only meaningful if the tables had rows to check. Plan #84 task 07 moved the traffic table
+        // from Dashboard to Devices: the Dashboard renders no table at all now (host tiles + mesh card), Devices
+        // counts 2 client rows + 2 traffic rows with this seed.
+        expect(rows).toMatchObject({ Dashboard: 0, Devices: 4, Backups: 1, Downloads: 2 });
     });
 
     it("aria-current=\"page\" sits on exactly the active .tab-bar .tab and follows a click (plan #60)", async () => {

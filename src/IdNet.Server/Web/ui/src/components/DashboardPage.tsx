@@ -1,9 +1,11 @@
 // The dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — the SPA's default landing page. Host vitals
 // as stat cards (CPU %, RAM used/total, free disk + path, load avg trio) on the kit StatTile (stacked, plan #66 P3)
 // with recent-history sparklines on the kit Sparkline (its time axis, gap break and isolated-point tick are exactly
-// what the local Spark hand-rolled; the Spark migration is that plan's P3 too). Below: per-device traffic for this month vs last
-// from GET /api/dashboard, using fmtBytes like every other byte figure; the exit-relayed subset shows as a muted
-// sub-line under each month cell (the ExitTrafficCell "↑tx ↓rx" idiom).
+// what the local Spark hand-rolled; the Spark migration is that plan's P3 too).
+// Plan #84 task 07: the per-device traffic table moved to the Devices tab (it reads next to the device list there)
+// and the full MeshAccessCard moved here — the landing tab answers "where am I in the mesh" without a tab switch.
+// Its 30 s /api/server/mesh poll runs next to the exit tile's identical poll (both read the same endpoint):
+// pre-existing across tabs, kept as-is for a minimal diff.
 // Refresh (plan #6 task 05): a 1 h / 4 h / 12 h selector (LogConsole's pill chips) drives GET /api/dashboard?range=Xh.
 // The minute-bucket history lives in the store (dashboardCache.ts), so it survives tab switches: when the cache already
 // covers the selected range, mount / range change / every poll sends a delta (&since=<last cached bucket tsUtc>) and a
@@ -11,17 +13,19 @@
 // cache was LOADED for (range=<loadedRangeHours>h), not the selected one, so after narrowing the wider cache stays
 // trimmed and re-widening up to it costs nothing. Polls every 5 s, only while this tab is mounted and the document is
 // visible — no SSE event exists for these numbers, so polling is the sibling pattern.
-// Plan #83 item 1: a mesh-summary strip above the host section answers the landing-page question without tab switches —
+// Plan #83 item 1: a mesh-summary strip above the host section answers the landing-page question at a glance —
 // devices online/total from the store's SSE-fed clients (revoked excluded, ClientsTable's filter), exit-node state on
 // the same 30 s /api/server/mesh poll MeshAccessCard runs, server uptime from the auth-status probe advanced against
-// its receivedAt. Summary numbers only on kit StatTiles — 4/4 moves the full cards, these complement, never duplicate.
+// its receivedAt. #84 task 07 moved the full mesh card onto this page, so the exit tile keeps only its state word —
+// the address itself is stated once, on the card (AC3).
 // Plan #83 item 2: history buckets with no value pass null to the Sparkline, which breaks the polyline at holes —
 // a missing bucket is a gap, not a cliff to zero (peaks keep zero-coalescing; only the plotted series changed).
 import { useEffect, useRef, useState } from "react";
-import { Button, Card, ChipGroup, EmptyState, SectionHead, Sparkline, StatTile, Table, fmtBytes, relTime, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead, the table cells on kit Tr/Td inside a Card page strip (decision 3); P5: the traffic table shell is kit Table, totals row in its foot slot
-import type { DashboardHost, DashboardHostPoint, DashboardResponse, MeshStatus, TrafficDeviceRow, TrafficMonthSide } from "../types";
+import { ChipGroup, SectionHead, Sparkline, StatTile, fmtBytes, relTime } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead
+import type { DashboardHost, DashboardHostPoint, DashboardResponse, MeshStatus } from "../types";
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
+import MeshAccessCard from "./MeshAccessCard";
 
 const POLL_MS = 5_000; // the server samples the host every 5 s — polling faster would only re-read the same bucket
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
@@ -39,7 +43,7 @@ function fmtUptime(totalSeconds: number): string {
 }
 
 export default function DashboardPage() {
-    const { api, store, setRange, setTab, applyFull, applyDelta } = useAdmin();
+    const { api, store, setRange, applyFull, applyDelta } = useAdmin();
     const dash = store.dashboard;
     const rangeHours = dash.rangeHours;
     // A fetch-failure reason (a failed fetch keeps showing its reason, not "…"); the data itself lives in the store.
@@ -146,8 +150,6 @@ export default function DashboardPage() {
     const bucketSeconds = data.host?.bucketSeconds ?? DEFAULT_BUCKET_SECONDS;
     const history = trimHistory(dash.history, data.generatedAtUtc, rangeHours, bucketSeconds);
 
-    const traffic = data.traffic ?? { currentMonth: "", previousMonth: "", rows: [] }; // defensive: partial payloads never blank the page
-
     // Mesh-summary strip values (plan #83 item 1): devices counted from the store (revoked excluded from total — the
     // same filter ClientsTable shows), uptime = the probe's snapshot advanced by the time since it landed (the store
     // keeps receivedAt; every 5 s poll re-renders and refreshes the figure).
@@ -159,8 +161,9 @@ export default function DashboardPage() {
         <section className="dashboard">
             <div className="dash-grid mesh-summary">
                 <StatTile stacked id="dash-devices" label="devices" value={`${online} online / ${active.length} total`} />
+                {/* plan #84 task 07: the overlay-IP detail is gone — the mesh card below carries the URL; the tile
+                    keeps its state word (and the disabled reason, which the card does not show). */}
                 <StatTile stacked id="dash-exit" label="exit node" value={(mesh && EXIT_STATE[mesh.state]) ?? "…"}>
-                    {mesh?.state === "up" && mesh.overlayIp != null && <p className="dim dash-detail">{mesh.overlayIp}</p>}
                     {mesh?.state === "disabled" && mesh.reason != null && <p className="dim dash-detail">{mesh.reason}</p>}
                 </StatTile>
                 <StatTile stacked id="dash-uptime" label="server uptime" value={uptimeText} />
@@ -186,43 +189,10 @@ export default function DashboardPage() {
             </SectionHead>
             <HostCards host={data.host} history={history} generatedAtUtc={data.generatedAtUtc} rangeHours={rangeHours} bucketSeconds={bucketSeconds} />
 
-            <SectionHead className="dash-traffic-head" title="device traffic" />
-            {/* The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
-                The shell is the kit Table since its P5 `foot` slot shipped (task 13's hand-written one collapsed,
-                task 16): head strings render as kit Th, the total row keeps the <tfoot role="rowgroup"> it must
-                live in — out of the responsive sweep's "table tbody tr" counts and the label-equals-header sweep. */}
-            <Card page>
-                <TableWrap>
-                    <Table
-                        id="traffic"
-                        columns={["device", traffic.currentMonth || "—", traffic.previousMonth || "—"]}
-                        foot={
-                            traffic.rows.length >= 2 ? (
-                                <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
-                            ) : undefined
-                        }
-                    >
-                        {traffic.rows.map((r) => (
-                            <TrafficRowView key={r.nodeIdHex} r={r} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
-                        ))}
-                    </Table>
-                </TableWrap>
-                {/* Plan #82 item 2: a brand-new server opened this sentence with no way forward — at zero devices (the
-                    same truth ClientsTable shows) it becomes a start CTA onto the devices tab. With clients present the
-                    sentence stays exactly as it was. */}
-                <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
-                    {store.clients.length === 0 ? (
-                        <>
-                            no devices in this network yet.{" "}
-                            <Button variant="primary" onClick={() => setTab("devices")}>
-                                + add your first device
-                            </Button>
-                        </>
-                    ) : (
-                        "no traffic has been relayed for these months yet."
-                    )}
-                </EmptyState>
-            </Card>
+            {/* plan #84 task 07: the full mesh-access card (moved off the Devices tab) — the address, copy button and
+                stale line live here once; the tile above only counts states. The per-device traffic table it used to
+                sit above now reads next to the device list on Devices. */}
+            <MeshAccessCard />
         </section>
     );
 }
@@ -281,62 +251,5 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
             </StatTile>
             <StatTile stacked id="dash-load" label="load avg (1/5/15 m)" value={load} />
         </div>
-    );
-}
-
-// One month's counters in the ExitTrafficCell "↑tx ↓rx" shape; when any exit counter is non-zero a muted sub-line
-// breaks out the exit-relayed subset, with the full figures as a tooltip. The compact-card label repeats the column header text.
-function MonthCell({ label, side }: { label: string; side: TrafficMonthSide }) {
-    const hasExit = side.exitTxBytes > 0 || side.exitRxBytes > 0;
-    return (
-        <Td label={label} className="mono">
-            ↑{fmtBytes(side.txBytes)} ↓{fmtBytes(side.rxBytes)}
-            {hasExit && (
-                <>
-                    {" "}
-                    <span className="dim dash-exit-sub" title={`relayed through the internet exit: ↑${fmtBytes(side.exitTxBytes)} ↓${fmtBytes(side.exitRxBytes)}`}>
-                        exit ↑{fmtBytes(side.exitTxBytes)} ↓{fmtBytes(side.exitRxBytes)}
-                    </span>
-                </>
-            )}
-        </Td>
-    );
-}
-
-function TrafficRowView({ r, currentMonth, previousMonth }: { r: TrafficDeviceRow; currentMonth: string; previousMonth: string }) {
-    const name = r.name || `${r.nodeIdHex.slice(0, 8)}…`;
-    return (
-        <Tr>
-            <Td label="device" className="name" title={r.nodeIdHex}>
-                {name}
-            </Td>
-            <MonthCell label={currentMonth} side={r.current} />
-            <MonthCell label={previousMonth} side={r.previous} />
-        </Tr>
-    );
-}
-
-// Exact integer byte sums of every device row, per month (plan #7) — no rounding before fmtBytes.
-function totalOf(rows: TrafficDeviceRow[]): { current: TrafficMonthSide; previous: TrafficMonthSide } {
-    const zero = (): TrafficMonthSide => ({ txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 });
-    const add = (a: TrafficMonthSide, b: TrafficMonthSide): TrafficMonthSide => ({
-        txBytes: a.txBytes + b.txBytes,
-        rxBytes: a.rxBytes + b.rxBytes,
-        exitTxBytes: a.exitTxBytes + b.exitTxBytes,
-        exitRxBytes: a.exitRxBytes + b.exitRxBytes,
-    });
-    return rows.reduce((t, r) => ({ current: add(t.current, r.current), previous: add(t.previous, r.previous) }), { current: zero(), previous: zero() });
-}
-
-// The <tfoot> total row: TrafficRowView's first-cell conventions, then the same MonthCell per month.
-function TotalRowView({ total, currentMonth, previousMonth }: { total: { current: TrafficMonthSide; previous: TrafficMonthSide }; currentMonth: string; previousMonth: string }) {
-    return (
-        <Tr className="dash-total">
-            <Td label="device" className="name">
-                total
-            </Td>
-            <MonthCell label={currentMonth} side={total.current} />
-            <MonthCell label={previousMonth} side={total.previous} />
-        </Tr>
     );
 }

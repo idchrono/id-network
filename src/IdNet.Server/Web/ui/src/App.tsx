@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import { AppHeader, ConfirmProvider, Toasts, TokenGate } from "@idnet/ui";
 import type { ConnStateKind } from "@idnet/ui";
 import { TOKEN_KEY, TOKEN_REJECTED_COPY, useAdmin } from "./store";
+import { ADMIN_TOKEN_TERM } from "./glossary";
 import { authStatus, login } from "./api";
 import NavBar from "./components/NavBar";
 import DashboardPage from "./components/DashboardPage";
@@ -94,7 +95,7 @@ export default function App() {
                         probeFailedRef.current = false;
                         if (s.totpRequired) {
                             a.setAuthStatus(s);
-                            a.setGateError("two-factor is on — enter the admin token and the 6-digit code");
+                            a.setGateError(`two-factor is on — enter the ${ADMIN_TOKEN_TERM} and the 6-digit code`);
                         } else {
                             a.setGateError(TOKEN_REJECTED_COPY);
                         }
@@ -122,12 +123,12 @@ export default function App() {
                 product="mesh control"
                 subtitle={
                     <>
-                        Enter the admin token from <code>--web-token</code> / <code>IDNET_WEB_TOKEN</code>, or from the{" "}
+                        Enter the {ADMIN_TOKEN_TERM} from <code>--web-token</code> / <code>IDNET_WEB_TOKEN</code>, or from the{" "}
                         <code>web-token</code> file in the server&apos;s data directory when it was generated.
                     </>
                 }
                 error={store.gateError}
-                tokenPlaceholder="admin token"
+                tokenPlaceholder={ADMIN_TOKEN_TERM}
                 requireCode={totpRequired}
                 hidden={store.authed}
                 onSubmit={onSubmit}

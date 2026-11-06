@@ -1,7 +1,8 @@
 // The public downloads index (plan #81 item 13): a failed fetch renders a stated "server unreachable" with a
 // retry that can succeed, while "no manifest yet" — a 404 on manifest.json or an unreadable document — keeps
-// saying "nothing published yet", and a good manifest renders newest-first with the latest badge. Self-contained:
-// fetch is stubbed here, no shared fake server — this page has no store and speaks one absolute GET.
+// saying "nothing published yet", and a good manifest leads with the latest release (plan #84 AC4), older ones
+// behind a closed-by-default toggle, sha cells quiet at a 16-char prefix with the full hash one gesture away.
+// Self-contained: fetch is stubbed here, no shared fake server — this page has no store and speaks one absolute GET.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -88,6 +89,45 @@ describe("public downloads page", () => {
         // regression guard: a // comment inside the row JSX once shipped as visible text — a row holds elements, never bare text
         const strays = [...view.container.querySelectorAll("section.ver tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
         expect(strays).toHaveLength(0);
+    });
+
+    it("the latest release leads the first screen and every older one sits closed inside the toggle until a click opens it", async () => {
+        const stub = stubFetch();
+        stub.succeedWith(MANIFEST);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+
+        const sections = [...view.container.querySelectorAll("section.ver")];
+        expect(sections[0].querySelector("h2")?.textContent).toContain("2026.11.05-1812"); // the lead is the release resolveLatest marked…
+        expect(sections[0].querySelector(".badge")?.textContent).toBe("latest"); // …with its badge, above the fold
+        expect(sections[0].closest("details")).toBeNull(); // the latest is never collapsed
+
+        const toggle = view.container.querySelector("details#downloads-older") as HTMLDetailsElement;
+        expect(toggle.open).toBe(false); // closed by default: three published versions still read as one release on the first screen
+        expect(toggle.querySelector("summary")?.textContent).toContain("older versions");
+        expect(toggle.contains(sections[1])).toBe(true); // the older section lives under the toggle…
+        expect(sections[1].querySelector("h2")?.textContent).toContain("2026.11.03-0901"); // …and it is the older stamp
+
+        fireEvent.click(toggle.querySelector("summary") as HTMLElement); // the visitor's expand gesture, through the real summary
+        expect(toggle.open).toBe(true);
+        expect(toggle.querySelector("section.ver a")?.getAttribute("href")).toBe("/downloads/2026.11.03-0901/idnet-2026.11.03-0901-linux-x64.tar.gz"); // the opened area downloads the old build like any other section
+    });
+
+    it("a sha cell reads as the 16-char prefix, keeps the full hash in its title, and copies it on click", async () => {
+        const writeText = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (SymbianOS/9.4; U; Series60/5.0) AppleWebKit/525.13", platform: "", clipboard: { writeText } }); // clipboard is what the copy button calls; the UA marks nothing here
+        const stub = stubFetch();
+        stub.succeedWith(MANIFEST);
+        const view = render(<Downloads />);
+        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+
+        const full = "b".repeat(64); // the lead release's linux-x64 artifact from MANIFEST
+        const cell = [...view.container.querySelectorAll("td.sha")].find((td) => td.getAttribute("title") === full) as HTMLTableCellElement;
+        expect(cell.textContent).toContain("bbbbbbbbbbbbbbbb…"); // 16 chars + ellipsis — the admin versions-table convention, no 64-char wall on the first screen
+        expect(cell.textContent).not.toContain(full); // the full hash is never rendered as text — the page stays quiet
+        fireEvent.click(cell.querySelector("button") as HTMLButtonElement); // the one gesture to the full hash
+        expect(writeText).toHaveBeenCalledWith(full); // …lands the complete 64-char hash on the clipboard
+        await waitFor(() => expect(cell.querySelector("button")?.textContent).toBe("copied")); // and the button says so, this page having no toast kit
     });
 
     it("a 404 manifest is no manifest yet — the unchanged empty message, not an error", async () => {

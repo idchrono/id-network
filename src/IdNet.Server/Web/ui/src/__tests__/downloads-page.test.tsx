@@ -116,7 +116,12 @@ describe("downloads page — update source for clients", () => {
         await openSource();
         expect(effective()).toBe(DL_DEFAULT_BASE);
         expect(urlInput().value).toBe("");
-        expect(meshHint()?.textContent).toContain("reachable only by clients that are already connected"); // why to set a public one
+        // plan #84 AC3 — unset source + cleartext mesh default: ONE combined hint carrying both halves, never dim hint + warn stacked
+        expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
+        expect(meshHint()).toBeNull();
+        expect(warning()?.textContent).toContain("reachable only by clients that are already connected"); // the mesh caveat
+        expect(warning()?.textContent).toContain("plain http"); // and the cleartext half, naming the consequence (AC4)
+        expect(warning()?.textContent).toContain("clients could install binaries an attacker swapped on the way");
 
         fireEvent.click(button("use this page's address"));
         const pageRoot = `${window.location.origin}/downloads/`;
@@ -134,7 +139,8 @@ describe("downloads page — update source for clients", () => {
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }, { publicUrl: null }]); // clear sends an explicit null
         expect(effective()).toBe(DL_DEFAULT_BASE);
         expect(urlInput().value).toBe("");
-        expect(meshHint()).not.toBeNull();
+        expect(meshHint()).toBeNull(); // the mesh caveat no longer renders beside the warn — it merged into…
+        expect(warning()).not.toBeNull(); // …the single combined hint again
     });
 
     it("an invalid URL is refused inline with the server's message and the announced source stays as it was", async () => {
@@ -168,16 +174,22 @@ describe("downloads page — update source for clients", () => {
         expect(sourcePuts(fetchMock)).toEqual([]);
     });
 
-    it("warns while clients would fetch over plain http — the effective default or a typed http value — and not for https", async () => {
+    it("warns with a single hint — the mesh caveat merged into the warn for the unset cleartext default, standalone for a typed http value — naming the consequence, not for https", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{overlayIp}:{web}/downloads/ mesh default
         await openSource();
+        // AC3: exactly one of the two hints shows; AC4: the warning names the consequence, not just the mechanism
+        expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
         expect(warning()?.textContent).toContain("plain http");
+        expect(warning()?.textContent).toContain("binaries an attacker swapped on the way");
 
         fireEvent.change(urlInput(), { target: { value: "https://vpn.example.com/downloads/" } });
         expect(warning()).toBeNull();
+        expect(meshHint()).not.toBeNull(); // still nothing stored — the dim mesh hint stands alone while an https value is typed
 
         fireEvent.change(urlInput(), { target: { value: "http://vpn.example.com/downloads/" } });
+        expect(meshHint()).toBeNull(); // a typed cleartext value warns on its own — the two hints never stack
         expect(warning()?.textContent).toContain("plain http");
+        expect(warning()?.textContent).toContain("binaries an attacker swapped on the way");
     });
 
     it("is absent while the download endpoint is off and its route is never called", async () => {
@@ -186,6 +198,36 @@ describe("downloads page — update source for clients", () => {
 
         expect(document.querySelector("#dl-source")).toBeNull();
         expect(fetchMock.mock.calls.some(([path]) => String(path) === "/api/downloads/source")).toBe(false);
+    });
+});
+
+// Plan #84 task 02 (finding 6) — the enabled tab ordered by frequency of use: intro and the shareable link on top, the
+// frequent upload release next, the versions catalog after it, the set-once update source for clients last — and that
+// section opens with the effective URL clients get instead of its explanatory paragraph.
+describe("downloads page — enabled tab order: upload, versions, update source", () => {
+    const precedes = (a: Element, b: Element): boolean =>
+        (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const heading = (text: string): HTMLElement => {
+        const h = [...document.querySelectorAll<HTMLElement>("h3")].find((e) => e.textContent === text);
+        if (!h) throw new Error(`no "${text}" heading rendered`);
+        return h;
+    };
+
+    it("upload release leads the catalog, update source sits last, and the clients-get line heads its section", async () => {
+        const stored = "https://vpn.example.com/downloads/";
+        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
+        await openTab("Downloads");
+        await waitFor(() => expect(document.querySelector("#dl-source-effective")?.textContent).toBe(stored));
+
+        const publicLink = document.querySelector("#dl-public-link")!;
+        const upload = heading("upload release");
+        const table = document.querySelector("table")!;
+        const source = heading("update source for clients");
+        expect(precedes(publicLink, upload)).toBe(true); // the shareable answer stays at the top
+        expect(precedes(publishBtn(), table)).toBe(true); // the frequent action itself, not just its heading, above the read-only catalog
+        expect(precedes(upload, table)).toBe(true);
+        expect(precedes(table, source)).toBe(true); // set once → last
+        expect(document.querySelector("#dl-source")?.firstElementChild?.textContent).toContain("clients get:"); // the section opens with the effective URL
     });
 });
 

@@ -1,7 +1,8 @@
 // Backups tab form persistence (plan #81 item 10): a store.backupsData refresh while the tab is open — the end of
 // "create now", a backup SSE frame — must not overwrite edited interval/keep/directory; a pristine form keeps
-// following the server; a discard control restores the server values while dirty; "save settings" still PATCHes
-// exactly the edited values and leaves the form pristine. Driven through the real page mounted in <AdminProvider>.
+// following the server; a discard control restores the server values while dirty; "save settings" PATCHes only the
+// fields that differ from the loaded snapshot (plan #84 — PATCH-partial, ProxyPage's diff() convention) and leaves
+// the form pristine. Driven through the real page mounted in <AdminProvider>.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackupsResponse } from "../types";
@@ -104,7 +105,7 @@ describe("backups page form", () => {
         expect(pageButton("discard")).toBeUndefined(); // pristine again → control gone
     });
 
-    it("save settings PATCHes exactly the edited values and returns the form to pristine", async () => {
+    it("save settings PATCHes only the changed fields and returns the form to pristine", async () => {
         const { fetchMock } = await renderAuthed();
         const srv = armBackups(fetchMock);
         await openTab("Backups");
@@ -118,10 +119,26 @@ describe("backups page form", () => {
 
         const patch = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
         expect(patch).toBeDefined(); // the PATCH went through the shared fake, recorded there
-        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ enabled: false, intervalHours: 6, keep: 7, directory: "/mnt/bk" });
+        // Exactly the two edited fields: enabled and keep match the loaded snapshot, so they are omitted — the
+        // PATCH-partial endpoint reads missing fields as null and keeps their current server values.
+        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ intervalHours: 6, directory: "/mnt/bk" });
         expect(pageButton("discard")).toBeUndefined(); // snapshot advanced — the form is pristine again
         expect(fieldInput("interval (hours)").value).toBe("6"); // and the refresh that followed the save kept the saved values
         expect(fieldInput("directory (optional)").value).toBe("/mnt/bk");
+    });
+
+    it("save settings on a pristine form toasts \"nothing to save\" and sends no PATCH", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock);
+        await openTab("Backups");
+        const patchCalls = () =>
+            fetchMock.mock.calls.filter(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+
+        fireEvent.click(pageButton("save settings")!); // nothing differs from the loaded snapshot
+        await settle();
+
+        expect(patchCalls()).toHaveLength(0); // ProxyPage's path — no round trip, the server config is left untouched
+        expect(document.querySelector("#toasts")?.textContent).toContain("nothing to save");
     });
 
     it("flags out-of-range or relative settings in plain words on the error line and sends no PATCH", async () => {

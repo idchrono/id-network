@@ -9,6 +9,8 @@
 // re-fetches the status and re-seeds the form only while it is pristine — edited fields are never clobbered — and a
 // failing refresh surfaces in the errText line like any other error. Plan #82 added pre-save inline warnings (lost
 // password, missing credentials, invalid port) — the server stays the authority; a warning only says what the save cannot achieve.
+// Plan #84 moved the overlay-only fact out of the middle of the intro into its own statement at the top of the #proxy-status
+// block — the restriction now sits right next to the listener lines it qualifies.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
@@ -188,11 +190,12 @@ export default function ProxyPage() {
             <h2>proxy</h2>
             <p>
                 A SOCKS5 and an HTTP proxy on the server's mesh IP: mesh devices reach the public internet through the
-                server without switching their exit node. They listen only on the overlay address, share one username and
-                password (HTTP via Basic auth), and admit only the devices allowed below. Use <code>socks5h://</code> so names
+                server without switching their exit node. Both share one username and password (HTTP via Basic auth), and
+                admit only the devices allowed below. Use <code>socks5h://</code> so names
                 resolve on the server; for HTTP set <code>http_proxy</code>/<code>https_proxy</code>.
             </p>
             <div id="proxy-status" className={st.state === "unavailable" ? "warn" : "dim"}>
+                <p id="proxy-overlay-note">The proxies are available only inside the mesh (overlay address).</p>
                 <p id="proxy-status-socks5">{statusLineFor("socks5", "SOCKS5", data.enabled)}</p>
                 <p id="proxy-status-http">{statusLineFor("http", "HTTP", data.httpEnabled)}</p>
             </div>

@@ -7,10 +7,14 @@
 // empty state carries the "+ add device" button itself rather than pointing at the head button.
 // Plan #83 items 3 + 5: a toolbar above the table — search (case-insensitive name / overlay-IP fragment, linear client-side
 // filter) + online-first sort (online → waiting → offline, stable so creation order survives); the kit CopyButton on the
-// overlay IP; the full timestamp as the "last seen" title; a per-row "traffic" jump onto the dashboard's traffic table;
-// and the revoked rows, kept by the API for audit, surface in a collapsed <details> below the table instead of vanishing.
+// overlay IP; the full timestamp as the "last seen" title; a per-row "traffic" jump onto the traffic table below (plan
+// #84 task 07 moved it from the Dashboard onto this tab); and the revoked rows, kept by the API for audit, surface in a
+// collapsed <details> below the table instead of vanishing.
 // Plan #83 item 4: a non-revoked row also gets "rename" — a kit Modal with the device's current name prefilled, PATCHing
 // /api/clients/{id} (task 06) and refreshing the table from the refetched truth.
+// Plan #84 task 01: the row is re-cut — the columns read name/status/overlay ip/last seen/version/(actions) and the two
+// that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
+// toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
@@ -65,7 +69,7 @@ export default function ClientsTable() {
 
     return (
         // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
-        // The kit Table emits rt, the roles and the compact-card labels itself (AC3); TableWrap scrolls the 8 columns at medium widths.
+        // The kit Table emits rt, the roles and the compact-card labels itself (AC3); TableWrap scrolls the 6 columns at medium widths.
         <Card page>
             {/* plan #83 item 3: the devices toolbar, above the table — search input + online-first toggle. */}
             <div className="field clients-tools">
@@ -82,7 +86,7 @@ export default function ClientsTable() {
                 </Checkbox>
             </div>
             <TableWrap>
-                <Table id="clients" columns={["name", "status", "overlay ip", "version", "last seen", "exit traffic", "created", ""]}>
+                <Table id="clients" columns={["name", "status", "overlay ip", "last seen", "version", ""]}>
                     {rows.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>
@@ -125,32 +129,28 @@ export default function ClientsTable() {
 
 function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
     // app.js confirmRevoke(c) — the promise dialog + DELETE it runs (:447-458), on kit useConfirm since plan #66 P5.
-    const { api, toast, loadClients, openModal, setTab } = useAdmin();
+    const { api, toast, loadClients, openModal } = useAdmin();
     const ask = useConfirm();
-    // Plan #83 item 3 — the traffic cross-link: per-device traffic lives on the dashboard, keyed by nodeIdHex (its
-    // name cell carries the title), and this SPA has no router. setTab switches, then one macrotask later the
-    // dashboard has committed (its traffic table renders from the store cache) — scroll onto the device's row, or
-    // onto the #traffic table when that device has no traffic row yet, and highlight it for 2 s with an inline
-    // outline (no CSS hook exists for it, and style.css is not this change's file).
+    // Plan #83 item 3 — the traffic cross-link; plan #84 task 07 moved the traffic table onto this tab below the
+    // client rows, so the jump is in-page: scroll onto the device's row, keyed by nodeIdHex (its name cell carries
+    // the title), or onto the #traffic table when that device has no traffic row yet, and highlight the target for
+    // 2 s with an inline outline (no CSS hook exists for it, and style.css is not this change's file).
     const showTraffic = (): void => {
-        setTab("dashboard");
         const nodeId = c.nodeIdHex;
+        const row = nodeId ? document.querySelector(`#traffic td[title="${nodeId}"]`)?.closest("tr") : null;
+        const target = (row ?? document.getElementById("traffic")) as HTMLElement | null;
+        if (!target) return; // dashboard data not in yet — there is nothing on the page to land on
+        target.scrollIntoView?.({ block: "center" });
+        target.style.outline = "2px solid";
         setTimeout(() => {
-            const row = nodeId ? document.querySelector(`#traffic td[title="${nodeId}"]`)?.closest("tr") : null;
-            const target = (row ?? document.getElementById("traffic")) as HTMLElement | null;
-            if (!target) return; // dashboard data not in yet — the tab switch is the jump
-            target.scrollIntoView?.({ block: "center" });
-            target.style.outline = "2px solid";
-            setTimeout(() => {
-                target.style.outline = "";
-            }, 2000);
-        }, 0);
+            target.style.outline = "";
+        }, 2000);
     };
     const revoke = async () => {
         if (!(await ask({ title: "revoke " + c.name, message: REVOKE_WARNING(c), danger: true }))) return; // cancel / Escape / backdrop — no DELETE
         try {
             await api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "DELETE" }); // app.js:453 — same request, same path encoding
-            toast("revoke " + c.name); // :454-455 verbatim order (toast before the refetch; both unawaited there, chained here)
+            toast("revoked " + c.name); // :454-455 order (toast before the refetch; both unawaited there, chained here) — plan #84: the success toast is past tense
             void loadClients();
         } catch (e) {
             toast((e as Error).message, true); // the card's inline error p became a sticky error toast (plan #66 decision 6)
@@ -170,113 +170,143 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
     // plan #82 item 1: the data for the distinction lives in every row (types.ts) — never seen AND not online is a
     // device that was added but never came up, not one that is merely switched off.
     const waiting = c.lastSeenUtc == null && !c.online && !c.revoked;
+    // plan #84 task 01: exit traffic + created left the column set — they read in a detail line under the row,
+    // collapsed by default. Per-row local state; nothing to persist, nothing to fetch.
+    const [detailOpen, setDetailOpen] = useState(false);
     return (
-        <Tr className={c.revoked ? "revoked" : undefined}>
-            <Td label="name" className="name">
-                {c.name}
-                {c.online && c.gateway ? (
-                    // app.js:169-172 — the exit-node badge, online gateways only. Plan #66 P3: kit Badge (accent absorbs the .gw colour); the 8 px gap stays app-side.
-                    <Badge tone="accent" className="gw" title="this device advertises internet exit — it is an exit node for the mesh">
-                        exit
-                    </Badge>
-                ) : null}
-                {c.online && c.transport === "tcp" ? (
-                    // plan tcp-data-transport — the live session's data plane runs over its TCP data-link, not UDP. Kit Badge's neutral base is the .tcp look; only the gap stays app-side.
-                    <Badge className="tcp" title="this device's mesh traffic is carried over a TCP data-link to the server instead of UDP">
-                        tcp
-                    </Badge>
-                ) : null}
-            </Td>
-            <Td label="status">
-                {c.revoked ? (
-                    <Badge tone="err">revoked</Badge>
-                ) : (
-                    // plan #66 P3: the ●/○ glyph span becomes the kit CSS disc with the state word beside it (accepted look change).
-                    // plan #81 item 7: while the stream is down and the rows predate the poll interval the state word carries
-                    // the warn "stale" marker (task 06's #dash-stale/#mesh-stale idiom) — the number is kept, but it stops pretending.
-                    // plan #82 item 1: a row that was never seen renders a "waiting to join" Badge beside the Dot instead of
-                    // "offline" — added but never connected is a different state with a different next step. The wording stays
-                    // honest (risk note): it never claims the one-time join link still works.
-                    <>
-                        <Dot state={c.online ? "on" : "off"} />{" "}
-                        {waiting ? (
-                            <Badge title="this device was added but has never connected to the network">waiting to join</Badge>
-                        ) : c.online ? (
-                            "online"
-                        ) : (
-                            "offline"
-                        )}
-                        {stale && (
-                            <span className="warn" title="the presence stream is down and a poll is overdue — this state is from the last successful fetch">
-                                {" "}
-                                stale
-                            </span>
-                        )}
-                    </>
-                )}
-            </Td>
-            <Td label="overlay ip" className="mono">
-                {c.overlayIp ? (
-                    // plan #83 item 3: one-click copy of the overlay IP via the kit CopyButton (MeshAccessCard's idiom —
-                    // clipboard API with the execCommand fallback + the 1500 ms "copied" flip, all inside the kit).
-                    <>
-                        {c.overlayIp} <CopyButton text={c.overlayIp} title="copy the overlay IP to the clipboard" />
-                    </>
-                ) : (
-                    "—"
-                )}
-            </Td>
-            <Td label="version" className="mono dim">{c.clientVersion || "—"}</Td>
-            <Td label="last seen" className="dim" title={c.lastSeenUtc ? new Date(c.lastSeenUtc).toLocaleString() : undefined}>
-                {relTime(c.lastSeenUtc)}
-            </Td>
-            <ExitTrafficCell c={c} />
-            <Td label="created" className="dim">{c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}</Td>
-            <Td className="row-actions">
-                {!c.revoked && c.nodeIdHex && (
-                    // plan #83 item 3: the per-device traffic lives on the dashboard's traffic table — this jumps there
-                    // and lands on the row (GET /api/clients always carries nodeIdHex, the key that table's rows use).
-                    <Button variant="ghost" title="open this device's traffic on the dashboard" onClick={showTraffic}>
-                        traffic
-                    </Button>
-                )}
-                {!c.revoked && c.lastSeenUtc == null && (
-                    // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
-                    // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
+        <>
+            <Tr className={c.revoked ? "revoked" : undefined}>
+                <Td label="name" className="name">
+                    {c.name}
+                    {c.online && c.gateway ? (
+                        // app.js:169-172 — the exit-node badge, online gateways only. Plan #66 P3: kit Badge (accent absorbs the .gw colour); the 8 px gap stays app-side.
+                        <Badge tone="accent" className="gw" title="this device advertises internet exit — it is an exit node for the mesh">
+                            exit
+                        </Badge>
+                    ) : null}
+                    {c.online && c.transport === "tcp" ? (
+                        // plan tcp-data-transport — the live session's data plane runs over its TCP data-link, not UDP. Kit Badge's neutral base is the .tcp look; only the gap stays app-side.
+                        <Badge className="tcp" title="this device's mesh traffic is carried over a TCP data-link to the server instead of UDP">
+                            tcp
+                        </Badge>
+                    ) : null}
+                </Td>
+                <Td label="status">
+                    {c.revoked ? (
+                        <Badge tone="err">revoked</Badge>
+                    ) : (
+                        // plan #66 P3: the ●/○ glyph span becomes the kit CSS disc with the state word beside it (accepted look change).
+                        // plan #81 item 7: while the stream is down and the rows predate the poll interval the state word carries
+                        // the warn "stale" marker (task 06's #dash-stale/#mesh-stale idiom) — the number is kept, but it stops pretending.
+                        // plan #82 item 1: a row that was never seen renders a "waiting to join" Badge beside the Dot instead of
+                        // "offline" — added but never connected is a different state with a different next step. The wording stays
+                        // honest (risk note): it never claims the one-time join link still works.
+                        <>
+                            <Dot state={c.online ? "on" : "off"} />{" "}
+                            {waiting ? (
+                                <Badge title="this device was added but has never connected to the network">waiting to join</Badge>
+                            ) : c.online ? (
+                                "online"
+                            ) : (
+                                "offline"
+                            )}
+                            {stale && (
+                                <span className="warn" title="the presence stream is down and a poll is overdue — this state is from the last successful fetch">
+                                    {" "}
+                                    stale
+                                </span>
+                            )}
+                        </>
+                    )}
+                </Td>
+                <Td label="overlay ip" className="mono">
+                    {c.overlayIp ? (
+                        // plan #83 item 3: one-click copy of the overlay IP via the kit CopyButton (MeshAccessCard's idiom —
+                        // clipboard API with the execCommand fallback + the 1500 ms "copied" flip, all inside the kit).
+                        <>
+                            {c.overlayIp} <CopyButton text={c.overlayIp} title="copy the overlay IP to the clipboard" />
+                        </>
+                    ) : (
+                        "—"
+                    )}
+                </Td>
+                <Td label="last seen" className="dim" title={c.lastSeenUtc ? new Date(c.lastSeenUtc).toLocaleString() : undefined}>
+                    {relTime(c.lastSeenUtc)}
+                </Td>
+                {/* plan #84 task 01: version moved below last seen — the compact card reads cells in DOM order — and
+                    exit traffic + created left the column set for the expandable detail row under this one. */}
+                <Td label="version" className="mono dim">{c.clientVersion || "—"}</Td>
+                <Td className="row-actions">
+                    {/* plan #84 task 01: the expand control, same ghost idiom as the other row actions. */}
                     <Button
                         variant="ghost"
-                        title="regenerate this device's join link — the old link stops working"
-                        onClick={() => void regenerate()}
+                        aria-expanded={detailOpen}
+                        title="show or hide this device's exit traffic and creation date"
+                        onClick={() => setDetailOpen((o) => !o)}
                     >
-                        regenerate join link
+                        {detailOpen ? "hide details" : "details"}
                     </Button>
-                )}
-                {!c.revoked && (
-                    // plan #83 item 4: rename — a label-only change through PATCH /api/clients/{id} (task 06); the
-                    // device's identity and live session are untouched. Same ghost idiom as revoke/regenerate; the
-                    // card opens with the current name prefilled.
-                    <Button
-                        variant="ghost"
-                        title="rename this device — its label changes; its identity and live session are untouched"
-                        onClick={() => openModal("rename-device", <RenameCard c={c} />)}
-                    >
-                        rename
-                    </Button>
-                )}
-                {!c.revoked && (
-                    // app.js:163-165 — the revoke button opens confirmRevoke's action card.
-                    // plan #52 task 05 pilot: @idnet/ui Button — variant "ghost" + className "danger" render the very same class list.
-                    <Button
-                        variant="ghost"
-                        className="danger"
-                        title="revoke this device — its config stops working immediately"
-                        onClick={() => void revoke()}
-                    >
-                        revoke
-                    </Button>
-                )}
-            </Td>
-        </Tr>
+                    {!c.revoked && c.nodeIdHex && (
+                        // plan #83 item 3: the per-device traffic table sits below this one (#84 task 07) — this scrolls
+                        // onto the device's row there (GET /api/clients always carries nodeIdHex, that row's key).
+                        <Button variant="ghost" title="jump to this device's traffic below" onClick={showTraffic}>
+                            traffic
+                        </Button>
+                    )}
+                    {!c.revoked && c.lastSeenUtc == null && (
+                        // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
+                        // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
+                        <Button
+                            variant="ghost"
+                            title="regenerate this device's join link — the old link stops working"
+                            onClick={() => void regenerate()}
+                        >
+                            regenerate join link
+                        </Button>
+                    )}
+                    {!c.revoked && (
+                        // plan #83 item 4: rename — a label-only change through PATCH /api/clients/{id} (task 06); the
+                        // device's identity and live session are untouched. Same ghost idiom as revoke/regenerate; the
+                        // card opens with the current name prefilled.
+                        <Button
+                            variant="ghost"
+                            title="rename this device — its label changes; its identity and live session are untouched"
+                            onClick={() => openModal("rename-device", <RenameCard c={c} />)}
+                        >
+                            rename
+                        </Button>
+                    )}
+                    {!c.revoked && (
+                        // app.js:163-165 — the revoke button opens confirmRevoke's action card.
+                        // plan #52 task 05 pilot: @idnet/ui Button — variant "ghost" + className "danger" render the very same class list.
+                        <Button
+                            variant="ghost"
+                            className="danger"
+                            title="revoke this device — its config stops working immediately"
+                            onClick={() => void revoke()}
+                        >
+                            revoke
+                        </Button>
+                    )}
+                </Td>
+            </Tr>
+            {detailOpen && (
+                // plan #84 task 01 — exit traffic + created, out of the columns and into this full-width line under
+                // the row. A header-less spanning cell carries data-label="" — the actions column's pattern, the one
+                // the responsive sweeps exempt. Collapsed by default; the state is local to the row.
+                <Tr className="client-detail">
+                    <Td colSpan={6}>
+                        <span className="detail-field">
+                            <span className="dim">exit traffic</span> <span className="mono"><ExitTrafficDetail c={c} /></span>
+                        </span>
+                        <span className="detail-field">
+                            <span className="dim">created</span>{" "}
+                            {c.createdAtUtc ? new Date(c.createdAtUtc).toLocaleDateString() : "—"}
+                        </span>
+                    </Td>
+                </Tr>
+            )}
+        </>
     );
 }
 
@@ -303,7 +333,7 @@ function RenameCard({ c }: { c: ClientRow }) {
         void api(`/api/clients/${encodeURIComponent(c.clientId)}`, { method: "PATCH", body: JSON.stringify({ name: next }) }).then(
             () => {
                 closeModal();
-                toast("rename " + next); // 204 — nothing to read back; revoke's "revoke <name>" idiom
+                toast("rename " + next); // 204 — nothing to read back; revoke's success-toast idiom
                 void loadClients(); // the table refreshes from truth — the backend persists the name
             },
             (e: Error) => {
@@ -334,10 +364,11 @@ function RenameCard({ c }: { c: ClientRow }) {
 }
 
 // app.js:134-144 renderExitTraffic — "label: ↑tx ↓rx" per exit, joined with "; ", label = the mesh client's name when known.
-function ExitTrafficCell({ c }: { c: ClientRow }) {
+// Plan #84 task 01: it outgrew its column — this is now the value of the row detail's "exit traffic" field.
+function ExitTrafficDetail({ c }: { c: ClientRow }) {
     const { store } = useAdmin();
     const traffic = c.exitTraffic;
-    if (!traffic || Object.keys(traffic).length === 0) return <Td label="exit traffic" className="dim">—</Td>;
+    if (!traffic || Object.keys(traffic).length === 0) return <>—</>;
     const parts: string[] = [];
     for (const [exitId, stats] of Object.entries<ExitTrafficStats>(traffic)) {
         const shortId = exitId.length > 8 ? exitId.slice(0, 8) : exitId;
@@ -345,7 +376,7 @@ function ExitTrafficCell({ c }: { c: ClientRow }) {
         const label = exitClient ? exitClient.name : shortId;
         parts.push(`${label}: ↑${fmtBytes(stats.txBytes)} ↓${fmtBytes(stats.rxBytes)}`);
     }
-    return <Td label="exit traffic" className="mono dim">{parts.join("; ")}</Td>;
+    return <>{parts.join("; ")}</>;
 }
 
 // app.js confirmRevoke's (:447-458) warning copy — the message of the kit Confirm dialog that replaced the

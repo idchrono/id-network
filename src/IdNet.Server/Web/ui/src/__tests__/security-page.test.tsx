@@ -37,6 +37,9 @@ describe("security page", () => {
     it("renders the disabled state with an Enable button and no disable prompt", async () => {
         await openSecurity(securityStatus(false));
         expect(text("#security-status")).toBe("Two-factor authentication: disabled");
+        // plan #84 task 06: the state word rides the kit Badge — the ProxyPage password-state idiom, err on the negative.
+        expect(document.querySelector("#security-status .badge")?.textContent).toBe("disabled");
+        expect(document.querySelector("#security-status .badge")?.className).toContain("err");
         expect(document.querySelector("#security-enable")).not.toBeNull();
         expect(document.querySelector("#security-disable-code")).toBeNull();
         expect(document.querySelector("#security-disable-warning")).toBeNull(); // no disable form rendered → no warning either
@@ -46,6 +49,9 @@ describe("security page", () => {
     it("renders the enabled state with a code prompt for disabling and no Enable button", async () => {
         await openSecurity(securityStatus(true));
         expect(text("#security-status")).toBe("Two-factor authentication: enabled");
+        // The positive state rides the Badge's neutral tone, like the proxy's "password set".
+        expect(document.querySelector("#security-status .badge")?.textContent).toBe("enabled");
+        expect(document.querySelector("#security-status .badge.err")).toBeNull();
         expect(document.querySelector("#security-disable-code")).not.toBeNull();
         expect(document.querySelector("#security-enable")).toBeNull();
     });

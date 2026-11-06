@@ -11,10 +11,13 @@
 //      zero-device empty state is a "+ add device" button that opens the add-device card;
 //   5. plan #83 items 3 + 5: the toolbar (search by name/IP fragment, online-first sort with its toggle), the kit
 //      CopyButton on the overlay IP, the full-timestamp "last seen" title, the row's traffic jump onto the
-//      dashboard's traffic table, and the collapsed revoked block fed from the same store rows;
+//      traffic table below it (#84 task 07 moved that table onto this tab), and the collapsed revoked block
+//      fed from the same store rows;
 //   6. plan #83 item 4: the rename row action — the prefilled card PATCHes /api/clients/{id} (task 06), the 204
 //      closes it and the refetched list carries the new name, a 409 surfaces the server's message in the sticky
-//      error toast while the row keeps its old name, and a revoked device renders no rename action.
+//      error toast while the row keeps its old name, and a revoked device renders no rename action;
+//   7. plan #84 task 01: the re-cut row — column set name/status/overlay ip/last seen/version/(actions), exit traffic
+//      + created only in the expandable detail under a row, and the revoke success toast in the past tense.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -217,9 +220,9 @@ describe("waiting-to-join state and empty-state CTA (plan #82 task 01)", () => {
 
 // Plan #83 items 3 + 5 — the devices-table toolbar (search by name/IP fragment + online-first sort with its toggle),
 // the kit CopyButton on the overlay IP with the execCommand fallback carrying the real bytes (the add-device-flow
-// clipboard probe), the full-timestamp "last seen" title, the per-row traffic jump that switches to the dashboard
-// and lands the highlight on the device's traffic row, and the collapsed revoked block fed from the same store
-// rows. All driven through the real App + store against fakeServer.
+// clipboard probe), the full-timestamp "last seen" title, the per-row traffic jump that scrolls to the device's
+// row in the traffic table below (plan #84 task 07 — same tab, no switch), and the collapsed revoked block fed
+// from the same store rows. All driven through the real App + store against fakeServer.
 describe("devices table tools (plan #83 items 3 + 5)", () => {
     const OFFLINE: ClientRow = { clientId: "c-off", name: "tablet", nodeIdHex: "cc03", online: false, overlayIp: "100.64.0.5", lastSeenUtc: "2026-01-15T11:00:00.000Z" };
     const REVOKED: ClientRow = { clientId: "c-rev", name: "oldphone", nodeIdHex: "ee05", revoked: true, overlayIp: "100.64.0.9", lastSeenUtc: "2026-01-10T09:00:00.000Z" };
@@ -281,9 +284,10 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         expect(seen?.getAttribute("title")).toBe(new Date("2026-01-15T11:59:00.000Z").toLocaleString()); // full local timestamp
     });
 
-    it("the traffic action switches to the dashboard and highlights the device's traffic row by nodeIdHex", async () => {
-        // Seed the dashboard so the device's node id has a traffic row to land on (DashboardPage keys rows by
-        // nodeIdHex and its name cell carries title=nodeIdHex — the anchor showTraffic scrolls/highlights).
+    it("the traffic action scrolls to and highlights the device's traffic row on the same tab (plan #84 task 07)", async () => {
+        // Seed the dashboard so the device's node id has a traffic row to land on: the table below the client rows
+        // renders from this payload, keys rows by nodeIdHex, and its name cell carries title=nodeIdHex — the anchor
+        // showTraffic scrolls and highlights, in-page (the table moved from the Dashboard onto this tab).
         const dash = {
             generatedAtUtc: "2026-01-15T12:00:00.000Z",
             traffic: {
@@ -299,9 +303,10 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         const traffic = rowButton(rowFor("laptop"), "traffic");
         if (!traffic) throw new Error("the device row renders no traffic action");
         expect(document.querySelector(".dashboard")).toBeNull(); // still on the Devices tab
+        expect(document.querySelector("#traffic")).not.toBeNull(); // …and the traffic table sits right here, below the client rows
         fireEvent.click(traffic);
-        await settle(); // setTab("dashboard") re-renders; the highlight lands one macrotask later, with the scroll
-        expect(document.querySelector(".dashboard")).not.toBeNull(); // the dashboard tab is now active
+        await settle(); // the scroll + 2 s outline idiom runs in place — no re-render, no tab switch
+        expect(document.querySelector(".tab-bar .tab.active")?.textContent).toBe("Devices"); // the jump never left the tab
         const landed = document.querySelector('#traffic td[title="aa01"]')?.closest("tr") as HTMLTableRowElement | undefined;
         if (!landed) throw new Error("the device's traffic row (td title=aa01) is missing");
         expect(landed.style.outline).not.toBe(""); // that row is highlighted
@@ -415,5 +420,80 @@ describe("rename device (plan #83 item 4)", () => {
         if (!box) throw new Error("the revoked <details> block is gone");
         expect(box.textContent).toContain("oldphone"); // the revoked device lives in the audit block…
         expect([...box.querySelectorAll("button")].some((b) => b.textContent === "rename")).toBe(false); // …which renders no rename action
+    });
+});
+
+// Plan #84 task 01 — the re-cut row: honest columns (name / status / overlay ip / last seen / version / actions), the
+// exit-traffic breakdown + creation date living in a per-row expandable detail collapsed by default, and the revoke
+// success toast in the past tense.
+describe("devices columns and expandable row detail (plan #84 task 01)", () => {
+    const CREATED_ISO = "2026-01-02T09:00:00.000Z";
+    // An exit node for the "phone" device: the exitTraffic key is the phone's nodeIdHex, so the breakdown reads the
+    // phone's name — exactly how a live GET /api/clients payload pairs exits with the mesh clients they served.
+    const ROUTER: ClientRow = {
+        clientId: "c-router", name: "router", nodeIdHex: "cc03", online: true, overlayIp: "100.64.0.3",
+        clientVersion: "1.4.2", createdAtUtc: CREATED_ISO, lastSeenUtc: "2026-01-15T11:58:00.000Z",
+        exitTraffic: { bb02: { txBytes: 1500, rxBytes: 2048 } }, // fmtBytes: 1500 → "1.5 KB", 2048 → "2.0 KB"
+    };
+    const CREATED = new Date(CREATED_ISO).toLocaleDateString();
+
+    const rowFor = (name: string): HTMLTableRowElement => {
+        const row = [...document.querySelectorAll<HTMLTableRowElement>("#clients tbody tr")].find((r) => r.querySelector("td.name")?.textContent?.includes(name));
+        if (!row) throw new Error(`no client row named "${name}"`);
+        return row;
+    };
+    const rowButton = (row: Element, label: string): HTMLButtonElement => {
+        const b = [...row.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === label);
+        if (!b) throw new Error(`the row renders no "${label}" action`);
+        return b;
+    };
+    const details = (): Element[] => [...document.querySelectorAll("#clients tr.client-detail")];
+
+    it("renders name/status/overlay ip/last seen/version/(actions) — exit traffic and created are no longer columns", async () => {
+        await bootDevices();
+        expect([...document.querySelectorAll("#clients thead th")].map((th) => th.textContent ?? "")).toEqual([
+            "name", "status", "overlay ip", "last seen", "version", "",
+        ]); // the header set, in order; "(actions)" stays the header-less column
+        expect([...rowFor("laptop").querySelectorAll("td")].map((td) => td.getAttribute("data-label"))).toEqual([
+            "name", "status", "overlay ip", "last seen", "version", "",
+        ]); // every row's cells follow the same order — the data-label = header invariant, cell by cell
+    });
+
+    it("keeps exit traffic and created out of the rows until the row's detail is expanded — per row", async () => {
+        await bootDevices({ "/api/clients": { clients: [ROUTER, WAITING] } });
+        expect(details()).toHaveLength(0); // collapsed by default
+        const tbody = document.querySelector("#clients tbody")!;
+        expect(tbody.textContent).not.toContain("↑1.5 KB"); // the breakdown is off the row…
+        expect(tbody.textContent).not.toContain(CREATED); // …and so is the creation date
+
+        fireEvent.click(rowButton(rowFor("router"), "details"));
+        expect(details()).toHaveLength(1); // only the clicked row expanded — the state is per row, not global
+        expect(details()[0].textContent).toContain("exit traffic");
+        expect(details()[0].textContent).toContain("phone: ↑1.5 KB ↓2.0 KB"); // the exit named by mesh name, the bytes as fmtBytes renders them
+        expect(details()[0].textContent).toContain("created");
+        expect(details()[0].textContent).toContain(CREATED);
+        rowButton(rowFor("router"), "hide details"); // the control flips to collapsing
+
+        fireEvent.click(rowButton(rowFor("phone"), "details")); // a row with no traffic and no dates
+        expect(details()).toHaveLength(2); // expands independently of the first
+        expect(details()[1].textContent).toContain("exit traffic");
+        expect(details()[1].textContent).toContain("—"); // the empty value keeps its dash, as the old column did
+
+        fireEvent.click(rowButton(rowFor("router"), "hide details"));
+        expect(details()).toHaveLength(1); // collapsing one row leaves the other open
+        fireEvent.click(rowButton(rowFor("phone"), "hide details"));
+        expect(details()).toHaveLength(0);
+    });
+
+    it("reports a finished revoke in the past tense — the toast reads \"revoked <name>\"", async () => {
+        const { fetchMock } = await bootDevices();
+        fireEvent.click(rowButton(rowFor("laptop"), "revoke"));
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("stops working immediately"); // the kit Confirm still gates the DELETE
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await waitFor(() =>
+            expect(fetchMock.mock.calls.some(([p, init]) => String(p) === "/api/clients/c-joined" && (init as RequestInit)?.method === "DELETE")).toBe(true),
+        );
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("revoked laptop"));
+        expect(document.querySelector("#toasts")?.textContent).not.toContain("revoke laptop"); // past tense, not the command word
     });
 });

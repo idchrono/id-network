@@ -3,14 +3,15 @@ import { useAdmin } from "../store";
 import type { TabId } from "../store";
 
 // exported: the same tabs also drive the compact ☰ sheet (the kit NavBar's menu form) — plan mobile-responsive-web-ui task 05
+// ordered by frequency of use (plan #84 finding 6): frequent/diagnostic first, set-and-forget last.
 export const TABS: { id: TabId; label: string }[] = [
     { id: "dashboard", label: "Dashboard" }, // plan sqlite-storage-and-server-dashboard task 10 — first + default tab
     { id: "devices", label: "Devices" },
-    { id: "backups", label: "Backups" },
-    { id: "downloads", label: "Downloads" },
-    { id: "proxy", label: "Proxy" },
     { id: "logs", label: "Logs" },
+    { id: "proxy", label: "Proxy" },
     { id: "security", label: "Security" }, // plan server-web-2fa-totp task 06
+    { id: "downloads", label: "Downloads" },
+    { id: "backups", label: "Backups" },
 ];
 
 export default function NavBar({ menuInto }: { menuInto?: HTMLElement | null }) {

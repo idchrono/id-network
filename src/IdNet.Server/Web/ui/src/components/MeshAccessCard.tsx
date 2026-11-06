@@ -2,7 +2,8 @@
 // inside the mesh and what the same node serves — one embedded mesh node (device exit-node) is both the admin UI's
 // overlay host and the internet exit. Reads GET /api/server/mesh ({ state, overlayIp?, port?, reason? } —
 // null-omitted) on mount and every 30 s, ClientsTable's refresh cadence; no SSE event exists for node state, so
-// polling is the sibling pattern.
+// polling is the sibling pattern. Since plan #84 task 07 it renders on the Dashboard tab (moved off Devices); the
+// dashboard's exit-node tile keeps only the state word so the address is stated once — here, in the admin URL.
 import { useEffect, useState } from "react";
 import { CopyButton, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; P4: the panel on the kit Section, its head on SectionHead
 import type { MeshStatus } from "../types";
@@ -27,12 +28,10 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                     <Text tone="mono">{url}</Text>
                     <CopyButton id="mesh-copy" text={url} />
                 </div>
-                {/* task 04's reminder, verbatim: full admin — same token as loopback */}
-                <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
-                {/* the same node is the internet exit (plan server-embedded-exit-node step 2.3's wording, same overlayIp as the URL) */}
-                <p className="dim">
-                    internet exit: <Text tone="mono">{status.overlayIp}</Text> — natted egress from this server.
-                </p>
+                {/* task 04's reminder, verbatim: full admin — same token as loopback — joined with the internet-exit
+                    role (plan server-embedded-exit-node step 2.3): plan #84 AC3 states the overlay address exactly
+                    once, in the URL above; this one line keeps both meanings without repeating it. */}
+                <p className="dim">full admin on the mesh — sign in with the same token as loopback; the same address is the internet exit — natted egress from this server.</p>
             </>
         );
     }
@@ -72,8 +71,8 @@ export default function MeshAccessCard() {
     }, [api]);
 
     return (
-        // plan #66 P4: the .mesh-card chrome is the kit page Section (the flow gap under the clients card stays
-        // app-side, on #mesh-access in style.css), the head the kit SectionHead
+        // plan #66 P4: the .mesh-card chrome is the kit page Section (the flow gap above it stays app-side, on
+        // #mesh-access in style.css), the head the kit SectionHead
         <Section id="mesh-access">
             <SectionHead title="mesh access" />
             <MeshStatusView status={status} reason={reason} />

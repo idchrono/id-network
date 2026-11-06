@@ -4,8 +4,17 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-07T01:10:00+05:00 }
+generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-07T03:20:00+05:00 }
 sources:
+  - id: plan-server-ux-dedupe-glossary
+    resource: https://github.com/idchrono/id-network/issues/84
+    title: "Server UX 4/4: dedupe texts and columns, one glossary, honest hierarchy (devices table re-cut + expandable row detail, traffic table → Devices + MeshAccessCard → Dashboard, Downloads order + one hint per meaning, Proxy overlay-first line, Backups diff-save, tab order, glossary.ts ADMIN_TOKEN_TERM)"
+  - id: glossary
+    resource: src/IdNet.Server/Web/ui/src/glossary.ts
+    title: one exported constant per user-facing term — ADMIN_TOKEN_TERM ("admin token") feeds the gate subtitle + placeholder, the 401 gate copy and the Security page copy; the file's exception list pins that the server's own log lines / startup banner keep the masked "admin code" wording (no C# is swept)
+  - id: devices-page
+    resource: src/IdNet.Server/Web/ui/src/components/DevicesPage.tsx
+    title: devices tab — SectionHead + ClientsTable + the per-device #traffic table below it (plan #84, moved off the Dashboard; fires one full dashboard-slice load when the slice is empty, no polling here); the MeshAccessCard it used to end with moved to the Dashboard
   - id: plan-server-ux-mesh-tiles
     resource: https://github.com/idchrono/id-network/issues/83
     title: "Server UX 3/4: add what's missing — mesh tiles on the dashboard, device table tools, public page helpers (dashboard mesh-summary strip, devices toolbar + rename + revoked block, header #ver, sparkline null gaps, SSH banner line, favicon)"
@@ -20,10 +29,10 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
-    title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"
+    title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -98,7 +107,7 @@ sources:
     title: "Unify the nav strips and PageMenu into one NavBar — single DOM dialect + compact ☰ form, no Client/Server duplicates in Storybook"
   - id: admin-ui-navbar
     resource: src/IdNet.Server/Web/ui/src/components/NavBar.tsx
-    title: "admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer \"change token\", menuInto portal into App's <header>); still exports TABS, which feeds both representations"
+    title: "admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer \"change token\", menuInto portal into App's <header>); still exports TABS, which feeds both representations — ordered by frequency of use since plan #84: Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups"
   - id: responsive-css
     resource: packages/ui/src/responsive.css
     title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables; page-menu + compact nav-hiding CSS lives in ui.css (#57)
@@ -128,7 +137,7 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows; at zero devices the traffic empty state is a "+ add your first device" CTA onto the Devices tab (plan #82); mesh-summary strip #dash-devices / #dash-exit / #dash-uptime above the host grid + sparkline null holes break the line (plan #83)
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0); at zero devices the ClientsTable empty state is a "+ add device" CTA (plan #82); mesh-summary strip #dash-devices / #dash-exit / #dash-uptime above the host grid + sparkline null holes break the line (plan #83); plan #84 moved the per-device traffic table to the Devices tab and the full MeshAccessCard onto this tab — the #dash-exit tile keeps only the state word (the card states the address once)
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -252,9 +261,11 @@ button in flight, and a never-joined device row offers **regenerate join link** 
 what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`lastSeenUtc == null`,
 offline, not revoked) reads **waiting to join** — a Badge beside the dot instead of the misleading "offline"; the
 wording stays honest and never claims the one-time join link still works. The zero-device clients empty state carries
-the **+ add device** button itself (the same `AddDeviceCard` modal as the head button), and the Dashboard's traffic
-empty state at exactly zero devices becomes "no devices in this network yet — **+ add your first device**" onto the
-Devices tab (with devices present the old sentence stays). The add-device card is a real `<form>` — **Enter** submits
+the **+ add device** button itself (the same `AddDeviceCard` modal as the head button), and #82 had made the traffic
+table's zero-device empty state a "**+ add your first device**" CTA onto the Devices tab — once plan
+[#84](https://github.com/idchrono/id-network/issues/84) moved that table onto Devices itself the CTA became redundant
+(it would have pointed at the list right above it), so there the state reads the plain sentence again. The add-device
+card is a real `<form>` — **Enter** submits
 exactly like OK. An **expired** "device added" card is no longer a dead end: the countdown line points at a
 **regenerate join link** button beside *copy*, which runs the same `POST /api/clients/{id}/join-link` as the row
 action and replaces the card with the fresh link (keyed on the new token so the countdown restarts). The Backups form
@@ -276,12 +287,14 @@ restored — the one override of the dashboard landing (see [Dashboard](#dashboa
 answers the landing-page question without tab switches: a **mesh-summary strip** above the host grid — three stacked
 kit `StatTile`s — `#dash-devices` (`N online / M total`, from the SSE-fed client store,
 revoked excluded exactly like the Devices filter), `#dash-exit` (the embedded node's state word `up` / `joining` /
-`disabled`, overlay IP as the detail line while up, the `reason` while disabled — read from `GET /api/server/mesh` on
+`disabled`, the `reason` while disabled — since plan [#84](https://github.com/idchrono/id-network/issues/84) no
+overlay-IP detail line; the mesh card, now on this same tab, states the address once — read from `GET /api/server/mesh` on
 MeshAccessCard's exact cadence, mount + every 30 s while the tab is mounted; a failed fetch leaves the tile on `…`;
 no SSE event exists for node state, so the tile polls)
 and `#dash-uptime` (human uptime — "3 d 4 h" / "4 h 12 m" / "7 m" — the `GET /api/auth/status` `uptimeSeconds`
 snapshot advanced against the probe's received time, re-rendered by the tab's 5 s tick; `…` until the first answer).
-Summary numbers only — the tiles complement the full cards (Mesh access, host gauges), never duplicate them. The
+Summary numbers only — the tiles complement the full cards (host gauges, and Mesh access, which plan #84 moved onto
+this same tab), never duplicate them. The
 header's `#ver` renders the server's **build stamp** from the same auth-status probe (the kit `AppHeader` `version`
 prop), and the SSE-down connection indicator reads **"live data paused — retrying"** — the warn disc stays, the label
 now says what is actually paused (pushed events) while the polling feeds keep working. On the **Devices** tab a
@@ -289,14 +302,16 @@ toolbar sits above the table: a **search** box (case-insensitive name or overlay
 filter; a no-match search says "no devices match the search", distinct from the zero-device state) and an **online
 first** toggle (default on — online → waiting to join → offline, a stable sort so creation order survives inside each
 group; toggling off restores plain creation order). Row tools: the overlay IP carries a kit `CopyButton`, the relative
-"last seen" carries the full timestamp as its `title`, a **traffic** action jumps to the dashboard's traffic table
-and outlines the device's row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a
+"last seen" carries the full timestamp as its `title`, a **traffic** action scrolls onto the per-device traffic table —
+#84 moved it from the Dashboard to directly below this device list, so the jump is in-page — and outlines the device's
+row (keyed on `nodeIdHex`; the table itself when the device has no traffic row yet), and a
 **rename** action opens a kit `Modal` prefilled with the current name — `PATCH /api/clients/{id}` (task 06 of the
 plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadminrenameclient-plan-83)); a `204`
 closes the card, toasts and refreshes the table from the refetched truth, a 4xx surfaces the server's wording in the
 sticky toast and keeps the card open. Revoked devices, kept by the API for audit, no longer vanish without a trace:
 a collapsed **`revoked (N)`** `<details>` below the table lists name + revoked badge + last-seen (or added) date,
-absent entirely when there are none. The **public pages** help the visitor too: the `/downloads/` index marks the
+absent entirely when there are none. The **public pages** help the visitor too: the `/downloads/` index leads with the
+**latest** release — older ones sit behind a closed **older versions (N)** toggle (plan #84) — marks the
 artifact row matching the visitor's platform with a "your device" chip (client-side `navigator` detection; anything
 it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
 tables (`#downloads-install-note`), and the live join page offers **`/downloads/` as the not-installed fallback** —
@@ -305,6 +320,40 @@ tables (`#downloads-install-note`), and the live join page offers **`/downloads/
 (`<host>` is a literal the operator replaces — the loopback-only bind makes the tunnel the only way in), and
 `Web/static/favicon.ico` ends the per-page-load silent 404.
 
+**Texts, columns and hierarchy (plan [#84](https://github.com/idchrono/id-network/issues/84)).** The last Server-UX pass
+deduped texts and columns and put every fact in one place. **Devices** table re-cut: the columns read name / status /
+overlay ip / last seen / version / actions, and the two that earned no column — **exit traffic** and **created** — now
+live in an expandable per-row detail line, collapsed by default, toggled by the row's **details** / **hide details**
+action (`tr.client-detail`, a full-width cell; local row state, nothing fetched or persisted). The revoke success toast
+went past tense (**revoked <name>**). **The per-device traffic table moved off the Dashboard onto Devices** (below the
+device list, where the rows read next to the devices they belong to): the tab renders the same store `dashboard` slice,
+fires exactly one full `GET /api/dashboard` load per mount while the slice is empty (a `#/logs?…` boot never mounts the
+dashboard; a load failure stays silent there — the Dashboard names its poll failures in its own stale line) and hands
+the 5 s polling cadence back to the Dashboard whenever that tab mounts; its zero-traffic state is the plain sentence
+(the old CTA would point at the list right above). The **MeshAccessCard moved the other way, onto the Dashboard**, so
+the landing tab answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
+`#dash-exit` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
+the card's own reminder and exit-role lines merged into one sentence that no longer repeats it. Tab order is now
+frequency-of-use: **Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups** (`TABS`, both forms). The
+**Downloads** tab reordered the same way — intro + shareable link, then **upload release** first, the versions catalog,
+and the set-once **update source for clients** last (the empty-catalog line reads "pick a staged release folder
+*above*") — and the update-source section now carries **one hint per meaning**: it opens with the effective URL, and
+while nothing is set and the mesh default itself is cleartext, the mesh-reach caveat and the plain-http warning merge
+into a single warn line naming the consequence ("clients could install binaries an attacker swapped on the way"); the
+dim mesh-default hint shows only when that default is *not* cleartext, so the two never stack. The **Proxy** tab states
+its scope first: `#proxy-status` opens with "The proxies are available only inside the mesh (overlay address)." — the
+restriction sits next to the listener lines it qualifies instead of mid-intro. **Backups** saves like Proxy does: the
+PATCH carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
+an unchanged form toasts **nothing to save** without a round trip. On the **public `/downloads/` page** the latest
+release leads and older ones collapse behind a closed **older versions (N)** `<details>`; each sha256 cell shows the
+admin table's **16-char prefix** with the full hash as the cell `title` plus a lightweight **copy** button (label flips
+to "copied") — the page stays dependency-light, and the deliberate call was noise over a 1:1 port. One word per
+concept: **`ui/src/glossary.ts`** pins `ADMIN_TOKEN_TERM` — the gate subtitle + placeholder, the 401 gate copy and the
+Security page all name the credential the **admin token**; the file's exception list keeps the server's own masked
+`admin code` log/banner wording deliberately out of the sweep ([web-admin-public-exposure](../guides/web-admin-public-exposure.md)),
+and the Security tab's 2FA state word renders on the kit `Badge` (the ProxyPage password-state idiom). The
+"device added" card dropped its "Its private key is no longer shown in this ui" sentence — the card never shows one.
+
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
 after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
@@ -312,7 +361,7 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 - **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
   is a thin wrapper that still exports `TABS`), `<h1>` and the token
   button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
-  exported `TABS`: Dashboard, Devices, Backups, Downloads, Proxy, Logs, Security; footer = **change token**) in a sticky header; every table
+  exported `TABS`: Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups (frequency-of-use order since plan #84); footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
   kit `Table`/`Td` family (#66 P4, no app file writes those attributes), icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
@@ -352,13 +401,16 @@ Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** tab
 tab** (`TABS[0]`, not persisted; a reload lands here — the one boot-time override is a shared `#/logs?…` link, which
 boots the SPA straight on the **Logs** tab with the shared filters restored, plan
 [#82](https://github.com/idchrono/id-network/issues/82)) — fed by one endpoint, `GET /api/dashboard`
-([contract](web-api-contract.md#get-apidashboard--host-gauges--per-device-monthly-traffic)):
+([contract](web-api-contract.md#get-apidashboard--host-gauges--per-device-monthly-traffic)). Since plan
+[#84](https://github.com/idchrono/id-network/issues/84) the endpoint's `traffic` half renders on the **Devices** tab
+(below the device list — see the total-row bullet); the Dashboard keeps the mesh-summary strip, the host cards and the
+MeshAccessCard:
 
 * **Traffic accounting.** A `TrafficLedger` tap sits in **both relay paths** of `CoordinationServer`
   (`UdpLoopAsync` after `RelayTo`, `DataLinkLoopAsync` same) — allocation-free atomic counters attributing **tx on the
   sender / rx on the receiver for EVERY frame the server relays**, plus an internet-exit subset (`exit_tx`/`exit_rx`)
   attributed exactly like the pre-existing `_exitTraffic` client↔gateway pair accounting (which is untouched — the
-  Devices column and `GET /api/clients` behave as before). Member/gateway classification mirrors registration and
+  Devices exit-traffic figure and `GET /api/clients` behave as before). Member/gateway classification mirrors registration and
   departure under the registry gate so it can never diverge.
 * **Persistence.** `TrafficPersister` drains the ledger deltas every **60 s** (same cadence as the stats loop) and
   UPSERTs them into `traffic_monthly(node_id, month, tx, rx, exit_tx, exit_rx)` in `<data>/idnet.db`; a final flush
@@ -396,6 +448,9 @@ boots the SPA straight on the **Logs** tab with the shared filters restored, pla
   request, later ones are `since=` deltas (re-sending the still-filling minute), a narrower range is sliced locally and
   only widening past the cached range triggers one more full request. The tab polls every **5 s**, only while it is
   mounted and the document is visible (becoming visible fires an immediate delta); one request in flight at a time.
+  The **Devices** tab reads the same store slice (plan [#84](https://github.com/idchrono/id-network/issues/84)) and
+  fires exactly **one** full load per mount while it is empty — the traffic rows are month totals, so no polling lives
+  there; the 5 s cadence belongs to the Dashboard alone.
   Sparklines sit on a time axis over the selected range — minutes the sampler missed show as gaps (a line breaks when
   points are > 2 buckets apart), and since plan [#83](https://github.com/idchrono/id-network/issues/83) a bucket whose
   **value** is missing plots as a hole the same way: the series passes `null` straight through to the kit `Sparkline`,
@@ -411,9 +466,11 @@ boots the SPA straight on the **Logs** tab with the shared filters restored, pla
   `history[].swapUsedBytes` labelled `swap used over the last … — peak …`; **0** → a muted `no swap configured` line
   and no sparkline (stating why there is no number, layout stays stable); **null / omitted** (unknown) → `— / —` like
   the other null gauges, also without a sparkline.
-* **Traffic table total row (SPA).** With **2+ device rows**, the per-device traffic table (`#traffic`) gets a
+* **Traffic table total row (SPA).** The per-device traffic table (`#traffic`) sits on the **Devices** tab below the
+  device list (plan [#84](https://github.com/idchrono/id-network/issues/84) moved it off the Dashboard; the ClientsTable
+  **traffic** action now scrolls to it in-page). With **2+ device rows** it gets a
   `<tfoot>` row labelled **`total`** (`tr.dash-total`: bold, heavier top rule; on compact cards the footer is shown as
-  one more card with the rule on its top edge). It is summed **client-side** in `DashboardPage.tsx` — exact byte sums
+  one more card with the rule on its top edge). It is summed **client-side** in `DevicesPage.tsx` — exact byte sums
   of tx/rx and exit tx/rx per month (current and previous) over all rows, rendered by the same month cell as the
   device rows (exit sub-line only when an exit counter is non-zero; an all-zero month shows `↑— ↓—`). No API change:
   `GET /api/dashboard` is untouched. With 0 or 1 device the total is omitted.
@@ -557,7 +614,10 @@ The **web UI is the only control surface** (there is no CLI backup command): con
 hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. The form
 validates those bounds **inline before the PATCH** (whole numbers in range, directory empty or absolute — the number
 inputs' min/max don't fire outside a `<form>`, so out-of-range values used to reach the service and come back as its
-developer-toned 400; plan [#82](https://github.com/idchrono/id-network/issues/82)). Endpoints
+developer-toned 400; plan [#82](https://github.com/idchrono/id-network/issues/82)). Since plan
+[#84](https://github.com/idchrono/id-network/issues/84) the PATCH carries **only the fields that differ** from the
+loaded snapshot (the server's partial body keeps the omitted ones — ProxyPage's `diff()` is the named pattern), and an
+unchanged form toasts **nothing to save** without a round trip. Endpoints
 (`GET/PATCH /api/backups[/config]`, `POST /api/backups`, `GET/DELETE /api/backups/{fileName}`) — see
 [web-api-contract.md](web-api-contract.md). Behavior:
 

@@ -1,7 +1,8 @@
 // The Dashboard tab (plan sqlite-storage-and-server-dashboard task 10): it is the landing tab (its content renders
 // right after sign-in, no click), host gauges + inline-SVG sparklines come from the response's host block, a missing
-// host block says "no samples yet" instead of faking zeros, the per-device table shows current vs previous month with
-// the exit-relayed subset as a muted sub-line only when non-zero, and the footnote states what the numbers exclude.
+// host block says "no samples yet" instead of faking zeros. Plan #84 task 07 swapped its two guests: the per-device
+// traffic table (current vs previous month, exit sub-lines, total row, empty states — every assertion kept) now
+// renders on the Devices tab, and the mesh-access card renders here, where the exit tile only counts states.
 // Plan #6 task 05: a 1h/4h/12h selector over the store's history cache, and a 5 s poll that only runs while the tab is
 // mounted and the document visible — the first load per range is full, every later request a since= delta.
 // Plan #6 task 06: sparklines sit on a time axis over [generatedAtUtc − selected range, generatedAtUtc], break into
@@ -45,6 +46,17 @@ const full: DashboardResponse = {
     },
 };
 
+// Plan #84 task 07: the traffic table moved to the Devices tab. These tests boot on the Dashboard (its mount-time
+// GET fills the store slice the table renders from), click Devices, and run the SAME assertions there.
+async function renderAuthedDevices(overrides: Record<string, unknown> = {}) {
+    const r = await renderAuthed(overrides);
+    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
+    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+    fireEvent.click(tab); // wrapped in act() by testing-library — DevicesPage mounts on this discrete event
+    await settle(); // the cached traffic rows are on screen
+    return r;
+}
+
 describe("Dashboard tab", () => {
     it("is the landing tab: host cards + sparklines render right after sign-in", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
@@ -66,24 +78,13 @@ describe("Dashboard tab", () => {
         const root = view.container;
         expect(root.textContent).toContain("no samples yet");
         expect(root.querySelector("#dash-cpu")).toBeNull();
-        expect(root.querySelector("#traffic-empty")).not.toBeNull(); // and the empty traffic table gets its hint line
     });
 
-    it("per-device rows show both months with the exit subset only where non-zero, and no relay-only footnote", async () => {
+    it("renders no traffic table — plan #84 task 07 moved it to the Devices tab", async () => {
         const { view } = await renderAuthed({ "/api/dashboard": full });
-        const root = view.container;
-        const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
-        expect(headers).toEqual(["device", "2026-01", "2025-12"]);
-        const rows = [...root.querySelectorAll<HTMLTableRowElement>("#traffic tbody tr")];
-        expect(rows.length).toBe(2);
-        expect(rows[0].textContent).toContain("laptop");
-        expect(rows[0].cells[1].textContent).toContain("↑1.0 KB ↓2.0 KB"); // current month totals
-        expect(rows[0].cells[1].querySelector(".dash-exit-sub")?.textContent).toContain("exit ↑400 B ↓500 B"); // exit sub-line where non-zero
-        expect(rows[0].cells[2].querySelector(".dash-exit-sub")).toBeNull(); // previous month had no exit traffic
-        expect(rows[1].cells[0].textContent).toContain("bb02cc03…"); // unknown id falls back to its short nodeIdHex
-        // the data plane is relay-only, so the ledger sees all traffic — the old "only relayed traffic is counted" caveat is gone
-        expect(root.textContent).not.toContain("only traffic relayed through this server is counted");
-        expect(root.textContent).not.toMatch(/direct peer.to.peer/);
+        expect(view.container.querySelector("#traffic")).toBeNull();
+        expect(view.container.querySelector("#traffic-empty")).toBeNull();
+        expect(view.container.querySelector("#mesh-access")).not.toBeNull(); // and the swap's other half: the mesh card is on the landing tab
     });
 
     it("renders the selected range's slice of the cached history, with a 1h/4h/12h selector defaulting to 1h", async () => {
@@ -108,9 +109,38 @@ describe("Dashboard tab", () => {
     });
 });
 
+// The per-device traffic table on the Devices tab (plan #84 task 07 moved it there; every assertion is the one the
+// Dashboard tests held — rows, exit sub-lines, footnote).
+describe("Device traffic table on Devices", () => {
+    it("per-device rows show both months with the exit subset only where non-zero, and no relay-only footnote", async () => {
+        const { view } = await renderAuthedDevices({ "/api/dashboard": full });
+        const root = view.container;
+        const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
+        expect(headers).toEqual(["device", "2026-01", "2025-12"]);
+        const rows = [...root.querySelectorAll<HTMLTableRowElement>("#traffic tbody tr")];
+        expect(rows.length).toBe(2);
+        expect(rows[0].textContent).toContain("laptop");
+        expect(rows[0].cells[1].textContent).toContain("↑1.0 KB ↓2.0 KB"); // current month totals
+        expect(rows[0].cells[1].querySelector(".dash-exit-sub")?.textContent).toContain("exit ↑400 B ↓500 B"); // exit sub-line where non-zero
+        expect(rows[0].cells[2].querySelector(".dash-exit-sub")).toBeNull(); // previous month had no exit traffic
+        expect(rows[1].cells[0].textContent).toContain("bb02cc03…"); // unknown id falls back to its short nodeIdHex
+        // the data plane is relay-only, so the ledger sees all traffic — the old "only relayed traffic is counted" caveat is gone
+        expect(root.textContent).not.toContain("only traffic relayed through this server is counted");
+        expect(root.textContent).not.toMatch(/direct peer.to.peer/);
+    });
+
+    it("renders below the clients table on the same page (AC1: read next to the device list)", async () => {
+        const { view } = await renderAuthedDevices({ "/api/dashboard": full });
+        const clients = view.container.querySelector("#clients")!;
+        const traffic = view.container.querySelector("#traffic")!;
+        expect(clients.compareDocumentPosition(traffic) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // #traffic reads below the device list
+    });
+
+});
+
 // Plan #7: a <tfoot> "total" row sums every device per month (exact integer bytes, formatted once by fmtBytes), only
 // when there are 2+ device rows, through the same MonthCell (exit sub-line + tooltip) and card-table roles/data-labels.
-describe("Dashboard traffic total row", () => {
+describe("Device traffic total row", () => {
     const zero = { txBytes: 0, rxBytes: 0, exitTxBytes: 0, exitRxBytes: 0 };
     // Three devices: the current month's sums stay exact below 1 KB (705 B) or cross into KB only after summing (1100 B →
     // 1.1 KB); its exit counters are non-zero on different devices; the previous month has no exit traffic at all.
@@ -129,7 +159,7 @@ describe("Dashboard traffic total row", () => {
     const text = (el: Element | null | undefined): string => (el?.textContent ?? "").replace(/\s+/g, " ").trim();
 
     it("with 2+ rows a tfoot total row sums both months per counter", async () => {
-        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": multi });
         const root = view.container;
         expect(root.querySelectorAll("#traffic tbody tr").length).toBe(3); // device rows unchanged
         const totals = totalRows(root);
@@ -141,7 +171,7 @@ describe("Dashboard traffic total row", () => {
     });
 
     it("the exit sub-line appears where any device has non-zero exit counters, with the device rows' tooltip wording", async () => {
-        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": multi });
         const [, cur, prev] = [...totalRows(view.container)[0].cells];
         const sub = cur.querySelector(".dash-exit-sub");
         expect(text(sub)).toBe("exit ↑40 B ↓7 B"); // Σexit_tx from laptop, Σexit_rx from the unnamed device
@@ -152,7 +182,7 @@ describe("Dashboard traffic total row", () => {
     });
 
     it("keeps the card-table conventions: rowgroup / row / cell roles and data-label = column header", async () => {
-        const { view } = await renderAuthed({ "/api/dashboard": multi });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": multi });
         const root = view.container;
         expect(root.querySelector("#traffic tfoot")?.getAttribute("role")).toBe("rowgroup");
         const tr = totalRows(root)[0];
@@ -171,7 +201,7 @@ describe("Dashboard traffic total row", () => {
             ...full,
             traffic: { ...full.traffic!, rows: full.traffic!.rows.map((r) => ({ ...r, previous: { ...zero } })) },
         };
-        const { view } = await renderAuthed({ "/api/dashboard": payload });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": payload });
         const [, cur, prev] = [...totalRows(view.container)[0].cells];
         expect(text(cur)).toMatch(/^↑1\.0 KB ↓2\.0 KB/); // 1024+1 → 1.0 KB, 2048+2 → 2.0 KB
         const zeroDevice = view.container.querySelectorAll<HTMLTableRowElement>("#traffic tbody tr")[0].cells[2];
@@ -182,7 +212,7 @@ describe("Dashboard traffic total row", () => {
 
     it("exactly one device row → no tfoot / total row", async () => {
         const payload: DashboardResponse = { ...full, traffic: { ...full.traffic!, rows: full.traffic!.rows.slice(0, 1) } };
-        const { view } = await renderAuthed({ "/api/dashboard": payload });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": payload });
         const root = view.container;
         expect(root.querySelectorAll("#traffic tbody tr").length).toBe(1);
         expect(root.querySelector("#traffic tfoot")).toBeNull();
@@ -190,7 +220,7 @@ describe("Dashboard traffic total row", () => {
     });
 
     it("zero device rows → no total row, and the #traffic-empty hint is still shown", async () => {
-        const { view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY });
+        const { view } = await renderAuthedDevices({ "/api/dashboard": DASHBOARD_EMPTY });
         const root = view.container;
         expect(root.querySelector("#traffic tfoot")).toBeNull();
         expect(root.querySelector(".dash-total")).toBeNull();
@@ -564,14 +594,13 @@ describe("Mesh access card stale signal", () => {
             if (fail && String(path).startsWith("/api/server/mesh")) throw new Error("mesh poll boom");
             return real(path, init);
         });
-        const card = view.container.querySelector("#mesh-access");
-        expect(card).toBeNull(); // the card lives on the Devices tab — not mounted on the landing Dashboard tab
-        const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-        if (!tab) throw new Error("the Devices tab is missing from the tab bar");
-        fireEvent.click(tab);
-        await settle(); // the card's mount-time GET lands → the up state with the overlay URL
+        // Plan #84 task 07 flipped its home: the card renders on the landing Dashboard tab right after sign-in.
         const mesh = view.container.querySelector("#mesh-access")!;
+        expect(mesh).not.toBeNull();
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
+        // AC3: the merged internet-exit line keeps both meanings WITHOUT repeating the address — the card states it once.
+        expect(mesh.textContent?.match(/100\.64\.0\.1/g)?.length).toBe(1);
+        expect(mesh.textContent).toContain("internet exit");
         expect(mesh.querySelector("#mesh-stale")).toBeNull();
         fail = true;
         await advance(30_000); // the card's own 30 s cadence
@@ -582,35 +611,33 @@ describe("Mesh access card stale signal", () => {
         expect(mesh.querySelector("#mesh-stale")).toBeNull();
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
     });
+
+    it("does not render on the Devices tab any more (plan #84 task 07)", async () => {
+        const { view } = await renderAuthed({ "/api/server/mesh": meshUp });
+        const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
+        if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+        fireEvent.click(tab);
+        await settle();
+        expect(view.container.querySelector("#mesh-access")).toBeNull(); // one home, and it is the Dashboard
+        expect(view.container.querySelector("#traffic")).not.toBeNull(); // … and the tab has the traffic table instead
+    });
 });
 
-// Plan #82 task 08: a brand-new server landing on the dashboard at zero devices gets a way forward — the bare
-// "no traffic has been relayed…" sentence becomes a start CTA that switches to the devices tab. With ≥1 device the
-// sentence stays exactly as before, CTA nowhere in sight.
-describe("Dashboard start CTA", () => {
-    it("boots at zero devices with a start CTA; clicking it activates the Devices tab", async () => {
-        const { view } = await renderAuthed({ "/api/clients": { clients: [] }, "/api/dashboard": DASHBOARD_EMPTY });
+// Plan #84 task 07 retired #82 item 2's start CTA: the traffic section moved onto the Devices tab, whose
+// ClientsTable empty state already offers "+ add device" at zero devices — so the traffic line degrades to the
+// plain sentence for every device count, CTA nowhere. (The add-device button itself is pinned by
+// clients-table.test.tsx's zero-device test; the old ≥1-device case needs none: both counts render one branch.)
+describe("Traffic empty state on Devices (plan #84 task 07)", () => {
+    it("boots at zero devices: the traffic line is the plain sentence, no start CTA — ClientsTable holds the only add-device empty state", async () => {
+        const { view } = await renderAuthedDevices({ "/api/clients": { clients: [] }, "/api/dashboard": DASHBOARD_EMPTY });
         const root = view.container;
         const empty = root.querySelector("#traffic-empty");
         expect(empty).not.toBeNull();
         expect(empty?.classList.contains("hidden")).toBe(false); // the fresh server has no traffic rows, so it is visible
-        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard"); // the CTA sits on the landing tab
-        const cta = empty?.querySelector("button");
-        expect(cta?.textContent).toBe("+ add your first device");
-        fireEvent.click(cta!);
-        await settle();
-        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Devices"); // the tab bar's selected state followed
-        expect(root.querySelector("#clients")).not.toBeNull(); // … and the devices table is the page behind it
-    });
-
-    it("with ≥1 device and empty traffic rows keeps the old sentence and shows no CTA", async () => {
-        const laptop: ClientRow = { clientId: "c-laptop", name: "laptop", nodeIdHex: "aa01bb02", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z" };
-        const { view } = await renderAuthed({ "/api/clients": { clients: [laptop] }, "/api/dashboard": DASHBOARD_EMPTY });
-        const root = view.container;
-        const hint = root.querySelector("#traffic-empty");
-        expect(hint?.textContent).toBe("no traffic has been relayed for these months yet.");
-        expect(hint?.querySelector("button")).toBeNull();
-        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard");
+        expect(empty?.textContent).toBe("no traffic has been relayed for these months yet.");
+        expect(empty?.querySelector("button")).toBeNull(); // the "+ add your first device" start CTA is gone
+        expect(root.querySelector("#clients-empty")).not.toBeNull(); // … and this tab's own table carries the add-device empty state
+        expect(root.querySelector("#mesh-access")).toBeNull(); // the mesh card is not here either — it lives on the Dashboard
     });
 });
 
@@ -644,7 +671,10 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
         expect(authStatusRow(fetchMock)).toBe(true); // the version/uptime source is the gate-exempt probe task 01 extended
         const exit = root.querySelector("#dash-exit")!;
         expect(exit.querySelector("b")?.textContent).toBe("up");
-        expect(exit.textContent).toContain("100.64.0.1"); // the overlay host rides the up state, as on MeshAccessCard
+        // Plan #84 task 07 (AC3): the tile keeps the state word and drops the overlay-IP detail — the mesh card on
+        // this same page states the address once, in its admin URL (asserted by the mesh card's own test).
+        expect(exit.textContent).not.toContain("100.64.0.1");
+        expect(root.querySelector("#mesh-access")?.textContent).toContain("100.64.0.1");
         expect(root.querySelector("#dash-uptime b")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
         expect(root.querySelector("#ver")?.textContent).toBe("1.2.3-dev"); // kit AppHeader #ver ← the fixture's version
     });

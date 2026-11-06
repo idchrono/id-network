@@ -21,6 +21,10 @@ tr.revoked td { opacity: .5; }
 tr.revoked td.name { text-decoration: line-through; }
 .row-actions button { font-size: 12px; }
 #clients-empty { font-size: 13px; padding: 18px; text-align: center; }
+/* plan #84 task 01: the expandable row detail — the exit-traffic/created fields that left the column set read as a
+   full-width line under their device row (the compact zone already makes the spanning cell its own card line). */
+#clients tr.client-detail td { white-space: normal; padding-top: 0; }
+#clients tr.client-detail .detail-field { margin-right: 20px; }
 
 /* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ----
    Plan #66 P4: the .mesh-card chrome retired with the markup — the panel is the kit Section (page/inset) and its
@@ -36,7 +40,7 @@ tr.revoked td.name { text-decoration: line-through; }
 .dash-detail { margin: 2px 0 0; font-size: 12px; } /* StatTile's detail line (the old .dash-card p twin) */
 .dash-grid .stat { flex: 1 1 190px; min-width: 190px; } /* the card row's sizing stays app-side — the kit tile is layout-agnostic */
 .sparkline { margin-top: 6px; } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry) */
-.dashboard .dash-traffic-head { margin-top: 18px; }
+.dash-traffic-head { margin-top: 18px; } /* plan #84 task 07: the traffic section moved from .dashboard to Devices — the class alone addresses it in both places */
 .dash-range { gap: 6px; align-self: center; } /* app-side extras on the kit ChipGroup's .chips (plan #66 P1): wider gap, centred in .net-head */
 #traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
 .dash-exit-sub { font-size: 11.5px; white-space: nowrap; }

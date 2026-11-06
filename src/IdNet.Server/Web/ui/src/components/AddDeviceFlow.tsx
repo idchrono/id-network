@@ -207,7 +207,7 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
         // app.js:407-413 — the hand-built .card in showLink becomes the kit Modal body: the title moves to the
         // labelling <h2>, and with no inline error p the footer carries only the buttons.
         <Modal title={"device added — " + name} onClose={guardedClose}>
-            <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device. Its private key is no longer shown in this ui.</p>
+            <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device.</p>
             <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
             <div className="qr-wrap">
                 {qrError === null ? (
