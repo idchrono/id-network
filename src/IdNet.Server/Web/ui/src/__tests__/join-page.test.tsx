@@ -68,6 +68,17 @@ describe("join page", () => {
         expect(view.container.querySelector("#copy")).not.toBeNull();
     });
 
+    it("a visitor whose device has no app is pointed to the downloads index (plan #83 item 6)", async () => {
+        open("qr-phone");
+        stubFetch({ [statusUrl()]: jsonResponse({ live: true }) });
+        const view = render(<Join />);
+        await waitFor(() => expect(view.container.querySelector("#download")).not.toBeNull());
+
+        const link = view.container.querySelector("#get-app");
+        expect(link?.getAttribute("href")).toBe("/downloads/"); // absolute same-origin path — valid behind any mount point
+        expect(link?.parentElement?.textContent).toContain("Don't have the idnet app"); // wording frames it as the not-installed path
+    });
+
     it("renders the stated reason for a dead link and offers no controls that could only fail", async () => {
         const cases: Array<[string, string]> = [
             ["expired", "This join link has expired."],

@@ -8,14 +8,16 @@
 // separate polylines across gaps of more than 2 buckets, and the CPU label's peak comes from cpuMaxPct.
 // Plan #81 task 06: a poll that fails after a first success no longer pretends the numbers are live — a stale line
 // naming the reason (#dash-stale, and #mesh-stale on the mesh card) reads next to the data until a later poll succeeds;
-// the no-data path keeps its "…" placeholder / bare reason exactly as before.
+// the no-data path keeps its "…" placeholder / bare reason exactly as before. Plan #83 items 1/2/8: the mesh-summary
+// strip (devices online/total from the store's clients, exit-node state from /api/server/mesh, human uptime + header
+// #ver from the auth-status fixture), sparkline holes at null buckets, and the honest SSE-down indicator copy.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { AdminProvider } from "../store";
 import type { ClientRow, DashboardResponse } from "../types";
-import { DASHBOARD_EMPTY, renderAuthed, settle, stubServer } from "./fakeServer";
+import { DASHBOARD_EMPTY, FakeEventSource, renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -242,6 +244,32 @@ describe("Dashboard sparklines", () => {
         cleanup();
         ({ view } = await renderAuthed({ "/api/dashboard": withHistory([at("11:59", 44), at("12:00", 30, 35)]) }));
         expect(view.container.querySelector("#dash-cpu .sparkline")?.getAttribute("aria-label")).toBe("cpu % over the last 1 h — peak 44.0%");
+    });
+
+    // Plan #83 item 2: a bucket whose counter is null is a missing sample — the kit Sparkline breaks the polyline at
+    // the hole instead of plotting a zero. Pre-#83 the page coalesced null to 0: one line, three points, a cliff.
+    it("a missing bucket is a hole that breaks the line, not a drop to zero", async () => {
+        const payload: DashboardResponse = {
+            ...full,
+            host: {
+                ...full.host!,
+                history: [
+                    { tsUtc: "2026-01-15T11:58:00.000Z", cpuPct: 5, ramUsedBytes: 1_000_000_000 },
+                    { tsUtc: "2026-01-15T11:59:00.000Z", cpuPct: null, ramUsedBytes: 1_000_000_000 },
+                    { tsUtc: "2026-01-15T12:00:00.000Z", cpuPct: 7, ramUsedBytes: 1_000_000_000 },
+                ],
+            },
+        };
+        const { view } = await renderAuthed({ "/api/dashboard": payload });
+        const lines = cpuLines(view.container);
+        expect(lines.length).toBe(2); // the null splits the CPU series — two segments, nothing drawn through the hole
+        for (const l of lines) {
+            const pts = (l.getAttribute("points") ?? "").split(" ");
+            expect(pts.length).toBe(2); // each side of the hole is an isolated point → a flat tick, not a 3-point line
+            for (const p of pts) expect(Number(p.split(",")[1])).not.toBe(40); // y = 40 is the bottom edge: a plotted zero
+        }
+        const ram = view.container.querySelector("#dash-ram .sparkline polyline")!;
+        expect(xs(ram).length).toBe(3); // RAM is whole over the same buckets → one contiguous line; the hole is per-series
     });
 });
 
@@ -583,5 +611,72 @@ describe("Dashboard start CTA", () => {
         expect(hint?.textContent).toBe("no traffic has been relayed for these months yet.");
         expect(hint?.querySelector("button")).toBeNull();
         expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard");
+    });
+});
+
+// Plan #83 items 1 + 8: the mesh-summary strip above the host section answers the landing-page questions — devices
+// online/total from the store's clients (revoked excluded from the total, ClientsTable's filter), the exit-node state
+// driven by the GET /api/server/mesh fixture (up / joining / disabled + reason), and the human uptime from the
+// auth-status fixture — whose version rides the kit AppHeader's #ver. The SSE-down indicator says what is true:
+// live data paused, retrying (polling keeps working meanwhile).
+describe("Dashboard mesh tiles, header version, indicator copy", () => {
+    const AUTH_OK = { totpRequired: false, version: "1.2.3-dev", uptimeSeconds: 262_800 }; // 3 d 1 h 0 m
+    const authStatusRow = (fetchMock: { mock: { calls: unknown[][] } }): boolean =>
+        fetchMock.mock.calls.some((c) => String(c[0]) === "/api/auth/status"); // the App boot probe really asked
+
+    it("devices tile counts online/total from the store's clients, revoked excluded from the total", async () => {
+        const clients: ClientRow[] = [
+            { clientId: "c1", name: "laptop", online: true },
+            { clientId: "c2", name: "phone", online: false },
+            { clientId: "c3", name: "old-vpn", online: true, revoked: true }, // revoked — out of both counts
+        ];
+        const { view } = await renderAuthed({ "/api/clients": { clients }, "/api/dashboard": DASHBOARD_EMPTY });
+        expect(view.container.querySelector("#dash-devices b")?.textContent).toBe("1 online / 2 total");
+    });
+
+    it("exit-node tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
+        const { fetchMock, view } = await renderAuthed({
+            "/api/server/mesh": { state: "up", overlayIp: "100.64.0.1", port: 8787 },
+            "/api/auth/status": AUTH_OK,
+            "/api/dashboard": DASHBOARD_EMPTY,
+        });
+        const root = view.container;
+        expect(authStatusRow(fetchMock)).toBe(true); // the version/uptime source is the gate-exempt probe task 01 extended
+        const exit = root.querySelector("#dash-exit")!;
+        expect(exit.querySelector("b")?.textContent).toBe("up");
+        expect(exit.textContent).toContain("100.64.0.1"); // the overlay host rides the up state, as on MeshAccessCard
+        expect(root.querySelector("#dash-uptime b")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
+        expect(root.querySelector("#ver")?.textContent).toBe("1.2.3-dev"); // kit AppHeader #ver ← the fixture's version
+    });
+
+    it("starting reads joining; disabled names the reason; a pre-#83 probe shows … and no version line", async () => {
+        let { view } = await renderAuthed({ "/api/server/mesh": { state: "starting" }, "/api/dashboard": DASHBOARD_EMPTY });
+        expect(view.container.querySelector("#dash-exit b")?.textContent).toBe("joining");
+        cleanup();
+        ({ view } = await renderAuthed({ "/api/server/mesh": { state: "disabled", reason: "mesh identity is off" }, "/api/dashboard": DASHBOARD_EMPTY }));
+        const exit = view.container.querySelector("#dash-exit")!;
+        expect(exit.querySelector("b")?.textContent).toBe("disabled");
+        expect(exit.textContent).toContain("mesh identity is off");
+        cleanup();
+        ({ view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY })); // the default fixture answers { totpRequired: false } — pre-#83
+        expect(view.container.querySelector("#dash-uptime b")?.textContent).toBe("…");
+        expect(view.container.querySelector("#ver")).toBeNull(); // no version on the wire → no #ver line (AppHeader contract)
+    });
+
+    it("SSE down: the indicator reads 'live data paused — retrying' on the warn connecting kind", async () => {
+        const { view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY });
+        const conn = () => view.container.querySelector<HTMLElement>("#conn");
+        const es = FakeEventSource.last!; // the EventSource the store's connectSse opened during the bootstrap
+        await act(async () => {
+            es.onopen?.();
+        });
+        await settle();
+        expect(conn()?.textContent).toBe("live"); // the stream is up — and only now is there an indicator at all (plan #66 P6)
+        expect(conn()?.classList.contains("connected")).toBe(true);
+        await act(async () => {
+            es.onerror?.(); // the stream dropped; the dashboard's 5 s polling keeps running
+        });
+        expect(conn()?.textContent).toBe("live data paused — retrying");
+        expect(conn()?.classList.contains("connecting")).toBe(true); // kind kept — the warn disc, not an error red
     });
 });

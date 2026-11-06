@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using IdNet.Core.Updates;
+using IdNet.Server.Logging;
 
 namespace IdNet.Server.Web;
 
@@ -9,6 +10,12 @@ namespace IdNet.Server.Web;
 /// <param name="Sha256">Lowercase hex SHA-256 of the bytes as they were written.</param>
 /// <param name="Size">Bytes written.</param>
 public readonly record struct StagedArtifact(string Sha256, long Size);
+
+/// <summary>An entry of the staging inventory (plan #83 item 7): the bytes an interrupted upload left in <c>&lt;dl-dir&gt;/.staging-&lt;suffix&gt;/</c>,
+/// invisible to the catalog until the admin sees them reported.</summary>
+/// <param name="Version">The dir name minus the <c>.staging-</c> prefix — a release stamp when the upload was for one, the raw suffix otherwise (unknown provenance, still bytes).</param>
+/// <param name="SizeBytes">Recursive sum of the file sizes under the dir.</param>
+public readonly record struct StagingLeftover(string Version, long SizeBytes);
 
 /// <summary>400-style: the input is invalid or rejected — bad version stamp, artifact name outside the whitelist, cross-check mismatch, nothing staged (plan release-upload-web-ui). The message names the offending value so the endpoints never string-match the type for the response body.</summary>
 public sealed class PublishRejectedException(string message) : ArgumentException(message);
@@ -47,7 +54,9 @@ public sealed class PublishStorageException(string message, Exception inner) : I
 /// <remarks>Deliberately free of ASP.NET so tests drive it directly from a temp dir (the <see cref="DownloadsCatalog"/>
 /// convention). Single-flight on Publish like <c>BackupService</c>; the error surface is typed exceptions that the
 /// endpoints map to 400/404/409 without string-matching. Every rejection happens before any disk touch; a failed
-/// Publish leaves the catalog, the manifest and &lt;dl-dir&gt; byte-identical with the staging dir cleaned.</remarks>
+/// Publish leaves the catalog, the manifest and &lt;dl-dir&gt; byte-identical with the staging dir cleaned. At
+/// construction — server start — <c>.staging-*</c> dirs untouched for over 24 h are pruned as interrupted-upload
+/// debris (plan #83 item 7); what survives is inventory-able via <see cref="EnumerateStaging"/>.</remarks>
 public class ReleasePublisher
 {
     /// <summary>The whitelist ported from <c>deploy-server.sh ARTIFACT_NAMES</c> — the array order is also the artifact order inside a manifest entry (the order <c>write_manifest</c> emits).</summary>
@@ -75,6 +84,9 @@ public class ReleasePublisher
     private const int KeepVersions = 3; // the rollback window, same as prune_sh's `tail -n +4`
     private const int StreamBufferSize = 81920;
 
+    /// <summary>The interrupted-upload debris window (plan #83 item 7): one artifact upload is a single streamed PUT, so a <c>.staging-*</c> dir untouched for longer than this at construction can only be debris — the upload that made it died with the old process (its in-memory integrity table with it). Pruned on startup; anything fresher may still be streaming.</summary>
+    private static readonly TimeSpan StaleStagingAge = TimeSpan.FromHours(24);
+
     /// <summary>0/1 single-flight gate for Publish (the <c>BackupService._creating</c> pattern).</summary>
     private int _publishing;
 
@@ -95,6 +107,7 @@ public class ReleasePublisher
         _downloadsDir = Path.GetFullPath(downloadsDir);
         _onChanged = onChanged;
         Directory.CreateDirectory(_downloadsDir);
+        PruneStaleStaging(); // server start (Program wires exactly one publisher per dl dir) is the safe point to reclaim interrupted-upload debris
     }
 
     // ---- stage ---------------------------------------------------------------------------
@@ -320,6 +333,84 @@ public class ReleasePublisher
         WriteManifestAtomic(rewritten);
         _onChanged?.Invoke();
         return rewritten;
+    }
+
+    // ---- staging inventory + startup prune (plan #83 item 7) --------------------------------
+
+    /// <summary>The staging inventory: every <c>&lt;dl-dir&gt;/.staging-*&lt;/c&gt; dir with the recursive sum of its bytes — the leftovers of interrupted uploads, invisible to the catalog (its version-dir scan only counts release stamps). A dir whose suffix is not a valid release stamp is reported with that raw suffix: still bytes on the admin's disk. Release stamps first (newest first, ordinal), raw suffixes after. Static because <c>GET /api/downloads</c> answers even when no publisher is wired. Never throws — a missing or unreadable dl dir simply has nothing to report.</summary>
+    public static IReadOnlyList<StagingLeftover> EnumerateStaging(string? downloadsDir)
+    {
+        if (string.IsNullOrEmpty(downloadsDir))
+        {
+            return [];
+        }
+
+        return ScanStaging(downloadsDir)
+            .OrderBy(s => IsReleaseStamp(s.Version) ? 0 : 1)
+            .ThenByDescending(s => s.Version, StringComparer.Ordinal)
+            .Select(s => new StagingLeftover(s.Version, s.SizeBytes))
+            .ToList();
+    }
+
+    /// <summary>Startup prune: delete <c>.staging-*</c> dirs whose last write is older than <see cref="StaleStagingAge"/> — interrupted-upload debris whose in-memory <c>_staged</c> records died with the old process, so nothing but a restart can reclaim the gigabytes. Conservative: nothing outside the <c>.staging-</c> prefix is ever named (a fresh dir from today's streaming upload survives, published dirs are nobody's business here); a dir that refuses to die only logs. Never throws — the server must start even when the dl dir is grumpy.</summary>
+    private void PruneStaleStaging()
+    {
+        var cutoff = DateTime.UtcNow - StaleStagingAge;
+        foreach (var (dir, _, lastWrite, sizeBytes) in ScanStaging(_downloadsDir))
+        {
+            if (lastWrite > cutoff)
+            {
+                continue; // touched within the window — an upload may still be streaming into it
+            }
+
+            try
+            {
+                Directory.Delete(dir, recursive: true);
+                ServerLog.Info($"pruned stale staging dir {Path.GetFileName(dir)} ({sizeBytes} bytes, last write {lastWrite:u})");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                ServerLog.Warn($"could not prune stale staging dir {Path.GetFileName(dir)}: {e.Message}");
+            }
+        }
+    }
+
+    /// <summary>One pass over the <c>.staging-*</c> dirs: full path, the name minus the prefix, last write (UTC), recursive byte sum. An unreadable dir or entry (vanished mid-scan, permissions) contributes what could be read and never fails the scan — the numbers are a report, not an integrity claim.</summary>
+    private static List<(string Dir, string Version, DateTime LastWriteUtc, long SizeBytes)> ScanStaging(string downloadsDir)
+    {
+        var found = new List<(string, string, DateTime, long)>();
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(downloadsDir))
+            {
+                var name = Path.GetFileName(dir);
+                if (name is null || !name.StartsWith(StagingPrefix, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                long size = 0;
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                    {
+                        size += new FileInfo(file).Length;
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // partial sum stands — the dir's bytes are reported as "at least this"
+                }
+
+                found.Add((dir, name[StagingPrefix.Length..], Directory.GetLastWriteTimeUtc(dir), size));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // dir absent or unreadable — what was collected stands
+        }
+
+        return found;
     }
 
     // ---- manifest merge (the deploy-server.sh jq port) -------------------------------------

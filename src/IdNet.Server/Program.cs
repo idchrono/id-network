@@ -516,6 +516,7 @@ int Serve(string[] a)
                 }
 
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
+                ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // the tunnel is the only way in from outside (loopback-only bind); '<host>' is a literal the operator replaces
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
                 if (tokenFilePath is not null)
                 {

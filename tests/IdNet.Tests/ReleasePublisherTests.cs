@@ -5,7 +5,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>ReleasePublisher (plan release-upload-web-ui, task 01): the publishing kernel ported from deploy-server.sh — staging, streamed SHA-256, atomic move, manifest merge + prune-to-3, rollback delete. Driven against temp dirs, no ASP.NET involved (the DownloadsCatalogTests convention).</summary>
+/// <summary>ReleasePublisher (plan release-upload-web-ui, task 01): the publishing kernel ported from deploy-server.sh — staging, streamed SHA-256, atomic move, manifest merge + prune-to-3, rollback delete, and the staging-leftover inventory + startup prune (plan #83 item 7). Driven against temp dirs, no ASP.NET involved (the DownloadsCatalogTests convention).</summary>
 public class ReleasePublisherTests
 {
     private static string TempDir() => Path.Combine(Path.GetTempPath(), $"idnet-pub-{Guid.NewGuid():N}");
@@ -555,7 +555,64 @@ public class ReleasePublisherTests
         }
     }
 
+    // ---- staging leftovers: inventory + startup prune (plan #83 item 7) ----------------------
+
+    [Fact]
+    public void Stale_Staging_Pruned_On_Construction_While_Fresh_Leftovers_Are_Inventoried_With_Size()
+    {
+        var dir = TempDir();
+        try
+        {
+            // The interrupted-upload debris: touched 25 h ago, known bytes — a nested file included, the sum is recursive.
+            var stale = MakeStaging(dir, Stamp(1), ("idnet-client-linux-x64", 1000), ("parts/part-2", 250));
+            Directory.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-25));
+            // Today's still-streaming upload and a stray whose suffix is no release stamp — both fresh, both survive.
+            var fresh = MakeStaging(dir, Stamp(2), ("idnet-client-linux-x64", 700), ("parts/part-2", 300));
+            var stray = MakeStaging(dir, "wip", ("idnet-client-mac", 40));
+            // An aged PUBLISHED dir proves the prune never reaches past the .staging- prefix.
+            var published = Path.Combine(dir, Stamp(3));
+            Directory.CreateDirectory(published);
+            Directory.SetLastWriteTimeUtc(published, DateTime.UtcNow.AddHours(-25));
+
+            new ReleasePublisher(dir); // the startup prune happens in the constructor
+
+            Assert.False(Directory.Exists(stale)); // debris reclaimed…
+            Assert.True(Directory.Exists(fresh)); // …while today's bytes, the stray and the published dir all survive
+            Assert.True(Directory.Exists(stray));
+            Assert.True(Directory.Exists(published));
+
+            // The inventory reports the survivors: version minus the prefix (the raw suffix when it is not a stamp),
+            // stamps first newest-first, with the exact recursive byte sum.
+            var leftovers = ReleasePublisher.EnumerateStaging(dir);
+            Assert.Equal(2, leftovers.Count);
+            Assert.Equal(Stamp(2), leftovers[0].Version);
+            Assert.Equal(1000L, leftovers[0].SizeBytes);
+            Assert.Equal("wip", leftovers[1].Version);
+            Assert.Equal(40L, leftovers[1].SizeBytes);
+
+            Assert.Empty(ReleasePublisher.EnumerateStaging(Path.Combine(dir, "never-created"))); // and an absent dir reports nothing, throws never
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
+
+    /// <summary>A <c>&lt;dir&gt;/.staging-&lt;version&gt;/</c> dir with the given relative files of given sizes — the disk shape of an interrupted upload.</summary>
+    private static string MakeStaging(string dir, string version, params (string Rel, int Size)[] files)
+    {
+        var staging = Path.Combine(dir, ".staging-" + version);
+        foreach (var (rel, size) in files)
+        {
+            var path = Path.Combine(staging, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllBytes(path, new byte[size]);
+        }
+
+        return staging;
+    }
 
     /// <summary>Publish seam (the BackupService.CreateCoreAsync pattern): holds the single-flight gate on a signal so the concurrent 409 is deterministic.</summary>
     private sealed class GatedPublisher(string downloadsDir) : ReleasePublisher(downloadsDir)

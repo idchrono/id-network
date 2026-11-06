@@ -39,7 +39,7 @@ export default function App() {
             (s) => {
                 if (!alive) return;
                 probeFailedRef.current = false;
-                a.setTotpRequired(!!s.totpRequired);
+                a.setAuthStatus(s); // whole answer (plan #83 item 1) — totpRequired for the gate/401 copy, version for the header, uptime for the dashboard tile
             },
             () => {
                 if (alive) probeFailedRef.current = true;
@@ -48,7 +48,7 @@ export default function App() {
         return () => {
             alive = false;
         };
-    }, [store.authed, a.setTotpRequired]);
+    }, [store.authed, a.setAuthStatus]);
 
     // app.js:273-286 — submit validates non-empty (the gate does), tries the token against /api/clients first; only a success
     // persists it. With totpRequired the session path replaces that probe: POST /api/auth/login {token,code} and persist ONLY the
@@ -93,7 +93,7 @@ export default function App() {
                     (s) => {
                         probeFailedRef.current = false;
                         if (s.totpRequired) {
-                            a.setTotpRequired(true);
+                            a.setAuthStatus(s);
                             a.setGateError("two-factor is on — enter the admin token and the 6-digit code");
                         } else {
                             a.setGateError(TOKEN_REJECTED_COPY);
@@ -106,9 +106,15 @@ export default function App() {
     };
 
     // setConn(ok) on #conn (app.js:193): empty until the first call, then kit ConnState — disc + "live" / "reconnecting" (plan #66 P3),
-    // carried through the kit AppHeader's conn prop (undefined until the first call → no indicator, plan #66 P6).
+    // carried through the kit AppHeader's conn prop (undefined until the first call → no indicator, plan #66 P6). Since
+    // plan #83 item 8 the down label says what is actually true — the SSE stream is paused for retry but the dashboard's
+    // polling keeps working, so "reconnecting" no longer overstates the outage (kind stays "connecting", the warn disc).
     const conn: { kind: ConnStateKind; label: string } | null =
-        store.connLive === "live" ? { kind: "connected", label: "live" } : store.connLive === "down" ? { kind: "connecting", label: "reconnecting" } : null;
+        store.connLive === "live"
+            ? { kind: "connected", label: "live" }
+            : store.connLive === "down"
+              ? { kind: "connecting", label: "live data paused — retrying" }
+              : null;
 
     return (
         <ConfirmProvider>
@@ -128,7 +134,8 @@ export default function App() {
             />
 
             <div id="app" className={store.authed ? undefined : "hidden"}>
-                <AppHeader ref={setHeaderEl} product="mesh control" conn={conn} onLogout={() => a.showGate()} />
+                {/* version = the server's build stamp from the auth-status probe (plan #83 item 1) — the kit AppHeader renders #ver when defined */}
+                <AppHeader ref={setHeaderEl} product="mesh control" conn={conn} version={store.authStatus?.version ?? undefined} onLogout={() => a.showGate()} />
 
                 <NavBar menuInto={headerEl} />
 

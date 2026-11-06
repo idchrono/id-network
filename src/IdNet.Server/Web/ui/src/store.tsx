@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { useToasts } from "@idnet/ui"; // plan #66 P5: the kit toast machinery — 4.2 s info, fold ×N, sticky errors, aria-live
 import type { ToastItem as KitToastItem } from "@idnet/ui";
 import type { BackupEvent, BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, PresenceEvent } from "./types";
-import { createApi, type ApiFn } from "./api";
+import { createApi, type ApiFn, type AuthStatusResponse } from "./api";
 import { applyDeltaResponse, applyFullResponse, emptyDashboardCache, type DashboardCache, type DashboardRange } from "./dashboardCache";
 
 export const TOKEN_KEY = "idnet.token"; // localStorage keys unchanged — a token saved by the vanilla UI still works.
@@ -30,6 +30,12 @@ export type ConnLive = "init" | "live" | "down";
 
 export type TabId = "dashboard" | "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
 
+// The whole GET /api/auth/status answer plus when it arrived (plan #83 item 1): version drives the header's #ver,
+// uptimeSeconds is a snapshot the dashboard uptime tile advances against receivedAt between probes.
+export interface AuthStatusState extends AuthStatusResponse {
+    receivedAt: number; // Date.now() when the response landed — the reference instant for uptimeSeconds
+}
+
 export interface Store {
     token: string | null; // state.token (localStorage-backed) — `es` lives in a ref below, not here
     clients: ClientRow[]; // state.clients
@@ -45,6 +51,7 @@ export interface Store {
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
     totpRequired: boolean; // live GET /api/auth/status answer — gate code field + which 401 copy is honest (plan #81 task 11)
+    authStatus: AuthStatusState | null; // the whole probe answer + receivedAt — header version, dashboard uptime tile (plan #83 item 1); null until the first answer
 }
 
 type Action =
@@ -63,7 +70,7 @@ type Action =
     | { type: "dashboard-range"; rangeHours: DashboardRange } // range selector — the cache is kept (a narrower range slices it)
     | { type: "dashboard-full"; resp: DashboardResponse; rangeHours: DashboardRange } // full GET /api/dashboard?range=Xh
     | { type: "dashboard-delta"; resp: DashboardResponse } // delta GET …&since= — merged into the cached history
-    | { type: "totp-required"; required: boolean }; // GET /api/auth/status landed — gate code field + honest 401 copy (plan #81 task 11)
+    | { type: "auth-status"; status: AuthStatusState }; // GET /api/auth/status landed — whole answer stored; totpRequired keeps the gate code field + honest 401 copy (plan #81 task 11), version/uptime the header + tile (plan #83 item 1)
 
 function reducer(s: Store, a: Action): Store {
     switch (a.type) {
@@ -99,8 +106,8 @@ function reducer(s: Store, a: Action): Store {
             return { ...s, dashboard: applyFullResponse(s.dashboard, a.resp, a.rangeHours) };
         case "dashboard-delta":
             return { ...s, dashboard: applyDeltaResponse(s.dashboard, a.resp) };
-        case "totp-required":
-            return { ...s, totpRequired: a.required };
+        case "auth-status":
+            return { ...s, authStatus: a.status, totpRequired: a.status.totpRequired };
     }
 }
 
@@ -123,6 +130,7 @@ function initStore(): Store {
         downloadsData: null,
         dashboard: emptyDashboardCache(),
         totpRequired: false, // unknown until GET /api/auth/status lands; failures keep the token-only layout
+        authStatus: null, // the whole answer arrives with the same probe — version/uptime read only once it is in hand
     };
 }
 
@@ -137,7 +145,7 @@ export interface Admin {
     setToken(token: string | null, viaSession?: boolean): void; // gate-form submit only (vanilla sets state.token before persisting);
     // viaSession marks the credential as a POST /api/auth/login session — what makes a later 401 an expiry, not a rejection (plan #81 task 11)
     setGateError(message: string): void;
-    setTotpRequired(required: boolean): void; // GET /api/auth/status answer — drives the gate code field and the honest 401 copy
+    setAuthStatus(status: AuthStatusResponse): void; // the whole GET /api/auth/status answer — totpRequired drives the gate code field and the honest 401 copy, version/uptime the header + dashboard tile (plan #83 item 1)
     loadAll(): Promise<void>; // app.js:67 — clients + SSE (the networks list/selection step is gone: one network)
     loadClients(): Promise<void>; // app.js:84 — the clients refetch behind SSE events and the add-device flow
     openModal(tag: string, node: ReactNode): void; // modal(card) — node is the open kit <Modal> element (plan #66 P5); the tag replaces vanilla's DOM identity probe
@@ -213,9 +221,9 @@ export function AdminProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "set-tab", tab });
     }, []);
 
-    const setTotpRequired = useCallback((required: boolean): void => {
-        totpRequiredRef.current = required;
-        dispatch({ type: "totp-required", required });
+    const setAuthStatus = useCallback((status: AuthStatusResponse): void => {
+        totpRequiredRef.current = !!status.totpRequired; // the 401-copy mirror updates with the same answer, at the same instant (plan #81 task 11)
+        dispatch({ type: "auth-status", status: { ...status, receivedAt: Date.now() } });
     }, []);
 
     const closeSse = useCallback((): void => {
@@ -354,7 +362,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
             setGateError(message) {
                 dispatch({ type: "gate-error", message });
             },
-            setTotpRequired,
+            setAuthStatus,
             loadAll,
             loadClients,
             openModal,
@@ -376,7 +384,7 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 dispatch({ type: "dashboard-delta", resp });
             },
         }),
-        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, setTotpRequired],
+        [store, api, toasts, dismissToast, toast, showGate, showApp, loadAll, loadClients, openModal, setTab, loadBackups, loadDownloads, setAuthStatus],
     );
 
     return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

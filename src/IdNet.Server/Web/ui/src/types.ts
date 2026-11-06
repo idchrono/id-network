@@ -106,10 +106,19 @@ export interface DownloadVersion {
     artifacts: ArtifactRow[];
 }
 
+// One entry of the GET /api/downloads `staging` array (plan #83 item 7): the bytes an interrupted upload left in a
+// <dl-dir>/.staging-* dir. `version` is the dir name minus the prefix — a release stamp when the upload was for one,
+// the raw suffix otherwise; `sizeBytes` the recursive sum of the dir.
+export interface StagingEntry {
+    version: string;
+    sizeBytes: number;
+}
+
 export interface DownloadsResponse {
     enabled: boolean;
     dir: string;
     versions: DownloadVersion[];
+    staging?: StagingEntry[]; // additive field (plan #83 item 7): always present in answers since then, empty when nothing is left — optional here keeps older answers valid too
 }
 
 // GET / PUT /api/downloads/source (plan #38) — the downloads root the server announces to clients as their update source.

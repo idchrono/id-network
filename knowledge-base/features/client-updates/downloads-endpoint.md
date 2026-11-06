@@ -4,8 +4,11 @@ title: Public downloads endpoint (server artifact hosting)
 description: 'The server''s one unauthenticated HTTP surface: static-only /downloads/* routes on the web port (loopback host + mesh listener, outside the 2FA gate) serving client artifacts + manifest.json, with releases published and rolled back from the admin UI; since plan #38 a client''s update source''s manifest.json is its ONLY offer feed, and the root the server announces is its configurable public update source.'
 tags: [server, updates, http, deployment]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-07T01:10:00+05:00 }
 sources:
+  - id: plan-server-ux-mesh-tiles
+    resource: https://github.com/idchrono/id-network/issues/83
+    title: "Server UX 3/4: add what's missing — public index marks the visitor's-platform artifact (client-side detection, never a wrong mark) + install note; staging leftover inventory on GET /api/downloads + >24 h startup prune; join page links the index as the not-installed fallback"
   - id: plan-server-ux-actions
     resource: https://github.com/idchrono/id-network/issues/82
     title: "Server UX 2/4: from state to action — the enabled Downloads tab leads with the copyable public /downloads/ link (pin > announced, own-origin fallback); the effective-root line is copyable too"
@@ -41,16 +44,16 @@ sources:
     title: Mutable catalog holder — hot reload after publish/delete
   - id: publisher
     resource: src/IdNet.Server/Web/ReleasePublisher.cs
-    title: Publishing kernel — staging, streamed SHA-256, atomic move, manifest merge, prune-to-3, rollback
+    title: Publishing kernel — staging, streamed SHA-256, atomic move, manifest merge, prune-to-3, rollback; EnumerateStaging (the leftover inventory) + the >24 h stale-staging prune at construction (plan #83)
   - id: api
     resource: src/IdNet.Server/Web/DownloadsEndpoints.cs
-    title: Admin read + write routes (PUT artifact, POST publish, DELETE version) + GET/PUT /api/downloads/source
+    title: Admin read + write routes (PUT artifact, POST publish, DELETE version) + GET/PUT /api/downloads/source; GET /api/downloads carries the additive `staging` array (plan #83)
   - id: ui-card
     resource: src/IdNet.Server/Web/ui/src/components/DownloadsPage.tsx
-    title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version, "update source for clients" section
+    title: Admin Downloads card (React) — folder pick, per-file PUT progress, publish, delete-version, "update source for clients" section, #dl-staging leftovers line (plan #83)
   - id: ui-index
     resource: src/IdNet.Server/Web/ui/src/downloads.tsx
-    title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side and renders versions/artifacts/sha256 with the latest badge
+    title: Public downloads index page (React/Vite single-file build) — fetches manifest.json client-side and renders versions/artifacts/sha256 with the latest badge, the "your device" chip on the visitor-platform artifact + the #downloads-install-note line (plan #83)
   - id: program
     resource: src/IdNet.Server/Program.cs
     title: Flag/env resolution (--dl switch that needs --web, port values ignored; --dl-dir), holder + announcement wiring
@@ -67,7 +70,7 @@ Since [#40](https://github.com/idchrono/id-network/issues/40) it is **part of th
 
 | Route | Serves |
 |---|---|
-| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore. Its three states are honest (plan [#81](https://github.com/idchrono/id-network/issues/81)): a **failed fetch** reads `server unreachable — check your connection.` with a **retry** button (`#downloads-error`/`#downloads-retry`) — a network blip is not an empty catalog; a 404/absent or corrupt manifest still reads the "nothing published yet" empty state (the server answered; the catalog model never throws) |
+| `/downloads/` | embedded browsable index page (`Web/static/downloads.html`, a React/Vite single-file build committed from `ui/`) served verbatim — the shell fetches `/downloads/manifest.json` client-side and renders versions/artifacts/sha256 with a "latest" badge; no serve-time substitution anymore. Its three states are honest (plan [#81](https://github.com/idchrono/id-network/issues/81)): a **failed fetch** reads `server unreachable — check your connection.` with a **retry** button (`#downloads-error`/`#downloads-retry`) — a network blip is not an empty catalog; a 404/absent or corrupt manifest still reads the "nothing published yet" empty state (the server answered; the catalog model never throws). Since plan [#83](https://github.com/idchrono/id-network/issues/83) the page also helps the visitor pick: the artifact row matching the **visitor's platform** carries a "your device" chip — `detectPlatform(navigator.userAgent, navigator.platform)` maps the browser strings onto exactly the manifest's platform tokens (`android` first — Android UAs carry "Linux" too; `osx-arm64` for every Mac, the only mac artifact shipped; `win-x64`; `linux-x64`/`linux-arm64` from the UA-spelled arch) — and anything the heuristics cannot pin down (Linux of unknown arch, Windows-on-ARM with no arm artifact, iOS with nothing shipped, unrecognized browsers) shows **no chip**: a false "this one!" is worse than no mark. Under the tables an install-note line (`#downloads-install-note`) states the shape of the install — chmod +x on unix-ish builds, run-the-.exe on Windows, allow-unknown-sources on the .apk, generic when the platform is unknown. Detection is client-side only; the page never learns anything about the visitor server-side |
 | `/downloads/manifest.json` | bytes of `<dl-dir>/manifest.json` verbatim (404 when absent) |
 | `/downloads/{version}/{file}` | one artifact: streamed straight from disk with exact Content-Length; served via `Results.File(path, contentType, fileDownloadName)` with an explicit download name (the last validated segment), so every byte response carries `Content-Disposition: attachment; filename=<name>; filename*=UTF-8''<name>` (plain-token form + its RFC 5987 twin, exactly as ASP.NET serializes it) — without it browsers save extensionless artifacts as `<name>.txt` (issue #27). The index page's links additionally carry a plain `download` attribute for parity with the admin card. Programmatic consumers are unaffected (`fetch()` ignores Content-Disposition) |
 
@@ -90,7 +93,7 @@ The unit installed by `scripts/install-service-linux.sh server` carries `Environ
 ```
 <dl-dir>/
   manifest.json                      # rewritten atomically by the publisher on publish/delete (temp + File.Move)
-  .staging-<version-stamp>/          # in-flight uploads, invisible to the catalog and the prune
+  .staging-<suffix>/                 # in-flight uploads AND interrupted-upload debris — invisible to the catalog; reported by GET /api/downloads' `staging` array, and dirs untouched >24 h are deleted at server start (plan #83)
   <version-stamp>/                   # dir name = release stamp YYYY.MM.DD.HHMMSS (lexicographically sortable)
     idnet-client-linux-x64 | idnet-client-linux-arm64 | idnet-client-mac | idnet-client-win.exe [idnet-android.apk]
 ```
@@ -116,6 +119,24 @@ The **admin-UI publishing path** (plan release-upload-web-ui) publishes **in-pro
 2. **Publish** — `POST /api/downloads/publish {version, manifest?}` finalizes a staged release: when `manifest` carries the staged folder's own `manifest.json`, every staged artifact is cross-checked against it (both directions; a mismatch is `400`, staging cleaned); the staging dir then moves atomically into `<dl-dir>/<version>/` (staging lives INSIDE the dl dir, so `Directory.Move` never crosses a filesystem boundary), version dirs are pruned to the newest **3** by ordinal stamp sort (the `prune_sh` port — never the fresh one), and the root `manifest.json` is rewritten 1:1 with the script's old jq merge: `{latest: <published version>, versions: [new entry + retained older entries whose dirs survived]}`, newest-first, written atomically (temp + `File.Move(overwrite)`). Single-flight like `BackupService`: a concurrent second publish → `409`, re-publishing an already-published version → `409`. A failed publish leaves catalog, manifest and `<dl-dir>` byte-identical.
 3. **Rollback** — `DELETE /api/downloads/{version}` drops the version dir and its manifest entry; `latest` is left for the catalog's newest-surviving fallback to re-announce (deleting the latest silently re-offers the next-newest — the UI confirm dialog says so). Unknown version → `404`; removing the ONLY published release → `409`. A failing disk operation (recursive delete over a tree owned by another user, unwritable dl dir, manifest rewrite failure) surfaces as `500 {error}` carrying the OS reason via the kernel's typed `PublishStorageException` — never a bare 500.
 
+**Staging leftovers (plan [#83](https://github.com/idchrono/id-network/issues/83)).** An upload is a single streamed
+PUT, so a `.staging-*` dir nobody is streaming into can only be debris — its in-memory staged records died with the
+process that made it, and nothing but a restart reclaims those gigabytes. Two surfaces make that invisible damage
+visible and self-healing: **`ReleasePublisher.EnumerateStaging(dl-dir)`** inventories every `.staging-*` dir with the
+recursive sum of its bytes (suffix minus the prefix — a release stamp when the upload was for one, the raw suffix
+otherwise; release stamps newest-first, raw suffixes after; never throws — an unreadable dir contributes its partial
+sum, the numbers are a report, not an integrity claim), and `GET /api/downloads` answers it additively as
+`staging: [{version, sizeBytes}]` — always present, `[]` when nothing is left, scanned statically so it works even
+with no publisher wired. And the **publisher constructor** (server start, one per dl dir) **deletes `.staging-*` dirs
+whose last write is over 24 h old**, logging `pruned stale staging dir <name> (… bytes, last write …)` at Info — or a
+Warn carrying the OS reason if a dir refuses to die; a dir touched within the window survives — an upload may still be
+streaming into
+it. Nothing outside the `.staging-` prefix is ever named. The admin Downloads tab renders the inventory as a dim
+`#dl-staging` line — "staged leftovers: `<version>` (`<size>`) … — interrupted uploads; folders older than a day are
+pruned automatically on restart" — deliberately with **no delete button**: a live upload is indistinguishable from
+debris at rest, so removal stays the server's restart-time job (contract:
+[`GET /api/downloads`](../../server/web-api-contract.md#get-apidownloads--catalog-read)).
+
 After every successful publish/delete the kernel fires its `onChanged` hook: `DownloadsState.Reload()` swaps the catalog snapshot (public endpoint + card + announcement see it immediately — no restart) and the holder's `Changed` event surfaces on `GET /api/events` as a `downloads` SSE record so an open card refetches (contract: [web-api-contract.md](../../server/web-api-contract.md)). The same event also drives the control-channel push: `PushUpdate` (`src/IdNet.Server/Program.cs`) broadcasts an `update-notify` frame to every live mesh member, so connected clients learn a new offer — or the delete-latest fallback — without waiting for their next re-registration ([client self-update](client-self-update.md#live-push-update-notify)). All three write routes answer `503` until a `ReleasePublisher` is wired (the shipped server always wires it when `--dl` is on).
 
 **Two publishing surfaces:** (1) **`deploy-server.sh <host>` publishes by default** — it stages all desktop
@@ -136,7 +157,7 @@ through the card — useful for publishing from a machine that is not the deploy
 
 # Admin view
 
-The loopback admin UI has a read/write **Downloads** card. `GET /api/downloads` (Bearer-gated like every `/api` route) answers `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }] }`, newest-first — read from the holder's CURRENT snapshot per request, so a publish appears without a refresh hack on the server side; when the endpoint is off it shows the resolved dir and how to enable it, with no publish surface. When on, the card also carries an **update source for clients** section (see [Public update source](#public-update-source)) and the upload block
+The loopback admin UI has a read/write **Downloads** card. `GET /api/downloads` (Bearer-gated like every `/api` route) answers `{ enabled, dir, versions:[{ version, latest, artifacts:[{ platform, file, sha256, size }] }], staging:[{ version, sizeBytes }] }`, newest-first — read from the holder's CURRENT snapshot per request, so a publish appears without a refresh hack on the server side (`staging` — the interrupted-upload inventory above, rendered by the card as the `#dl-staging` line when non-empty); when the endpoint is off it shows the resolved dir and how to enable it, with no publish surface. When on, the card also carries an **update source for clients** section (see [Public update source](#public-update-source)) and the upload block
  (`static/app.js`): a `webkitdirectory` folder pick, stamp + whitelist review client-side (strays like `.stamped` or `idnet-server` are silently skipped), per-file `PUT` progress via `XMLHttpRequest.upload.onprogress` (fetch has none), the folder's `manifest.json` text sent along on the `POST publish` for the SERVER-side cross-check (no WebCrypto in the UI), and a per-version **delete** button. The `downloads` SSE event refetches an open card after any publish/delete.
 
 Since plan [#82](https://github.com/idchrono/id-network/issues/82) the enabled card leads with a **public downloads link** row (`#dl-public-link`) — the `/downloads/` page URL to hand to end users, copyable through the kit `CopyButton` (clipboard API with the `execCommand` fallback, so it works on plain http): the effective update source the card's **update source for clients** section loaded (its one GET reported upward — pin > announced root), falling back to this page's own `<origin>/downloads/` while that endpoint has not answered (off, failed or still loading) — the row stays copyable there too.
