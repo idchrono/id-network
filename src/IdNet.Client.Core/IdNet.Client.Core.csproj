@@ -45,6 +45,24 @@
     <Compile Remove="Web\EmbeddedUi.cs" />
     <Compile Remove="Web\EventsEndpoint.cs" />
     <Compile Remove="App\ClientHost.cs" />
+    <!-- Cli/** is the desktop terminal CLI: the one-shot commands (connect/status/peers/diag/…) talk to the
+         running client's local web UI over HTTP, are dispatched by ClientHost (excluded above) and read its
+         TokenFileToken contract — the Android app has no terminal entry point, so the folder is desktop-only.
+         Listed per file, same convention as Web/** above. Broken by dfe28ed, which added the ClientHost
+         reference in OneShotClient without classifying the folder here. -->
+    <Compile Remove="Cli\AccessRulesCommand.cs" />
+    <Compile Remove="Cli\CliOptions.cs" />
+    <Compile Remove="Cli\CliOutput.cs" />
+    <Compile Remove="Cli\CliUsage.cs" />
+    <Compile Remove="Cli\ConnectCommand.cs" />
+    <Compile Remove="Cli\DiagCommand.cs" />
+    <Compile Remove="Cli\DisconnectCommand.cs" />
+    <Compile Remove="Cli\ExitRulesCommand.cs" />
+    <Compile Remove="Cli\OneShotClient.cs" />
+    <Compile Remove="Cli\PeersCommand.cs" />
+    <Compile Remove="Cli\PortForwardsCommand.cs" />
+    <Compile Remove="Cli\RouteModeCommand.cs" />
+    <Compile Remove="Cli\StatusCommand.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\IdNet.Core\IdNet.Core.csproj" />
