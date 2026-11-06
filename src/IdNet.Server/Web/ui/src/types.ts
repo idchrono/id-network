@@ -21,11 +21,20 @@ export interface ClientRow {
     exitTraffic?: Record<string, ExitTrafficStats> | null; // keyed by exit nodeIdHex
 }
 
-// POST /api/clients response — consumed by the add-device flow (DeviceAddedCard).
+// POST /api/clients response — consumed by the add-device flow (DeviceAddedCard). The re-issue endpoint
+// POST /api/clients/{clientId}/join-link answers with the same shape (plan #81).
 export interface AddClientResponse {
     client: ClientRow;
     joinLink: string;
     joinExpiresAtUtc: string;
+}
+
+// GET /join/{token}/status response (plan #81) — public non-consuming liveness probe; the join page asks it
+// before offering anything. `reason` is present only when the link is dead: "expired" | "already used" |
+// "replaced" | "unknown".
+export interface JoinLinkStatus {
+    live: boolean;
+    reason?: string | null;
 }
 
 // GET /api/server/address — `host` is absent (null-omission) while nothing is detected, source then "none".

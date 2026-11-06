@@ -2,36 +2,55 @@
 // page component for the tabbed UI. Data comes from store.backupsData (loaded by loadBackups()); refreshes after
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
-import type { CreateBackupResult } from "../types";
+import type { BackupsResponse, CreateBackupResult } from "../types";
 import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm
 import { useAdmin } from "../store";
+
+// Plan #81 item 10: the form seeds once, on the first payload; a later store.backupsData refresh (backup SSE frame,
+// the end of "create now", a delete) re-seeds it ONLY while it is pristine — every field still equal to `loaded`, the
+// last snapshot read from the server. A dirty form survives until "save settings" advances the snapshot or "discard"
+// explicitly restores the server values. `creating` stays server-driven; only the value fields have these semantics.
+type FormFields = { enabled: boolean; intervalHours: string; keep: string; directory: string };
+
+const EMPTY_FORM: FormFields = { enabled: false, intervalHours: "", keep: "", directory: "" };
+
+// The form-field slice of a GET /api/backups payload — the snapshot the pristine comparison measures against.
+const snapshotOf = (d: BackupsResponse): FormFields => ({
+    enabled: d.config.enabled,
+    intervalHours: String(d.config.intervalHours),
+    keep: String(d.config.keep),
+    directory: d.config.directory || "",
+});
+
+const sameFields = (a: FormFields, b: FormFields): boolean =>
+    a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
 
 export default function BackupsPage() {
     const { api, toast, store, loadBackups } = useAdmin();
     const ask = useConfirm();
     const data = store.backupsData;
 
-    // Seed form state from data when it arrives (or changes after a refresh).
-    const [form, setForm] = useState({ enabled: false, intervalHours: "", keep: "", directory: "" });
+    const [form, setForm] = useState<FormFields>(EMPTY_FORM);
+    const [loaded, setLoaded] = useState<FormFields | null>(null); // last snapshot read from the server; null until the first payload
     const [saving, setSaving] = useState(false);
     const [creating, setCreating] = useState(false);
     const [errText, setErr] = useState("");
 
     useEffect(() => {
         if (!data) return;
-        setForm({
-            enabled: data.config.enabled,
-            intervalHours: String(data.config.intervalHours),
-            keep: String(data.config.keep),
-            directory: data.config.directory || "",
-        });
+        const snap = snapshotOf(data);
         setCreating(data.running);
-    }, [data]);
+        setLoaded(snap);
+        // Seed on the first arrival; later refreshes re-seed only while every field still equals what the server said.
+        if (loaded === null || sameFields(form, loaded)) setForm(snap);
+    }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Load data on mount if not already present.
     useEffect(() => {
         if (!data) void loadBackups();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    const dirty = loaded !== null && !sameFields(form, loaded);
 
     if (!data) return <Card page><p className="dim">loading…</p></Card>;
 
@@ -88,6 +107,9 @@ export default function BackupsPage() {
                         void api("/api/backups/config", { method: "PATCH", body: JSON.stringify(body) }).then(
                             () => {
                                 toast("backup settings saved");
+                                // The PATCH landed — what is on screen is now what the server has: advance the snapshot so
+                                // the form is pristine again and the incoming loadBackups() refresh may re-seed it.
+                                setLoaded({ ...form });
                                 void loadBackups();
                             },
                             (e: Error) => setErr(e.message),
@@ -96,6 +118,11 @@ export default function BackupsPage() {
                 >
                     save settings
                 </Button>
+                {dirty && (
+                    <Button variant="ghost" disabled={saving} title="discard unsaved edits — restore the values the server currently reports" onClick={() => loaded && setForm(loaded)}>
+                        discard
+                    </Button>
+                )}
                 <p className="error">{errText}</p>
             </div>
             <h3>archives</h3>

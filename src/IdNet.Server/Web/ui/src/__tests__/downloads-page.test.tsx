@@ -2,9 +2,9 @@
 // public /downloads/{version}/{file} route with a download attribute named after the file — no query string or credential ever —
 // and when the endpoint is off there are zero such anchors anywhere while the off-state explainer still renders.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DownloadsResponse } from "../types";
-import { DL_DEFAULT_BASE, renderAuthed, settle } from "./fakeServer";
+import { ADMIN_TOKEN, DL_DEFAULT_BASE, expireSession, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -188,3 +188,221 @@ describe("downloads page — update source for clients", () => {
         expect(fetchMock.mock.calls.some(([path]) => String(path) === "/api/downloads/source")).toBe(false);
     });
 });
+
+// Plan #81 task 09 — the upload section and the release delete stop being silent-state traps: a publish SUCCESS frees the
+// folder picker and the staged state again (no reload, no remount), an in-flight DELETE disables its own button and admits
+// no second request, compact artifact cards keep their release version on rows 2..n, and a 401 on the raw XHR upload path
+// bounces with the store's honest copy — "session expired" when 2FA is on, never a wrong-token lie about a live session.
+const STAMP_A = "2026.11.06.101010"; // folder picked in the publish test — not present in the seeded catalog
+const STAMP_B = "2026.11.06.111111"; // the second pick, proving the section is usable without a reload
+const LATEST = "2025.10.31.120000"; // the seeded latest release the delete tests remove
+
+// jsdom's XMLHttpRequest would really hit the network; the raw PUT path needs a controllable transport that mirrors the
+// server: record the PUT, answer with FakeXHR.status after a tick (putArtifact resolves the parsed body it ignores).
+class FakeXHR {
+    static requests: FakeXHR[] = [];
+    static status = 200; // 401 flips the raw path into the gate-bounce case
+    url = "";
+    headers: Record<string, string> = {};
+    status = 0;
+    responseText = "";
+    upload = { onprogress: null as ((ev: { lengthComputable: boolean; loaded: number }) => void) | null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    open(_method: string, url: string): void {
+        this.url = url;
+    }
+    setRequestHeader(name: string, value: string): void {
+        this.headers[name] = value;
+    }
+    send(_body: unknown): void {
+        FakeXHR.requests.push(this);
+        setTimeout(() => {
+            this.status = FakeXHR.status;
+            this.responseText = FakeXHR.status === 200 ? JSON.stringify({ ok: true }) : JSON.stringify({ error: "unauthorized" });
+            this.onload?.();
+        }, 0);
+    }
+}
+
+/** An artifact File as a directory pick delivers it — webkitRelativePath is what the whitelist + stamp detection read. */
+const artifactFile = (relPath: string): File => {
+    const file = new File(["payload"], relPath.slice(relPath.lastIndexOf("/") + 1), { type: "application/octet-stream" });
+    Object.defineProperty(file, "webkitRelativePath", { value: relPath, configurable: true });
+    return file;
+};
+
+const filePick = () => {
+    const input = document.querySelector<HTMLInputElement>('input[type="file"]');
+    if (!input) throw new Error("the release folder picker is missing");
+    return input;
+};
+const publishBtn = () => {
+    const btn = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("upload & publish"));
+    if (!btn) throw new Error("the upload & publish button is missing");
+    return btn;
+};
+const deleteBtn = () => {
+    const btn = document.querySelector('td[data-label="version"] button');
+    if (!btn) throw new Error("the first release's delete button is missing");
+    return btn as HTMLButtonElement;
+};
+const pickFolder = (files: File[]): void => {
+    fireEvent.change(filePick(), { target: { files } }); // RTL redefines the readonly .files with the array
+};
+
+describe("downloads page — publish frees the section, delete is busy", () => {
+    beforeEach(() => {
+        FakeXHR.requests = [];
+        FakeXHR.status = 200;
+        vi.stubGlobal("XMLHttpRequest", FakeXHR);
+    });
+
+    it("a successful publish re-arms the picker and the staged state — a second folder can be picked and published without a reload", async () => {
+        const publishRow = { version: STAMP_A, latest: true, artifacts: downloadsOn.versions[0].artifacts };
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": publishRow });
+        await openTab("Downloads");
+
+        pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`), artifactFile(`release-${STAMP_A}/idnet-client-win.exe`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false)); // review armed on two whitelisted artifacts
+
+        fireEvent.click(publishBtn());
+        await waitFor(() => expect(FakeXHR.requests).toHaveLength(2)); // one raw PUT per artifact…
+        expect(FakeXHR.requests.map((r) => r.url)).toEqual([
+            `/api/downloads/artifact/${STAMP_A}/idnet-client-linux-x64`,
+            `/api/downloads/artifact/${STAMP_A}/idnet-client-win.exe`,
+        ]);
+        expect(FakeXHR.requests[0].headers.Authorization).toBe("Bearer t"); // …with the same Bearer credential api() sends
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`published ${STAMP_A} — 2 artifact(s), now latest`));
+
+        // the trap: running used to stay true on success — the picker stayed disabled until a full reload.
+        expect(filePick().disabled).toBe(false);
+        expect(document.body.textContent).not.toContain(`release ${STAMP_A} — 2 artifact(s):`); // staged review cleared
+        expect([...document.querySelectorAll("p.mono")].some((p) => p.textContent?.includes("· staged"))).toBe(false); // progress cleared
+        expect(publishBtn().disabled).toBe(true); // back to awaiting a pick — publish arms with the next folder
+
+        // …and the state is clear enough to publish again right away: pick a second folder, publish, done.
+        pickFolder([artifactFile(`release-${STAMP_B}/idnet-client-mac`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false));
+        fireEvent.click(publishBtn());
+        await waitFor(() => expect(FakeXHR.requests).toHaveLength(3));
+        const publishes = fetchMock.mock.calls
+            .filter(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")
+            .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as { version: string });
+        expect(publishes.map((b) => b.version)).toEqual([STAMP_A, STAMP_B]); // both publishes carried their own version
+    });
+
+    it("delete issues one DELETE, reads deleting… while it flies, and a second click during the flight issues nothing", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        const net = armDeleteInterceptor(fetchMock);
+        await openTab("Downloads");
+
+        fireEvent.click(deleteBtn());
+        await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
+        fireEvent.click(document.querySelector<HTMLElement>("#confirm-ok")!);
+
+        await waitFor(() => expect(net.deletes).toEqual([`/api/downloads/${LATEST}`])); // exactly one DELETE after the confirm
+        const btn = deleteBtn();
+        expect(btn.disabled).toBe(true); // the row's button is spent until the response lands…
+        expect(btn.textContent).toBe("deleting…");
+        fireEvent.click(btn); // …and cannot be re-triggered mid-flight
+        await settle();
+        expect(net.deletes).toHaveLength(1);
+
+        net.pending[0]({ status: 200, ok: true, statusText: "OK", json: async () => ({}) }); // the DELETE lands
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain(`deleted ${LATEST}`));
+        await waitFor(() => expect(deleteBtn().disabled).toBe(false)); // catalog refetched — the button reads normal again
+        expect(deleteBtn().textContent).toBe("delete");
+        expect(net.deletes).toHaveLength(1); // still never a second DELETE
+        expect(net.gets()).toBeGreaterThanOrEqual(2); // mount GET + the post-delete loadDownloads() refresh
+    });
+
+    it("a failed delete toasts the server's message and re-enables the button", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        const net = armDeleteInterceptor(fetchMock);
+        await openTab("Downloads");
+
+        fireEvent.click(deleteBtn());
+        await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
+        fireEvent.click(document.querySelector<HTMLElement>("#confirm-ok")!);
+        await waitFor(() => expect(net.deletes).toHaveLength(1));
+        expect(deleteBtn().disabled).toBe(true);
+
+        net.pending[0]({ status: 404, ok: false, statusText: "Not Found", json: async () => ({ error: "no such release" }) });
+        await waitFor(() => expect(document.querySelector(".toast.err")?.textContent).toContain("no such release")); // the server's own wording
+        await waitFor(() => expect(deleteBtn().disabled).toBe(false)); // retry is allowed again…
+        expect(deleteBtn().textContent).toBe("delete");
+        expect(net.deletes).toHaveLength(1); // …but nothing went out while it was in flight
+    });
+
+    it("every artifact row carries its release version for the compact card layout, the desktop version cell stays the rowSpan one", async () => {
+        await renderAuthed({ "/api/downloads": downloadsOn });
+        await openTab("Downloads");
+
+        const expected = downloadsOn.versions.flatMap((v) => v.artifacts.map((_, i) => ({ version: v.version, count: v.artifacts.length, first: i === 0 })));
+        const rows = [...document.querySelectorAll("tbody tr")];
+        expect(rows).toHaveLength(expected.length);
+        expected.forEach(({ version, count, first }, i) => {
+            expect(rows[i].textContent, `row ${i} must name release ${version}`).toContain(version);
+            if (first) {
+                // row 1 of a release already carries the version through the spanning cell — desktop markup untouched, no duplicate line
+                expect(rows[i].querySelector("td[data-label=\"version\"]")?.getAttribute("rowspan")).toBe(String(count));
+                expect(rows[i].querySelector(".dl-row-version")).toBeNull();
+            } else {
+                // rows 2..n: style.css hides this line on desktop and shows it inside the compact media query, where the
+                // shared card tables drop the rowSpan cell — the markup contract this file's sibling sweep pins.
+                expect(rows[i].querySelector(".dl-row-version")?.textContent).toBe(`release ${version}`);
+            }
+        });
+    });
+
+    it("a 401 on the raw upload bounces an expired 2FA session as expired — not as a rejected token", async () => {
+        const { fetchMock, view } = await renderAtGate({ requireTotp: true, overrides: { "/api/downloads": downloadsOn } });
+        fireEvent.change(view.container.querySelector("#token-input")!, { target: { value: ADMIN_TOKEN } }); // sign in WITH 2FA:
+        fireEvent.change(view.container.querySelector("#code-input")!, { target: { value: VALID_CODE } }); // the credential held
+        fireEvent.submit(view.container.querySelector("#gate-form")!); // is a login SESSION from here on
+        await settle();
+        await openTab("Downloads"); // catalog GETs while the session is still live
+        expireSession(); // the sliding TTL runs out while the operator works
+
+        pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false));
+        FakeXHR.status = 401; // the server no longer accepts the expired session — even on the raw XHR PUT
+        fireEvent.click(publishBtn());
+
+        await waitFor(() => expect(view.container.querySelector("#app")?.className).toContain("hidden")); // bounced to the gate…
+        expect(view.container.querySelector("#gate-error")?.textContent).toBe("session expired — sign in again"); // …with the honest reason
+        expect(fetchMock.mock.calls.some(([p, init]) => String(p) === "/api/downloads/publish" && (init as RequestInit).method === "POST")).toBe(false); // and the run aborted before publish
+    });
+
+    it("a 401 on the raw upload still names the rejected token when 2FA is off", async () => {
+        const { view } = await renderAuthed({ "/api/downloads": downloadsOn }); // bare admin token — no session can expire
+        await openTab("Downloads");
+
+        pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
+        await waitFor(() => expect(publishBtn().disabled).toBe(false));
+        FakeXHR.status = 401;
+        fireEvent.click(publishBtn());
+
+        await waitFor(() => expect(view.container.querySelector("#app")?.className).toContain("hidden"));
+        expect(view.container.querySelector("#gate-error")?.textContent).toBe("token rejected — enter a valid admin token");
+    });
+});
+
+/** Routes DELETE /api/downloads/* through a test-held promise (everything else keeps fakeServer), counting calls + catalog GETs. */
+function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: string[]; pending: ((res: unknown) => void)[]; gets(): number } {
+    const deletes: string[] = [];
+    const pending: ((res: unknown) => void)[] = [];
+    let gets = 0;
+    const wrapper = vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
+        const p = String(path);
+        if (init?.method === "DELETE" && p.startsWith("/api/downloads/")) {
+            deletes.push(p);
+            return await new Promise<unknown>((resolve) => pending.push(resolve));
+        }
+        if (!init?.method && p === "/api/downloads") gets += 1;
+        return fetchMock(path, init);
+    });
+    vi.stubGlobal("fetch", wrapper);
+    return { deletes, pending, gets: () => gets };
+}

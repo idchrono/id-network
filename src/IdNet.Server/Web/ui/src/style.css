@@ -49,6 +49,11 @@ tr.revoked td.name { text-decoration: line-through; }
 .badge.tcp { margin-left: 8px; }
 .badge.latest { margin-left: 6px; }
 
+/* downloads tab (plan #81 task 09): per-artifact-row release-version line. Desktop reads the version from the rowSpan
+   version cell, so this stays hidden; the shared card-table zone drops that span in compact cards, so the line shows
+   there (its visible half lives in the compact block below). Server-app-only class — nothing else uses it. */
+.dl-row-version { display: none; }
+
 /* modal backdrop, .card/.card.page and .btns live in ui.css (plan #66 P0). */
 
 /* The logs modal's `#logs-level` select was styled here by id (plan file-logging-incident-analysis task 06).
@@ -75,6 +80,9 @@ canvas.qr {
   table.rt tfoot { display: block; }
   #traffic tr.dash-total { border-top-width: 3px; }
   #traffic tr.dash-total td { border-top: none; }
+  /* downloads rows 2..n of a release: the rowSpan version cell is gone (each row is its own card), so show the
+     version line — flex-basis makes it a line of its own inside the wrapping-flex row the cell becomes */
+  .dl-row-version { display: block; flex-basis: 100%; }
 }
 
 /* Touch sizing (plan mobile-responsive-web-ui) had its server half in the deleted `#logs-level` block — that id rule's

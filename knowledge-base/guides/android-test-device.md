@@ -4,7 +4,7 @@ title: Android test device — emulator or real phone
 description: Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 tags: [android, testing, guide, adb, emulator]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T14:16:01Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
   - id: plan-jni-sigabrt
     resource: https://github.com/idchrono/id-network/issues/2
@@ -286,7 +286,7 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 | Emulator: "x86_64 emulation currently requires hardware acceleration" | Windows Hypervisor Platform / KVM not enabled (section 2) |
 | Emulator boots to a black screen headless | add `-gpu swiftshader_indirect`; cold boot with `-no-snapshot-load` |
 | Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
-| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — mint a new device |
+| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui (never-connected devices), or add a new device |
 | Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
 | Connected, but no traffic | UDP 7443 blocked between device and server — switch the transport selector to **TCP** on the Connection page to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
 | Wireless adb drops at Connect | full tunnel captured the LAN — test over USB (Local-subnet carve-outs don't work on Android yet; section 3) |

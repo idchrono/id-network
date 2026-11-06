@@ -5,10 +5,10 @@
 // Dashboard / Devices / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. Open modals render where ModalHost
 // sat (the kit Modal, unmounted while closed — plan #66 P5); ConfirmProvider sits at the app root so useConfirm dialogs (revoke,
 // backup/release delete) can open anywhere; the kit Toasts stack shows store.toasts.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppHeader, ConfirmProvider, Toasts, TokenGate } from "@idnet/ui";
 import type { ConnStateKind } from "@idnet/ui";
-import { TOKEN_KEY, useAdmin } from "./store";
+import { TOKEN_KEY, TOKEN_REJECTED_COPY, useAdmin } from "./store";
 import { authStatus, login } from "./api";
 import NavBar from "./components/NavBar";
 import DashboardPage from "./components/DashboardPage";
@@ -26,22 +26,29 @@ export default function App() {
     // lands inside <header> at the DOM position the old PageMenu had; the strip renders below the header.
     const [headerEl, setHeaderEl] = useState<HTMLElement | null>(null);
 
-    // Plan server-web-2fa-totp: while the gate is showing, ask the server whether a second factor is required. Any
-    // failure (e.g. a network blip) leaves this false → today's token-probe flow unchanged.
-    const [totpRequired, setTotpRequired] = useState(false);
+    // Plan server-web-2fa-totp: ask the server whether a second factor is required — at the gate for the code field,
+    // and since plan #81 task 11 also on an authed boot: a stored credential can be a login session, and the store's
+    // honest 401 copy (session expired vs token rejected) needs this answer in hand. A failure means UNKNOWN, not
+    // false: keep the previous answer, remember it failed, and the token-probe catch re-probes before calling a 401
+    // a rejection.
+    const totpRequired = store.totpRequired;
+    const probeFailedRef = useRef(false);
     useEffect(() => {
-        if (store.authed) return; // only needed at the gate; re-checked each time a 401 bounces us back to it
         let alive = true;
         authStatus().then(
             (s) => {
-                if (alive) setTotpRequired(!!s.totpRequired);
+                if (!alive) return;
+                probeFailedRef.current = false;
+                a.setTotpRequired(!!s.totpRequired);
             },
-            () => {},
+            () => {
+                if (alive) probeFailedRef.current = true;
+            },
         );
         return () => {
             alive = false;
         };
-    }, [store.authed]);
+    }, [store.authed, a.setTotpRequired]);
 
     // app.js:273-286 — submit validates non-empty (the gate does), tries the token against /api/clients first; only a success
     // persists it. With totpRequired the session path replaces that probe: POST /api/auth/login {token,code} and persist ONLY the
@@ -50,7 +57,7 @@ export default function App() {
         if (totpRequired) {
             void login(t, c).then(
                 (r) => {
-                    a.setToken(r.session); // in-memory credential for api()/SSE…
+                    a.setToken(r.session, true); // in-memory credential for api()/SSE… marked as a session (plan #81 task 11)
                     localStorage.setItem(TOKEN_KEY, r.session); // …and persisted — the session, never the admin token
                     a.showApp();
                 },
@@ -71,8 +78,28 @@ export default function App() {
             (e: Error) => {
                 // app.js catch: forget the token in memory only — no removeItem here.
                 a.setToken(null);
-                a.setGateError(
-                    String(e.message).includes("unauthorized") ? "token rejected — enter a valid admin token" : e.message,
+                if (!String(e.message).includes("unauthorized")) {
+                    a.setGateError(e.message);
+                    return;
+                }
+                // A 401 with a token that never got a working auth-status answer (plan #81 task 11): a 2FA server answers
+                // the bare admin token with a 401 as a matter of course — re-probe before calling it a rejection, and if
+                // 2FA is on, re-render the gate WITH the code field asking for the code instead.
+                if (!probeFailedRef.current) {
+                    a.setGateError(TOKEN_REJECTED_COPY);
+                    return;
+                }
+                void authStatus().then(
+                    (s) => {
+                        probeFailedRef.current = false;
+                        if (s.totpRequired) {
+                            a.setTotpRequired(true);
+                            a.setGateError("two-factor is on — enter the admin token and the 6-digit code");
+                        } else {
+                            a.setGateError(TOKEN_REJECTED_COPY);
+                        }
+                    },
+                    () => a.setGateError(TOKEN_REJECTED_COPY), // still unreachable: the plain rejection stands
                 );
             },
         );
@@ -89,7 +116,8 @@ export default function App() {
                 product="mesh control"
                 subtitle={
                     <>
-                        Enter the admin token printed by <code>idnet-server --web</code>.
+                        Enter the admin token from <code>--web-token</code> / <code>IDNET_WEB_TOKEN</code>, or from the{" "}
+                        <code>web-token</code> file in the server&apos;s data directory when it was generated.
                     </>
                 }
                 error={store.gateError}

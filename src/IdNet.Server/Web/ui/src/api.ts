@@ -2,7 +2,9 @@ import type { DownloadsSource, ProxySettings, ProxyUpdate } from "./types";
 
 // The api() fetch wrapper from app.js:34-47 — Bearer token, JSON body content-type only when there is a body,
 // 204 → no parse, non-ok throws with the server's {error} text ("HTTP <status>" fallback), and any 401 bounces
-// to the gate via onUnauthorized("token rejected — enter a valid admin token") + an Error("unauthorized").
+// to the gate via onUnauthorized() + an Error("unauthorized"). Since plan #81 task 11 the wrapper carries no copy
+// of its own: the server answers every gate/token 401 with the same uniform {error}, so which reason is HONEST
+// ("token rejected" vs "session expired") depends on the credential the app holds — AdminProvider composes it.
 
 export interface ApiOptions {
     method?: string; // default GET (fetch semantics, like vanilla)
@@ -12,7 +14,7 @@ export interface ApiOptions {
 export type ApiFn = <T = unknown>(path: string, opts?: ApiOptions) => Promise<T>;
 
 // getToken must return the CURRENT token — callers pass a ref-backed closure so async reads see the latest value.
-export function createApi(getToken: () => string | null, onUnauthorized: (message: string) => void): ApiFn {
+export function createApi(getToken: () => string | null, onUnauthorized: () => void): ApiFn {
     const api = async <T>(path: string, opts: ApiOptions = {}): Promise<T> => {
         const headers: Record<string, string> = {
             Authorization: "Bearer " + getToken(), // vanilla concatenated the token even when null — same observable bytes
@@ -20,7 +22,7 @@ export function createApi(getToken: () => string | null, onUnauthorized: (messag
         };
         const res = await fetch(path, { ...opts, headers });
         if (res.status === 401) {
-            onUnauthorized("token rejected — enter a valid admin token");
+            onUnauthorized();
             throw new Error("unauthorized");
         }
         let data: unknown = null;
@@ -46,7 +48,8 @@ export interface AuthStatusResponse {
     totpRequired: boolean; // true once TOTP is enabled: the raw admin token alone no longer opens any other endpoint
 }
 
-// GET /api/auth/status — public, secret-free. Callers treat any failure as false.
+// GET /api/auth/status — public, secret-free. A failure means UNKNOWN, not false: the gate keeps its token-only
+// layout, and the token-probe catch re-probes before declaring a 401 a rejection (plan #81 task 11).
 export async function authStatus(): Promise<AuthStatusResponse> {
     const res = await fetch("/api/auth/status");
     if (!res.ok) throw new Error("HTTP " + res.status);

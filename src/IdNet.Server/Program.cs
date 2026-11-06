@@ -27,9 +27,9 @@ const string Usage = """
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
          --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
                                   or mesh interface, so admin access from outside goes through ssh -L. The admin code is shown MASKED in
-                                  every log line (first 4 chars + …) — set your own via --web-token / env IDNET_WEB_TOKEN, or read the generated
-                                  one from the process environment/startup of your choice BEFORE any logging consumer exists; rotate it when
-                                  going public (see the web-admin guide). Clients are added/revoked here.
+                                  every log line (first 4 chars + …) — a generated code is never printed: it is persisted 0600 to <data>/web-token
+                                  (an operator code via --web-token / env IDNET_WEB_TOKEN overrides that file and is never written to disk); rotate
+                                  it when going public (see the web-admin guide). Clients are added/revoked here.
         --web-trust-proxy IP|CIDR  run behind a reverse proxy (e.g. Nginx Proxy Manager)? Trust its X-Forwarded-For / X-Forwarded-Proto ONLY when the
                                   request's TCP peer matches this list (repeatable flag; env IDNET_WEB_TRUST_PROXY takes comma-separated entries).
                                   Login lockout and join-link URLs then key on the REAL client address instead of collapsing into the proxy; headers
@@ -480,6 +480,9 @@ int Serve(string[] a)
 
                 var token = suppliedToken
                     ?? Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+                // A generated code is never printed (every banner line masks it), so it must land somewhere the operator can read —
+                // persisted now, the Warn under the banner names the path (plan server-ux-silent-state-traps task 01). An operator-supplied code never touches disk.
+                var tokenFilePath = suppliedToken is null ? WriteWebTokenFile(dataDir, token) : null;
                 // One-time join links (plan join-links): in-memory only, 10-min TTL, single-use — "Add device"
                 // returns a link into this store instead of the config, and /join/… redeems from it.
                 var joinLinks = new JoinLinkStore();
@@ -514,6 +517,11 @@ int Serve(string[] a)
 
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
+                if (tokenFilePath is not null)
+                {
+                    ServerLog.Warn($"token file  : {tokenFilePath}   generated admin code stored here (0600) — the full code is never shown in the log;" +
+                        " --web-token / IDNET_WEB_TOKEN overrides the file and is never written to disk");
+                }
 
                 // Mesh listener (plan single-server-mesh-identity): once the embedded exit node registers and holds its overlay IP, bind the SAME
                 // admin surface there too. Waits on EmbeddedExitNode.Startup in background — registration may finish before OR after this point;
@@ -632,6 +640,24 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
     return null;
 }
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
+
+// Persist the GENERATED admin code to <data>/web-token (plan server-ux-silent-state-traps task 01): atomic tmp + File.Move(overwrite),
+// mode 0600 set before the move publishes it (guarded — Unix modes do not exist on Windows; same convention as EmbeddedExitNode.Save /
+// SecurityService.WriteStoredFile). Called only for a generated code — an operator-supplied one never touches disk. Returns the full
+// path so the startup Warn can name it; the code itself never reaches a log line.
+static string WriteWebTokenFile(string dataDir, string token)
+{
+    var path = Path.GetFullPath(Path.Combine(dataDir, "web-token"));
+    var tmp = path + ".tmp";
+    File.WriteAllText(tmp, token + "\n");
+    if (!OperatingSystem.IsWindows())
+    {
+        File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite); // 0600: a credential file — set before the move publishes it
+    }
+
+    File.Move(tmp, path, overwrite: true); // atomic on POSIX: a crash mid-write can't corrupt the live file
+    return path;
+}
 
 /// <summary>Startup precedence of the effective log level (plan sqlite-storage-and-server-dashboard task 06): an explicit
 /// <c>--log-level</c> beats <c>IDNET_LOG_LEVEL</c>, both beat settings.json, which beats the built-in default — while a present flag/env is

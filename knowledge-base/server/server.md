@@ -4,8 +4,17 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T12:10:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
+  - id: clients-table
+    resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows
+  - id: app-shell
+    resource: src/IdNet.Server/Web/ui/src/App.tsx
+    title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81)
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -92,7 +101,7 @@ sources:
     title: EmbeddedExitNode — the server's one embedded mesh member
   - id: program
     resource: src/IdNet.Server/Program.cs
-    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind
+    title: idnet-server wiring — exit-node launch + mesh listener bind/rebind; generated admin code persisted 0600 to <data>/web-token (atomic) + the one Warn naming the path, operator code never on disk (plan #81)
   - id: webserver
     resource: src/IdNet.Server/Web/WebServer.cs
     title: WebServer.StartMeshListener — the mesh admin listener
@@ -175,9 +184,12 @@ sources in `src/IdNet.Server/Web/ui/`, generated trio committed into `src/IdNet.
 the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
 Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 41 titles, every state under both
 themes. C# no longer substitutes templates:
-the join route serves its bytes verbatim after the dead-link 404 check (the page reads its token client-side from
-`location.pathname`), and the downloads index is a static shell that renders live `/downloads/manifest.json` in the
-browser. **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
+the join route serves its bytes verbatim for **any** token — dead links included, the page itself probes
+`GET /join/<token>/status` (non-consuming) and renders the reason instead of the old bare 404 (plan #81; the route
+404s only when join links are not wired) — the page reads its token client-side from `location.pathname`, and the
+downloads index is a static shell that renders live `/downloads/manifest.json` in the
+browser; a fetch failure there reads "server unreachable — check your connection." with a **retry**, never the
+"nothing published yet" empty state (a network blip is not an empty catalog). **Rebuild**: `scripts/ui-build.sh` (Node.js 20+; builds BOTH the server and the client UI) — the two `Web/ui`
 apps and `packages/ui` are npm workspaces of the root `package.json` (single root `package-lock.json`; the per-app
 lockfiles are gone), so the script runs one `npm ci` at the repo root plus `npm run build --workspace
 @idnet/server-ui|@idnet/client-ui`; dotnet builds never invoke Node, so commit the regenerated files together with any
@@ -207,6 +219,23 @@ inline sheets keep layout with **no palette** and both pages follow the OS into 
 free of the kit components — no `ui.css`, no `table.rt` compact contract, its table keeping the roomy public-page shape
 (the standing AC6 exclusion in `packages/ui/README.md`), while the join page uses only the kit atoms it needs
 (`CopyButton`, `MonoBlock`, `Text`) and no app stylesheet.
+
+**Honest states (plan [#81](https://github.com/idchrono/id-network/issues/81)).** The SPA is built to say when it is
+lying: SSE is still the cache-invalidation freshness source, but while the stream is down the clients table refetches
+on its 30 s tick and marks every status cell **stale** until a refetch lands (never "online" on old data); a failing
+dashboard/mesh poll keeps the last numbers under a `stale — <reason>` line (`#dash-stale` / `#mesh-stale`); the Proxy
+tab gained a manual **refresh** (no SSE event ever re-reads `/api/proxy`); the Logs follow polls the **committed**
+filters and shows a dim "tail paused — retrying…" line after two consecutive poll failures (details in
+[file-logging](../features/observability/file-logging.md)). Auth copy tells the truth: a `401` with a stored login
+session (2FA) reads "session expired — sign in again", with a bare token "token rejected — enter a valid admin
+token", a failed `GET /api/auth/status` re-probes on token sign-in and re-renders the gate with the code field, and
+the gate hint names the real credential homes (`--web-token` / `IDNET_WEB_TOKEN` or the `web-token` file in the data
+dir). Destructive/losing actions warn first: the Security tab says disabling 2FA signs out every session including
+this one, and closing the "device added" card before the device joined asks — the link is the device's only copy.
+Inputs survive refreshes: the Backups form re-seeds only while pristine (a dirty form keeps edits until save or an
+explicit **discard**), publishing unlocks the upload section again on success, deleting a release disables its
+button in flight, and a never-joined device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
+[contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity)).
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
 after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full description in

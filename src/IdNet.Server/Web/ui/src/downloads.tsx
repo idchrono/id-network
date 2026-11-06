@@ -31,30 +31,52 @@ function resolveLatest(doc: Manifest, versions: VersionEntry[]): string | null {
     return doc.latest;
 }
 
-async function fetchCatalog(): Promise<{ versions: VersionEntry[]; latest: string | null }> {
+// The three outcomes a visitor must not have conflated (plan #81 item 13): "catalog" = the document loaded
+// (empty included), "empty" = no manifest on disk yet (the manifest 404s or the document is unreadable — same
+// shape as DownloadsCatalog.Load never throwing), "unreachable" = the fetch itself failed — a network blip is
+// not a server with nothing to offer, so it gets its own line and a retry instead of the empty message.
+type CatalogResult =
+    | { kind: "catalog"; versions: VersionEntry[]; latest: string | null }
+    | { kind: "empty" }
+    | { kind: "unreachable" };
+
+async function fetchCatalog(): Promise<CatalogResult> {
+    let res: Response;
     try {
-        const res = await fetch("/downloads/manifest.json"); // absolute path like the header link — works from any mount point of this page
-        if (!res.ok) return { versions: [], latest: null }; // no manifest on disk yet → empty catalog, same as DownloadsCatalog.Load
+        res = await fetch("/downloads/manifest.json"); // absolute path like the header link — works from any mount point of this page
+    } catch {
+        return { kind: "unreachable" }; // failed fetch: the server said nothing about the catalog, so say so instead of lying with the empty state
+    }
+    if (!res.ok) return { kind: "empty" }; // no manifest on disk yet → empty catalog, same as DownloadsCatalog.Load
+    try {
         const doc = (await res.json()) as Manifest;
         // Newest first by stamp name: stamps are lexicographically sortable (StringComparer.Ordinal parity, DownloadsCatalog.cs:37).
         const versions = [...(doc.versions ?? [])].sort((a, b) => (a.version < b.version ? 1 : a.version > b.version ? -1 : 0));
-        return { versions, latest: resolveLatest(doc, versions) };
+        return { kind: "catalog", versions, latest: resolveLatest(doc, versions) };
     } catch {
-        return { versions: [], latest: null }; // corrupt document or failed fetch → empty catalog rather than a crash on the public surface
+        return { kind: "empty" }; // corrupt document → "no manifest yet", not an error: the server answered, and a crash is not an option on the public surface
     }
 }
 
-function Downloads(): ReactNode {
-    const [catalog, setCatalog] = useState<{ versions: VersionEntry[]; latest: string | null } | null>(null); // null while in flight (the vanilla page was server-rendered — no loading state)
+export function Downloads(): ReactNode {
+    const [result, setResult] = useState<CatalogResult | null>(null); // null while in flight (the vanilla page was server-rendered — no loading state)
+    const [attempt, setAttempt] = useState(0); // the retry control bumps this to re-run the fetch below
 
     useEffect(() => {
         let alive = true;
-        fetchCatalog().then((c) => { if (alive) setCatalog(c); });
+        fetchCatalog().then((c) => { if (alive) setResult(c); });
         return () => { alive = false; };
-    }, []);
+    }, [attempt]);
 
-    if (catalog === null) return null;
-    if (catalog.versions.length === 0) return <p className="empty">nothing published yet</p>;
+    if (result === null) return null;
+    if (result.kind === "unreachable")
+        return (
+            <p className="empty" id="downloads-error">
+                server unreachable — check your connection.{" "}<button id="downloads-retry" type="button" onClick={() => { setResult(null); setAttempt((a) => a + 1); }}>retry</button>
+            </p>
+        );
+    if (result.kind === "empty" || result.versions.length === 0) return <p className="empty">nothing published yet</p>;
+    const catalog = result;
 
     return (
         <>
@@ -78,4 +100,9 @@ function Downloads(): ReactNode {
     );
 }
 
-createRoot(document.getElementById("root")!).render(<Downloads />);
+// The generated single-file page (downloads.html) owns a #root div; the vitest tests import Downloads directly
+// and mount their own container, so the auto-mount must not fire (nor throw) without one — same guard as join.tsx.
+const root = document.getElementById("root");
+if (root) {
+    createRoot(root).render(<Downloads />);
+}

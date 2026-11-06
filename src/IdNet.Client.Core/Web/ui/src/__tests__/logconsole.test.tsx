@@ -4,7 +4,7 @@
 // follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { LogConsole, LOG_ROW_HEIGHT } from "@idnet/ui"; // the kit LogConsole family (plan #66 P6)
+import { defaultQueryState, LogConsole, LOG_ROW_HEIGHT } from "@idnet/ui"; // the kit LogConsole family (plan #66 P6)
 import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 
 afterEach(() => {
@@ -171,7 +171,7 @@ describe("LogConsole follow polling", () => {
     fireEvent.click(screen.getByLabelText("follow"));
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     expect(pollNewer).toHaveBeenCalledTimes(1);
-    expect(pollNewer).toHaveBeenCalledWith(T(20)); // sinceTs = newest loaded stamp
+    expect(pollNewer).toHaveBeenCalledWith(T(20), defaultQueryState()); // sinceTs = newest loaded stamp; committed state rides along (plan #81)
     expect(screen.getByText("new C")).toBeTruthy(); // act() above flushed the poll's state update (no waitFor — timers are fake)
     expect(rowsWith(container, "late B").length).toBe(1); // deduped — no second copy above the viewport
     expect((container.querySelectorAll(".log-console-row")[0] as HTMLElement).textContent).toContain("new C"); // prepended on top
@@ -193,6 +193,22 @@ describe("LogConsole follow polling", () => {
     unmount();
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
     expect(pollNewer).toHaveBeenCalledTimes(1); // no calls after teardown
+  });
+
+  it("streams unchanged for a host whose pollNewer declares only the timestamp (plan #81 backward compatibility)", async () => {
+    const A: WireLogEntry = { tsUtc: T(10), level: "info", message: "base A" };
+    const B: WireLogEntry = { tsUtc: T(20), level: "warn", message: "late B" };
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([A]));
+    const pollNewer = vi.fn(async (_since: string): Promise<WireLogEntry[]> => [B]); // one-arg host — the client SPA's pre-#81 shape
+    const { container } = render(<LogConsole fetchPage={fetchPage} follow={{ pollNewer }} storageKeyPrefix="lc-follow-arity" />);
+    await screen.findByText("base A");
+
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByLabelText("follow"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(pollNewer).toHaveBeenCalledTimes(1); // the extra committed arg is simply ignored by the host…
+    expect(rowsWith(container, "late B").length).toBe(1); // …and the tail still streams its rows in
+    expect(container.querySelector(".log-console-tailpaused")).toBeNull(); // healthy polls never claim a pause
   });
 });
 

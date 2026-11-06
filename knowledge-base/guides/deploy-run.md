@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps — generated server admin code persisted 0600 to <data>/web-token (Warn names the path, never printed)"
   - id: plan-downloads-on-web-port
     resource: https://github.com/idchrono/id-network/issues/40
     title: Client updates 404 behind Nginx Proxy Manager
@@ -138,9 +141,10 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
   (deliberately never public; the bind address is not configurable). The pinned admin token is the only guard; pass
   `--web-token CODE` to pin one (sent over ssh stdin, never argv/logs) — on the target it lands in
   **`/etc/idnet/web.env`** (`0600 root:root`, written atomically); units read it via `EnvironmentFile=-/etc/idnet/web.env`,
-  so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one and logs it **masked**
-  in every log line (`admin code: S3cr…` — first 4 chars + …), so an unpinned generated code is never printed in full
-  anywhere: pin your own. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
+  so it appears in no `ExecStart` / `ps` anymore. Without a pinned code the server generates one, logs it **masked**
+  in every log line (`admin code: S3cr…` — first 4 chars + …) and persists it 0600 to **`<data>/web-token`** (one
+  startup `Warn` names the path; the file is re-minted on every unpinned start and never read back —
+  [#81](https://github.com/idchrono/id-network/issues/81)): still pin your own to keep one code across restarts. An operator-supplied code under 16 chars warns once at startup (≥32 random recommended).
   Exposing the UI publicly through a TLS reverse proxy is documented in
   [web-admin-public-exposure](web-admin-public-exposure.md); trusted proxies are set per deploy with repeatable
   `deploy-server.sh --trust-proxy <IP|CIDR>` (forwarded verbatim to the installer → one `--web-trust-proxy` entry each
@@ -187,8 +191,10 @@ device's X25519 node key, stores the record, and shows a **one-time join link**
 - **headless**: `--config <link>` (fetches the config over HTTP and burns the link), or the join page's
   "Download config (.json)" as the file fallback.
 
-Treat the link like the old config file — credential material, never log it. An expired/used link is gone: revoke the
-device and add it again.
+Treat the link like the old config file — credential material, never log it. An expired/used link of a device that
+has **never connected** is recoverable: **regenerate join link** on its Devices row (burns the old link, fresh
+working one — plan [#81](https://github.com/idchrono/id-network/issues/81), [contract](../server/web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity));
+an already-connected device keeps the old answer — revoke it and add it again.
 
 ## 4. Join a node (on each device, Linux)
 

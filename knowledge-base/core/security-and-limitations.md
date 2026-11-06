@@ -4,8 +4,11 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-01T09:33:25Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: plan-server-ux-silent-state-traps
+    resource: https://github.com/idchrono/id-network/issues/81
+    title: "Server UX 1/4: eliminate silent-state traps — <data>/web-token (0600) for the generated admin code; non-consuming /join/{token}/status; join-link re-issue burns the old token"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -111,7 +114,7 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
 - **Optional TOTP two-factor authentication (plan server-web-2fa-totp).** Turned on from the SPA's Security tab: `POST /api/security/totp/setup` mints a secret (QR via the otpauth URI), confirming one current authenticator code enables 2FA and persists flag + secret to `<data>/security.json` (created 0600). While enabled, a central session gate installed before all routing guards every `/api/` route except `GET /api/auth/status` and `POST /api/auth/login`: the raw admin token alone authenticates **only login**, and a successful login (token + current 6-digit code) returns a short-lived **session** token — 30-min *sliding* TTL (activity extends it), RAM-only (stored as SHA-256 hashes, so a heap dump yields nothing usable), capped at 1000, dropped on disable and on every server restart by design. The session rides `Authorization: Bearer` or the SSE-friendly `?session=` query; the static UI catch-all and `/join/…` stay public regardless of 2FA state. Failed logins cost a uniform 1 s delay (wrong-token and wrong-code are indistinguishable), and 5 failures within 60 s lock that source address out for 60 s (a success clears its history). With 2FA off nothing changes — today's bare-token behavior stays intact.
 - **What TOTP over plain HTTP does and does not buy.** It defends the *static* credential: a stolen admin token is no longer sufficient by itself — the attacker also needs a current code from the device. But transport is still plain HTTP, so an **on-path attacker who observes one live login sees both halves** (the typed token and the fresh code) and can mint their own session; the second factor adds nothing confidential in flight. Until the roadmap's HTTPS lands, treat a login like typing a password on an open network: log in over `ssh -L`, and if the token was exposed while an attacker could watch logins, rotate it (`--web-token`) and re-enroll.
 - **Recovery without backup codes — by design.** There are no one-time/backup codes. Lost authenticator ⇒ host access + `--web-totp-reset`: before anything starts the server erases the stored secret, disables 2FA, logs one line and serves normally. Root on the host therefore remains the ultimate authentication factor for the admin UI.
-- Prefer access over an SSH local-forward or the mesh itself; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value. Revoking a minted device is the remediation for a leaked *config*; rotating the token is the remediation for a leaked *admin code*.
+- Prefer access over an SSH local-forward or the mesh itself; pin the token (`--web-token` / `IDNET_WEB_TOKEN`) and treat it like a credential. Rotation = restart with a new value. Without a pin the generated code waits in **`<data>/web-token`** (0600, re-minted on every unpinned start — logs only ever carry the mask; plan [#81](https://github.com/idchrono/id-network/issues/81)). Revoking a minted device is the remediation for a leaked *config*; rotating the token is the remediation for a leaked *admin code*.
 
 ### One-time join links (`/join/<token>`)
 
@@ -120,7 +123,12 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
   import burns it, even within the window), **10-minute TTL**, revocation check at redeem (revoking the device kills
   its unspent link), in-memory only (never persisted, dropped on server restart), never logged,
   `Cache-Control: no-store`, pending-link cap (1000). Brute force is infeasible at 128 bits; there is no rate limiting
-  (same as the rest of the API).
+  (same as the rest of the API). Since plan [#81](https://github.com/idchrono/id-network/issues/81) a public
+  **non-consuming** `GET /join/{token}/status` probe answers liveness and the why-dead reason so the join page can
+  speak plainly; it never burns anything, and its (narrow) cost is stated here: whoever holds a token can ask whether
+  it is still redeemable — including for a since-revoked device (the revocation check stays at redemption only) —
+  which is exactly what holding the credential already implies. Re-issuing a never-connected device's link
+  (`POST /api/clients/{id}/join-link`) atomically invalidates the old token rather than accumulating copies.
 - **Transport caveat (the big one)**: like the admin UI, the join endpoints are **plain HTTP by default**. On an
   exposed server the key hand-over is readable by an on-path attacker unless the web UI sits behind TLS (a reverse
   proxy). The admin UI no longer displaying the key does **not** change the in-flight exposure of

@@ -132,6 +132,16 @@ public interface IClientAdmin
     /// live session (server-side wiring on the store's ClientRevoked event closes the socket). Idempotent: revoking
     /// an already-revoked record succeeds. False when the clientId is unknown.</summary>
     bool RevokeClient(string clientId);
+
+    /// <summary>Re-issue support (plan server-ux-silent-state-traps #81): mints a FRESH node keypair for a client that
+    /// has NEVER connected — its identity was never used by anyone (no registration, no session, no assigned IP) — and
+    /// returns the ready <see cref="ClientConfig"/> under the SAME clientId/name, so a lost or spent join link can be
+    /// replaced with a working one. Credential material with the same one-time rule as <see cref="CreateClient"/>.
+    /// Throws <see cref="KeyNotFoundException"/> for an unknown clientId and <see cref="InvalidOperationException"/>
+    /// when the client was revoked or has ever connected — its identity is in use and must not be silently rotated.
+    /// Implementations without a persisted store simply keep the default: it throws.</summary>
+    ClientConfig RotateClientIdentity(string clientId, string serverHost) =>
+        throw new NotSupportedException("this client store cannot rotate a client identity for join-link re-issue");
 }
 
 /// <summary>Name → overlay IP lookup backing DNS-by-name: resolves <c><device>.<networkId>.idnet</c>.

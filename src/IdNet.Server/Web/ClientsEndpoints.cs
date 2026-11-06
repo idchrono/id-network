@@ -16,6 +16,18 @@ internal static class ClientsEndpoints
 
     public static void Map(WebApplication app, WebOptions o, EmbeddedUi ui)
     {
+        // The 201 body of both link-minting endpoints (add + re-issue): client summary + one-time link + expiry.
+        // The link follows the origin the admin used (scheme + Host as sent; HostString carries a port only when the
+        // client sent one) — behind a trusted proxy (--web-trust-proxy) that is the public https origin. Not
+        // serverHost: the WAN address is for the tunnel, the web host may only be reachable via the proxy.
+        static IResult CreatedLink(HttpContext ctx, string clientId, string name, (string Token, DateTime ExpiresAtUtc) link) =>
+            ApiResults.Ok(ctx, new
+            {
+                client = new { clientId, name, networkId = NetworkInfo.DefaultNetworkId },
+                joinLink = $"{ctx.Request.Scheme}://{ctx.Request.Host}/join/{link.Token}",
+                joinExpiresAtUtc = link.ExpiresAtUtc,
+            }, StatusCodes.Status201Created);
+
         // ---- clients (configured, merged with live presence) --------------------------------
         // "Add device": mints the client's node keypair (its identity) server-side, stores the record, and returns
         // a ONE-TIME JOIN LINK (201, plan join-links) — the link is the credential now; the response no longer
@@ -50,16 +62,7 @@ internal static class ClientsEndpoints
             (string Token, DateTime ExpiresAtUtc) link;
             try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
             catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
-            // The link follows the origin the admin used (scheme + Host as sent; HostString carries a port only when
-            // the client sent one) — behind a trusted proxy (--web-trust-proxy) that is the public https origin.
-            // Not serverHost: the WAN address is for the tunnel, the web host may only be reachable via the proxy.
-            var linkUrl = $"{ctx.Request.Scheme}://{ctx.Request.Host}/join/{link.Token}";
-            return ApiResults.Ok(ctx, new
-            {
-                client = new { cfg.ClientId, name = cfg.Name ?? name, networkId = cfg.Network },
-                joinLink = linkUrl,
-                joinExpiresAtUtc = link.ExpiresAtUtc,
-            }, StatusCodes.Status201Created);
+            return CreatedLink(ctx, cfg.ClientId, cfg.Name ?? name, link);
         });
 
         // Configured clients merged with live presence (joined by nodeIdHex): the UI's clients table.
@@ -101,16 +104,73 @@ internal static class ClientsEndpoints
             return o.Clients.RevokeClient(clientId) ? Results.NoContent() : ApiResults.Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
         });
 
+        // Re-issue (plan #81 item 4): a fresh working link for a client that has NEVER connected — its spent, lost or
+        // expired link was the only copy and the device never joined. A live pending link for the client is burned and
+        // replaced in place (same config); otherwise its never-used node keypair is rotated and a link minted for the
+        // new config. A client with any registry presence (live OR previously connected) or a revoked one is refused:
+        // its identity is in use and must not be silently rotated. Same 201 shape as POST /api/clients (AddClientResponse).
+        app.MapPost("/api/clients/{clientId}/join-link", (HttpContext ctx, string clientId) =>
+        {
+            if (!ApiResults.Authorized(ctx, o.Token))
+            {
+                return ApiResults.Err(ctx, "unauthorized", StatusCodes.Status401Unauthorized);
+            }
+
+            if (o.JoinLinks is null)
+            {
+                return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            var record = o.Clients.GetClients().FirstOrDefault(c => c.ClientId == clientId);
+            if (record is null)
+            {
+                return ApiResults.Err(ctx, $"unknown client '{clientId}'", StatusCodes.Status404NotFound);
+            }
+
+            if (record.Revoked)
+            {
+                return ApiResults.Err(ctx, "the device was revoked — its identity is in use and cannot be rotated; add a new device instead", StatusCodes.Status409Conflict);
+            }
+
+            // "Has connected" = the server has ever seen this node id in the registry (it keeps offline members),
+            // checked live-or-ever before burning anything so a refusal leaves existing links untouched.
+            if (o.Registry.GetDevices().Any(d => d.NodeIdHex == record.NodeIdHex))
+            {
+                return ApiResults.Err(ctx, "the device has already connected — its identity is in use and cannot be rotated; add a new device instead", StatusCodes.Status409Conflict);
+            }
+
+            // A pending link still in the store: burn + re-mint for the same config, atomically (nothing to rotate).
+            var reissued = o.JoinLinks.ReissueFor(clientId, o.JoinLinkTtl);
+            if (reissued is { } reused)
+            {
+                return CreatedLink(ctx, record.ClientId, record.Name, reused);
+            }
+
+            // No pending link (expired / used / lost): mint a fresh identity for the never-connected client. The
+            // store re-checks the durable signals (revoked, assigned IP — survives restarts the registry forgets).
+            var serverHost = o.ServerAddress?.Current ?? ctx.Request.Host.Host;
+            ClientConfig cfg;
+            try { cfg = o.Clients.RotateClientIdentity(clientId, serverHost); }
+            catch (KeyNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); }
+            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+            (string Token, DateTime ExpiresAtUtc) link;
+            try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
+            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
+            return CreatedLink(ctx, record.ClientId, record.Name, link);
+        });
+
         // ---- one-time join links (plan join-links; PUBLIC — the URL token IS the credential, Bearer not accepted) ----
         // The page never contains config and viewing it does not consume the link; the redemption endpoint below
-        // burns the token atomically. Both are no-store (the token is a bearer credential in the url). Dead links
-        // (unknown/expired/used) 404 on the page too — the phone's browser lands on a 404, not a page whose buttons fail.
+        // burns the token atomically. All join routes are no-store (the token is a bearer credential in the url).
+        // The page is served for DEAD tokens too (plan #81 item 2): the phone lands on the kit shell stating WHY the
+        // link is dead (expired / already used / replaced / unknown, from the /status probe) instead of a bare 404.
         app.MapGet("/join/{token}", (HttpContext ctx, string token) =>
         {
             ctx.Response.Headers.CacheControl = "no-store";
-            if (o.JoinLinks is null || !o.JoinLinks.IsLive(token))
+            if (o.JoinLinks is null)
             {
-                return Results.NotFound();
+                return Results.NotFound(); // nothing wired: no link can be live or dead — stay silent at the http level
             }
 
             if (ui.TryGet("join.html") is not { } page)
@@ -120,6 +180,20 @@ internal static class ClientsEndpoints
 
             // Verbatim bytes — the generated single-file page reads its own token from location.pathname.
             return Results.Content(System.Text.Encoding.UTF8.GetString(page), "text/html; charset=utf-8");
+        });
+
+        // Liveness probe the page uses: answers { live, reason? } and NEVER consumes — the page (and anything else
+        // holding the url) can ask repeatedly without burning the device's only copy of its key.
+        app.MapGet("/join/{token}/status", (HttpContext ctx, string token) =>
+        {
+            ctx.Response.Headers.CacheControl = "no-store";
+            if (o.JoinLinks is null)
+            {
+                return ApiResults.Err(ctx, "join links are not wired on this server", StatusCodes.Status503ServiceUnavailable);
+            }
+
+            var (live, reason) = o.JoinLinks.Status(token); // never logged: the token is the credential
+            return ApiResults.Ok(ctx, new { live, reason });
         });
 
         app.MapGet("/join/{token}/config", (HttpContext ctx, string token) =>

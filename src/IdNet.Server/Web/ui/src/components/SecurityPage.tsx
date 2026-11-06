@@ -6,7 +6,8 @@
 // rejects them), the confirmation UI carries a loud lockout warning: recovery means host access + restarting the
 // server with --web-totp-reset. Disable asks for a currently-valid code (POST /totp/disable). While a setup exists but
 // stays unconfirmed the page says "scan then confirm" and offers re-generating — Setup replaces an earlier pending
-// secret server-side, so no disable step is needed while 2FA is still off. Errors show the server's {error} text
+// secret server-side, so no disable step is needed while 2FA is still off. The disable row carries a warn line saying
+// it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
 import { useEffect, useRef, useState } from "react";
 import { Button, Card, Field, Input, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead
@@ -102,18 +103,26 @@ export default function SecurityPage() {
             {status.enabled && !setup && (
                 // The row task 07 left raw: kit Field gained `id` (task 08) — the anchor id rides on the .field div,
                 // the label through htmlFor, the DOM byte-identical to the hand-written row it replaces.
-                <Field id="security-disable-form" htmlFor="security-disable-code" label="Disable — enter the current 6-digit code from your authenticator app">
-                    <Input
-                        id="security-disable-code"
-                        type="text"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        maxLength={6}
-                        placeholder="6-digit code"
-                        value={disableCode}
-                        onChange={(e) => setDisableCode(e.target.value)}
-                    />
-                </Field>
+                <>
+                    {/* plan #81 item 11: POST /totp/disable drops every session, the operator's own included — the admin
+                        learns that HERE, before pressing the button, not from the gate bounce afterwards. */}
+                    <p className="warn" id="security-disable-warning">
+                        Warning: disabling two-factor authentication signs out every session, including this one. You
+                        will sign in again with the admin token alone.
+                    </p>
+                    <Field id="security-disable-form" htmlFor="security-disable-code" label="Disable — enter the current 6-digit code from your authenticator app">
+                        <Input
+                            id="security-disable-code"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            maxLength={6}
+                            placeholder="6-digit code"
+                            value={disableCode}
+                            onChange={(e) => setDisableCode(e.target.value)}
+                        />
+                    </Field>
+                </>
             )}
 
             {!status.enabled && status.hasPendingSetup && !setup && (

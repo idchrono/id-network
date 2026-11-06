@@ -9,6 +9,8 @@ import type { MeshStatus } from "../types";
 import { useAdmin } from "../store";
 
 // Pure view of one endpoint response — exported so all states can be rendered against mocked payloads without fetch/context.
+// `reason` is the caller's fetch-failure reason: with a last-known state it marks the card stale (plan #81 task 06)
+// instead of leaving the old URL rendered with no signal.
 export function MeshStatusView({ status, reason }: { status: MeshStatus | null; reason?: string | null }) {
     if (status === null) return <p className="dim">…</p>; // AddDeviceCard's placeholder until the first GET lands
     const url = status.overlayIp && status.port ? `http://${status.overlayIp}:${status.port}` : "";
@@ -18,6 +20,9 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
         // plain-http mesh URL, 1500 ms "copied" flip on the button itself.
         return (
             <>
+                {/* a poll that failed after a first success keeps the last-known URL (it may well still work) but
+                    says out loud the state is stale and why — the dashboard's stale line, same shape. */}
+                {reason != null && <p className="warn" id="mesh-stale">stale — {reason}</p>}
                 <div className="mesh-url-row">
                     <Text tone="mono">{url}</Text>
                     <CopyButton id="mesh-copy" text={url} />

@@ -25,6 +25,8 @@ export default function DashboardPage() {
     const dash = store.dashboard;
     const rangeHours = dash.rangeHours;
     // A fetch-failure reason (a failed fetch keeps showing its reason, not "…"); the data itself lives in the store.
+    // While data exists it also drives the stale line in the host head (plan #81 task 06) — numbers stay, but the
+    // page says out loud they are no longer fresh and why.
     const [reason, setReason] = useState<string | null>(null);
 
     // Live mirrors for the polling effect, whose deps are only [api, rangeHours]: the store's action identities change
@@ -107,7 +109,14 @@ export default function DashboardPage() {
         <section className="dashboard">
             <SectionHead
                 title="host"
-                actions={<span className="dim">updated {relTime(data.generatedAtUtc)}</span>}
+                actions={
+                    <>
+                        <span className="dim">updated {relTime(data.generatedAtUtc)}</span>
+                        {/* plan #81 task 06: a poll that failed after a first success keeps the numbers visible but
+                            stops pretending they are live — the reason reads together with the age of the last good one. */}
+                        {reason != null && <span className="warn" id="dash-stale">stale — {reason}</span>}
+                    </>
+                }
             >
                 <ChipGroup
                     className="dash-range"

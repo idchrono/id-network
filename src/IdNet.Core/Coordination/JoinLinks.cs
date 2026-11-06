@@ -14,11 +14,30 @@ public sealed class JoinLinkStore
 
     private readonly object _gate = new();
     private readonly Dictionary<string, Pending> _pending = new();
+    // Why-dead ledger: token -> (reason, when it died) for links this store minted and then burned or expired. It is
+    // what lets Status tell "expired" / "already used" / "replaced" apart from "unknown" (plan #81 item 2). RAM-only
+    // like everything here, bounded, swept on the same 60 s timer: it holds NO config material — the token keys are
+    // exactly as exposed as the pending table's already were, and never logged.
+    private readonly Dictionary<string, (string Reason, DateTime DeadAtUtc)> _dead = new();
     private readonly TimeSpan _defaultTtl;
     private readonly Timer _sweeper; // 60 s sweep frees expired keys from RAM (Redeem/Create sweep opportunistically too)
 
     /// <summary>Rejects <see cref="Create"/> once this many links are pending — a leaked-link flood must not grow RAM.</summary>
     public const int MaxPending = 1000;
+
+    /// <summary>Cap on the why-dead ledger — a dead-token flood (probing) must not grow RAM either; past the cap the
+    /// oldest entries are evicted and their tokens degrade back to "unknown".</summary>
+    public const int MaxDead = 4096;
+
+    /// <summary>How long a dead link's reason is remembered before it degrades to "unknown" — far beyond any link's
+    /// life (a 10-minute link nobody probed a day later is archaeology, not state).</summary>
+    public static readonly TimeSpan DeadRetention = TimeSpan.FromHours(24);
+
+    // Status reasons (the wire strings of GET /join/{token}/status, pinned by tests).
+    public const string ReasonExpired = "expired";
+    public const string ReasonUsed = "already used";
+    public const string ReasonReplaced = "replaced"; // burned by an admin re-issue — never redeemed
+    public const string ReasonUnknown = "unknown"; // never minted here (or forgotten) — no record, hence free to answer
 
     /// <summary>Mints a link token: 128 bits of entropy, base64url without padding (22 chars, safe in a URL path).</summary>
     public static string NewToken() =>
@@ -72,9 +91,11 @@ public sealed class JoinLinkStore
             if (DateTime.UtcNow >= p.ExpiresAtUtc)
             {
                 _pending.Remove(token);
+                RecordDeadLocked(token, ReasonExpired);
                 return (null, "the join link has expired");
             }
             _pending.Remove(token); // burned: the usable check below decides the outcome
+            RecordDeadLocked(token, ReasonUsed); // consumed either way — a revoked device's link was spent too
         }
         if (!clientIsUsable(p.ClientId))
         {
@@ -84,8 +105,9 @@ public sealed class JoinLinkStore
         return (p.Cfg, null);
     }
 
-    /// <summary>Non-consuming liveness probe: true while the link is pending and unexpired. The public join page
-    /// uses it to 404 dead links (viewing must never redeem) — <see cref="Redeem"/> stays the only consuming path.</summary>
+    /// <summary>Non-consuming liveness probe: true while the link is pending and unexpired (viewing must never
+    /// redeem — <see cref="Redeem"/> stays the only consuming path). The public join page uses <see cref="Status"/>
+    /// instead, which additionally says <em>why</em> a dead link is dead.</summary>
     public bool IsLive(string token)
     {
         lock (_gate)
@@ -94,8 +116,74 @@ public sealed class JoinLinkStore
         }
     }
 
-    /// <summary>Drops expired entries (frees the keys from RAM). Runs on the 60 s timer and opportunistically
-    /// in <see cref="Create"/>/<see cref="Redeem"/> — public so callers (and tests) can force it.</summary>
+    /// <summary>Non-consuming why-dead probe (<see cref="IsLive"/> plus the reason): <c>(true, null)</c> while the link
+    /// is pending and unexpired, otherwise <c>(false, reason)</c> with <see cref="ReasonExpired"/>,
+    /// <see cref="ReasonUsed"/>, <see cref="ReasonReplaced"/> or <see cref="ReasonUnknown"/> (never minted here — the
+    /// absence of a record IS the answer, so guessing stays as expensive as it was). Probing never burns anything.</summary>
+    public (bool Live, string? Reason) Status(string token)
+    {
+        lock (_gate)
+        {
+            if (!string.IsNullOrEmpty(token))
+            {
+                if (_pending.TryGetValue(token, out var p))
+                {
+                    if (DateTime.UtcNow < p.ExpiresAtUtc)
+                    {
+                        return (true, null);
+                    }
+
+                    _pending.Remove(token);
+                    RecordDeadLocked(token, ReasonExpired); // the probe must not erase the honest answer
+                    return (false, ReasonExpired);
+                }
+
+                if (_dead.TryGetValue(token, out var dead))
+                {
+                    return (false, dead.Reason);
+                }
+            }
+
+            return (false, ReasonUnknown);
+        }
+    }
+
+    /// <summary>Admin re-issue (plan #81 item 4): atomically burns every live pending link of <paramref name="clientId"/>
+    /// (recorded <see cref="ReasonReplaced"/>) and mints a fresh token for the SAME stored config — the old link stops
+    /// working the moment the new one exists. Expired pending entries of the client are swept to
+    /// <see cref="ReasonExpired"/> on the way. Returns null when the client has no live pending link (expired / used /
+    /// never issued here): the caller must then mint a fresh identity and hand it to <see cref="Create"/>.</summary>
+    public (string Token, DateTime ExpiresAtUtc)? ReissueFor(string clientId, TimeSpan? ttl = null)
+    {
+        lock (_gate)
+        {
+            var now = DateTime.UtcNow;
+            var owned = _pending.Where(kvp => kvp.Value.ClientId == clientId).ToList();
+            var live = owned.Where(kvp => now < kvp.Value.ExpiresAtUtc).ToList();
+            foreach (var kvp in owned)
+            {
+                _pending.Remove(kvp.Key);
+                RecordDeadLocked(kvp.Key, now >= kvp.Value.ExpiresAtUtc ? ReasonExpired : ReasonReplaced);
+            }
+
+            if (live.Count == 0)
+            {
+                return null;
+            }
+
+            // Same config for the same never-connected device — only the bearer token rotates.
+            var cfg = live[0].Value.Cfg;
+            var expiresAtUtc = now + (ttl ?? _defaultTtl);
+            string token;
+            do { token = NewToken(); } while (_pending.ContainsKey(token));
+            _pending[token] = new Pending(cfg, clientId, expiresAtUtc);
+            return (token, expiresAtUtc);
+        }
+    }
+
+    /// <summary>Drops expired pending entries (frees the keys from RAM, recording <see cref="ReasonExpired"/> in the
+    /// why-dead ledger) and ages out ledger entries past <see cref="DeadRetention"/>. Runs on the 60 s timer and
+    /// opportunistically in <see cref="Create"/>/<see cref="Redeem"/> — public so callers (and tests) can force it.</summary>
     public void Sweep()
     {
         lock (_gate)
@@ -107,10 +195,28 @@ public sealed class JoinLinkStore
     private void SweepLocked()
     {
         var now = DateTime.UtcNow;
-        var expired = _pending.Where(kvp => now >= kvp.Value.ExpiresAtUtc).Select(kvp => kvp.Key).ToList();
-        foreach (var token in expired)
+        var expired = _pending.Where(kvp => now >= kvp.Value.ExpiresAtUtc).ToList();
+        foreach (var kvp in expired)
         {
-            _pending.Remove(token);
+            _pending.Remove(kvp.Key);
+            RecordDeadLocked(kvp.Key, ReasonExpired); // the sweep must not erase the "expired" answer
         }
+
+        var stale = _dead.Where(kvp => now - kvp.Value.DeadAtUtc > DeadRetention).Select(kvp => kvp.Key).ToList();
+        foreach (var token in stale)
+        {
+            _dead.Remove(token);
+        }
+    }
+
+    private void RecordDeadLocked(string token, string reason)
+    {
+        if (_dead.Count >= MaxDead && !_dead.ContainsKey(token))
+        {
+            var oldest = _dead.OrderBy(kvp => kvp.Value.DeadAtUtc).First().Key; // overflow: evict the stalest reason
+            _dead.Remove(oldest);
+        }
+
+        _dead[token] = (reason, DateTime.UtcNow);
     }
 }
