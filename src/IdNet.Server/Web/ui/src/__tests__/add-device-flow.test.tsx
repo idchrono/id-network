@@ -4,7 +4,10 @@
 // backdrop — asks through the kit Confirm (cancel keeps the link on screen, ok closes) while an expired countdown
 // closes unwarned; and "copy link" is the kit CopyButton path — with no clipboard API (jsdom default, the
 // plain-http context) the execCommand fallback carries the link and the toast tells the truth about the outcome
-// both ways.
+// both ways. Plan #82 task 02 adds the form half: the card is a <form> whose Enter submit posts exactly one
+// POST /api/clients and lands the link card (mashing Enter in flight still mints one), and an EXPIRED link card
+// replaces the dead "add the device again" hint with a regenerate join link button that posts the plan #81
+// re-issue endpoint and swaps in a fresh live link.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -20,6 +23,8 @@ const ADDED: AddClientResponse = {
     joinExpiresAtUtc: new Date(Date.now() + 600_000).toISOString(), // a live 10-minute link
 };
 const EXPIRED: AddClientResponse = { ...ADDED, joinExpiresAtUtc: new Date(Date.now() - 1_000).toISOString() };
+// POST /api/clients/c001/join-link's answer (plan #81): the same client, a fresh token, a live TTL.
+const REISSUED: AddClientResponse = { ...ADDED, joinLink: "http://10.0.0.9:8787/join/Zx9Wy8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe" };
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -34,11 +39,15 @@ const modalButton = (label: string): HTMLButtonElement => {
 };
 const cardTitle = (): string => document.querySelector("#modal-card h2")?.textContent ?? "";
 
-// Boots the signed-in app on fakeServer's canned table (plus the address row the card GETs) with POST /api/clients
-// intercepted: every POST is recorded and held pending until resolveNext() lands it — exactly the race the saving
-// flag exists for. Then it is the admin's own clicks: Devices tab → + add device → type a name.
-async function openAddDeviceCard(): Promise<{ posts: { body: string }[]; resolveNext: (resp: unknown, status?: number) => void }> {
-    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "public-ip" } });
+// Boots the signed-in app on fakeServer's canned table (plus the address row the card GETs and any `extra` rows —
+// e.g. the join-link re-issue answer) with POST /api/clients intercepted: every POST is recorded and held pending
+// until resolveNext() lands it — exactly the race the saving flag exists for. Then it is the admin's own clicks:
+// Devices tab → + add device → type a name. `fetch` is the underlying stub mock — its calls also prove the
+// join-link POST went to the exact endpoint (the clients-table test's idiom).
+async function openAddDeviceCard(
+    extra: Record<string, unknown> = {},
+): Promise<{ posts: { body: string }[]; resolveNext: (resp: unknown, status?: number) => void; fetch: ReturnType<typeof stubServer> }> {
+    const base = stubServer({ "/api/server/address": { host: "10.0.0.9", source: "public-ip" }, ...extra });
     const posts: { body: string }[] = [];
     const waiting: ((v: unknown) => void)[] = [];
     vi.stubGlobal("fetch", vi.fn(async (p: string | URL, init?: RequestInit) => {
@@ -60,7 +69,7 @@ async function openAddDeviceCard(): Promise<{ posts: { body: string }[]; resolve
     fireEvent.click(tab);
     fireEvent.click(document.querySelector<HTMLButtonElement>("#add-device")!);
     fireEvent.change(document.querySelector<HTMLInputElement>("#modal-card input")!, { target: { value: "phone" } });
-    return { posts, resolveNext };
+    return { posts, resolveNext, fetch: base };
 }
 
 // The full happy path up to the link card: OK once, land the held POST, wait for the modal swap.
@@ -101,6 +110,28 @@ describe("add-device OK has a pending state (plan #81 item 3)", () => {
     });
 });
 
+describe("the add-device card is a form — Enter submits (plan #82 task 02)", () => {
+    it("Enter in the name field submits: one POST /api/clients, then the link card lands", async () => {
+        const { posts, resolveNext } = await openAddDeviceCard();
+        fireEvent.keyDown(document.querySelector<HTMLInputElement>("#modal-card input")!, { key: "Enter", code: "Enter" });
+        expect(posts).toHaveLength(1); // the same path the OK click takes…
+        expect(JSON.parse(posts[0].body)).toEqual({ name: "phone" }); // …with the same body: the typed name on the wire
+        await act(async () => resolveNext(ADDED));
+        await waitFor(() => expect(cardTitle()).toBe("device added — phone"));
+    });
+
+    it("mashing Enter while the POST is in flight still mints exactly one device", async () => {
+        const { posts, resolveNext } = await openAddDeviceCard();
+        const input = document.querySelector<HTMLInputElement>("#modal-card input")!;
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" });
+        fireEvent.keyDown(input, { key: "Enter", code: "Enter" }); // the keyboard bypasses the disabled button — the saving flag is what holds
+        expect(posts).toHaveLength(1);
+        await act(async () => resolveNext(ADDED));
+        await waitFor(() => expect(cardTitle()).toBe("device added — phone"));
+    });
+});
+
 describe("closing the link card goes through the kit Confirm (plan #81 item 5)", () => {
     it("close button and Escape ask first — cancel keeps the link on screen", async () => {
         await addDevice();
@@ -138,7 +169,7 @@ describe("closing the link card goes through the kit Confirm (plan #81 item 5)",
 
     it("an expired countdown closes unwarned — the link is already dead", async () => {
         await addDevice(EXPIRED);
-        expect(document.querySelector("#modal-card p.error")?.textContent).toBe("expired — add the device again");
+        expect(document.querySelector("#modal-card p.error")?.textContent).toBe("expired — regenerate the join link for a fresh one");
         fireEvent.keyDown(document, { key: "Escape" });
         await waitFor(() => expect(document.querySelector("#modal")).toBeNull());
         expect(document.querySelector("#confirm-message")).toBeNull(); // no nag over a worthless link
@@ -167,5 +198,28 @@ describe("copy link rides the kit clipboard path and toasts the truth (plan #81 
         fireEvent.click(document.querySelector<HTMLButtonElement>("#copy-link")!);
         await waitFor(() => expect(document.querySelector(".toast.err")?.textContent).toContain("cannot copy to clipboard"));
         expect(document.querySelector("#toasts")?.textContent).not.toContain("copied to clipboard");
+    });
+});
+
+describe("the expired link card offers the re-issue CTA (plan #82 task 02)", () => {
+    it("the expired card trades its dead hint for regenerate join link — clicking it posts the re-issue and lands a fresh live link", async () => {
+        // The stub row answers any method on the path, like the real POST /api/clients/{id}/join-link (plan #81 task 02).
+        const { fetch: net, resolveNext } = await openAddDeviceCard({ "/api/clients/c001/join-link": REISSUED });
+        fireEvent.click(modalButton("OK"));
+        await act(async () => resolveNext(EXPIRED));
+        await waitFor(() => expect(cardTitle()).toBe("device added — phone"));
+        const hint = document.querySelector("#modal-card p.error")?.textContent ?? "";
+        expect(hint).toContain("expired");
+        expect(hint).not.toContain("add the device again"); // the dead end is gone…
+        fireEvent.click(modalButton("regenerate join link")); // …replaced by the concrete action
+        await settle();
+        const post = net.mock.calls.find(([p, init]) => String(p) === "/api/clients/c001/join-link" && (init as RequestInit | undefined)?.method === "POST");
+        expect(post).toBeDefined(); // the exact endpoint, authorized through the shared api() wrapper
+        await waitFor(() => expect(document.querySelector("#modal-card pre.cfg")?.textContent).toBe(REISSUED.joinLink));
+        expect(cardTitle()).toBe("device added — phone");
+        expect(document.querySelector("#modal-card p.error")).toBeNull(); // the answer is a LIVE link: no error line…
+        expect(document.querySelector("#modal-card p.dim")?.textContent).toContain("expires in"); // …and the countdown ticks again
+        const buttons = [...document.querySelectorAll<HTMLButtonElement>("#modal-card button")].map((b) => b.textContent);
+        expect(buttons).not.toContain("regenerate join link"); // a live card keeps its buttons — the CTA belongs to the dead one
     });
 });

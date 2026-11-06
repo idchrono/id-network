@@ -40,7 +40,7 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // the open kit <Modal> element — App renders it verbatim where ModalHost sat (plan #66 P5)
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
-    activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — a reload always lands on the dashboard)
+    activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — boot lands on the dashboard, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
@@ -115,7 +115,10 @@ function initStore(): Store {
         modalTag: null,
         modalNode: null,
         serverAddressRev: 0,
-        activeTab: "dashboard", // plan sqlite-storage-and-server-dashboard task 10 — the dashboard is the landing tab
+        // The dashboard is the landing tab (plan sqlite-storage-and-server-dashboard task 10); a shared "#/logs?…"
+        // link is the one boot-time override (plan #82 item 8) — LogsPage restores the shared filters from the same
+        // hash at mount, so the link opens the console already filtered instead of the dashboard.
+        activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "dashboard",
         backupsData: null,
         downloadsData: null,
         dashboard: emptyDashboardCache(),

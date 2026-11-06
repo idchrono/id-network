@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
 sources:
+  - id: plan-server-ux-actions
+    resource: https://github.com/idchrono/id-network/issues/82
+    title: "Server UX 2/4: from state to action — the admin SPA carries the next action on every state (waiting-to-join badge, expired-card regenerate, inline pre-validation, Security dead ends, copyable downloads link)"
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
@@ -171,17 +174,24 @@ dropped by server restart and by disabling 2FA — all deliberate.
 
 `200 { "secretBase32": "…", "otpauthUri": "otpauth://totp/…" }` — render the URI as a QR in the Security tab. Nothing
 is enabled or persisted yet; walking away costs nothing (a re-setup replaces an unconfirmed pending secret; a restart
-discards it). Already-enabled → `409` ("disable it before enrolling a new secret" — never a silent swap).
+discards it). Already-enabled → `409` ("disable it before enrolling a new secret" — never a silent swap). Since plan
+#82 the Security tab's **open** setup panel carries its own **Generate new QR** button: re-minting is exactly this
+call, so a stale/failed scan regenerates in place — no cancel back to Enable first.
 
 #### POST /api/security/totp/confirm `{ code }`
 
 Validates the authenticator's current code ONCE against the pending secret; success promotes it, flips enabled and
 writes security.json — this instant is when 2FA turns on for subsequent logins. Response `200 { "enabled": true }`.
 Wrong/absent code → `400` with no state change (retry within the window stays possible; the message names clock drift).
+On a failed confirm with the setup panel open, the Security tab adds a warn line **under the QR** (plan #82): codes
+from an older QR or a re-paired app never match this secret — press **Generate new QR** and scan again before typing
+a code (the likelier cause with a fresh panel; the server's own line still shows verbatim).
 
 #### GET /api/security/status
 
 `200 { "enabled": <bool>, "hasPendingSetup": <bool> }` — what the Security tab renders (on? setup awaiting confirm?).
+A failed GET used to leave the tab at a bare error line with no way back; since plan #82 the error is joined by a
+**Retry** button that re-runs the mount load.
 
 #### POST /api/security/totp/disable `{ code }`
 
@@ -237,7 +247,8 @@ giving `https://<domain>/join/<token>`; from an untrusted peer the scheme stays 
 follows `Host`. The WAN address and the web listen port are **not** in the link — only the config's `server` field
 still uses the auto-detected WAN address (request `Host` as last resort), because that is what the tunnel dials. Minted configs carry **no** update origin: the `downloadsUrl` stamp of plan #28 was removed by plan #38 (an older config that still has the key imports fine — the unknown key is ignored); clients learn the server's downloads root from its announcement instead, which is the [public update source](#get--put-apidownloadssource--public-update-source).
 The UI shows it
-with a QR code and a live expiry countdown. The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
+with a QR code and a live expiry countdown; the card is a real `<form>` — **Enter** in the name field submits exactly
+like OK (plan #82). The config itself (a ready [ClientConfig](../../src/IdNet.Core/Coordination/ClientConfig.cs)
 carrying the client's **server-generated X25519 private node key** `nodeKeyHex`, the **server's public key**
 `serverPubHex` (64 hex chars — the static key the client's session handshake authenticates; `ClientConfig.Parse`
 rejects a missing or malformed one), `clientId`, `network`, `name`, `server`/ports — no shared secret, no `stealth`, no `downloadsUrl`
@@ -252,7 +263,10 @@ Over plain HTTP an on-path attacker can read the config or swap its `serverPubHe
 The token is 16 random bytes (base64url, 22 chars), **single-use** (atomic redemption), **valid 10 minutes**
 (injectable; not persisted — a server restart drops all pending links), capped at 1000 pending, and revoked clients
 are rejected at redemption. An expired/used link is gone — the recovery path is the re-issue endpoint below (never
-re-add — the taken name 409s).
+re-add — the taken name 409s). Since plan #82 the expired **"device added"** card carries that recovery itself: the
+dead hint reads "expired — regenerate the join link for a fresh one" and a **regenerate join link** button beside
+*copy* POSTs the endpoint below, replacing the card with the fresh live link (a card whose device has since connected
+surfaces the endpoint's 409 explanation as the error toast).
 
 ### GET /api/server/address — the auto-detected WAN address (admin)
 
@@ -371,7 +385,11 @@ fingerprint, is always present — the Proxy tab's device checklist keys `allowe
 (`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
 transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
 (`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
-`presence` events carry no transport — the UI refetches the clients list on each event.
+`presence` events carry no transport — the UI refetches the clients list on each event. A row the server has **never**
+seen (`lastSeenUtc == null`, offline, not revoked) reads **waiting to join** (a Badge beside the status dot) instead of
+"offline" — added but never connected is a different state with a different next step — the wording never claiming the
+one-time join link still works (plan #82). The zero-device empty state is a sentence plus the **+ add device** button
+itself, not a pointer at the head button (plan #82).
 
 ### DELETE /api/clients/{clientId} — revoke (IClientAdmin.RevokeClient)
 
@@ -405,7 +423,9 @@ joinExpiresAtUtc }`, the link again built from the request origin — which is w
 "device added" card (QR + countdown) from a row action. The `JoinLinkStore.Create` cap failure answers `503`.
 `IClientAdmin.RotateClientIdentity` is a **default interface member** (`Registry.cs`): implementations without a
 persisted store keep the default and it throws `NotSupportedException`. In the admin SPA the action renders as
-**"regenerate join link"** on rows with `lastSeenUtc == null` (never-joined devices), next to revoke.
+**"regenerate join link"** on rows with `lastSeenUtc == null` (never-joined devices), next to revoke — and, since
+plan #82, on the **expired "device added" card** beside *copy*, where the `201` answer replaces the card in place
+with the fresh link (keyed on the new token, so the expiry countdown restarts).
 
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
@@ -442,7 +462,8 @@ wired on this server" when the service is not constructed (test-only — the shi
 ```
 
 `directory` empty = the default `<data>/backups`. `running` is true while a snapshot is in flight (the UI keeps
-its "create now" button disabled on it). `backups` is newest first and joined with the directory — a file deleted
+its "create now" button disabled on it — and since plan #82 also after a `409` from Create now, which says a backup
+*is* running: only a `running:false` payload re-enables the button there; any other failure does). `backups` is newest first and joined with the directory — a file deleted
 out from under the manifest drops out of the list.
 
 ### PATCH /api/backups/config — save the settings
@@ -451,7 +472,9 @@ Partial body (nulls/omitted keep the current values): `{ "enabled"?, "intervalHo
 Out of range → `400` (`intervalHours` 1..8760, `keep` 1..100, `directory` must be absolute when non-empty) with the
 reason as `error`; a missing/malformed body (absent Content-Type included) → `400 "a JSON body with the backup
 settings is required"` instead of a raw 500 (plan admin-public-exposure-hardening task 03). The settings persist to `<data>/backups.json` before the response; the scheduler loop picks the
-change up on its next pass. Response: `{ "config": { …the updated settings… } }`.
+change up on its next pass. The admin SPA pre-validates the same bounds inline before sending (whole 1..8760 / whole
+1..100 / directory empty or absolute — the number inputs' min/max don't fire outside a `<form>`), so the 400 text
+stays the server's last resort rather than the operator's first message (plan #82). Response: `{ "config": { …the updated settings… } }`.
 
 ### POST /api/backups — create now
 
@@ -522,7 +545,14 @@ builds the device checklist from `/api/clients` (`nodeIdHex`; revoked rows and `
 save that set a password shows `socks5h://user:pass@ip:port` once (component state only — gone on dismiss, the next
 save or leaving the tab); otherwise it shows `socks5h://user@ip:port`. The status block renders one line per protocol
 (listening / unavailable with reason when that toggle is on / stopped), and a password-less HTTP env-var hint
-(`HTTP_PROXY=http://user@<endpoint>`) points at the bound or placeholder HTTP endpoint.
+(`HTTP_PROXY=http://user@<endpoint>`) points at the bound or placeholder HTTP endpoint. Since plan #82 the tab also
+warns **before** a save that cannot achieve its goal — the server stays the authority, the inline lines only say what
+the save cannot do: either protocol's enable toggle, while on and without a complete pair (the loaded `hasPassword`
+OR a freshly typed password counts as the password), gets "a username and a password are required — saving now will
+not start the proxy", and an out-of-range port gets "the port must be a whole number between 1024 and 65535" (the
+same integer 1024..65535 rule `ProxyService.ValidatePort` applies). The forgotten-password dead end is named too: a
+dim hint under the password field — repeated on the one-time credential panel — says just save a new password, the
+server never asks for the previous one.
 
 ### Downloads — read the catalog + publish/roll back releases
 

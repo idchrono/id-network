@@ -12,7 +12,7 @@
 // trimmed and re-widening up to it costs nothing. Polls every 5 s, only while this tab is mounted and the document is
 // visible — no SSE event exists for these numbers, so polling is the sibling pattern.
 import { useEffect, useRef, useState } from "react";
-import { Card, ChipGroup, EmptyState, SectionHead, Sparkline, StatTile, Table, fmtBytes, relTime, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead, the table cells on kit Tr/Td inside a Card page strip (decision 3); P5: the traffic table shell is kit Table, totals row in its foot slot
+import { Button, Card, ChipGroup, EmptyState, SectionHead, Sparkline, StatTile, Table, fmtBytes, relTime, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead, the table cells on kit Tr/Td inside a Card page strip (decision 3); P5: the traffic table shell is kit Table, totals row in its foot slot
 import type { DashboardHost, DashboardHostPoint, DashboardResponse, TrafficDeviceRow, TrafficMonthSide } from "../types";
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
@@ -21,7 +21,7 @@ const POLL_MS = 5_000; // the server samples the host every 5 s — polling fast
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
 
 export default function DashboardPage() {
-    const { api, store, setRange, applyFull, applyDelta } = useAdmin();
+    const { api, store, setRange, setTab, applyFull, applyDelta } = useAdmin();
     const dash = store.dashboard;
     const rangeHours = dash.rangeHours;
     // A fetch-failure reason (a failed fetch keeps showing its reason, not "…"); the data itself lives in the store.
@@ -149,8 +149,20 @@ export default function DashboardPage() {
                         ))}
                     </Table>
                 </TableWrap>
+                {/* Plan #82 item 2: a brand-new server opened this sentence with no way forward — at zero devices (the
+                    same truth ClientsTable shows) it becomes a start CTA onto the devices tab. With clients present the
+                    sentence stays exactly as it was. */}
                 <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
-                    no traffic has been relayed for these months yet.
+                    {store.clients.length === 0 ? (
+                        <>
+                            no devices in this network yet.{" "}
+                            <Button variant="primary" onClick={() => setTab("devices")}>
+                                + add your first device
+                            </Button>
+                        </>
+                    ) : (
+                        "no traffic has been relayed for these months yet."
+                    )}
                 </EmptyState>
             </Card>
         </section>

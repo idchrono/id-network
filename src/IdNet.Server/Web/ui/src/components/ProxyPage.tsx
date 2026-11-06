@@ -7,7 +7,8 @@
 // Since plan #81 task 07 the status block has a manual "refresh": nothing else re-reads /api/proxy after mount/PUT (SSE
 // never touches proxy), so a bind failure or an overlay-IP change used to keep reading "listening" forever. A refresh
 // re-fetches the status and re-seeds the form only while it is pristine — edited fields are never clobbered — and a
-// failing refresh surfaces in the errText line like any other error.
+// failing refresh surfaces in the errText line like any other error. Plan #82 added pre-save inline warnings (lost
+// password, missing credentials, invalid port) — the server stays the authority; a warning only says what the save cannot achieve.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
@@ -62,6 +63,14 @@ function diff(d: ProxySettings, f: Form): ProxyUpdate {
     if (!sameSet(f.allowed, d.allowedDevices)) body.allowedDevices = f.allowed;
     return body;
 }
+
+// Plan #82: inline port validity, mirroring the input's min/max and ProxyService.ValidatePort (1024..65535). A value
+// that is not an integer in range turns into NaN in diff() and reaches the server as null — the old port silently
+// stays. The inline warning is what makes that visible before save.
+const portOk = (v: string): boolean => {
+    const n = Number(v);
+    return Number.isInteger(n) && n >= 1024 && n <= 65535;
+};
 
 export default function ProxyPage() {
     const { api, toast, store } = useAdmin();
@@ -118,6 +127,9 @@ export default function ProxyPage() {
     const devices = store.clients.filter((c) => !c.revoked && c.name !== EXIT_NODE && c.nodeIdHex);
     const toggleDevice = (id: string, on: boolean) =>
         setForm({ ...form, allowed: on ? [...form.allowed, id] : form.allowed.filter((x) => x !== id) });
+    // Plan #82: the server rejects enabling a protocol without username+password (ProxyService), but only after save.
+    // This mirrors its rule over the form — the loaded hasPassword OR a freshly typed password counts as a password.
+    const noCredentials = !form.username.trim() || (!data.hasPassword && !form.password);
 
     // Re-read the live status (plan #81: bind failures and overlay-IP changes are invisible otherwise). Only a
     // pristine form re-seeds from the new payload — an edited one is kept, the same rule the backups form gets.
@@ -216,21 +228,44 @@ export default function ProxyPage() {
                             dismiss
                         </Button>
                     </div>
-                    <p className="dim">The server keeps only a hash — this string cannot be shown again.</p>
+                    <p className="dim">
+                        The server keeps only a hash — this string cannot be shown again. Forgot it later? Just save a new
+                        password: the server never asks for the previous password, saving replaces it.
+                    </p>
                 </Section>
             )}
             <Checkbox id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
                 {" run the SOCKS5 proxy"}
             </Checkbox>
+            {form.enabled && noCredentials && (
+                <p className="warn" id="proxy-credentials-warning">
+                    {"a username and a password are required — saving now will not start the proxy."}
+                </p>
+            )}
             <Field label={<>{"SOCKS5 port "}<span id="proxy-socks-endpoint" className="dim mono">{`(${socksEp})`}</span></>}>
                 <Input type="number" id="proxy-port" min={1024} max={65535} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
             </Field>
+            {form.enabled && !portOk(form.port) && (
+                <p className="warn" id="proxy-port-warning">
+                    {"the port must be a whole number between 1024 and 65535."}
+                </p>
+            )}
             <Checkbox id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })}>
                 {" run the HTTP proxy"}
             </Checkbox>
+            {form.httpEnabled && noCredentials && (
+                <p className="warn" id="proxy-http-credentials-warning">
+                    {"a username and a password are required — saving now will not start the proxy."}
+                </p>
+            )}
             <Field label={<>{"HTTP port "}<span id="proxy-http-endpoint" className="dim mono">{`(${httpEp})`}</span></>}>
                 <Input type="number" id="proxy-http-port" min={1024} max={65535} value={form.httpPort} onChange={(e) => setForm({ ...form, httpPort: e.target.value })} />
             </Field>
+            {form.httpEnabled && !portOk(form.httpPort) && (
+                <p className="warn" id="proxy-http-port-warning">
+                    {"the port must be a whole number between 1024 and 65535."}
+                </p>
+            )}
             <Field label="username">
                 <Input id="proxy-username" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
             </Field>
@@ -248,6 +283,9 @@ export default function ProxyPage() {
                     </Button>
                 </div>
             </Field>
+            <p className="dim" id="proxy-pw-hint">
+                {"forgot the password? just save a new one — the server never asks for the previous password, saving replaces it."}
+            </p>
             <Field label="allowed devices">
                 <Checkbox bare type="radio" name="proxy-mode" checked={form.allowMode === "all"} onChange={() => setForm({ ...form, allowMode: "all" })}>
                     {" every active device"}

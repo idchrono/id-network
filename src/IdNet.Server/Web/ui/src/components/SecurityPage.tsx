@@ -6,7 +6,10 @@
 // rejects them), the confirmation UI carries a loud lockout warning: recovery means host access + restarting the
 // server with --web-totp-reset. Disable asks for a currently-valid code (POST /totp/disable). While a setup exists but
 // stays unconfirmed the page says "scan then confirm" and offers re-generating — Setup replaces an earlier pending
-// secret server-side, so no disable step is needed while 2FA is still off. The disable row carries a warn line saying
+// secret server-side, so no disable step is needed while 2FA is still off. Plan #82 closes the three dead ends: the
+// open panel carries its own "Generate new QR" (re-mints via the same openSetup without cancelling back to Enable), a
+// failed confirm adds a stale-QR hint at the QR under the server's verbatim line, and a failed status GET offers a
+// Retry that re-runs the mount load. The disable row carries a warn line saying
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
 import { useEffect, useRef, useState } from "react";
@@ -25,10 +28,17 @@ export default function SecurityPage() {
     const [busy, setBusy] = useState(false); // one in-flight security call at a time — buttons disable on it
     const [errText, setErr] = useState("");
     const [qrError, setQrError] = useState<string | null>(null); // canvas → <p>QR unavailable: …</p> like DeviceAddedCard (:419)
+    const [staleHint, setStaleHint] = useState(false); // failed confirm with the panel open → the likelier cause is an older QR (plan #82)
     const canvasRef = useRef<HTMLCanvasElement>(null);
 
-    useEffect(() => {
+    const load = () => {
+        // The mount GET, extracted so the failed-status branch can offer exactly this call again via Retry (plan #82).
+        setErr("");
         void getSecurityStatus(api).then(setStatus, (e: Error) => setErr(e.message));
+    };
+
+    useEffect(() => {
+        load();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only load, ProxyPage's pattern
 
     useEffect(() => {
@@ -50,6 +60,7 @@ export default function SecurityPage() {
             try {
                 setQrError(null);
                 setConfirmCode("");
+                setStaleHint(false); // a freshly minted QR makes the stale-QR hint moot
                 setSetup(await startTotpSetup(api)); // re-mints over an unconfirmed pending secret; 409s only while enabled
             } catch (e) {
                 setErr((e as Error).message);
@@ -62,9 +73,11 @@ export default function SecurityPage() {
                 await confirmTotp(api, confirmCode.trim());
                 setStatus({ enabled: true, hasPendingSetup: false }); // flip locally — the next login will need token + code
                 setSetup(null);
+                setStaleHint(false);
                 toast("two-factor authentication enabled");
             } catch (e) {
                 setErr((e as Error).message); // server copy names clock drift after repeats — shown verbatim
+                setStaleHint(true); // with the panel open (confirm is only reachable there) the likelier cause is an older QR (plan #82)
             }
         });
 
@@ -84,7 +97,21 @@ export default function SecurityPage() {
         return (
             <Card page>
                 <h2>security</h2>
-                {errText ? <p className="error">{errText}</p> : <p className="dim">loading…</p>}
+                {errText ? (
+                    // plan #82: a failed GET /api/security/status used to be a dead end — Retry re-runs the mount load.
+                    <>
+                        <p className="error" id="security-status-error">
+                            {errText}
+                        </p>
+                        <div className="btns">
+                            <Button variant="primary" id="security-retry" disabled={busy} onClick={load}>
+                                Retry
+                            </Button>
+                        </div>
+                    </>
+                ) : (
+                    <p className="dim">loading…</p>
+                )}
             </Card>
         );
     }
@@ -148,6 +175,14 @@ export default function SecurityPage() {
                             <p>{"QR unavailable: " + qrError}</p>
                         )}
                     </div>
+                    {staleHint && (
+                        // AuthEndpoints blames clock drift on a mismatched code; with this panel open the likelier cause is an
+                        // older QR or a re-paired app — say so under the QR and point at Generate new QR (plan #82).
+                        <p className="warn" id="security-stale-hint">
+                            Codes from an older QR or a re-paired app never match this secret — press Generate new QR and scan
+                            it again before typing a code.
+                        </p>
+                    )}
                     <p>
                         {"Or enter this secret manually: "}
                         <span className="mono" id="security-secret">{setup.secretBase32}</span>{" "}
@@ -190,6 +225,11 @@ export default function SecurityPage() {
                         <Button variant="primary" id="security-confirm" disabled={busy || confirmCode.trim().length === 0} onClick={confirmEnable}>
                             Confirm and enable
                         </Button>
+                        {/* plan #82: regenerating from inside the open panel — openSetup re-mints over the pending secret and
+                            the new setup object's identity re-runs the [setup, qrError] effect, redrawing the canvas. */}
+                        <Button variant="ghost" id="security-setup-regenerate" disabled={busy} onClick={openSetup}>
+                            Generate new QR
+                        </Button>
                         <Button
                             variant="ghost"
                             id="security-cancel"
@@ -197,6 +237,7 @@ export default function SecurityPage() {
                             onClick={() => {
                                 setSetup(null);
                                 setErr("");
+                                setStaleHint(false);
                             }}
                         >
                             cancel

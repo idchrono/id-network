@@ -2,7 +2,8 @@
 // (setup → QR canvas + copyable base32 secret + the loud no-backup-codes/--web-totp-reset warning BEFORE confirming →
 // confirm flips the status), the pending-unconfirmed state with re-generate, disable requiring a code, and error paths
 // surfacing the fakeServer's verbatim {error} copy (the real endpoint's messages included). qrcode is mocked so the
-// canvas survives jsdom (no 2d context there) and its call args are assertable.
+// canvas survives jsdom (no 2d context there) and its call args are assertable. Plan #82 adds the dead-end exits:
+// in-panel regenerate, the stale-QR hint on a failed confirm, and the Retry on a failed status GET.
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, SECURITY_SECRET, settle, stubServer, VALID_CODE } from "./fakeServer";
@@ -139,5 +140,83 @@ describe("security page", () => {
         expect(posts(fetchMock, "/api/security/totp/disable")).toEqual([{ code: "000000" }, { code: VALID_CODE }]); // the wrong attempt is on the wire too; only the valid one changed anything
         expect(text("#security-status")).toBe("Two-factor authentication: disabled");
         expect(document.querySelector("#toasts")?.textContent).toContain("two-factor authentication disabled");
+    });
+
+    it("the open setup panel regenerates in place: a fresh setup POST, a redrawn QR, the error cleared", async () => {
+        const { fetchMock } = await openSecurity(securityStatus(false));
+        fireEvent.click(document.querySelector("#security-enable")!);
+        await settle();
+        const drawsAfterEnable = toCanvasMock.mock.calls.length;
+
+        // Fail a confirm first so the same click also proves regenerating clears the error line.
+        fireEvent.change(document.querySelector("#security-confirm-code")!, { target: { value: "000000" } });
+        fireEvent.click(document.querySelector("#security-confirm")!);
+        await settle();
+        expect(text("#security-error")).toContain("that code did not match");
+
+        fireEvent.click(document.querySelector("#security-setup-regenerate")!);
+        await settle();
+
+        expect(posts(fetchMock, "/api/security/totp/setup")).toEqual([{}, {}]); // re-minted over the pending secret…
+        expect(toCanvasMock.mock.calls.length).toBe(drawsAfterEnable + 1); // …and the new setup redrew the QR…
+        expect(text("#security-secret")).toBe(SECURITY_SECRET); // …from the (here identical) freshly minted secret
+        expect(text("#security-error")).toBe(""); // …with the failed-confirm error gone
+        expect(document.querySelector("#security-setup")).not.toBeNull(); // still in the panel — no trip back to Enable
+    });
+
+    it("a failed confirm keeps the server's line and hints at the stale QR, pointing at Generate new QR", async () => {
+        await openSecurity(securityStatus(false));
+        fireEvent.click(document.querySelector("#security-enable")!);
+        await settle();
+        expect(document.querySelector("#security-stale-hint")).toBeNull(); // nothing failed yet → no hint
+
+        fireEvent.change(document.querySelector("#security-confirm-code")!, { target: { value: "000000" } });
+        fireEvent.click(document.querySelector("#security-confirm")!);
+        await settle();
+
+        expect(text("#security-error")).toContain("that code did not match"); // the server's verbatim line stays…
+        const hint = document.querySelector("#security-stale-hint");
+        expect(hint).toBeInstanceOf(HTMLParagraphElement); // …and the hint is ADDED below the QR, in the warn tone
+        expect(hint!.className).toContain("warn");
+        const copy = hint!.textContent!.toLowerCase();
+        expect(copy).toContain("older qr");
+        expect(copy).toContain("re-paired");
+        expect(copy).toContain("generate new qr"); // it names the in-panel action…
+        expect(document.querySelector("#security-setup-regenerate")).not.toBeNull(); // …which is really there
+
+        fireEvent.click(document.querySelector("#security-setup-regenerate")!);
+        await settle();
+        expect(document.querySelector("#security-stale-hint")).toBeNull(); // a fresh QR retires the hint
+    });
+
+    it("a failed status GET is no dead end: the error carries a Retry that lands the real page", async () => {
+        // fakeServer answers /api/security/* from its live mirror before table rows (numeric overrides included) are
+        // consulted, so the failing first GET is staged by wrapping the stub fetch with a latched 500 on this one path.
+        const { fetchMock } = await renderAuthed(securityStatus(false));
+        let failStatus = true;
+        const failing = vi.fn(async (path: string | URL, init?: RequestInit) =>
+            String(path) === "/api/security/status" && failStatus
+                ? { status: 500, ok: false, statusText: "Error", json: async () => ({ error: "status unavailable" }) }
+                : fetchMock(path, init),
+        );
+        vi.stubGlobal("fetch", failing);
+
+        const tab = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Security");
+        if (!tab) throw new Error("the Security tab is missing from the tab bar");
+        fireEvent.click(tab);
+        await settle();
+
+        expect(text("#security-status-error")).toContain("status unavailable"); // {error} verbatim…
+        const retry = document.querySelector("#security-retry");
+        expect(retry).toBeInstanceOf(HTMLButtonElement); // …with a way out
+
+        failStatus = false; // the outage ends — the retry must land like a fresh mount
+        fireEvent.click(retry!);
+        await settle();
+
+        expect(failing.mock.calls.filter(([u]) => String(u) === "/api/security/status").length).toBe(2); // GET ran again
+        expect(text("#security-status")).toBe("Two-factor authentication: disabled"); // the real page, from the retry
+        expect(document.querySelector("#security-enable")).not.toBeNull();
+        expect(document.querySelector("#security-retry")).toBeNull(); // the error branch is gone
     });
 });

@@ -14,7 +14,7 @@ import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
 import { AdminProvider } from "../store";
-import type { DashboardResponse } from "../types";
+import type { ClientRow, DashboardResponse } from "../types";
 import { DASHBOARD_EMPTY, renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
@@ -553,5 +553,35 @@ describe("Mesh access card stale signal", () => {
         await advance(30_000); // … and a later good poll clears the marker
         expect(mesh.querySelector("#mesh-stale")).toBeNull();
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
+    });
+});
+
+// Plan #82 task 08: a brand-new server landing on the dashboard at zero devices gets a way forward — the bare
+// "no traffic has been relayed…" sentence becomes a start CTA that switches to the devices tab. With ≥1 device the
+// sentence stays exactly as before, CTA nowhere in sight.
+describe("Dashboard start CTA", () => {
+    it("boots at zero devices with a start CTA; clicking it activates the Devices tab", async () => {
+        const { view } = await renderAuthed({ "/api/clients": { clients: [] }, "/api/dashboard": DASHBOARD_EMPTY });
+        const root = view.container;
+        const empty = root.querySelector("#traffic-empty");
+        expect(empty).not.toBeNull();
+        expect(empty?.classList.contains("hidden")).toBe(false); // the fresh server has no traffic rows, so it is visible
+        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard"); // the CTA sits on the landing tab
+        const cta = empty?.querySelector("button");
+        expect(cta?.textContent).toBe("+ add your first device");
+        fireEvent.click(cta!);
+        await settle();
+        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Devices"); // the tab bar's selected state followed
+        expect(root.querySelector("#clients")).not.toBeNull(); // … and the devices table is the page behind it
+    });
+
+    it("with ≥1 device and empty traffic rows keeps the old sentence and shows no CTA", async () => {
+        const laptop: ClientRow = { clientId: "c-laptop", name: "laptop", nodeIdHex: "aa01bb02", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z" };
+        const { view } = await renderAuthed({ "/api/clients": { clients: [laptop] }, "/api/dashboard": DASHBOARD_EMPTY });
+        const root = view.container;
+        const hint = root.querySelector("#traffic-empty");
+        expect(hint?.textContent).toBe("no traffic has been relayed for these months yet.");
+        expect(hint?.querySelector("button")).toBeNull();
+        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard");
     });
 });

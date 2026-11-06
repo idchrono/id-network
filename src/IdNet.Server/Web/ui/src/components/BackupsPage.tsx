@@ -25,6 +25,19 @@ const snapshotOf = (d: BackupsResponse): FormFields => ({
 const sameFields = (a: FormFields, b: FormFields): boolean =>
     a.enabled === b.enabled && a.intervalHours === b.intervalHours && a.keep === b.keep && a.directory === b.directory;
 
+// Plan #82 item 5: inline human validation BEFORE the PATCH — the inputs' min/max don't fire outside a <form>, so
+// out-of-range values used to reach BackupService.UpdateConfig and come back as a developer-toned 400 ("intervalHours
+// must be 1..8760, got 0"). Same bounds in operator words; returns "" when the form can be saved.
+const validateSettings = (f: FormFields): string => {
+    const interval = Number(f.intervalHours);
+    if (!Number.isInteger(interval) || interval < 1 || interval > 8760) return "interval must be a whole number of hours, 1 to 8760";
+    const keep = Number(f.keep);
+    if (!Number.isInteger(keep) || keep < 1 || keep > 100) return "keep must be a whole number of archives to keep, 1 to 100";
+    const dir = f.directory.trim();
+    if (dir !== "" && !/^(?:[a-z]:)?[\\/]/i.test(dir)) return "directory must be empty or an absolute path, e.g. /srv/backups";
+    return "";
+};
+
 export default function BackupsPage() {
     const { api, toast, store, loadBackups } = useAdmin();
     const ask = useConfirm();
@@ -57,7 +70,7 @@ export default function BackupsPage() {
     return (
         <Card page>
             <h2>backups</h2>
-            <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation (the deploy script), not this ui — the server keeps writing the very files a restore overwrites.</p>
+            <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation, not this ui — the server keeps writing the very files a restore overwrites. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span> — it stops the service, safety-copies the data dir, extracts the archive, fixes ownership and restarts.</p>
             <Checkbox checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
                 {" run scheduled backups"}
             </Checkbox>
@@ -85,7 +98,10 @@ export default function BackupsPage() {
                             },
                             (e: Error) => {
                                 setErr(e.message);
-                                setCreating(false);
+                                // A 409 "a backup is already running" says a backup IS running — keep the button disabled
+                                // through it; the next running:false payload (a loadBackups() refresh, a completed SSE
+                                // frame) clears it. Any other failure may re-enable the button.
+                                if (!e.message.includes("already running")) setCreating(false);
                             },
                         );
                     }}
@@ -97,6 +113,11 @@ export default function BackupsPage() {
                     disabled={saving}
                     onClick={() => {
                         setErr("");
+                        const problem = validateSettings(form);
+                        if (problem) {
+                            setErr(problem); // plain words, before the round trip — the PATCH would only echo the server's 400
+                            return;
+                        }
                         const body = {
                             enabled: form.enabled,
                             intervalHours: parseInt(form.intervalHours, 10),

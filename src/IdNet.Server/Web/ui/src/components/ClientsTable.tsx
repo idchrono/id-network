@@ -3,16 +3,18 @@
 // Plan #81 item 7: presence events are the freshness source, so while the SSE stream is down that same 30 s tick also
 // refetches the rows and the status cells say "stale" until a refetch lands — the table never asserts "online" on data
 // older than the poll interval. Plan #81 item 4: a device that has never joined gets "regenerate join link" next to revoke.
+// Plan #82 items 1-2: the never-joined row reads "waiting to join" instead of the misleading "offline", and the zero-device
+// empty state carries the "+ add device" button itself rather than pointing at the head button.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Dot, EmptyState, fmtBytes, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
-import { DeviceAddedCard } from "./AddDeviceFlow";
+import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
 
 export default function ClientsTable() {
-    const { store, loadClients } = useAdmin();
+    const { store, loadClients, openModal } = useAdmin();
     // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching —
     // and plan #81 item 7, refetch while the presence stream is down: after a gateway drop nothing invalidates the
     // cache anymore, so this tick is the only freshness left. One request per tick (inFlight), none while the tab is
@@ -51,8 +53,13 @@ export default function ClientsTable() {
                     {visible.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>
+            {/* plan #82 item 2: the textual pointer at the head button became the button itself — clicking runs the
+                exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated). */}
             <EmptyState id="clients-empty" className={visible.length > 0 ? "hidden" : undefined}>
-                no devices in this network yet — use "+ add device" to generate a config.
+                no devices in this network yet.{" "}
+                <Button variant="primary" onClick={() => openModal("add-device", <AddDeviceCard />)}>
+                    + add device
+                </Button>
             </EmptyState>
         </Card>
     );
@@ -83,6 +90,9 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
             toast((e as Error).message, true); // 404/409 carry the server's own explanation — the same sticky error toast revoke uses
         }
     };
+    // plan #82 item 1: the data for the distinction lives in every row (types.ts) — never seen AND not online is a
+    // device that was added but never came up, not one that is merely switched off.
+    const waiting = c.lastSeenUtc == null && !c.online && !c.revoked;
     return (
         <Tr className={c.revoked ? "revoked" : undefined}>
             <Td label="name" className="name">
@@ -107,8 +117,18 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                     // plan #66 P3: the ●/○ glyph span becomes the kit CSS disc with the state word beside it (accepted look change).
                     // plan #81 item 7: while the stream is down and the rows predate the poll interval the state word carries
                     // the warn "stale" marker (task 06's #dash-stale/#mesh-stale idiom) — the number is kept, but it stops pretending.
+                    // plan #82 item 1: a row that was never seen renders a "waiting to join" Badge beside the Dot instead of
+                    // "offline" — added but never connected is a different state with a different next step. The wording stays
+                    // honest (risk note): it never claims the one-time join link still works.
                     <>
-                        <Dot state={c.online ? "on" : "off"} /> {c.online ? "online" : "offline"}
+                        <Dot state={c.online ? "on" : "off"} />{" "}
+                        {waiting ? (
+                            <Badge title="this device was added but has never connected to the network">waiting to join</Badge>
+                        ) : c.online ? (
+                            "online"
+                        ) : (
+                            "offline"
+                        )}
                         {stale && (
                             <span className="warn" title="the presence stream is down and a poll is overdue — this state is from the last successful fetch">
                                 {" "}
