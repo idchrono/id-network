@@ -61,11 +61,13 @@ describe("import-only profiles in the web UI", () => {
     expect(document.querySelector("#f-server-key")?.textContent).toBe("— (outdated config: import a fresh one)");
   });
 
-  it("the profiles table marks a keyed profile and its hint names the server key, not a network secret", async () => {
+  it("the profiles table marks a keyed profile; the page names the server key, never a network secret", async () => {
     stubServer({ "/api/profiles": PROFILES });
     const { view } = await renderAuthed();
     expect(view.container.querySelector('#profiles .prof-row [data-label="identity"]')?.textContent).toBe("server key");
-    expect(view.container.querySelector("#page-connection")?.textContent).toContain("the server's public key, so nothing else to distribute");
+    // plan #74: the table's bottom import Hint (which spelled out the server's public key wording) is gone with the duplication —
+    // what stays true is that the page never describes the identity as a network secret
+    expect(view.container.querySelector("#page-connection")?.textContent).not.toMatch(/network secret/i);
   });
 
   it("save sends PUT /api/profiles/{id} with exactly {name} — no POST — and the table reads the new name back", async () => {

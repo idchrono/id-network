@@ -24,9 +24,10 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
       <ConnectBar />
 
+      {/* plan #74: the profiles list comes first after the connect bar, the card below it — first paint shows the list above the fold */}
       <Section>
-        <ConnectionCard onImport={() => setModal({ kind: "import" })} />
         <ProfilesTable onEdit={(profile) => setModal({ kind: "profile", profile })} onImport={() => setModal({ kind: "import" })} />
+        <ConnectionCard onImport={() => setModal({ kind: "import" })} />
       </Section>
 
       {modal?.kind === "profile" && <ProfileModal profile={modal.profile} onClose={() => setModal(null)} />}

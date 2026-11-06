@@ -13,10 +13,10 @@
 // /api/apps is fetched once, the first time the Traffic rules sub-tab is actually shown (labels + the picker; a failed enumeration
 // leaves the ids without labels). Node options need `appExitNodes` (Linux cgroup v2, Android 10+) — else they are disabled with
 // `appExitNodesReason` (Android 8–9); "this device" needs `appLocal !== false` — else it is disabled and the host's `appLocalReason` shows
-// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert (dim MESH_ONLY_HINT, controls disabled, folding kept) in Mesh only. On a per-app tunnel
+// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert in Mesh only (plan #74: controls disabled, folding kept — the why is the page-level #routing-inert banner, no per-section copy). On a per-app tunnel
 // (Android: no per-destination routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next
 // connect would reach only the mesh — computed from the draft's EFFECTIVE view (activeAppGroups: the section switch and each group's), so
-// the warning shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badges;
+// the warning shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badge;
 // disabled while inert; no switch at all on the unavailable variant) switches the whole section, each header row its group
 // (AppGroupHeaderRow) — drafts saved by the bar. Off keeps every group and app stored and editable: #app-rules-off says so, an off
 // group's member rows are dimmed (tr.off).
@@ -27,7 +27,6 @@ import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppGroupDraft, AppsResponse } from "../../types";
 import { LOCAL_EXIT, SECTION_OFF_NOTE, activeAppGroups, appGatewayOptionIds, gatewayLabel, tunnelApps, unmatchedTarget } from "../../utils";
-import { MESH_ONLY_HINT } from "../connection/meshOnly";
 import AddAppModal from "./AddAppModal";
 import AppGroupHeaderRow from "./AppGroupHeaderRow";
 import NewAppGroupModal from "./NewAppGroupModal";
@@ -164,9 +163,14 @@ export default function AppGroupsEditor() {
         title={
           <>
             App rules
-            {/* when SAVED app-group edits take effect: Android at the next connect; Linux / macOS too for turning app groups on/off, live while on */}
-            <ApplyBadge kind="next-connect" />
-            {s.live && <ApplyBadge kind="live" />}
+            {/* when SAVED app-group edits take effect — exactly ONE badge per host (plan #74): Linux / macOS re-read the groups while the
+                section is on (edits reach new connections within seconds), so the live badge's wording carries the on/off-switch nuance;
+                everything else — Android bakes the rules at connect — keeps the next-connect wording */}
+            {s.live ? (
+              <ApplyBadge kind="live" wording="while app rules are on, saved edits reach new connections within seconds — switching the section on or off applies at the next connect" />
+            ) : (
+              <ApplyBadge kind="next-connect" />
+            )}
           </>
         }
         actions={
@@ -181,7 +185,7 @@ export default function AppGroupsEditor() {
           </>
         }
       >
-        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's badges */}
+        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's single badge */}
         <SettingLine className="section-switch">
           <Input
             type="checkbox"
@@ -194,11 +198,6 @@ export default function AppGroupsEditor() {
         </SettingLine>
         <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device — ahead of the domain rules</span>
       </SectionHead>
-      {inert && (
-        <p id="app-groups-inert" className="dim hint">
-          {MESH_ONLY_HINT}
-        </p>
-      )}
       {!s.appRulesEnabled && (
         <p id="app-rules-off" className="dim hint">
           {SECTION_OFF_NOTE}

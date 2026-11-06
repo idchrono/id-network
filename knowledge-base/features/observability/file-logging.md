@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
 sources:
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
@@ -108,7 +108,9 @@ sources:
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
-
+  - id: plan-74-dedupe-hints
+    resource: https://github.com/idchrono/id-network/issues/74
+    title: 'LogConsole: exclude + ci/re behind a collapsed "advanced" details (purely visual; kit LogConsole.css rule) and kit tab-bar horizontal scroll at 600–820px'
 ---
 
 # Purpose
@@ -384,8 +386,10 @@ hash or stored search is ignored; committed queries persist to localStorage per
 host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
 
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
-unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains/exclude
-inputs, ci + re toggles, time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
+unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains
+input, the exclude input + ci + re toggles behind a collapsed **"advanced"** `<details>` disclosure
+(`.log-console-advanced`, plan #74 — purely visual grouping: draft state, commit-on-submit, the `#/logs?q=…`
+hash serialization and the downloads' committed filters are untouched), time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
 now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, and — only where the host supplies a
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.

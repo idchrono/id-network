@@ -11,6 +11,12 @@
 .log-console-q, .log-console-exclude { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 3px 7px; font-size: 12.5px; }
 .log-console-q { width: 16em; }
 .log-console-exclude { width: 11em; }
+/* exclude + ci/re collapsed behind "advanced" (plan #74 task 03) — the details sits inline in the controls strip;
+   its summary is the dim disclosure label (marker kept, like the apps' details.hint), open children continue the row */
+.log-console-advanced { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.log-console-advanced > summary { cursor: pointer; color: var(--dim); font-size: 12.5px; }
+.log-console-advanced > summary:hover { color: var(--text); }
+.log-console-advanced[open] > summary { margin-right: 4px; }
 .log-console-dt { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 4px; padding: 2px 5px; font-family: var(--mono); font-size: 12px; }
 
 /* the time preset presets are the kit ChipGroup — button.chip in ui.css is the one chip look (plan #66 P6); the console adds no rules */

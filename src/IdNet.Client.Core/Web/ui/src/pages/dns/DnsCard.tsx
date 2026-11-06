@@ -33,6 +33,16 @@ export default function DnsCard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.routingRev]);
 
+  // The unsaved guard (plan #74): keep store.draftDirty.dns exactly "this form differs from the stored truth" on every
+  // edit, re-sync and save (the save's routing-patch lands mode/provider, making them equal). A preset stored in another
+  // case compares like presetOf normalizes it; a custom URL compares trimmed, as the save sends it.
+  const savedPreset = presetOf(s.dohProvider || "cloudflare");
+  const savedCustom = savedPreset === "custom" ? String(s.dohProvider || "") : "";
+  const dirty = mode !== s.dnsMode || preset !== savedPreset || (preset === "custom" && customUrl.trim() !== savedCustom);
+  useEffect(() => {
+    d({ type: "draft-dirty", key: "dns", dirty });
+  }, [d, dirty]);
+
   const save = async () => {
     const provider = preset === "custom" ? customUrl.trim() : preset;
     // the server validates mode + provider — an invalid pair is a 400 with its reason, nothing saved

@@ -2,7 +2,8 @@
 // after save (a 400 toast). Now the draft gates its own field — the first bad segment shows the server's exact refusal
 // wording under it (aria-invalid + input-error, the ExitRulesEditor convention), and the save button stays disabled so no
 // request that could 400 leaves the page. Driven through the real App: type, flag, fix, save — with the fetch mock
-// proving no PUT went out while the draft was invalid.
+// proving no PUT went out while the draft was invalid. Plan #74 added the new-rule-group modal here too: its name refusals
+// land under the name field (not below the buttons), and its hint no longer claims the capture list is "below".
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -120,5 +121,42 @@ describe("custom DoH URL draft", () => {
     fireEvent.click(saveBtn(c, "save-dns"));
     await waitFor(() => expect(routingPuts(fetchMock)).toHaveLength(1));
     expect(routingPuts(fetchMock)[0]).toEqual({ dnsMode: "direct-doh", dohProvider: "https://dns.example/dns-query" });
+  });
+});
+
+// Plan #74 (misc UI): the new-rule-group modal rejected the name INSIDE the .btns row, below the buttons. #ng-error now
+// sits under the name input it rejects — same id, same wording, driven through the real App like every case here.
+describe("new rule group modal name", () => {
+  it("empty and duplicate names show the refusal directly under the name input (not in the .btns row); the hint no longer says Capture is “below”; a fresh name creates", async () => {
+    stubServer({
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [] } },
+    });
+    history.replaceState(null, "", "/#/routing");
+    const { view } = await renderAuthed();
+    const c = view.container;
+    fireEvent.click(c.querySelector("#new-group")!);
+    const dlg = document.querySelector('[role="dialog"]')!;
+
+    fireEvent.click(dlg.querySelector("#ng-save")!); // empty name
+    const err = dlg.querySelector("#ng-error")!;
+    expect(err.textContent).toBe("give the group a name");
+    expect(err.closest(".btns")).toBeNull(); // no longer the buttons' row…
+    expect(err.previousElementSibling).toBe(dlg.querySelector("#ng-name")); // …now the line right under the name input
+
+    fireEvent.change(dlg.querySelector("#ng-name")!, { target: { value: " g " } });
+    fireEvent.click(dlg.querySelector("#ng-save")!);
+    expect(dlg.querySelector("#ng-error")!.textContent).toBe("a group named “g” already exists"); // case-insensitive, trimmed — like the server's check
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull(); // the modal stays open until the name is accepted
+
+    // the stale hint fix: the capture list is a sibling sub-tab now, so "below" is gone — the canonical "+ add rule" pointer stays
+    const hint = dlg.querySelector("p.dim.hint")!;
+    expect(hint.textContent).not.toMatch(/below/i);
+    expect(hint.textContent).toContain("Capture sub-tab");
+    expect(hint.textContent).toContain("“+ add rule” on its row");
+
+    fireEvent.change(dlg.querySelector("#ng-name")!, { target: { value: "Fresh" } });
+    fireEvent.click(dlg.querySelector("#ng-save")!);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect([...c.querySelectorAll<HTMLInputElement>("#exit-rules tr.er-group .er-gname")].map((i) => i.value)).toEqual(["G", "Fresh"]); // appended as a draft
   });
 });

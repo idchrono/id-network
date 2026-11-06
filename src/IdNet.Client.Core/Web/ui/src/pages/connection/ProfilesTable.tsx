@@ -1,12 +1,15 @@
-// The Connection card's profile table with edit/delete (the active profile carries the ● marker) and the import hint.
+// The profile table with edit/delete (the active profile carries the ● marker), rendered by ConnectionPage above the Connection card
+// since plan #74 so the list sits right below the connect bar.
 // A row is itself a button: click / Enter / Space picks that profile through the select's own path (useSelectProfile);
 // the row's edit/delete buttons (and keys pressed on them) never select it. With no profile at all (plan import-only-profiles #20: nothing
 // is seeded) the table gives way to #profiles-empty — the card's single first-run onboarding block (plan state-to-action #72): a "no
 // profiles yet" line naming where the one-time JSON comes from (the server's web UI, Add device) plus the one "import config" CTA opening
-// the same ImportModal; the card head's #import-cfg and the .conn-settings lines wait for the first profile.
+// the same ImportModal; the card head's #import-cfg and the .conn-settings lines wait for the first profile. Since plan #74 the table
+// carries no import hint of its own — the where-it-comes-from words live once, in the onboarding block, and the non-empty entry point is
+// just the card head's #import-cfg.
 import type { KeyboardEvent, MouseEvent } from "react";
 import { useClient } from "../../client";
-import { Badge, Button, EmptyState, Hint, IconButton, PencilIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
+import { Badge, Button, EmptyState, IconButton, PencilIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
 import type { Profile } from "../../types";
@@ -88,14 +91,6 @@ export default function ProfilesTable({ onEdit, onImport }: { onEdit: (profile: 
             ))}
           </Table>
         </TableWrap>
-      )}
-      {/* the same where-it-comes-from words live inside the onboarding block above, so the collapsible hint only joins once the
-          table does — repeating it there would just say the first-run sentence twice (plan state-to-action #72) */}
-      {s.profiles.length > 0 && (
-        <Hint>
-          "import config" takes the one-time JSON the server's web UI generates (Add device) — it carries the device key +
-          the server's public key, so nothing else to distribute.
-        </Hint>
       )}
     </>
   );

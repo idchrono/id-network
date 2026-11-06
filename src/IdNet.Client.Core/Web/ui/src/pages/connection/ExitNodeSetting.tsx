@@ -7,12 +7,14 @@
 // "applies at the next connect" instead (the select thunk toasts that). Mesh only — no line, the dim hint instead. The full
 // explanation lives in a collapsed Hint, not inline.
 // Plan exit-node-picker-in-connection-card: this was the separate Exit Node card (a section.card-block with its own .net-head and "Exit Node"
-// h2, pinned to column 2 of the wide grid). It is now a fragment ConnectionCard mounts as the last child of its .conn-settings, right
-// under Transport: a label.conn-setting "Exit node" wrapping #gateway-select (the label names the select — no aria-label of its own),
-// then #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines (like #route-mode-desc) and the Hint. No ApplyBadge:
-// the pick is live in a connected Full-tunnel session but next-connect on Android boundary crossings, so a fixed glyph would lie — the
-// status line and the toasts say which. It stays its own component with its own store subscription (the state frame) and ConnectionCard
-// mounts it memo()'d, so the card's 1 Hz DNS-mode line never re-renders it and a state frame never re-renders the card.
+// h2, pinned to column 2 of the wide grid), then a single .conn-settings line. Plan #74 (dedupe-hints-glossary-hierarchy) splits the one
+// component in two by its `part` prop, mounted and memo()'d separately: "picker" is the label.conn-setting "Exit node" row wrapping
+// #gateway-select (the label names the select — no aria-label of its own), rendered inside #connect-bar next to the primary action, with
+// the Mesh-only replacement hint staying with it; "status" is #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines
+// (like #route-mode-desc) plus the explanatory Hint, still in the Connection card's .conn-settings. Each mount keeps the same store
+// subscription (the state frame) and its host memo()'s it, so the card's 1 Hz DNS-mode line never re-renders the status lines, a bar
+// frame reaches only what it changed, and a state frame never re-renders the card. No ApplyBadge: the pick is live in a connected
+// Full-tunnel session but next-connect on Android boundary crossings, so a fixed glyph would lie — the status line and the toasts say which.
 import { EmptyState, Hint, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -22,7 +24,7 @@ import { MESH_ONLY_HINT } from "./meshOnly";
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
 const TITLE = "Full tunnel: where unmatched traffic goes — traffic no app group or domain rule claims";
 
-export default function ExitNodeSetting() {
+export default function ExitNodeSetting({ part }: { part: "picker" | "status" }) {
   const { d, api, toast, selectGateway } = useClient();
   const s = useStore((x) => ({ st: x.st, routeMode: x.routeMode, exitDefault: x.exitDefault }), shallowEqual);
 
@@ -59,13 +61,14 @@ export default function ExitNodeSetting() {
     await selectGateway(def);
   };
 
-  // mesh only: no Exit node line, the dim hint takes its place under Transport — the stored target is untouched and reappears with Full tunnel
+  // mesh only: no Exit node line, the dim hint takes the picker's place and stays with it in the connect bar (plan #74) —
+  // the stored target is untouched and reappears with Full tunnel; nothing of the status half renders then either
   if (meshOnlySet) {
-    return <p className="dim hint">{MESH_ONLY_HINT}</p>;
+    return part === "picker" ? <p className="dim hint">{MESH_ONLY_HINT}</p> : null;
   }
 
-  return (
-    <>
+  if (part === "picker") {
+    return (
       <label htmlFor="gateway-select" className="conn-setting" title={TITLE}>
         Exit node{" "}
         <Select id="gateway-select" value={target} onChange={(e) => void pickTarget(e.target.value)}>
@@ -93,6 +96,11 @@ export default function ExitNodeSetting() {
           )}
         </Select>
       </label>
+    );
+  }
+
+  return (
+    <>
       {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines like #route-mode-desc */}
       <p id="gateway-status" className="dim hint mono">
         {gatewayStatus}

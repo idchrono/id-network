@@ -1,16 +1,16 @@
 // The Statistics page (old #page-statistics): live 6-second-average speed, the session's traffic, the on-disk lifetime
 // totals, and the control-link drop history (reason + how long it was up before / down after). Pure derived rendering
-// from the 1 Hz SSE stats frame — app.js's renderStats, minus the DOM poking — plus the last minute's sparkline.
-import { Button, EmptyState, Section, SectionHead, Sparkline, StatTile, Table, TableWrap, Td, Tr, fmtBytes, fmtRate, useConfirm } from "@idnet/ui";
+// from the 1 Hz SSE stats frame — app.js's renderStats, minus the DOM poking. Plan #74: no live sparkline here any more
+// (it duplicated the hero's — the hero keeps the one), and the all-time journal renders as a short labelled line stack.
+import { Button, EmptyState, Section, SectionHead, StatTile, Table, TableWrap, Td, Tr, fmtBytes, fmtRate, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { useStore } from "../store";
-import { fmtDur, fmtTime, rateSparkProps } from "../utils";
+import { fmtDur, fmtTime } from "../utils";
 
 export default function StatisticsPage({ hidden }: { hidden: boolean }) {
   const { api, toast } = useClient();
   const ask = useConfirm();
   const st = useStore((x) => x.stats);
-  const spark = rateSparkProps(useStore((x) => x.rateHistory)); // the same ring the hero's spark follows (the page re-flows on stats frames anyway)
   const sess = st?.session || null;
   const c = st?.cumulative || {};
   const drops = st?.drops || [];
@@ -25,11 +25,19 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
     0,
   );
 
-  const cumLine = st
-    ? `all time: ↓ ${fmtBytes(c.rxBytes)} · ↑ ${fmtBytes(c.txBytes)} · ${((c.rxPackets || 0) + (c.txPackets || 0)).toLocaleString()} pkts` +
-      ` · ${c.sessions || 0} session(s) · ${c.controlDrops || 0} control drop(s) · ${loss.toLocaleString()} lost (local)` +
-      (sess ? ` · wire ↓ ${fmtBytes(sess.udpRxBytes)} / ↑ ${fmtBytes(sess.udpTxBytes)}` : "")
-    : "";
+  // The all-time journal as a short labelled stack (plan #74: the audit's "one mono #cum-line wall") — one metric per
+  // labelled line, every value of the old single line kept. The #cum-line anchor survives around the rows.
+  const cumLines: [string, string][] = st
+    ? [
+        ["all-time ↓", fmtBytes(c.rxBytes)],
+        ["all-time ↑", fmtBytes(c.txBytes)],
+        ["all-time packets", ((c.rxPackets || 0) + (c.txPackets || 0)).toLocaleString()],
+        ["sessions", String(c.sessions || 0)],
+        ["control drops", String(c.controlDrops || 0)],
+        ["lost (local)", loss.toLocaleString()],
+        ...(sess ? ([["wire ↓ (session)", fmtBytes(sess.udpRxBytes)], ["wire ↑ (session)", fmtBytes(sess.udpTxBytes)]] as [string, string][]) : []),
+      ]
+    : [];
 
   const clearStats = async () => {
     if (!(await ask({ title: "Clear statistics", message: "reset all-time statistics?", confirmLabel: "reset", danger: true }))) return;
@@ -65,7 +73,6 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
             {st ? (sess ? "up " + fmtDur(sess.uptimeSec) : "tunnel down") : ""}
           </span>
         </div>
-        {spark && <Sparkline className="st-spark" {...spark} />}
         {noSessionsYet ? (
           <EmptyState id="stats-empty">no sessions yet — the traffic tiles fill in once the first session has run.</EmptyState>
         ) : (
@@ -77,9 +84,13 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
             <StatTile label="packets ↑" value={sess ? sess.txPackets.toLocaleString() : "—"} valueId="st-tx-pkts" />
           </div>
         )}
-        <p id="cum-line" className="dim mono">
-          {cumLine}
-        </p>
+        <div id="cum-line" className="dim mono">
+          {cumLines.map(([label, value]) => (
+            <div key={label}>
+              <span>{label}</span> <span>{value}</span>
+            </div>
+          ))}
+        </div>
         <TableWrap>
           <Table id="drops" className={drops.length ? undefined : "hidden"} columns={["time", "reason", "was up", "down for", "attempt"]}>
             {drops

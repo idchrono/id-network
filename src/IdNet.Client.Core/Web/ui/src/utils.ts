@@ -97,10 +97,16 @@ export function unmatchedTarget(exitDefault: string | null | undefined): string 
   return exitDefault || AUTO_TARGET;
 }
 
-// The words for an unmatched-traffic target: "auto", "this device (direct)" for the local sentinel, else the node's label.
+// The canonical option labels of the exit-node pickers (plan #74 glossary sweep): defined ONCE here and shared by every picker,
+// mirror, mirror column and status line — grep-anchored by __tests__/glossary-sweep.test.tsx, which also pins the retired forms
+// ("this device (own internet)", bare "auto" / "auto-pick" as option words) out of the rendered pages.
+export const AUTO_OPTION_LABEL = "auto (first available)"; // the unset target: the engine picks the first available exit-node
+export const LOCAL_OPTION_LABEL = "this device (direct)"; // the LOCAL_EXIT sentinel in every picker and mirror
+
+// The words for an unmatched-traffic target: AUTO_OPTION_LABEL, LOCAL_OPTION_LABEL for the local sentinel, else the node's label.
 export function unmatchedTargetLabel(id: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
-  if (id === AUTO_TARGET) return "auto";
-  return id === LOCAL_EXIT ? "this device (direct)" : gatewayLabel(id, gateways);
+  if (id === AUTO_TARGET) return AUTO_OPTION_LABEL;
+  return id === LOCAL_EXIT ? LOCAL_OPTION_LABEL : gatewayLabel(id, gateways);
 }
 
 // Can this host send unmatched traffic out its own internet? Per-destination routing (desktop) or a per-app tunnel (Android, where
@@ -126,7 +132,7 @@ export function nextUid(): string {
 }
 
 export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: string | null }[] | null | undefined): string {
-  if (nodeId === LOCAL_EXIT) return "this device (own internet)";
+  if (nodeId === LOCAL_EXIT) return LOCAL_OPTION_LABEL;
   const g = (gateways || []).find((x) => x.nodeId === nodeId);
   return g ? (g.name || String(nodeId).slice(0, 8)) : String(nodeId).slice(0, 12) + "…"; // unknown id: short form
 }
@@ -319,7 +325,7 @@ export function checkResultLine(
     const group = rules[match.ruleIndex]?.group;
     return `rule #${match.ruleIndex + 1}${group ? ` (group ${group})` : ""} → ${match.gateway ? gatewayLabel(match.gateway, gateways) : "?"}`;
   }
-  return def ? `no rule → default ${gatewayLabel(def, gateways)}` : "no rule → auto-pick";
+  return def ? `no rule → default ${gatewayLabel(def, gateways)}` : `no rule → ${AUTO_OPTION_LABEL}`;
 }
 
 // ---- apply semantics -------------------------------------------------------------------------
@@ -371,6 +377,20 @@ export function isAppGroupsDirty(s: Pick<Store, "appGroups" | "exitSaved" | "app
 
 export function appGroupsEdited(s: Pick<Store, "appGroups" | "exitSaved">): boolean {
   return !sameAppGroups(s.appGroups, s.exitSaved.appGroups);
+}
+
+// The honest unsaved guard (plan #74): the Traffic rules working set OR any of the three card-local text drafts the
+// cards track in store.draftDirty (Local subnets / Advertised LANs / DNS) differs from the stored truth. A reload
+// silently loses all four — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
+export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
+  const { localSubnets, advertisedLans, dns } = s.draftDirty;
+  return isTrafficDirty(s) || localSubnets || advertisedLans || dns;
+}
+
+// Is a CIDR text draft (Local subnets / Advertised LANs) a change from the stored list? Parsed exactly as the card's
+// save parses it — same values in any spacing/order of commas is the same save body, so it is not dirty.
+export function cidrDraftDirty(draft: string, stored: readonly string[]): boolean {
+  return draft.split(",").map((x) => x.trim()).filter(Boolean).join(",") !== stored.join(",");
 }
 
 // The SAVED domain rules that apply (plan traffic-rules-switches — RoutingSettings.AppliedRules mirrored): none while the saved Domain

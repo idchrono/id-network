@@ -45,6 +45,18 @@ it("a session has run: the tiles render as today — '—' values while the tunn
   expect(c.querySelector("#stats-empty")).toBeNull();
   for (const id of TILE_IDS) expect(c.querySelector(id)!.textContent).toBe("—");
   expect(c.querySelector("#st-uptime")!.textContent).toBe("tunnel down"); // the down state stays explained there
+  // plan #74: the all-time journal is a short labelled stack inside the #cum-line anchor — one labelled line per
+  // metric, every old value reachable (the wire lines appear only while a session runs, like the old single line).
+  const cum = c.querySelector("#cum-line")!;
+  const rows = [...cum.querySelectorAll(":scope > div")];
+  expect(rows.map((d) => d.textContent)).toEqual([
+    "all-time ↓ 4.0 KB",
+    "all-time ↑ 2.0 KB",
+    "all-time packets 82",
+    "sessions 1",
+    "control drops 0",
+    "lost (local) 0",
+  ]);
 });
 
 it("the first session is live before the journal counts it: the tiles show its live values", async () => {

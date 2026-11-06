@@ -5,7 +5,7 @@ import { ApplyBadge, Button, Hint, Input, Section, SectionHead } from "@idnet/ui
 import { useClient } from "../../client";
 import { useRoutingPut } from "../../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../../store";
-import { validateCidrList } from "../../utils";
+import { cidrDraftDirty, validateCidrList } from "../../utils";
 
 export default function LocalSubnetsCard() {
   const { d } = useClient();
@@ -18,6 +18,13 @@ export default function LocalSubnetsCard() {
     setDraft(s.localSubnets.join(", "));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.routingRev]);
+
+  // The unsaved guard (plan #74): keep store.draftDirty.localSubnets exactly "this draft differs from the stored truth" —
+  // the comparison runs on every edit, re-sync and save (the save's routing-patch lands the typed list, making it equal).
+  const dirty = cidrDraftDirty(draft, s.localSubnets);
+  useEffect(() => {
+    d({ type: "draft-dirty", key: "localSubnets", dirty });
+  }, [d, dirty]);
 
   const save = async () => {
     const list = draft.split(",").map((x) => x.trim()).filter(Boolean);

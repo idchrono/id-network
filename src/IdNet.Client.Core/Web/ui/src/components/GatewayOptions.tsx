@@ -4,7 +4,7 @@
 // (controlled by the store), like every React select — the option list is pure presentation. AppGatewayOptions is the app-group
 // twin (plan traffic-rules-app-groups), gated by the app capabilities instead of per-destination routing.
 import type { ExitRule, GatewayInfo, PlatformInfo } from "../types";
-import { LOCAL_EXIT, gatewayLabel, gatewayOptionIds } from "../utils";
+import { LOCAL_EXIT, LOCAL_OPTION_LABEL, gatewayLabel, gatewayOptionIds } from "../utils";
 
 export interface GatewayOption {
   id: string;
@@ -31,7 +31,7 @@ export function LocalExitOption({
       disabled={!supported}
       title={supported ? undefined : platform?.localExitReason || "not supported on this OS"}
     >
-      {supported ? "this device (own internet)" : "this device (own internet) — not available here"}
+      {supported ? LOCAL_OPTION_LABEL : `${LOCAL_OPTION_LABEL} — not available here`}
     </option>
   );
 }
@@ -67,7 +67,7 @@ export function AppGatewayOptions({ platform, gwOpts, current }: { platform?: Pl
         </option>
       )}
       <option value={LOCAL_EXIT} disabled={platform?.apps !== true || localOff} title={localTitle}>
-        {localOff ? "this device (own internet) — not available here" : "this device (own internet)"}
+        {localOff ? `${LOCAL_OPTION_LABEL} — not available here` : LOCAL_OPTION_LABEL}
       </option>
       {gwOpts.map((o) => (
         <option key={o.id} value={o.id} disabled={!nodesOk} title={nodesOk ? undefined : nodesWhy}>

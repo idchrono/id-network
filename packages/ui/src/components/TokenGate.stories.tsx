@@ -5,7 +5,9 @@ import { Sample } from "../story-support";
 // The token gate of both SPAs (plan #66 P6): the card asking for the per-run token. Every
 // difference is a prop — the `subtitle`/`tokenPlaceholder` copy, the optional TOTP code slot
 // (`requireCode`) and the host's verbatim `error` line. Enter submits the form (implicit
-// submission). Check the prop states below under both toolbar themes.
+// submission). The submit button reads "Sign in" in both SPAs — the gate authenticates, it
+// connects nothing (plan #74 glossary sweep; it used to say "Connect"). Check the prop states
+// below under both toolbar themes.
 const meta = {
   title: "ui/TokenGate",
   component: TokenGate,

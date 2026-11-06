@@ -62,7 +62,9 @@ describe("exit-rules editor", () => {
     act(() => toggles()[0].click()); // folding stays available either way
     expect(patterns().every((i) => i.disabled === off)).toBe(true);
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.disabled).toBe(off);
-    expect(c.querySelector("#exit-rules-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
+    // plan #74: the hint left the section — the one page-level #routing-inert banner carries it now
+    expect(c.querySelector("#exit-rules-inert")).toBeNull();
+    expect(c.querySelector("#routing-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
   });
 
   // plan traffic-rules-switches: the read-only unmatched-traffic mirror left this section for the top of the sub-tab (above App rules) —
@@ -312,25 +314,32 @@ describe("capture target picker", () => {
     expect((view.container.querySelector("#capture-target-note") as HTMLElement).textContent).toContain("gw1"); // …the picked group's exit-node shows in the note instead
   });
 
-  it("add selected with zero groups toasts 'create a group first' and appends nothing", async () => {
+  it("zero groups: no target select at all — a 'create a group in Domain rules →' control replaces it, add stays disabled (plan #74)", async () => {
     fetchMock = stubServer({ "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [] } }, "/api/domains": { domains: [
       { domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "(?:^|\\.)x\\.example\\.com$", domainGroup: "example.com", groupSuggestedPattern: "(?:^|\\.)example\\.com$" },
-    ] } }); // a captured family is available to select — the guard must still fire on the missing GROUP, not on an empty selection
+    ] } }); // a captured family is available to select — what is missing is the GROUP, and now the UI says so up front
     const { view } = await openRouting();
 
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click());
     await settle();
     expect(view.container.querySelectorAll("#capture-table .cap-check")).toHaveLength(1); // sanity: the family row rendered…
-    const sel = view.container.querySelector<HTMLSelectElement>("#capture-group")!;
-    expect(sel.options.length).toBe(0); // …but there is nothing to pick — no groups yet
+    expect(view.container.querySelector("#capture-group")).toBeNull(); // …but with zero groups there is NO empty select any more…
+    expect(view.container.querySelector("#capture-target-note")).toBeNull(); // …and no gateway note either
 
-    act(() => (view.container.querySelectorAll<HTMLInputElement>(".cap-gcheck")[0] as HTMLInputElement).click()); // check the family…
-    act(() => (view.container.querySelector("#capture-add") as HTMLButtonElement).click()); // …and add it anyway
+    const link = view.container.querySelector("#capture-create-group") as HTMLButtonElement;
+    expect(link.textContent).toContain("create a group in Domain rules →"); // the control is the UI's word — App's "create a group first" toast guard stays only for the stale-pick case
+
+    act(() => (view.container.querySelectorAll<HTMLInputElement>(".cap-gcheck")[0] as HTMLInputElement).click()); // select the family…
+    expect((view.container.querySelector("#capture-add") as HTMLButtonElement).disabled).toBe(true); // …and "add selected" is disabled — nothing to add to, so the toast is unreachable
+
+    act(() => link.click()); // the control rides the store's own sub-tab path, exactly like the NavBar
     await settle();
+    expect((view.container.querySelector('[data-routing-sub="rules"]') as HTMLButtonElement).getAttribute("aria-selected")).toBe("true"); // Traffic rules is the active sub-tab…
+    expect(view.container.querySelector("#routing-panel-rules")!.className).not.toContain("hidden"); // …its panel visible…
+    expect(view.container.querySelector("#routing-panel-capture")!.className).toContain("hidden"); // …and Capture's hidden
 
-    expect(document.body.textContent).toContain("create a group first"); // the guard's toast — nothing was appended or saved…
     const puts = fetchMock.mock.calls.filter(([path, init]) => path === "/api/routing" && (init?.method ?? "GET") !== "GET");
-    expect(puts).toHaveLength(0); // …no PUT left the browser…
-    expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // …and no row appeared in the editor either — the selection is kept for when a group exists
+    expect(puts).toHaveLength(0); // …nothing was appended or saved anywhere — the selection is kept for when a group exists
+    expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // …and the rule editor is still empty
   });
 });

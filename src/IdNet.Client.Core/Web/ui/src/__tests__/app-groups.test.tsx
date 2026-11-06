@@ -158,7 +158,7 @@ describe("Traffic rules → app groups: capability gating", () => {
     expect(sel.value).toBe("");
     expect(options(sel)).toEqual([
       ["", "follow the Connection page target", false], // the one way into the tunnel here — selectable
-      ["local", "this device (own internet)", false],
+      ["local", "this device (direct)", false],
       ["gw1", "frankfurt", true],
       ["gw2", "amsterdam", true],
     ]);
@@ -182,17 +182,19 @@ describe("Traffic rules → app groups: capability gating", () => {
     expect(puts(r.fetchMock)).toEqual([]);
   });
 
-  it("linux: no outside-the-tunnel note and never the Android warning; next-connect AND live badges", async () => {
+  it("linux: no outside-the-tunnel note and never the Android warning; ONE live apply badge", async () => {
     const { c } = await openTraffic(LINUX, routing(BASE_APP_GROUPS, {}, "local"));
     expect(row(c, "Local").querySelector(".ag-local-note")).toBeNull(); // Linux "this device" apps still reach the mesh
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
-    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect", "live"]);
+    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: one badge per host on the App rules head
     expect(c.querySelector("#routing-panel-rules")!.textContent).toContain("idnet-client-linux run <id>");
   });
 
   it("mesh only: every app-group control is inert with the mesh-only hint; folding still works", async () => {
     const { c } = await openTraffic(LINUX, routing(BASE_APP_GROUPS, { routeMode: "mesh" }));
-    expect(c.querySelector("#app-groups-inert")!.textContent).toBe(MESH_ONLY_HINT);
+    // plan #74: the hint moved out of the section — one page-level #routing-inert banner carries it
+    expect(c.querySelector("#app-groups-inert")).toBeNull();
+    expect(c.querySelector("#routing-inert")!.textContent).toBe(MESH_ONLY_HINT);
     for (const id of ["#new-app-group", "#add-app"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(true);
     expect(nameInput(c, "Browsers").disabled).toBe(true);
     expect(gwSelect(c, "Browsers").disabled).toBe(true);
@@ -232,7 +234,7 @@ describe("Traffic rules → app groups: editing drafts", () => {
     const dlg = dialog()!;
     expect(dlg.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe("gw1"); // the first node (no live pick)
     expect(options(dlg.querySelector<HTMLSelectElement>("#nag-gateway")!)).toEqual([
-      ["local", "this device (own internet)", false],
+      ["local", "this device (direct)", false],
       ["gw1", "frankfurt", false],
       ["gw2", "amsterdam", false],
     ]); // a host that picks a node per app never offers "not chosen" for a NEW group
@@ -241,6 +243,10 @@ describe("Traffic rules → app groups: editing drafts", () => {
     fireEvent.change(dlg.querySelector("#nag-name")!, { target: { value: " browsers " } });
     act(() => (dlg.querySelector("#nag-save") as HTMLButtonElement).click());
     expect(dlg.querySelector("#nag-error")!.textContent).toBe("an app group named “browsers” already exists"); // case-insensitive, like the server
+    // plan #74: the refusal sits under the name field it rejects — directly below the input, no longer in the .btns row
+    const nagErr = dlg.querySelector("#nag-error")!;
+    expect(nagErr.closest(".btns")).toBeNull();
+    expect(nagErr.previousElementSibling).toBe(dlg.querySelector("#nag-name"));
     fireEvent.change(dlg.querySelector("#nag-name")!, { target: { value: "Work" } });
     fireEvent.change(dlg.querySelector("#nag-gateway")!, { target: { value: "gw2" } });
     act(() => (dlg.querySelector("#nag-save") as HTMLButtonElement).click());
@@ -272,7 +278,7 @@ describe("Traffic rules → app groups: editing drafts", () => {
   it("gateway: the select offers this device and the nodes — incl. an offline node an app group names — and changes the draft", async () => {
     const { c } = await openTraffic(LINUX, routing([...BASE_APP_GROUPS, { name: "Away", gateway: "gw9deadbeef", apps: [] }]));
     expect(options(gwSelect(c, "Browsers"))).toEqual([
-      ["local", "this device (own internet)", false],
+      ["local", "this device (direct)", false],
       ["gw1", "frankfurt", false],
       ["gw2", "amsterdam", false],
       ["gw9deadbeef", "gw9deadbeef…", false], // offline, still renderable and selectable
@@ -540,7 +546,7 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
     const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
     const sel = gwSelect(c, "Browsers");
     expect(options(sel)).toEqual([
-      ["local", "this device (own internet) — not available here", true],
+      ["local", "this device (direct) — not available here", true],
       ["gw1", "frankfurt", false],
       ["gw2", "amsterdam", false],
     ]);
@@ -566,7 +572,7 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
     expect(gw.value).toBe("");
     expect(options(gw)).toEqual([
       ["", "follow the Connection page target", true],
-      ["local", "this device (own internet) — not available here", true],
+      ["local", "this device (direct) — not available here", true],
     ]);
   });
 
@@ -622,6 +628,26 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
       "App rules apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI tools can be added by path.",
     );
     expect(c.querySelector("#routing-panel-rules")!.textContent).not.toContain("idnet-client-linux run");
-    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect", "live"]);
+    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: one badge per host on the App rules head
+  });
+});
+
+// plan #74 (misc UI): the domain group header's ↑/↓ became the kit chevron IconButtons the member rows already use —
+// the aria-labels are the accessible names and they are UNCHANGED, so the a11y queries below (the same ones the
+// exit-rules suite uses for rule rows) keep finding and using them.
+describe("Domain rules group header reorder (plan #74)", () => {
+  const domainGroups = (c: HTMLElement) => [...c.querySelectorAll<HTMLInputElement>("#exit-rules tr.er-group .er-gname")].map((i) => i.value);
+
+  it("move up/down are chevron IconButtons with the unchanged accessible names, disabled at the edges; a click moves the whole block", async () => {
+    const two = routing(BASE_APP_GROUPS, { exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }, { name: "H", gateway: "gw2" }], rules: [] } });
+    const { c } = await openTraffic(LINUX, two);
+    const gUp = c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G up"]')!;
+    const gDown = c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G down"]')!;
+    expect(gUp.disabled).toBe(true); // first of the list: disabled at the edge, exactly as the ↑ did
+    expect(gUp.querySelector("svg")).not.toBeNull(); // the chevron glyph…
+    expect(gUp.querySelector(".btn-label")!.textContent).toBe("move group G up"); // …with the sr-only label, like the rule rows
+    fireEvent.click(gDown); // G moves below H — whole block, reducer unchanged
+    expect(domainGroups(c)).toEqual(["H", "G"]);
+    expect(c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G up"]')!.disabled).toBe(false); // now mid-list — both moves live
   });
 });

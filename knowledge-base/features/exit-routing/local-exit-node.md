@@ -4,7 +4,7 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
 sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
@@ -30,6 +30,9 @@ sources:
   - id: winnetconfig
     resource: src/IdNet.Core/Net/WinNetConfig.cs
     title: Windows per-/32 forward entries (IP Helper) + egress resolution
+  - id: plan-74-dedupe-hints
+    resource: https://github.com/idchrono/id-network/issues/74
+    title: 'Canonical "this device (direct)" label in every picker (utils.ts LOCAL_OPTION_LABEL); picker sits in the connect bar; host reason rides the single #routing-inert banner'
 ---
 
 # Purpose
@@ -71,7 +74,7 @@ The router's second job ([LAN access through an exit node](lan-subnet-access.md)
 
 # Interface & capability flag
 
-- UI: "this device" is a gateway choice in the rule rows, and "this device (direct)" is an option of the Connection page's Full-tunnel target picker (after "auto (first available)" and the nodes; auto is selected while the default is unset). A pick persists `ExitNodes.Default` (`null` = auto) before the live select. The read-only Routing mirror shows that target. The picker offers "this device" where `platform.localExit === true || platform.apps === true`; on Android (`localExit` false, apps true) it means "only the selected apps use the tunnel" and a live flip across it applies at the next connect. On a host without per-destination routing the Routing page's rule controls are disabled with `platform.localExitReason`. `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
+- UI: the `local` sentinel reads **"this device (direct)"** in every picker and mirror — the canonical `utils.ts` `LOCAL_OPTION_LABEL` (plan #74; the app/rule pickers used to say "this device (own internet)") — as a gateway choice in the rule and group rows, and as an option of the Full-tunnel target picker (the connect bar since plan #74) after "auto (first available)" (`AUTO_OPTION_LABEL`) and the nodes; auto is selected while the default is unset. A pick persists `ExitNodes.Default` (`null` = auto) before the live select. The read-only Routing mirror shows that target. The picker offers "this device (direct)" where `platform.localExit === true || platform.apps === true`; on Android (`localExit` false, apps true) it means "only the selected apps use the tunnel" and a live flip across it applies at the next connect. On a host without per-destination routing the Routing page's rule controls are disabled with `platform.localExitReason` — stated once in the page-level `#routing-inert` banner (plan #74). `/api/state.platform.{localExit,localExitReason}` carries the capability (same ask-don't-assume pattern as exit-node).
 - **Active-gateway reporting.** While the session's router actually runs LOCAL-default mode, `Engine.ActiveGatewayNodeId` reports the `"local"` sentinel itself — NOT a mesh node: it is gated on `LocalExitRouter.IsLocalDefault`, which flips only once the kernel has switched (a failed switch or an unsupported platform keeps reporting the real gateway, so `/api/state.activeGateway` never lies about where unmapped traffic leaves). A fresh state frame follows each async apply (`SelectGateway` live pick + policy hot-reload), so the Connection picker shows "this device" as selected as soon as the mode lands instead of reverting to a mesh node.
 - CLI: `exit-rules add local --pattern '…' --group <name>` / `default set local` work on every platform (the file is shared; `--group` is required on every add path and must name an existing group); `route-mode full` makes them apply. At connect time an unsupported OS logs its fallback instead of failing.
 - All three desktop platforms support it (plan desktop-platform-parity): Linux via ip-rules, macOS + Windows via per-/32 host routes. A platform without dynamic route management refuses by name (`LocalExitUnsupported`), and Android does. There a `local` target becomes a per-app tunnel (`AppsOnlyVpn`) when apps are selected, and with an empty list `DesktopApp.ConnectRouteMode` runs the session mesh only with a warning ([route modes](route-modes.md#connect-the-effective-mode)).

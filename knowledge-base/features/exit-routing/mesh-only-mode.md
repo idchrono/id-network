@@ -4,7 +4,7 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app groups and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
 sources:
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
@@ -114,9 +114,9 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 # UI (shared SPA, every platform)
 
-- Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), the first of the three stacked `.conn-settings` lines in the card below the hoisted connect bar. A pick is saved optimistically
+- Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), inside the card's closed "Advanced · applies at the next connect" `<details className="conn-advanced">` (folded together with the transport selector by plan #74; the whole block stays hidden while no profile exists). A pick is saved optimistically
   via `PUT /api/routing {routeMode: "mesh"}` and reverted on failure, with a toast saying it applies at the next connect ([route modes](route-modes.md#interface)).
-- While the stored mode is mesh: the Full-tunnel target picker (the card's third line, "Exit node", under Transport) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place under Transport (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Traffic rules (app groups and domain rules — the bar's Save disabled), DNS observation and Capture controls disable with the same hint; the App rules section shows `#app-groups-inert` with its add/remove/edit controls and its section and group on/off switches disabled (so are the Domain rules switches); the read-only "unmatched traffic →" line at the top of the sub-tab stays visible. Picking another mode restores exactly what was configured.
+- While the stored mode is mesh: the Full-tunnel target picker (the "Exit node" select in the hoisted connect bar since plan #74) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place in the bar (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Traffic rules (app groups and domain rules — the bar's Save disabled, its reason also a visible line under the bar, plan #74), DNS observation and Capture controls disable; the App rules add/remove/edit controls and the section and group on/off switches are disabled (so are the Domain rules switches) — since plan #74 the reason reads ONCE in the page-level `#routing-inert` banner (the `#app-groups-inert` and other per-section copies are gone); the read-only "unmatched traffic →" line at the top of the sub-tab stays visible. Picking another mode restores exactly what was configured.
 - The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the live session's mode differs from the one the next connect would run, a line
   (`#route-mode-pending`, "this session runs … — … applies at the next connect") explains that the session keeps the

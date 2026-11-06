@@ -31,37 +31,46 @@ function TrafficRulesBar() {
     if (ok) d({ type: "discard-exit-edits" });
   };
 
+  const meshSaveReason = "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them";
   return (
-    // card-head unification (kit SectionHead): title left, the sub-tab's only save / discard right
-    <SectionHead
-      id="traffic-rules-bar"
-      title={
-        <>
-          Traffic rules <ApplyBadge kind="on-save" />
-        </>
-      }
-      actions={
-        <>
-          {s.dirty && (
-            <Button id="discard-traffic-rules" variant="ghost" onClick={() => void discard()}>
-              discard
+    <>
+      {/* card-head unification (kit SectionHead): title left, the sub-tab's only save / discard right */}
+      <SectionHead
+        id="traffic-rules-bar"
+        title={
+          <>
+            Traffic rules <ApplyBadge kind="on-save" />
+          </>
+        }
+        actions={
+          <>
+            {s.dirty && (
+              <Button id="discard-traffic-rules" variant="ghost" onClick={() => void discard()}>
+                discard
+              </Button>
+            )}
+            <Button
+              id="save-traffic-rules"
+              variant="primary"
+              className={s.dirty ? "dirty" : undefined}
+              title={s.mesh ? meshSaveReason : s.dirty ? "unsaved changes" : "nothing to save"}
+              disabled={!s.dirty || s.mesh}
+              onClick={() => void saveTrafficRules()}
+            >
+              save
             </Button>
-          )}
-          <Button
-            id="save-traffic-rules"
-            variant="primary"
-            className={s.dirty ? "dirty" : undefined}
-            title={s.mesh ? "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them" : s.dirty ? "unsaved changes" : "nothing to save"}
-            disabled={!s.dirty || s.mesh}
-            onClick={() => void saveTrafficRules()}
-          >
-            save
-          </Button>
-        </>
-      }
-    >
-      <span className="dim">app rules first, then the domain rules — the rest goes to the target picked on the Connection page</span>
-    </SectionHead>
+          </>
+        }
+      >
+        <span className="dim">app rules first, then the domain rules — the rest goes to the target picked on the Connection page</span>
+      </SectionHead>
+      {/* plan #74: the Mesh-only block is a visible line under the bar, not only the tooltip (the tooltip stays) */}
+      {s.mesh && (
+        <p id="save-traffic-rules-reason" className="dim hint">
+          {meshSaveReason}
+        </p>
+      )}
+    </>
   );
 }
 

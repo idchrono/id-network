@@ -2,7 +2,8 @@
 // group header rows. Plan traffic-rules-switches: the readonly unmatched-traffic mirror (#exit-default) moved out of this section to the
 // top of the sub-tab (TrafficRulesPanel's UnmatchedTargetLine) — it is the fallback of App rules too; the target still feeds the test
 // field's dry-run check here. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
-// page's Routing mode) and are disabled with a dim hint in Mesh only (or on a host without per-destination routing). Plan
+// page's Routing mode) and are disabled in Mesh only or on a host without per-destination routing (plan #74: the reason is the
+// page-level #routing-inert banner, no per-section copy). Plan
 // traffic-rules-switches: the on/off is a DRAFT like everything else here: the head's #domain-rules-enabled ("on", applies live once saved; disabled while inert) switches the
 // whole section, and every group header row has its own switch (GroupHeaderRow). Off keeps the groups and rules stored, visible and
 // editable — #domain-rules-off says so, an off group's member rows are dimmed (tr.off) — but none of them matches once saved (the
@@ -61,10 +62,9 @@ export default function ExitRulesEditor() {
   const [testDomain, setTestDomain] = useState("");
 
   // Plan full-tunnel-app-domain-rules (generalizing plan mesh-only-mode): in Mesh only everything exit-routing/DNS-observation is
-  // inert — the engine ignores the rules and the observation wish. The controls disable (with the dim hint below) but NO stored
-  // value is dropped: picking Full tunnel again restores exactly what was configured.
-  const inertHint = routingInertHint(s.routeMode, s.platform);
-  const inert = inertHint !== null;
+  // inert — the engine ignores the rules and the observation wish. The controls disable (plan #74: the why is the page-level
+  // #routing-inert banner) but NO stored value is dropped: picking Full tunnel again restores exactly what was configured.
+  const inert = routingInertHint(s.routeMode, s.platform) !== null;
 
   const gateways = s.gateways;
   const gwOpts = useMemo(() => gatewayOptions(gateways, s.exitRules, s.exitDefault), [gateways, s.exitRules, s.exitDefault]);
@@ -102,7 +102,7 @@ export default function ExitRulesEditor() {
             {err && <div className="er-error">{err}</div>}
           </Td>
           {/* a member's gateway is its group's pick — the row's own field is stale by design (wireExitNodes re-derives it), so this cell only mirrors */}
-          <Td label="gateway" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</Td>
+          <Td label="exit node" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</Td>
           <Td className="row-actions">
             {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
             <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
@@ -171,11 +171,6 @@ export default function ExitRulesEditor() {
         </span>
       </SectionHead>
 
-      {inert && (
-        <p id="exit-rules-inert" className="dim hint">
-          {inertHint}
-        </p>
-      )}
       {!s.domainOn && (
         <p id="domain-rules-off" className="dim hint">
           {SECTION_OFF_NOTE}
@@ -183,7 +178,7 @@ export default function ExitRulesEditor() {
       )}
 
       <TableWrap>
-        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, "gateway", ""]}>
+        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, "exit node", ""]}>
           {ruleRows}
         </Table>
       </TableWrap>

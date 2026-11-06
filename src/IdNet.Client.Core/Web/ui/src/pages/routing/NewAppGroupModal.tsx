@@ -49,6 +49,10 @@ export default function NewAppGroupModal({ gwOpts, onCreated, onClose }: { gwOpt
         htmlFor="nag-name"
       >
         <Input id="nag-name" placeholder="app group name" value={name} onChange={(e) => setName(e.target.value)} />
+        {/* plan #74: the refusal sits under the field it rejects — the id and class stay, only the place moved (was below the buttons) */}
+        <p id="nag-error" className="error">
+          {err}
+        </p>
       </Field>
       <Field label="where its apps' traffic goes" htmlFor="nag-gateway">
         <Select id="nag-gateway" value={gw} onChange={(e) => setGw(e.target.value)}>
@@ -66,9 +70,6 @@ export default function NewAppGroupModal({ gwOpts, onCreated, onClose }: { gwOpt
         <Button id="nag-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="nag-error" className="error">
-          {err}
-        </p>
       </div>
     </Modal>
   );

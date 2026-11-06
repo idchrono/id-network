@@ -245,9 +245,9 @@ describe("routing check (POST /api/routing/check)", () => {
     const gws = [{ nodeId: "gwV", name: "video-node" }, { nodeId: "gwD", name: "home" }];
     const wire = wireExitNodes(rules, groups).rules;
     expect(checkResultLine({ ruleIndex: 0, gateway: "gwV", candidates: [] }, wire, "", gws)).toBe("rule #1 (group Video) → video-node");
-    expect(checkResultLine({ ruleIndex: 1, gateway: "local", candidates: [] }, wire, "", gws)).toBe("rule #2 → this device (own internet)");
+    expect(checkResultLine({ ruleIndex: 1, gateway: "local", candidates: [] }, wire, "", gws)).toBe("rule #2 → this device (direct)");
     expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: ["gwD"] }, wire, "gwD", gws)).toBe("no rule → default home");
-    expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: [] }, wire, "", gws)).toBe("no rule → auto-pick");
+    expect(checkResultLine({ ruleIndex: null, gateway: null, candidates: [] }, wire, "", gws)).toBe("no rule → auto (first available)");
   });
 });
 

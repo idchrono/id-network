@@ -341,9 +341,14 @@ export function LogConsole(props: LogConsoleProps) {
           </label>
         ))}
         <input className="log-console-q" aria-label="contains" placeholder="contains" value={draft.q} onChange={(e) => setDraft((d) => ({ ...d, q: e.target.value }))} />
-        <input className="log-console-exclude" aria-label="exclude" placeholder="exclude" value={draft.exclude} onChange={(e) => setDraft((d) => ({ ...d, exclude: e.target.value }))} />
-        <label><input type="checkbox" aria-label="case insensitive" checked={draft.ci} onChange={(e) => setDraft((d) => ({ ...d, ci: e.target.checked }))} />ci</label>
-        <label><input type="checkbox" aria-label="regex" checked={draft.re} onChange={(e) => setDraft((d) => ({ ...d, re: e.target.checked }))} />re</label>
+        {/* exclude + ci/re behind a collapsed "advanced" disclosure (plan #74 task 03) — purely visual grouping: the controls stay
+            form controls in this form, so Enter still commits and draft/commit/hash/persist semantics are untouched */}
+        <details className="log-console-advanced">
+          <summary>advanced</summary>
+          <input className="log-console-exclude" aria-label="exclude" placeholder="exclude" value={draft.exclude} onChange={(e) => setDraft((d) => ({ ...d, exclude: e.target.value }))} />
+          <label><input type="checkbox" aria-label="case insensitive" checked={draft.ci} onChange={(e) => setDraft((d) => ({ ...d, ci: e.target.checked }))} />ci</label>
+          <label><input type="checkbox" aria-label="regex" checked={draft.re} onChange={(e) => setDraft((d) => ({ ...d, re: e.target.checked }))} />re</label>
+        </details>
         {/* the time-window presets are the kit ChipGroup — the pressed chip is the active window (plan #66: one chip primitive, one look) */}
         <ChipGroup
           options={PRESET_CHIPS.map((p) => ({ value: p, label: p }))}

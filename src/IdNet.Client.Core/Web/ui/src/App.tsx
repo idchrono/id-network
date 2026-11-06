@@ -17,7 +17,7 @@ import StatisticsPage from "./pages/StatisticsPage";
 import UpdatesPage from "./pages/UpdatesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
-import UnsavedDot from "./components/UnsavedDot";
+import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
 import UpdateBadge from "./components/UpdateBadge";
 import { AppHeader, Banner, Button, ConfirmProvider, NavBar, Overlay, Toasts, TokenGate, copyText as copyToClipboard, useToasts, type NavBarItem } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
@@ -47,8 +47,8 @@ import {
   activeAppGroups,
   appGroupsEdited,
   groupRefResolves,
+  isAnyRoutingDraftDirty,
   isAppGroupsDirty,
-  isTrafficDirty,
   nextUid,
   parseRouteMode,
   peerDefaultAction,
@@ -61,11 +61,12 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. The unsaved-traffic dot rides on Routing and the update-available chip on Updates in both —
-// each badge is its own store subscriber (UnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. The unsaved-changes dot rides on Routing (traffic rules + the Local subnets / Advertised LANs
+// drafts) and on DNS for the DNS drafts (plan #74), the update-available chip on Updates — in both forms. Each badge is its own store
+// subscriber (UnsavedDot / DnsUnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
   { id: "connection", label: "Connection" },
-  { id: "dns", label: "DNS" }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
+  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
   { id: "routing", label: "Routing", badge: <UnsavedDot /> },
   { id: "firewall", label: "Firewall" },
   { id: "statistics", label: "Statistics" },
@@ -108,7 +109,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, trafficDirty: isTrafficDirty(x) }), // trafficDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -616,7 +617,7 @@ export default function App() {
                 onSelect={(id) => d({ type: "page", page: id as PageName })}
                 ariaLabel="pages"
                 menu={{
-                  dirty: s.trafficDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere
+                  dirty: s.anyDraftDirty && s.page !== "routing", // on Routing itself the Traffic rules bar shows the state; the dot warns from elsewhere (plan #74: any draft, not just the traffic rules)
                   footer: (
                     <>
                       <span>{version}</span>

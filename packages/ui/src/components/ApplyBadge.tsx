@@ -6,7 +6,9 @@ import { cx } from "../cx";
 // on save, radio waves = re-registration), `title` keeps the tooltip and an explicit aria-label keeps
 // the wording for screen readers. data-apply + apply-{kind} classes stay as CSS/test hooks, so the
 // dynamic `apply-${kind}` composition the tests query is exactly what renders. `id`/`className` are
-// the kit's additive pass-throughs — omitted, the markup is byte-identical to the client's.
+// the kit's additive pass-throughs — omitted, the markup is byte-identical to the client's. `wording`
+// (plan #74) overrides the tooltip + accessible wording while the kind keeps its glyph and hooks —
+// omitted, every call site renders the default kind wording byte-identically.
 export type ApplyKind = "live" | "next-connect" | "on-save" | "re-register";
 
 const WORDS: Record<ApplyKind, string> = {
@@ -25,13 +27,14 @@ const TITLE: Record<ApplyKind, string> = {
 
 export interface ApplyBadgeProps {
   kind: ApplyKind;
+  wording?: string; // tooltip + accessible-name override for hosts whose kind wording needs a nuance (App rules on Linux / macOS); omit → the default kind wording
   id?: string;
   className?: string;
 }
 
-export function ApplyBadge({ kind, id, className }: ApplyBadgeProps) {
+export function ApplyBadge({ kind, wording, id, className }: ApplyBadgeProps) {
   return (
-    <span id={id} className={cx("badge apply-badge apply-" + kind, className)} data-apply={kind} title={TITLE[kind]} role="img" aria-label={"applies: " + WORDS[kind]}>
+    <span id={id} className={cx("badge apply-badge apply-" + kind, className)} data-apply={kind} title={wording ?? TITLE[kind]} role="img" aria-label={"applies: " + (wording ?? WORDS[kind])}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         {kind === "live" && <path d="M13 2 3 14h9l-1 8L21 10H12Z" />}
         {kind === "next-connect" && (

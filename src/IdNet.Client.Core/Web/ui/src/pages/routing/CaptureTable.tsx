@@ -12,6 +12,7 @@ import { routingInertHint } from "../connection/meshOnly";
 
 const ruledBadge = <Badge title="a rule with exactly this pattern is already in the table above">ruled</Badge>;
 const loadSort = (): CaptureSort => (localStorage.getItem(CAPTURE_SORT_KEY) === "count" ? "count" : "last");
+const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // the kit LogManagement's download-stamp shape
 
 // The live capture counter comes from the 1 Hz stats frame — its own tiny subscriber, so a frame never re-renders the table.
 function CaptureCount() {
@@ -50,12 +51,12 @@ export default function CaptureTable() {
   };
 
   const gateways = s.gateways || [];
-  const inertHint = routingInertHint(s.routeMode, s.platform); // plan full-tunnel-app-domain-rules: observation and capture-adds act in Full tunnel, not in Mesh only
-  const inert = inertHint !== null;
+  const inert = routingInertHint(s.routeMode, s.platform) !== null; // plan full-tunnel-app-domain-rules: observation and capture-adds act in Full tunnel, not in Mesh only (plan #74: the why is the page-level #routing-inert banner)
 
   // The target is always an EXISTING group now (a group implies its own gateway — there is no separate picker): a deleted or
   // renamed pick must not linger, and with nothing valid picked the selector falls back to the FIRST group, like the old
-  // uncontrolled select auto-showed its first option. Zero groups → "" stays selected and "add selected" will toast instead of appending anything.
+  // uncontrolled select auto-showed its first option. Zero groups → the picker is replaced by the "create a group in Domain
+  // rules →" control and "add selected" is disabled; App's "create a group first" toast guard stays as the stale-pick backstop.
   useEffect(() => {
     if (!capGroup || !s.exitGroups.some((g) => g.name === capGroup)) setCapGroup(s.exitGroups[0]?.name ?? "");
   }, [capGroup, s.exitGroups]);
@@ -84,6 +85,26 @@ export default function CaptureTable() {
   const fams = useMemo(() => sortVisibleFamilies(visibleFamilies(s.capturedDomains, filter), sort), [s.capturedDomains, filter, sort]);
   const ruled = useMemo(() => rulePatternSet(s.exitRules), [s.exitRules]);
   const allShownSelected = fams.length > 0 && fams.every(({ fam }) => s.captureGroupSelected[fam.key]);
+
+  // The export of the CURRENT filter of the captured list (plan #74 approach 7): one line per member
+  // `domain<TAB>count<TAB>suggestedPattern` with a `# family<TAB>family pattern` header line — drop the # lines and the rest
+  // is clean TSV. Object URL + anchor click, exactly the kit LogManagement's downloads do. Purely local and writes nothing,
+  // so it is NOT gated by `inert` — only by having nothing to export (nothing captured, or the filter shows nothing).
+  const exportCaptured = (): void => {
+    const lines: string[] = [];
+    for (const { fam, shown } of fams) {
+      lines.push(`# ${fam.key}\t${fam.pattern}`);
+      for (const dd of shown) lines.push(`${dd.domain}\t${String(dd.count)}\t${dd.suggestedPattern}`);
+    }
+    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `idnet-captured-${stamp()}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const { captureSelected, captureGroupSelected } = s;
   const captureRows = useMemo(() => {
@@ -162,9 +183,14 @@ export default function CaptureTable() {
       <SectionHead
         title="Captured domains"
         actions={
-          <Button id="capture-clear" variant="ghost" onClick={() => void clearCaptured()}>
-            clear list
-          </Button>
+          <>
+            <Button id="capture-export" variant="ghost" disabled={fams.length === 0} title="the list as shown (current filter) as a .txt — domain, count, suggested pattern per line" onClick={exportCaptured}>
+              export
+            </Button>
+            <Button id="capture-clear" variant="ghost" onClick={() => void clearCaptured()}>
+              clear list
+            </Button>
+          </>
         }
       >
         <CaptureCount />
@@ -185,11 +211,6 @@ export default function CaptureTable() {
         </span>{" "}
         <ApplyBadge kind="live" />
       </SettingLine>
-      {inert && (
-        <p id="capture-inert" className="dim hint">
-          {inertHint}
-        </p>
-      )}
 
       <div className="capture-bar">
         <Input id="capture-filter" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
@@ -197,21 +218,36 @@ export default function CaptureTable() {
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
         </Select>
-        {/* existing groups only — every rule belongs to a group, and the picked group's gateway applies to every new row */}
-        <Select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
-          {s.exitGroups.map((g) => (
-            <option key={g.uid} value={g.name}>
-              {g.name}
-            </option>
-          ))}
-        </Select>
-        <span id="capture-target-note" className={"dim mono" + (targetGroup ? "" : " hidden")}>
-          {targetGroup ? `→ ${gatewayLabel(targetGroup.gateway, gateways)}` : ""}
-        </span>
+        {/* existing groups only — every rule belongs to a group, and the picked group's gateway applies to every new row.
+            Zero groups: there is nothing to pick, so the select and its gateway note give way to a control that walks the
+            user to Domain rules (plan #74) — dispatched through the store's own sub-tab path, exactly the NavBar's onSelect */}
+        {s.exitGroups.length > 0 ? (
+          <>
+            <Select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
+              {s.exitGroups.map((g) => (
+                <option key={g.uid} value={g.name}>
+                  {g.name}
+                </option>
+              ))}
+            </Select>
+            <span id="capture-target-note" className={"dim mono" + (targetGroup ? "" : " hidden")}>
+              {targetGroup ? `→ ${gatewayLabel(targetGroup.gateway, gateways)}` : ""}
+            </span>
+          </>
+        ) : (
+          <Button
+            id="capture-create-group"
+            variant="ghost"
+            title="until the first group exists there is nowhere to add a rule — opens Traffic rules, where groups are made"
+            onClick={() => d({ type: "page", page: "routing", routingSub: "rules" })}
+          >
+            create a group in Domain rules →
+          </Button>
+        )}
         <Button
           id="capture-add"
           variant="primary"
-          disabled={inert} // it writes + saves rules — the editor is inert in Mesh only (plan full-tunnel-app-domain-rules); with zero groups a click toasts "create a group first" (App.addSelectedToRules) instead of appending anything
+          disabled={inert || s.exitGroups.length === 0} // it writes + saves rules — inert in Mesh only (plan full-tunnel-app-domain-rules); zero groups → nothing to add to, the button itself says so (App's "create a group first" toast stays as the stale-pick backstop)
           onClick={() => void addSelectedToRules({ groupName: capGroup })}
         >
           add selected to rules
