@@ -3,7 +3,7 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm
+import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http)
 import { getDownloadsSource, putDownloadsSource } from "../api";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
@@ -15,7 +15,7 @@ const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.t
 // Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
 // seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-downloads-url pins
 // the source the field shows the pin read-only and the server would 409 any write, so the buttons are off too.
-function UpdateSourceSection() {
+function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string | null) => void }) {
     const { api, toast } = useAdmin();
     const [data, setData] = useState<DownloadsSource | null>(null);
     const [url, setUrl] = useState("");
@@ -31,6 +31,13 @@ function UpdateSourceSection() {
             (e: Error) => setErr(e.message),
         );
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Plan #82 task 06: the page-level "public downloads link" reads this section's loaded value (pin > stored/announced,
+    // exactly what the answer carries) instead of re-fetching — one GET. null (loading, or a 503 with downloads off) keeps
+    // the page on its own origin fallback.
+    useEffect(() => {
+        onEffectiveUrl(data ? data.effectiveBaseUrl || null : null);
+    }, [data, onEffectiveUrl]);
 
     const put = (publicUrl: string | null, done: string) => {
         setErr("");
@@ -62,6 +69,13 @@ function UpdateSourceSection() {
             <p>
                 {"clients get: "}
                 <span className="mono" id="dl-source-effective">{effective || "— (exit node not up yet)"}</span>
+                {effective !== "" && (
+                    // plan #82 t06 — the line becomes copyable too: the root clients get is what the admin pastes elsewhere
+                    <>
+                        {" "}
+                        <CopyButton id="dl-source-effective-copy" title="copy the effective downloads root" text={effective} />
+                    </>
+                )}
             </p>
             {data && !pinned && !data.publicUrl && (
                 <p className="dim" id="dl-source-default">
@@ -306,6 +320,10 @@ export default function DownloadsPage() {
     // Plan #81 task 09: per-release busy flag for the fire-and-forget delete — while a DELETE flies its button is
     // disabled and reads "deleting…", so a second click can never issue a second request (which 404-toasted before).
     const [deleting, setDeleting] = useState<Record<string, boolean>>({});
+    // Plan #82 task 06: the effective update source lifted out of UpdateSourceSection (its one GET, reported upward) so the
+    // enabled tab's top carries the copyable public /downloads/ link. null until the source answers — off, failed or still
+    // loading — where the link falls back to this page's own address and stays copyable.
+    const [sourceLink, setSourceLink] = useState<string | null>(null);
 
     // Load data on mount if not already present.
     useEffect(() => {
@@ -313,6 +331,8 @@ export default function DownloadsPage() {
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
     if (!data) return <Card page><p className="dim">loading…</p></Card>;
+
+    const publicLink = sourceLink || `${window.location.origin}/downloads/`; // pin > announced default > this page's own root
 
     return (
         <Card page>
@@ -327,6 +347,15 @@ export default function DownloadsPage() {
                     {/* app.js:756-763 enabled card order — h2, intro p, versions, upload section */}
                     <h2>downloads</h2>
                     <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
+                    {/* plan #82 t06 — the /downloads/ page itself, for sharing with end users: the pin when the server pins
+                        a source, else the announced root; while the source endpoint hasn't answered, this page's own root */}
+                    <p id="dl-public-link">
+                        public downloads link:{" "}
+                        <span className="mono">{publicLink}</span>{" "}
+                        <CopyButton id="dl-public-link-copy" title="copy the public downloads page link" text={publicLink}>
+                            copy link
+                        </CopyButton>
+                    </p>
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line, verbatim
                         <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder below to publish one.`}</p>
                     ) : (
@@ -410,7 +439,7 @@ export default function DownloadsPage() {
                         </TableWrap>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on */}
-                    <UpdateSourceSection />
+                    <UpdateSourceSection onEffectiveUrl={setSourceLink} />
                     <h3>upload release</h3> {/* app.js:760 */}
                     <UploadSection />
                 </>

@@ -6,7 +6,9 @@
 //      marker (task 06's honest-stale idiom) and a successful refetch clears it;
 //   3. a never-joined row (lastSeenUtc == null) renders "regenerate join link" — clicking POSTs the task-02
 //      re-issue endpoint and feeds the AddClientResponse into the DeviceAddedCard, while a server 409 lands in the
-//      sticky error toast instead of a card.
+//      sticky error toast instead of a card;
+//   4. plan #82 task 01: the never-joined row reads "waiting to join" (seen rows keep online/offline), and the
+//      zero-device empty state is a "+ add device" button that opens the add-device card.
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -176,5 +178,31 @@ describe("regenerate join link (plan #81 item 4)", () => {
         fireEvent.click(btn);
         await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("the device has already connected"));
         expect(document.querySelector("#modal-card")).toBeNull(); // and no link card opens on top of the error
+    });
+});
+
+describe("waiting-to-join state and empty-state CTA (plan #82 task 01)", () => {
+    // A third state the real list holds: joined once, currently off — must stay plain "offline".
+    const SEEN_OFFLINE: ClientRow = { clientId: "c-seen", name: "tablet", nodeIdHex: "cc03", lastSeenUtc: "2026-01-15T11:00:00.000Z" };
+
+    it("renders the never-seen row as waiting to join while seen rows keep online/offline", async () => {
+        const { view } = await bootDevices({ "/api/clients": { clients: [JOINED, SEEN_OFFLINE, WAITING] } });
+        const cells = statusCells(view);
+        expect(cells[0].textContent).toBe(" online"); // the joined laptop keeps the plain kit cell
+        expect(cells[1].textContent).toBe(" offline"); // seen-then-off is still offline — not relabelled
+        expect(cells[2].textContent).toContain("waiting to join"); // never joined: the distinct state instead of "offline"…
+        expect(cells[2].textContent).not.toContain("offline"); // …so the two states are no longer indistinguishable
+    });
+
+    it("shows a + add device button on the zero-device table; clicking it opens the add-device card", async () => {
+        await bootDevices({ "/api/clients": { clients: [] } });
+        const empty = document.getElementById("clients-empty");
+        if (!empty) throw new Error("the empty-state placeholder is gone from the table");
+        expect(empty.textContent).toContain("no devices in this network yet"); // the sentence stays
+        const btn = [...empty.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "+ add device");
+        if (!btn) throw new Error("the empty state renders no + add device button");
+        fireEvent.click(btn);
+        await settle();
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("add device"); // the same card the head button opens
     });
 });

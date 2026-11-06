@@ -221,6 +221,55 @@ describe("proxy page", () => {
         expect(document.querySelector("#proxy-once")).toBeNull();
     });
 
+    // Plan #82 task 03: the three dead ends became inline hints — the lost password names its way out, and the two
+    // server-side 400/silent-drop rules (ProxyService) are warned about before the save, never instead of it.
+    it("the password hint says a forgotten password is replaced by saving a new one — at the field and in the reveal panel", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+
+        expect(text("#proxy-pw-hint")).toContain("never asks for the previous password");
+
+        fireEvent.click(document.querySelector("#proxy-generate")!);
+        fireEvent.click(document.querySelector("#proxy-save")!);
+        await settle();
+        expect(puts(fetchMock).length).toBe(1);
+        expect(text("#proxy-once")).toContain("never asks for the previous password"); // the one-time panel says it too
+    });
+
+    it("enabling a protocol without credentials warns inline under the checkbox, and saving still reaches the server", async () => {
+        const { fetchMock } = await renderAuthed({ ...seed, "/api/proxy": { ...proxy, enabled: false, httpEnabled: false, username: "", hasPassword: false } });
+        await openTab("Proxy");
+        expect(document.querySelector("#proxy-credentials-warning")).toBeNull(); // nothing enabled → nothing to warn about
+
+        fireEvent.click(document.querySelector("#proxy-enabled")!); // SOCKS5 on: no username, no password set or typed
+        expect(text("#proxy-credentials-warning")).toContain("will not start the proxy");
+        fireEvent.click(document.querySelector("#proxy-http-enabled")!); // HTTP on too → its checkbox warns as well
+        expect(text("#proxy-http-credentials-warning")).toContain("will not start the proxy");
+
+        // the warning is pre-save advice only — the server stays the authority and still receives the save
+        fireEvent.click(document.querySelector("#proxy-save")!);
+        await settle();
+        expect(puts(fetchMock)).toEqual([{ enabled: true, httpEnabled: true }]);
+    });
+
+    it("clearing the enabled SOCKS5 port warns inline instead of silently dropping out of the diff", async () => {
+        const { fetchMock } = await renderAuthed(seed);
+        await openTab("Proxy");
+        expect(document.querySelector("#proxy-port-warning")).toBeNull(); // the seeded 1080 is fine
+
+        fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "" } }); // blank → parseInt NaN
+        expect(text("#proxy-port-warning")).toContain("between 1024 and 65535");
+        fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "99" } }); // an integer below min is just as invalid
+        expect(text("#proxy-port-warning")).not.toBe("");
+        fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "1081" } });
+        expect(document.querySelector("#proxy-port-warning")).toBeNull(); // a good port clears the warning
+
+        fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "" } });
+        fireEvent.click(document.querySelector("#proxy-save")!);
+        await settle();
+        expect(puts(fetchMock)).toEqual([{ port: null }]); // NaN still crosses as null (the silent keep-old-port) — the warning is what surfaces it before the click
+    });
+
     it("generatePassword yields 20 url-safe characters that differ between calls", () => {
         const a = generatePassword();
         expect(a).toMatch(/^[A-Za-z0-9_-]{20}$/);

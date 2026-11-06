@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
 sources:
+  - id: plan-server-ux-actions
+    resource: https://github.com/idchrono/id-network/issues/82
+    title: "Server UX 2/4: from state to action — the admin SPA boots on the Logs tab for a shared \"#/logs?…\" hash (filters restored at mount)"
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps — server admin follow polls the committed filters (buildParams + advanced from-anchor); kit follow failure line tail paused — retrying… (2 consecutive failures)"
@@ -432,7 +435,10 @@ console owns this, so the client page gets it too).
   `#/logs/search` link still opens it (its `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
   hosts still emit them).
 * **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
-  + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47).
+  + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47). A shared
+  `#/logs?…` link is now also honoured at **boot**: opening one lands the admin SPA directly on the Logs tab with the
+  shared filters restored from the same hash (the store boots `activeTab` to `logs` only for a `#/logs…` hash — any
+  other open still lands on the Dashboard; plan [#82](https://github.com/idchrono/id-network/issues/82)).
 
 # Dependencies
 

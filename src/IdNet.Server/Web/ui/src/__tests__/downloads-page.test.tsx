@@ -389,6 +389,92 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     });
 });
 
+// Plan #82 task 06 — the admin can share the public /downloads/ page itself: the enabled tab's top carries a copy control
+// with the effective root (pin > stored/announced, never a credential or query), the clients-get line is copyable too, and
+// the link stays copyable when the source endpoint answers 503 — falling back to this page's own /downloads/ address.
+describe("downloads page — copyable public downloads link", () => {
+    const publicLinkLine = () => document.querySelector("#dl-public-link")?.textContent ?? "";
+    // The kit CopyButton path in a plain-http context: jsdom has no clipboard API, so the execCommand fallback runs and its
+    // off-screen textarea is what the copy really carried — the add-device-flow.test.tsx probe, read at copy time.
+    async function copyCarried(selector: string): Promise<string> {
+        expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined();
+        let copied = "";
+        document.execCommand = vi.fn(() => {
+            copied = document.querySelector("textarea")?.value ?? "";
+            return true;
+        });
+        const btn = document.querySelector<HTMLButtonElement>(selector);
+        if (!btn) throw new Error(`no copy control at ${selector}`);
+        fireEvent.click(btn);
+        await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
+        return copied;
+    }
+    // The source section's GET starts once the catalog rendered the enabled branch — wait for its answer.
+    const openSource = async () => {
+        await openTab("Downloads");
+        await waitFor(() => expect(document.querySelector("#dl-source-effective")?.textContent).toMatch(/^https?:\/\//));
+    };
+
+    it("a stored https source: the public link line shows it and its copy control carries exactly that URL — no credential, no query", async () => {
+        const stored = "https://vpn.example.com/downloads/";
+        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
+        await openSource();
+
+        expect(publicLinkLine()).toContain(stored);
+        const copied = await copyCarried("#dl-public-link-copy");
+        expect(copied).toBe(stored);
+        expect(copied).not.toMatch(/[?#]/); // nothing rides the public sharing surface
+        expect(copied).not.toContain("@");
+    });
+
+    it("nothing stored: the copy control carries the announced mesh default, not some other address", async () => {
+        await renderAuthed({ "/api/downloads": downloadsOn });
+        await openSource();
+
+        expect(publicLinkLine()).toContain(DL_DEFAULT_BASE);
+        expect(await copyCarried("#dl-public-link-copy")).toBe(DL_DEFAULT_BASE);
+    });
+
+    it("pinned by the server option: the copy control carries the pin, not the overridden stored value", async () => {
+        const pin = "https://pinned.example.com/downloads/";
+        await renderAuthed({
+            "/api/downloads": downloadsOn,
+            "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
+        });
+        await openSource();
+
+        expect(publicLinkLine()).toContain(pin);
+        expect(await copyCarried("#dl-public-link-copy")).toBe(pin);
+    });
+
+    it("the clients-get line carries its own copy button with the same effective URL", async () => {
+        const stored = "https://vpn.example.com/downloads/";
+        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
+        await openSource();
+
+        expect(await copyCarried("#dl-source-effective-copy")).toBe(stored);
+    });
+
+    it("a 503 on the source endpoint leaves the link copyable — it carries this page's own /downloads/ address", async () => {
+        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
+        // The source route answers like a server whose download endpoint is off (503 + {error}); everything else stays fakeServer.
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
+                if (String(path) === "/api/downloads/source")
+                    return { status: 503, ok: false, statusText: "Service Unavailable", json: async () => ({ error: "the download endpoint is off" }) };
+                return fetchMock(path, init);
+            }),
+        );
+        await openTab("Downloads");
+        await waitFor(() => expect(document.querySelector("#dl-source-error")?.textContent).toContain("the download endpoint is off"));
+
+        const fallback = `${window.location.origin}/downloads/`;
+        expect(publicLinkLine()).toContain(fallback);
+        expect(await copyCarried("#dl-public-link-copy")).toBe(fallback);
+    });
+});
+
 /** Routes DELETE /api/downloads/* through a test-held promise (everything else keeps fakeServer), counting calls + catalog GETs. */
 function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: string[]; pending: ((res: unknown) => void)[]; gets(): number } {
     const deletes: string[] = [];

@@ -35,16 +35,22 @@ function fieldInput(label: string): HTMLInputElement {
 const pageButton = (text: string): HTMLButtonElement | undefined =>
     [...document.querySelectorAll<HTMLButtonElement>(".btns button")].find((b) => b.textContent?.includes(text));
 const createBtn = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".btns button")!; // first .btns button — "create now"/"creating…"
+const errorLine = (): string => document.querySelector(".btns .error")?.textContent ?? "";
 
 /** Shadows GET/POST /api/backups with a live payload (POST = a snapshot landing, GET = the list after it), delegating
  *  every other route to fakeServer's fetch. Each GET answers a fresh JSON round-trip — like fetch()+JSON.parse, a new
- *  object per response, so the page sees refreshes exactly as it does against the real server. */
-function armBackups(fetchMock: ReturnType<typeof vi.fn>): { set(payload: BackupsResponse): void } {
+ *  object per response, so the page sees refreshes exactly as it does against the real server. createConflict makes
+ *  POST answer the endpoint's 409 {error:"a backup is already running"} — the single-flight gate an operator hits by
+ *  clicking while a backup runs. */
+function armBackups(fetchMock: ReturnType<typeof vi.fn>, opts: { createConflict?: boolean } = {}): { set(payload: BackupsResponse): void } {
     let payload = PAYLOAD_1;
     const ok = (obj: unknown) => ({ status: 200, ok: true, statusText: "OK", json: async () => obj });
     const wrapper = vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
         const p = String(path);
-        if (p === "/api/backups" && init?.method === "POST") return ok({ backup: SECOND }); // CreateBackupResult — what POST /api/backups answers
+        if (p === "/api/backups" && init?.method === "POST")
+            return opts.createConflict
+                ? { status: 409, ok: false, statusText: "Conflict", json: async () => ({ error: "a backup is already running" }) }
+                : ok({ backup: SECOND }); // CreateBackupResult — what POST /api/backups answers
         if (p === "/api/backups" && !init?.method) return ok(JSON.parse(JSON.stringify(payload)));
         return fetchMock(path, init);
     });
@@ -116,5 +122,53 @@ describe("backups page form", () => {
         expect(pageButton("discard")).toBeUndefined(); // snapshot advanced — the form is pristine again
         expect(fieldInput("interval (hours)").value).toBe("6"); // and the refresh that followed the save kept the saved values
         expect(fieldInput("directory (optional)").value).toBe("/mnt/bk");
+    });
+
+    it("flags out-of-range or relative settings in plain words on the error line and sends no PATCH", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock);
+        await openTab("Backups");
+        const patchCalls = () =>
+            fetchMock.mock.calls.filter(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+
+        fireEvent.change(fieldInput("interval (hours)"), { target: { value: "0" } }); // min=1 never fires — the input is outside a <form>
+        fireEvent.click(pageButton("save settings")!);
+        expect(errorLine()).toContain("interval must be a whole number of hours, 1 to 8760");
+
+        fireEvent.change(fieldInput("interval (hours)"), { target: { value: "24" } });
+        fireEvent.change(fieldInput("keep (count)"), { target: { value: "0" } });
+        fireEvent.click(pageButton("save settings")!);
+        expect(errorLine()).toContain("keep must be a whole number of archives to keep, 1 to 100");
+
+        fireEvent.change(fieldInput("keep (count)"), { target: { value: "7" } });
+        fireEvent.change(fieldInput("directory (optional)"), { target: { value: "backups/rel" } });
+        fireEvent.click(pageButton("save settings")!);
+        expect(errorLine()).toContain("directory must be empty or an absolute path");
+
+        expect(patchCalls()).toHaveLength(0); // every attempt was stopped client-side — the server's developer-toned 400 never happens
+    });
+
+    it("keeps the button at \"creating…\" when the server answers 409 \"already running\" — a backup IS running", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock, { createConflict: true }); // someone else started a backup; this POST hits the single-flight gate
+        await openTab("Backups");
+        expect(createBtn().disabled).toBe(false); // idle payload → the button is live
+
+        fireEvent.click(createBtn());
+        await settle();
+
+        expect(errorLine()).toContain("a backup is already running"); // the server's text still surfaces
+        expect(createBtn().disabled).toBe(true); // but the running flag survives the failed POST
+        expect(createBtn().textContent).toBe("creating…");
+    });
+
+    it("the restore paragraph names the concrete host command", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock);
+        await openTab("Backups");
+
+        const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
+        expect(intro).toBeDefined();
+        expect(intro!.textContent).toContain("./scripts/deploy-server.sh <host> --restore <archive>.tar.gz");
     });
 });

@@ -4,8 +4,11 @@ title: Proxy on the mesh IP (SOCKS5 + HTTP)
 description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-only]
 status: stable
-generated: { by: agent/opencode, at: 2026-10-22T10:45:00Z }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
 sources:
+  - id: plan-server-ux-actions
+    resource: https://github.com/idchrono/id-network/issues/82
+    title: "Server UX 2/4: from state to action — Proxy tab inline pre-save credential/port warnings + replace-the-forgotten-password hint"
   - id: http-proxy-server
     resource: src/IdNet.Core/Net/HttpProxyServer.cs
     title: HttpProxyServer — CONNECT + absolute-form forward proxy with Basic auth, lockout and limits
@@ -26,7 +29,7 @@ sources:
     title: GET/PUT /api/proxy REST surface
   - id: proxy-page
     resource: src/IdNet.Server/Web/ui/src/components/ProxyPage.tsx
-    title: Admin UI Proxy tab
+    title: Admin UI Proxy tab — inline pre-save warnings (missing credentials / port outside 1024..65535) + "save a new password" hint (plan #82)
 ---
 
 # Proxy on the mesh IP (SOCKS5 + HTTP)
@@ -63,6 +66,8 @@ Passwords are stored as PBKDF2-SHA256 with a random 16-byte salt and a 32-byte d
 Minimum password length: **12 characters**. Maximum credential length: **255 UTF-8 bytes** (RFC 1929 limit; the HTTP Basic header carries base64 of the same pair, so it stays inside this bound too).
 
 Credentials are required when *either* proxy is enabled — one username/password serves both protocols. The HTTP listener verifies them from `Proxy-Authorization: Basic`: a **missing** header gets a free `407 Proxy Authentication Required` challenge (browser negotiation; not counted against the lockout), while a present-but-wrong or undecodable value counts as a failed login, incurs the delay and answers another 407.
+
+Since plan [#82](https://github.com/idchrono/id-network/issues/82) the admin **Proxy** tab says this **before** the save: a protocol toggled on without a complete username+password pair (the stored hash or a freshly typed password counts) warns inline that saving will not start it, an out-of-range port says so beside the field, and a hint under the password (plus the one-time credential panel) names the forgotten-password path — just save a new password, the server never asks for the previous one. The server stays the authority ([web-api-contract → Proxy tab](web-api-contract.md#put-apiproxy--save-the-settings)).
 
 ## Device gate (per-connection authorization)
 

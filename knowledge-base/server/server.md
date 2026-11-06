@@ -4,14 +4,20 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
 sources:
+  - id: plan-server-ux-actions
+    resource: https://github.com/idchrono/id-network/issues/82
+    title: "Server UX 2/4: from state to action (waiting-to-join badge, empty-state CTAs, expired-link regenerate, inline pre-validation, in-panel QR regenerate, copyable downloads link, #/logs boot deep link)"
+  - id: admin-store
+    resource: src/IdNet.Server/Web/ui/src/store.tsx
+    title: admin SPA store — activeTab boots "dashboard", or "logs" when the URL hash starts with "#/logs" (a shared filtered link opens the console directly — plan #82)
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81)
@@ -89,7 +95,7 @@ sources:
     title: "Unify the nav strips and PageMenu into one NavBar — single DOM dialect + compact ☰ form, no Client/Server duplicates in Storybook"
   - id: admin-ui-navbar
     resource: src/IdNet.Server/Web/ui/src/components/NavBar.tsx
-    title: admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer "change token", menuInto portal into App's <header>); still exports TABS, which feeds both representations
+    title: "admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer \"change token\", menuInto portal into App's <header>); still exports TABS, which feeds both representations"
   - id: responsive-css
     resource: packages/ui/src/responsive.css
     title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables; page-menu + compact nav-hiding CSS lives in ui.css (#57)
@@ -119,7 +125,7 @@ sources:
     title: TrafficPersister (60 s tick + shutdown flush → traffic_monthly, month = local yyyy-MM; failed writes restored to the ledger) and HostMetricsReporter (5 s whole-host sample → host_samples, 7-day prune throttled to once per 60 s)
   - id: dashboard-page
     resource: src/IdNet.Server/Web/ui/src/components/DashboardPage.tsx
-    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows
+    title: Dashboard tab — 1/4/12 h selector, 5 s visibility-gated polling with since= deltas, time-axis sparklines (cache in dashboardCache.ts + store dashboard slice), #dash-swap card after memory ("no swap configured" at total 0), client-side <tfoot> total row over 2+ traffic rows; at zero devices the traffic empty state is a "+ add your first device" CTA onto the Devices tab (plan #82)
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
@@ -237,6 +243,30 @@ explicit **discard**), publishing unlocks the upload section again on success, d
 button in flight, and a never-joined device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
 [contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity)).
 
+**From state to action (plan [#82](https://github.com/idchrono/id-network/issues/82)).** Where #81 made the SPA say
+what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`lastSeenUtc == null`,
+offline, not revoked) reads **waiting to join** — a Badge beside the dot instead of the misleading "offline"; the
+wording stays honest and never claims the one-time join link still works. The zero-device clients empty state carries
+the **+ add device** button itself (the same `AddDeviceCard` modal as the head button), and the Dashboard's traffic
+empty state at exactly zero devices becomes "no devices in this network yet — **+ add your first device**" onto the
+Devices tab (with devices present the old sentence stays). The add-device card is a real `<form>` — **Enter** submits
+exactly like OK. An **expired** "device added" card is no longer a dead end: the countdown line points at a
+**regenerate join link** button beside *copy*, which runs the same `POST /api/clients/{id}/join-link` as the row
+action and replaces the card with the fresh link (keyed on the new token so the countdown restarts). The Backups form
+validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
+min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
+disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
+command** (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz`). The Proxy tab warns before saving, not
+after: either protocol enabled without a complete username + password pair, or a port outside an integer
+1024..65535, gets an inline line beside the control ("saving now will not start the proxy"), and a dim hint says a
+forgotten password is simply replaced — saving a new one, the server never asks for the previous password. The
+Security tab's open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
+cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
+status GET offers **Retry**. The enabled Downloads tab leads with the copyable **public downloads link** (the pinned
+or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`), and the *clients get*
+effective-root line is copyable too. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
+restored — the one override of the dashboard landing (see [Dashboard](#dashboard-traffic--host-metrics)).
+
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
 after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full description in
 [desktop-client → Responsive layout](../clients/desktop-client.md#responsive-layout-phones-tablets-touch)):
@@ -281,7 +311,9 @@ level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
 ## Dashboard (traffic + host metrics)
 
 Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** tab — the **first and default landing
-tab** (`TABS[0]`, not persisted; every reload lands there) — fed by one endpoint, `GET /api/dashboard`
+tab** (`TABS[0]`, not persisted; a reload lands here — the one boot-time override is a shared `#/logs?…` link, which
+boots the SPA straight on the **Logs** tab with the shared filters restored, plan
+[#82](https://github.com/idchrono/id-network/issues/82)) — fed by one endpoint, `GET /api/dashboard`
 ([contract](web-api-contract.md#get-apidashboard--host-gauges--per-device-monthly-traffic)):
 
 * **Traffic accounting.** A `TrafficLedger` tap sits in **both relay paths** of `CoordinationServer`
@@ -481,7 +513,10 @@ dump**: restoring it is restoring the entire server's identity, so the download 
 records, deterministic member order, no external `tar` binary).
 
 The **web UI is the only control surface** (there is no CLI backup command): configure (enabled / interval in
-hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. Endpoints
+hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and download/delete archives. The form
+validates those bounds **inline before the PATCH** (whole numbers in range, directory empty or absolute — the number
+inputs' min/max don't fire outside a `<form>`, so out-of-range values used to reach the service and come back as its
+developer-toned 400; plan [#82](https://github.com/idchrono/id-network/issues/82)). Endpoints
 (`GET/PATCH /api/backups[/config]`, `POST /api/backups`, `GET/DELETE /api/backups/{fileName}`) — see
 [web-api-contract.md](web-api-contract.md). Behavior:
 
@@ -491,14 +526,19 @@ hours 1–8760 / retention 1–100 / optional target dir), **Create now**, and d
   **reconciled against the directory on load** — an archive deleted out-of-band (or a dir restored from an older
   backup) is reflected, not trusted blindly. Archives are newest-first in the listing.
 - A write in progress goes to `<name>.part` (never looks like a finished archive) and is renamed into place on
-  success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off).
+  success; `running` in the config response is true while a snapshot is in flight (the UI keeps its button off —
+  and since plan #82 a 409 "a backup is already running" from **Create now** keeps it off too, cleared only by the
+  next `running:false` payload; any other failure re-enables the button).
 - The `Completed` event (result + optional error) drives the web UI's SSE toast; the UI refetches
   `GET /api/backups` after.
 
 **Restore is a deploy-side operation, not a server API**: `scripts/deploy-server.sh <host> --restore FILE`
 uploads the archive over ssh stdin — stop the unit, **safety-copy** the data dir to `/var/lib/idnet.pre-restore-<stamp>`,
 extract the archive into it, fix ownership (the service user from the installed unit), start. Restoring an *older*
-backup is supported (it is just a newer copy of an older state). See [deploy-run.md](../guides/deploy-run.md).
+backup is supported (it is just a newer copy of an older state). Since plan #82 the Backups page intro names the
+command (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz` with the effect spelled out) — the UI still
+does not restore, it just stops leaving the operator guessing where restoring happens. See
+[deploy-run.md](../guides/deploy-run.md).
 
 
 ## UDP loop: whoami + relay

@@ -11,7 +11,9 @@ import { useAdmin } from "../store";
 
 // The open-modal node the store holds: a card is the kit <Modal> itself, so the a11y set comes free
 // (role/aria-modal, Escape, Tab trap, backdrop close, focus restore). The device-name input is the card's
-// first focusable — the kit's mount-focus, like ModalHost's old first-input rule.
+// first focusable — the kit's mount-focus, like ModalHost's old first-input rule. Plan #82 task 02: the body
+// and footer sit in a <form> — OK is its submit button and the Input's Enter guard drives the same onOk, so
+// the keyboard submits exactly like the click.
 export function AddDeviceCard() {
     const { api, closeModal, loadClients, openModal, store } = useAdmin();
     const [name, setName] = useState(""); // vanilla read the bare input's .value on submit (app.js:377)
@@ -65,35 +67,44 @@ export function AddDeviceCard() {
 
     return (
         <Modal title="add device" onClose={closeModal}>
-            <p>Generates a one-time client config carrying this device's own private key and the server's public key — treat it like a password. It is shown only once.</p>
-            <Field label="device name">
-                {/* app.js:368 placeholder, verbatim */}
-                <Input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} />
-            </Field>
-            {/* vanilla appended this field after the .btns row (:374-375); the card renders children before the footer — same classes, one slot earlier */}
-            <Field label="server host (auto)">
-                {addr == null ? ( // app.js:374 initial content "…", replaced on each refreshServerAddress()
-                    <div className="dim">…</div>
-                ) : addr.host ? (
-                    <div className="dim">
-                        <Text tone="mono">{addr.host + " "}</Text>
-                        <Badge>{"source: " + addr.source}</Badge>
-                    </div>
-                ) : (
-                    <div className="dim">
-                        {/* app.js:358-359 — location.hostname fallback text, verbatim */}
-                        <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</Text>
-                    </div>
-                )}
-            </Field>
-            <ModalFooter error={err}>
-                <Button variant="primary" disabled={saving} onClick={onOk}>
-                    {saving ? "creating…" : "OK"}
-                </Button>
-                <Button variant="ghost" onClick={closeModal}>
-                    cancel
-                </Button>
-            </ModalFooter>
+            {/* plan #82 task 02: body + footer are a real <form> now — OK is its submit button, so a click and
+                the browser's native Enter submission both arrive at the same onSubmit/onOk, saving guard included.
+                The Input's Enter guard calls onOk directly and preventDefaults: jsdom never maps a keyboard
+                Enter onto a submit event, and canceling the default keeps the browser's path single-fire. */}
+            <form onSubmit={(e) => { e.preventDefault(); onOk(); }}>
+                <p>Generates a one-time client config carrying this device's own private key and the server's public key — treat it like a password. It is shown only once.</p>
+                <Field label="device name">
+                    {/* app.js:368 placeholder, verbatim */}
+                    <Input value={name} placeholder="device name — DNS label: a-z, 0-9, '-' (e.g. alice-phone)" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onOk(); } }} />
+                </Field>
+                {/* vanilla appended this field after the .btns row (:374-375); the card renders children before the footer — same classes, one slot earlier */}
+                <Field label="server host (auto)">
+                    {addr == null ? ( // app.js:374 initial content "…", replaced on each refreshServerAddress()
+                        <div className="dim">…</div>
+                    ) : addr.host ? (
+                        <div className="dim">
+                            <Text tone="mono">{addr.host + " "}</Text>
+                            <Badge>{"source: " + addr.source}</Badge>
+                        </div>
+                    ) : (
+                        <div className="dim">
+                            {/* app.js:358-359 — location.hostname fallback text, verbatim */}
+                            <Text tone="warn">{`not detected — ${location.hostname} will be used instead; pin it with --public-ip`}</Text>
+                        </div>
+                    )}
+                </Field>
+                <ModalFooter error={err}>
+                    {/* plan #82 task 02: no onClick — OK is the form's submit button (default type=submit inside
+                        a <form>), one path through onSubmit; disabled while saving it blocks the click AND the
+                        native Enter submission, and onOk's saving flag stays the belt behind both. */}
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "creating…" : "OK"}
+                    </Button>
+                    <Button type="button" variant="ghost" onClick={closeModal}>
+                        cancel
+                    </Button>
+                </ModalFooter>
+            </form>
         </Modal>
     );
 }
@@ -101,7 +112,9 @@ export function AddDeviceCard() {
 // app.js tick math (:423-433) minus the clearInterval side effect — pure, so mount and interval share it.
 function countdownText(joinExpiresAtUtc: string): { text: string; expired: boolean } {
     const ms = Date.parse(joinExpiresAtUtc) - Date.now(); // vanilla's closure over `deadline` (:422)
-    if (ms <= 0) return { text: "expired — add the device again", expired: true };
+    // plan #82 task 02: the dead-end hint ("add the device again" — re-adding hits 409) became a pointer at the
+    // card's own regenerate button below.
+    if (ms <= 0) return { text: "expired — regenerate the join link for a fresh one", expired: true };
     const s = Math.ceil(ms / 1000);
     return {
         text: "expires in " + String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0"),
@@ -127,7 +140,7 @@ const LINK_LOST_WARNING =
 type CopyLinkProps = CopyButtonProps & { onClick: () => void };
 
 export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
-    const { toast, closeModal } = useAdmin();
+    const { api, toast, closeModal, openModal } = useAdmin();
     const ask = useConfirm();
     const name = (resp.client && resp.client.name) || "device"; // app.js:399 — guards a missing client object too
     const joinLink = resp.joinLink;
@@ -173,6 +186,23 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
     };
     const copyBtn: CopyLinkProps = { id: "copy-link", text: joinLink, onClick: copyLink };
 
+    // plan #82 task 02: an expired card used to dead-end at "add the device again" — re-adding hits 409 on the
+    // taken name. It now offers the same action ClientsTable runs on the never-joined row: POST
+    // /api/clients/{id}/join-link, whose AddClientResponse answer replaces this card with a fresh live link;
+    // failures surface as the sticky error toast, exactly like ClientsTable.regenerate.
+    const regenerate = async () => {
+        if (!resp.client?.clientId) return; // nothing to re-issue without an id — the button is gated the same way
+        try {
+            const data = await api<AddClientResponse>(`/api/clients/${encodeURIComponent(resp.client.clientId)}/join-link`, { method: "POST" });
+            // key=joinLink: the App renders the store's element verbatim, so the same component type without a
+            // key would REUSE this card's instance — its mount-only countdown state would stay "expired" over
+            // the fresh link. The one-time token is unique per issue, so the key forces a true fresh card.
+            openModal("device-added", <DeviceAddedCard key={data.joinLink} resp={data} />);
+        } catch (e) {
+            toast((e as Error).message, true); // 404/409 carry the server's own explanation
+        }
+    };
+
     return (
         // app.js:407-413 — the hand-built .card in showLink becomes the kit Modal body: the title moves to the
         // labelling <h2>, and with no inline error p the footer carries only the buttons.
@@ -190,6 +220,13 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
             <ModalFooter>
                 {/* app.js:438-441's copy button on the kit CopyButton (see CopyLinkProps above for why its click is passed through the spread) */}
                 <CopyButton {...copyBtn}>copy link</CopyButton>
+                {countdown.expired && resp.client?.clientId != null && (
+                    // plan #82 task 02: the expired link's real CTA — the dead hint above, this button beside copy.
+                    // A live card keeps its buttons untouched; the close gate on a live link still guards the only copy.
+                    <Button variant="primary" title="regenerate this device's join link — the old link stops working" onClick={() => void regenerate()}>
+                        regenerate join link
+                    </Button>
+                )}
                 <Button variant="ghost" onClick={guardedClose}>
                     close
                 </Button>
