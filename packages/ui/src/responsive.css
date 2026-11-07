@@ -55,7 +55,8 @@
   .row-actions button { min-width: 40px; min-height: 40px; } /* icon-only row actions are ~24 px squares on desktop */
   /* < 16 px makes iOS Safari zoom the page on focus; :root lifts it over the apps' `font: inherit`, .card over the modal textarea's 12 px */
   :root input:not([type="checkbox"], [type="radio"]), :root select, :root textarea, :root .card textarea { font-size: 16px; }
-  details.hint summary { padding: var(--s3) 0; } /* ~40 px row for a 12 px label; summary stays display:list-item so the marker survives */
+  details > summary { padding: var(--s3) 0; } /* ~40 px row for a 12/14 px label — one rule for every details > summary, the .hint variant included (plan #92: bare disclosure rows — revoked/older lists, routing cards — get the tap size too); summary stays display:list-item so the marker survives */
+  a[download], a.ghost { display: inline-flex; align-items: center; min-height: 40px; } /* plain anchor download links (the admin Downloads rows) + ghost-styled anchors (the Backups "download" link carries no `download` attr — only the class, plan #92 join fix) get the same ~40 px box coarse gives buttons; the kit has no base `a` rule to lift, so no :root here */
 }
 
 /* ---- card tables (table.rt, .btn-label) — plan task 04 ---- */

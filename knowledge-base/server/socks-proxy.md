@@ -4,8 +4,11 @@ title: Proxy on the mesh IP (SOCKS5 + HTTP)
 description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-only]
 status: stable
-generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-07T03:20:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:42:00+05:00 }
 sources:
+  - id: plan-server-ux-dedupe-round2
+    resource: https://github.com/idchrono/id-network/issues/92
+    title: "Web UI audit fixes: Proxy tab prints an endpoint exactly twice (status line + connection string), port captions are plain labels, the forgotten-password sentence renders once on #proxy-pw-hint"
   - id: plan-server-ux-dedupe-glossary
     resource: https://github.com/idchrono/id-network/issues/84
     title: "Server UX 4/4: dedupe texts and columns, one glossary, honest hierarchy — Proxy tab states the overlay-only restriction as its own line at the top of the status block, above the listener lines it qualifies"
@@ -32,7 +35,7 @@ sources:
     title: GET/PUT /api/proxy REST surface
   - id: proxy-page
     resource: src/IdNet.Server/Web/ui/src/components/ProxyPage.tsx
-    title: Admin UI Proxy tab — inline pre-save warnings (missing credentials / port outside 1024..65535) + "save a new password" hint (plan #82) + overlay-only statement first in the status block (plan #84)
+    title: Admin UI Proxy tab — inline pre-save warnings (missing credentials / port outside 1024..65535) + "save a new password" hint (plan #82) + overlay-only statement first in the status block (plan #84); each endpoint printed twice (status line + connection string) and the reset sentence once (plan #92)
 ---
 
 # Proxy on the mesh IP (SOCKS5 + HTTP)
@@ -70,7 +73,7 @@ Minimum password length: **12 characters**. Maximum credential length: **255 UTF
 
 Credentials are required when *either* proxy is enabled — one username/password serves both protocols. The HTTP listener verifies them from `Proxy-Authorization: Basic`: a **missing** header gets a free `407 Proxy Authentication Required` challenge (browser negotiation; not counted against the lockout), while a present-but-wrong or undecodable value counts as a failed login, incurs the delay and answers another 407.
 
-Since plan [#82](https://github.com/idchrono/id-network/issues/82) the admin **Proxy** tab says this **before** the save: a protocol toggled on without a complete username+password pair (the stored hash or a freshly typed password counts) warns inline that saving will not start it, an out-of-range port says so beside the field, and a hint under the password (plus the one-time credential panel) names the forgotten-password path — just save a new password, the server never asks for the previous one. The server stays the authority ([web-api-contract → Proxy tab](web-api-contract.md#put-apiproxy--save-the-settings)). Since plan [#84](https://github.com/idchrono/id-network/issues/84) the tab states the mesh-only restriction **first**: `#proxy-status` opens with its own line — "The proxies are available only inside the mesh (overlay address)." (`#proxy-overlay-note`) — directly above the per-protocol listener lines it qualifies; the sentence left the middle of the intro paragraph.
+Since plan [#82](https://github.com/idchrono/id-network/issues/82) the admin **Proxy** tab says this **before** the save: a protocol toggled on without a complete username+password pair (the stored hash or a freshly typed password counts) warns inline that saving will not start it, an out-of-range port says so beside the field, and a hint under the password (`#proxy-pw-hint`) names the forgotten-password path — just save a new password, the server never asks for the previous one. Since plan [#92](https://github.com/idchrono/id-network/issues/92) that hint is the page's **only** render of the sentence: the one-time credential panel (`#proxy-once`) keeps just the hash fact ("The server keeps only a hash — this string cannot be shown again."). The server stays the authority ([web-api-contract → Proxy tab](web-api-contract.md#put-apiproxy--save-the-settings)). Since plan [#84](https://github.com/idchrono/id-network/issues/84) the tab states the mesh-only restriction **first**: `#proxy-status` opens with its own line — "The proxies are available only inside the mesh (overlay address)." (`#proxy-overlay-note`) — directly above the per-protocol listener lines it qualifies; the sentence left the middle of the intro paragraph. Plan #92 finished the same sweep on **endpoints**: each one is printed **exactly twice**, in the status line (the live truth) and in its ready-to-paste form (`#proxy-conn` for SOCKS5, the `HTTP_PROXY`/`HTTPS_PROXY` pair under it — neither carries the password, which is only ever shown once, in the reveal panel after a save); the port captions are plain `SOCKS5 port` / `HTTP port` labels — the old endpoint suffix in a caption would be a third copy of the same ip:port.
 
 ## Device gate (per-connection authorization)
 

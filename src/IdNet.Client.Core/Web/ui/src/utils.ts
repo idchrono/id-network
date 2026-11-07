@@ -48,7 +48,9 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   }
   if (active) {
     const gw = gateways.find((g) => g.nodeId === active);
-    return `routing via ${gw ? (gw.name || String(gw.nodeId).slice(0, 8)) : active} (${gw?.overlayIp || "?"})`;
+    // an id not in the live list gets gatewayLabel's short form (plan #92 dedupe): the hero/status lines never emit a raw 64-char token
+    const label = gw ? gw.name || String(gw.nodeId).slice(0, 8) : String(active).slice(0, 12) + "…";
+    return `routing via ${label} (${gw?.overlayIp || "?"})`;
   }
   if (gateways.length > 0) return `auto-selecting from ${gateways.length} exit-node(s)`;
   return "";

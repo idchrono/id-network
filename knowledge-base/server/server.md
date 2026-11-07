@@ -4,8 +4,14 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-07T03:20:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:40:00+05:00 }
 sources:
+  - id: plan-server-ux-dedupe-round2
+    resource: https://github.com/idchrono/id-network/issues/92
+    title: "Web UI audit fixes: Proxy tab prints each endpoint twice (status + connection string) and the password-reset sentence once; Downloads/Backups sha cells + the public index share the kit ShaCell; public index phone-width table block; kit coarse-pointer rules cover details > summary and a[download]/a.ghost"
+  - id: sha-cell
+    resource: packages/ui/src/components/ShaCell.tsx
+    title: 'kit ShaCell — the sha-256 cell (16-char prefix + copy the full hash); the admin Downloads/Backups tables pass onCopied (toast on a landed write), the public /downloads/ page lets the button flip itself'
   - id: plan-server-ux-dedupe-glossary
     resource: https://github.com/idchrono/id-network/issues/84
     title: "Server UX 4/4: dedupe texts and columns, one glossary, honest hierarchy (devices table re-cut + expandable row detail, traffic table → Devices + MeshAccessCard → Dashboard, Downloads order + one hint per meaning, Proxy overlay-first line, Backups diff-save, tab order, glossary.ts ADMIN_TOKEN_TERM)"
@@ -202,7 +208,7 @@ tabs show an icon instead of a silent 404 on every open. Since
 [#66](https://github.com/idchrono/id-network/issues/66) every reusable part of them renders through
 [`@idnet/ui`](../../packages/ui/README.md) (atoms, forms, status, containers, overlays, shell, the LogConsole family and
 the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
-Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 41 titles, every state under both
+Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 42 titles, every state under both
 themes. C# no longer substitutes templates:
 the join route serves its bytes verbatim for **any** token — dead links included, the page itself probes
 `GET /join/<token>/status` (non-consuming) and renders the reason instead of the old bare 404 (plan #81; the route
@@ -346,8 +352,19 @@ restriction sits next to the listener lines it qualifies instead of mid-intro. *
 PATCH carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
 an unchanged form toasts **nothing to save** without a round trip. On the **public `/downloads/` page** the latest
 release leads and older ones collapse behind a closed **older versions (N)** `<details>`; each sha256 cell shows the
-admin table's **16-char prefix** with the full hash as the cell `title` plus a lightweight **copy** button (label flips
-to "copied") — the page stays dependency-light, and the deliberate call was noise over a 1:1 port. One word per
+admin table's **16-char prefix** with the full hash as the cell `title` plus a **copy** button whose own label flips to
+"copied" — the page stays dependency-light (no toast, no app stylesheet), and the deliberate call was noise over a 1:1 port.
+Plan [#92](https://github.com/idchrono/id-network/issues/92) deduped the admin pages further and gave all three sha cells
+one implementation — the kit **`ShaCell`** (`packages/ui/src/components/ShaCell.tsx`: 16-char mono prefix + `copy the full
+sha-256`, the whole 64-char hash reaching the clipboard through kit `copyText` and never rendered as text): the **Downloads**
+and **Backups** tables pass `onCopied` so the page toasts **sha-256 copied** only after the write actually landed, the public
+page passes nothing and the button flips itself; on phones the public index now gets its own block — below 600 px the release
+`<table>` becomes `display: block; overflow-x: auto` and the `white-space: nowrap` fights on `th` / `.num` / `.sha` come off,
+so the table scrolls **inside itself** and never forces the document wider than the viewport. The **Proxy** tab now prints an
+endpoint **exactly twice** — its status line (the live truth) and its ready-to-paste connection string; the port captions are plain
+labels again (`SOCKS5 port` / `HTTP port`, the old endpoint suffix spans deleted), so an unbound HTTP placeholder appears only
+on its two env-var lines. The forgotten-password sentence renders **once**, on `#proxy-pw-hint` under the password field; the
+one-time `#proxy-once` panel keeps only "The server keeps only a hash — this string cannot be shown again." One word per
 concept: **`ui/src/glossary.ts`** pins `ADMIN_TOKEN_TERM` — the gate subtitle + placeholder, the 401 gate copy and the
 Security page all name the credential the **admin token**; the file's exception list keeps the server's own masked
 `admin code` log/banner wording deliberately out of the sweep ([web-admin-public-exposure](../guides/web-admin-public-exposure.md)),
@@ -369,7 +386,9 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
   the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
   `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
-- **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts — from the shared layer alone; the server's
+- **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts — from the shared layer alone, which since
+  plan #92 also covers every `details > summary` (the revoked / older-releases disclosures included) and the plain
+  `a[download]` / `a.ghost` anchors (the Downloads rows, the Backups "download" link); the server's
   id-specific half of that zone (the old `#logs-level` block) was dropped per #66 AC4, the select rendering off
   `ui.css`'s element-level rules.
 - **wide (≥1200 px)**: unchanged.

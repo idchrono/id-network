@@ -75,6 +75,8 @@ export { SectionHead } from "./components/SectionHead";
 export type { SectionHeadProps } from "./components/SectionHead";
 export { SettingLine } from "./components/SettingLine";
 export type { SettingLineProps } from "./components/SettingLine";
+export { ShaCell } from "./components/ShaCell";
+export type { ShaCellProps } from "./components/ShaCell";
 export { Spinner } from "./components/Spinner";
 export type { SpinnerProps } from "./components/Spinner";
 export { Sparkline } from "./components/Sparkline";

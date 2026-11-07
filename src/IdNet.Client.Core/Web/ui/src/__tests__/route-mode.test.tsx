@@ -246,7 +246,9 @@ describe("exit-node target picker", () => {
       ["local", "this device (direct)"],
     ]);
     expect(gwSel(c).value).toBe(""); // the stored target, not the session's auto-picked node
-    expect(c.querySelector("#gateway-status")?.textContent).toBe("routing via amsterdam (10.0.0.12)");
+    // plan #92 dedupe: the live auto-pick line rides the hero — the card's #gateway-status stays absent, no second copy
+    expect(c.querySelector("#gateway-status")).toBeNull();
+    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: routing via amsterdam (10.0.0.12)");
     expect(c.querySelector("#gateway-local-hint")).toBeNull(); // desktop: "this device" is plain direct
   });
 

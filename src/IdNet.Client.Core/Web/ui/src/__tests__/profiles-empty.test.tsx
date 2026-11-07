@@ -112,3 +112,36 @@ describe("zero profiles: the Connection page's empty state", () => {
     expect(page.querySelector("#import-cfg")).not.toBeNull();
   });
 });
+
+// Plan #92 task 05: --connect-bar-h — what the compact page padding and toast lift compensate with — must follow the MEASURED
+// bar: a long "Connect with <name>" grows the fixed compact bar past the 60 px fallback and the last card line hides under it.
+// This is the single stubbed-ResizeObserver assertion that the measured height reaches the custom property, driven through the
+// real shell. The rest of this file (plus hero-actions and session-profile-hero) render the same shell in jsdom, which has no
+// ResizeObserver (probed): their greens ARE the fallback-path proof — nothing throws and nothing is written, so the :root
+// 60 px declared value keeps governing.
+describe("connect bar height (--connect-bar-h)", () => {
+  it("a stubbed ResizeObserver drives the measured bar height into --connect-bar-h", async () => {
+    const observed = new Map<Element, (contentHeight: number) => void>();
+    class FakeRO {
+      constructor(private cb: ResizeObserverCallback) {}
+      observe(el: Element) {
+        observed.set(el, (contentHeight) =>
+          this.cb([{ target: el, contentRect: { height: contentHeight, width: 360 } } as unknown as ResizeObserverEntry], this as unknown as ResizeObserver),
+        );
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeRO);
+    stubServer({ "/api/state": IDLE });
+    const { view } = await renderAuthed();
+    const bar = view.container.querySelector<HTMLElement>("#connect-bar")!;
+    expect(bar).not.toBeNull();
+    expect(document.documentElement.style.getPropertyValue("--connect-bar-h")).toBe(""); // nothing written before the observer reports
+    const report = observed.get(bar);
+    expect(report).toBeTypeOf("function"); // the real shell's bar is the element observed
+    act(() => report!(76)); // the bar content measures 76 px — a wrapped picker line over the fallback's 44 px
+    // + 2 × s2 vertical padding (the fallback's semantics, safe-area excluded — the CSS formulas re-add env() themselves)
+    expect(document.documentElement.style.getPropertyValue("--connect-bar-h")).toBe("92px");
+  });
+});

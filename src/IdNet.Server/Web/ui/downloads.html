@@ -25,6 +25,14 @@
   .sha { max-width:360px; word-break:break-all; color:var(--dim); }
   .badge { display:inline-block; margin-left:8px; padding:0 6px; border-radius:4px; background:var(--accent-dim); font-size:11px; vertical-align:middle; }
   .empty, footer { color:var(--dim); text-align:center; padding:18px; max-width:940px; margin:0 auto; font-size:13px; }
+  @media (max-width: 599.98px) {
+    /* Phone fix (plan #92): the release table must never force the document wider than the viewport.
+       The table becomes its own horizontal scroll container — a pure-CSS escape, no markup change —
+       and the nowrap fights come off so th wraps and .sha's word-break:break-all finally wraps the
+       16-char prefix instead of being overridden by white-space:nowrap. */
+    table { display:block; overflow-x:auto; }
+    th, .num, .sha { white-space:normal; }
+  }
 </style>
 </head>
 <body>
