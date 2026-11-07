@@ -66,13 +66,13 @@ public static class PfDnsRedirect
         return InsertInTranslationSection(pristine, Block(localPort));
     }
 
-    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior. Shared with <see cref="PfAppDirect"/> (its nat half lands in the same section).</summary>
+    /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior. Once shared with <see cref="PfAppDirect"/>' translation half — since issue #19 terminated the local relay in userspace and nothing installs that block, this placement is the DNS block's own (the marker-pair walk below still never splits a stale pair).</summary>
     private const string IdnetMarkerPrefix = "# idnet "; // every client-managed pf marker (dns redirect, exit node, app direct) starts with it
 
     internal static string InsertInTranslationSection(string content, string block)
     {
         var lines = content.Split('\n');
-        var openBlock = -1; // first line of the idnet-managed marker block we are inside, -1 outside — PfNat's pass line and PfAppDirect's pass half are filter statements INSIDE marker pairs (plan macos-app-groups)
+        var openBlock = -1; // first line of the idnet-managed marker block we are inside, -1 outside — PfNat's pass line, and the pass half of a stale PfAppDirect pair a killed older run may still leave in the file (issue #19 installs none), are filter statements INSIDE marker pairs (plan macos-app-groups)
         for (var i = 0; i < lines.Length; i++)
         {
             var t = lines[i].TrimStart();

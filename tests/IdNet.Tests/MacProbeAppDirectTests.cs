@@ -1,21 +1,24 @@
-using System.Net;
 using IdNet.Core.Net;
 using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>The doctor's pure reading of the app-direct relay block (plan macos-app-groups, phase 2): the /etc/pf.conf detector
-/// and the expected-vs-leftover verdict behind <c>MacPlatform.RoutingProbe</c>.</summary>
+/// <summary>The doctor's pure reading of /etc/pf.conf behind <c>MacPlatform.RoutingProbe</c> (issue #19): the detector that still
+/// finds an app-direct block — the only way to clean one up — and the verdict that such a block is never expected any more, in
+/// either mode: the relay terminates in userspace and installs no pf rule, so the verdict branches on the block alone.</summary>
 public class MacProbeAppDirectTests
 {
-    private static readonly IPAddress Overlay = IPAddress.Parse("100.64.0.7");
+    /// <summary>The pass half of a pair left behind by an older version (nothing writes these lines any more).</summary>
+    private const string StaleBlock = PfAppDirect.MarkerBegin + "\n" +
+        "pass in quick on utun7 route-to (lo0 127.0.0.1) inet proto tcp from 100.64.0.7/32 to ! 100.64.0.0/10 keep state\n" +
+        PfAppDirect.MarkerEnd + "\n";
 
     [Fact]
-    public void Detector_Finds_The_Installed_Block()
+    public void Detector_Finds_A_Stale_Block()
     {
-        var conf = PfAppDirect.BuildFileContent("anchor \"com.apple/*\"\n", "utun7", Overlay, 51_234);
-        Assert.True(MacProbe.HasAppDirectBlock(conf));
+        Assert.True(MacProbe.HasAppDirectBlock("anchor \"com.apple/*\"\n" + StaleBlock));
         Assert.True(MacProbe.HasAppDirectBlock("  " + PfAppDirect.MarkerBegin + "\n")); // indentation tolerated, like the strip
+        Assert.True(MacProbe.HasAppDirectBlock("set block-policy drop\n" + PfAppDirect.MarkerBegin + "\nno rdr on lo0\n")); // killed mid-install: half a pair still counts
     }
 
     [Fact]
@@ -23,20 +26,22 @@ public class MacProbeAppDirectTests
     {
         Assert.False(MacProbe.HasAppDirectBlock(""));
         Assert.False(MacProbe.HasAppDirectBlock("anchor \"com.apple/*\"\n" + PfNat.Block("en0") + PfDnsRedirect.Block(15353)));
-        Assert.False(MacProbe.HasAppDirectBlock(PfAppDirect.StripBlock(PfAppDirect.BuildFileContent("", "utun7", Overlay, 51_234))));
-    }
-
-    [Theory]
-    [InlineData(true, true, true, "app-direct pf block installed")]
-    [InlineData(false, true, false, "no app-direct block")]
-    [InlineData(true, false, false, "leftover app-direct pf block")]
-    public void Verdict_Expects_The_Block_Exactly_In_App_Mode(bool hasBlock, bool appMode, bool ok, string note)
-    {
-        var verdict = MacProbe.AppDirectVerdict(hasBlock, appMode);
-        Assert.Equal(ok, verdict.Ok);
-        Assert.Contains(note, verdict.Note);
+        Assert.False(MacProbe.HasAppDirectBlock(PfAppDirect.StripBlock(StaleBlock))); // after cleanup-routing: gone, so the doctor goes quiet
     }
 
     [Fact]
-    public void Verdict_Has_Nothing_To_Say_Without_App_Mode_Or_Block() => Assert.Equal((true, null), MacProbe.AppDirectVerdict(false, false));
+    public void A_Stale_Block_Is_Reported_As_Stale()
+    {
+        var verdict = MacProbe.AppDirectVerdict(true);
+
+        Assert.False(verdict.Ok);
+        Assert.Contains("stale app-direct pf block", verdict.Note);
+        Assert.Contains("cleanup-routing", verdict.Note);
+    }
+
+    [Fact]
+    public void No_Block_Is_Ok_And_Silent()
+    {
+        Assert.Equal((true, null), MacProbe.AppDirectVerdict(false));
+    }
 }
