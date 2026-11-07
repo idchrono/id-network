@@ -99,7 +99,8 @@ function UnmatchedTargetLine() {
 
 // The one "how it works" for both sections (it replaced the Rules tab's hint and the Apps tab's per-OS hints); the app paragraph
 // follows the host: Linux (menu apps, live edits while app rules are on), macOS (plan macos-app-groups: per-connection attribution — new
-// connections only, WebKit / background downloads may escape it, CLI tools by path), a per-app tunnel (Android: next connect, outside the
+// connections only, background downloads may escape it, CLI tools by path; Safari/WebKit attributed via the kernel's socket delegation,
+// verified on macOS 26.6.2 per plan #45), a per-app tunnel (Android: next connect, outside the
 // tunnel), or none.
 function TrafficRulesHint() {
   const p = useStore(
@@ -135,7 +136,7 @@ function TrafficRulesHint() {
       ) : p.macos ? (
         <>
           <span id="traffic-hint-macos">
-            App rules apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI
+            App rules apply to new connections; system background downloads may not be attributed to their app (Safari/WebKit are); CLI
             tools can be added by path.
           </span>{" "}
           Apps come from the Applications folders. Changes apply within a few seconds to new connections — open connections stay where
