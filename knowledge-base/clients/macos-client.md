@@ -1,10 +1,10 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
+description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), app groups by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-07T07:40:00+05:00 }
 sources:
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
@@ -38,10 +38,16 @@ sources:
     title: BinaryPlist — pure bplist00 reader for Info.plist
   - id: pf-app-direct
     resource: src/IdNet.Core/Net/PfAppDirect.cs
-    title: PfAppDirect — the app-direct relay block (no rdr + rdr on lo0 → the relay port, pass route-to (lo0 127.0.0.1); refuses set skip on lo0)
+    title: PfAppDirect — the cleanup-only app-direct marker pair (StripBlock / Remove of a stale block; nothing installs one — the relay needs no pf rule)
   - id: local-relay
     resource: src/IdNet.Client.Mac/MacLocalRelay.cs
-    title: MacLocalRelay — the user-space relay for "this device" verdicts (TCP via pf + 127.0.0.1 listener, UDP and ICMP echo on its own IP_BOUND_IF sockets)
+    title: MacLocalRelay — the userspace termination relay for "this device" verdicts (TCP flows terminate in LocalTcpFlow, UDP and ICMP echo ride one raw-BPF IUpstreamEgress; replies injected dst = overlay)
+  - id: local-tcp-flow
+    resource: src/IdNet.Client.Mac/LocalTcpFlow.cs
+    title: LocalTcpFlow — the userspace TCP core of one direct flow (app-leg termination + server-leg active open over raw egress, two sequence spaces, RSTs filtered by flow state)
+  - id: bpf-device
+    resource: src/IdNet.Client.Mac/BpfDevice.cs
+    title: BpfDevice / BpfFraming — /dev/bpf tap on the WAN (exact-BIOCGBLEN reads, 18-byte bpf_hdr, own-tx visibility) + frame builders/parsers and next-hop resolution
   - id: pf-nat
     resource: src/IdNet.Core/Net/PfNat.cs
     title: PfNat — the exit-node NAT block
@@ -51,6 +57,9 @@ sources:
   - id: plan-app-groups
     resource: https://github.com/idchrono/id-network/issues/1
     title: 'macOS: traffic-rule app groups (own exit node + "this device") via socket-owner lookup and a pf-fed local relay'
+  - id: plan-termination
+    resource: https://github.com/idchrono/id-network/issues/19
+    title: 'macOS "this device" for app groups via TUN-pump termination and routing-bypass egress (post-spike re-plan of #1 phase 2)'
 ---
 
 # macOS client (`idnet-client-mac`) — architecture
@@ -97,9 +106,9 @@ shared host.
 | `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-the-local-relay)) |
 | `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
-| `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — `MacLocalRelay` + the `PfAppDirect` block (implemented; not reached while `AppLocalUnsupported` is set) |
-| `CleanupRouting()` | flushes the `/1` defaults, strips all three pf marker blocks (DNS redirect, exit NAT, app direct), the per-destination host routes and DoH provider routes a killed run left |
-| `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; the app-direct block must be present exactly while it is installed (`MacProbe.AppDirectVerdict`) |
+| `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the userspace `MacLocalRelay` (terminated TCP flows + UDP/ICMP over one raw-BPF egress; installs **no pf rule**; implemented; not reached while `AppLocalUnsupported` is set) |
+| `CleanupRouting()` | flushes the `/1` defaults, strips the pf marker blocks (DNS redirect, exit NAT, plus a **stale** app-direct pair an older run left), the per-destination host routes and DoH provider routes a killed run left |
+| `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; an app-direct pf block is **expected never** — a surviving pair is a stale run ("run cleanup-routing", `MacProbe.AppDirectVerdict`) |
 
 Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
 `localExitReason`, `appLocalReason`, …), so the shared SPA can explain itself instead of silently doing nothing. This is
@@ -187,17 +196,17 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
   `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`. The client writes no
   `/etc/resolver` file; the pf block is the only DNS redirection.
 
-## The three pf blocks
+## The pf blocks
 
-`/etc/pf.conf` carries up to three marker-delimited blocks, each with its own marker pair, each stripped without touching
-the others (byte-for-byte) and each removed by `cleanup-routing`; pf is enabled through the shared
-`PfDnsRedirect.EnsurePfEnabled()`:
+`/etc/pf.conf` carries two marker-delimited blocks the client installs (DNS redirect, exit NAT) plus the cleanup-only
+app-direct pair, each with its own marker pair, each stripped without touching the others (byte-for-byte) and each removed
+by `cleanup-routing`; pf is enabled through the shared `PfDnsRedirect.EnsurePfEnabled()`:
 
 | block | markers | when | content |
 |---|---|---|---|
 | `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
 | `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) — appended at the end of the file (see [Known pitfalls](#known-pitfalls)) |
-| `PfAppDirect` | `# idnet app direct begin/end` | app mode only (disabled today) | a `no rdr` + `rdr on lo0 inet proto tcp from <overlay>/32 to any -> 127.0.0.1 port <relay>` half in the translation section + a `pass in quick on <utun> route-to (lo0 127.0.0.1) inet proto tcp from <overlay>/32 to ! 100.64.0.0/10 keep state` half at the end; no `nat` line; refused when pf.conf has `set skip on lo0` ([below](#app-groups-app-identity-and-the-local-relay)) |
+| `PfAppDirect` | `# idnet app direct begin/end` | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 
 `PfDnsRedirect.InsertInTranslationSection` places a translation rule before the first top-level filter statement (on the
 stock file Apple's `anchor "com.apple/*"`) and never between the markers of an idnet-managed block.
@@ -223,24 +232,38 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
   app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
   warning a minute.
-- **"This device" — the local relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the engine's app mode,
-  the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `PfAppDirect`), but `AppLocalUnsupported` = `AppLocalPendingReason`
-  until the relay spike on a macOS 26 host (plan step 9) verifies it. Meanwhile the UI shows "this device" disabled with
+- **"This device" — the userspace termination relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the
+  engine's app mode, the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `LocalTcpFlow`, `BpfDevice`), but
+  `AppLocalUnsupported` = `AppLocalPendingReason`
+  until the shipped termination design (issue [#19](https://github.com/idchrono/id-network/issues/19)) passes its manual
+  acceptance on a macOS 26 host. Meanwhile the UI shows "this device" disabled with
   that reason, `PUT /api/routing` refuses a `local` app group, and the engine never starts app mode, so sessions use the
-  usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`:
-  - **TCP** is written back into the utun; the `PfAppDirect` block `route-to`s it onto `lo0` and `rdr`s it to the relay's
-    listener on `127.0.0.1:<port>`, which looks up the original destination by the app's source port (recorded from the
-    SYN) and splices the connection to a socket scoped to the WAN with `IP_BOUND_IF` (half-close kept; no entry or a failed
-    upstream connect → RST).
-  - **UDP** and **ICMP echo** never touch pf: the relay sends them out its own `IP_BOUND_IF` sockets (one UDP session per
-    app source port, any destination, 2 min idle, at most 1 024; one ICMP socket keeping the app's echo id / sequence) and
-    writes synthesized replies into the utun like inbound mesh packets.
-  - **Limits of the relay:** TCP is terminated locally (a refused destination looks like a reset after "connected"; TCP
-    options are per leg); UDP / ICMP fragments, other IP protocols (GRE, ESP …) and ICMP other than echo are dropped,
-    counted and warned once a minute; a pf.conf with `set skip on lo0` makes the install fail with `pf skips lo0 …` (the
-    session then runs without "this device" for app groups).
-  - History: the first design wrote the packet back for pf to `route-to` out the WAN with a `nat` line; it failed on macOS
-    26.6.2 because xnu never delivered the un-NATed reply to the app ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
+  usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`, which
+  **terminates it in userspace** (nothing is ever written back into the utun; the relay's own injected replies are the only
+  writes into the session's TUN):
+  - **TCP** flows end in a `LocalTcpFlow`: the app leg is answered locally (own SYN-ACK with a random ISN), the server leg
+    is an active open with its own sequence space; data splices both ways, half-close and RST work in both directions, there
+    is no retransmission or windowing (the app's stack owns loss recovery).
+  - **UDP** and **ICMP echo** are carried per packet (one session per app source port reaching any number of destinations —
+    each destination's answer is rebuilt for the app; one echo path keeping the app's ICMP id / sequence by construction);
+    replies are synthesized into the utun with **dst = the overlay address** — the only injected destination xnu delivers.
+  - **Upstream for all three protocols leaves through one raw-BPF tap on the WAN** (`BpfDevice`), bypassing the routing
+    table because the app-mode `/1` split makes `IP_BOUND_IF` sockets `ENETUNREACH` on macOS 26 (measured; #19 spike). The
+    kernel forges RSTs for tuples whose socket died; they reach the pump and the daemon's flow state filters them — pf
+    cannot suppress them (the `tcp_respond` path bypasses the filter) and is not used. The `BpfDevice` fd closes with the
+    relay's `Dispose` (ending the tap loop) — **no BPF descriptor survives teardown**; a crash leaves the process to die.
+    **No pf rule is installed for the
+    relay at all**; a stale `PfAppDirect` pair an older run left is stripped by teardown / `cleanup-routing` and the doctor
+    reports it ("run cleanup-routing"), never as a live session.
+  - **The TCP-semantics limitation (plainly):** because the app's `connect()` is answered by the relay's local SYN-ACK,
+    **a local `connect()` always succeeds; a refused or unreachable upstream surfaces as a reset (RST) *after* connect, not
+    as a connect failure.** TCP options are negotiated per leg; UDP / ICMP fragments, other IP protocols (GRE, ESP …) and
+    ICMP other than echo are dropped, counted and warned once a minute.
+  - History: the phase-2 write-back design (write the packet back into the utun, `route-to` it onto `lo0`, `rdr` it to a
+    local listener, splice over `IP_BOUND_IF` sockets) failed on macOS 26.6.2: xnu drops non-local-destination input
+    packets, so no pf shape delivers them, and `IP_BOUND_IF` dies under the `/1` split —
+    [#1](https://github.com/idchrono/id-network/issues/1) → [#19](https://github.com/idchrono/id-network/issues/19)
+    ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
 - **Switches** (plan traffic-rules-switches). Only ACTIVE groups route — the App rules section on AND the group on:
   `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
   so the apps of a switched-off group, or of every group while App rules is off, get no verdict and follow the domain
@@ -337,8 +360,9 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - **Exit-node NAT after Apple's filter anchor (known issue, NOT fixed)**: `PfNat` appends its block — `nat` line
   included — at the END of `/etc/pf.conf`. In the stock file that is after Apple's `anchor "com.apple/*"` filter
   statement, and pf requires translation rules before filter rules, so `pfctl -f` may reject the file ("Rules must be in
-  order") on a real exit node. Found while building `PfAppDirect` (which places its own translation rules — today the
-  relay's `rdr` — in the translation section for this reason); `PfNat` itself was left unchanged.
+  order") on a real exit node. Found while building `PfAppDirect` (which placed its old translation rules — the phase-2
+  relay's `rdr`, dead since issue [#19](https://github.com/idchrono/id-network/issues/19) — in the translation section for
+  this reason); `PfNat` itself was left unchanged.
 
 ## MVP limits
 
@@ -350,6 +374,8 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
   the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — mind the
   pf.conf ordering issue under [Known pitfalls](#known-pitfalls).
-- App rules (app groups): node pinning only; "this device" for app groups waits for the macOS 26 verification of the local relay.
+- App rules (app groups): node pinning only for now; "this device" for app groups is implemented (userspace termination
+  relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
+  the `AppLocalUnsupported` gate flips.
 - No menu-bar status item; management is the web UI.
 - The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

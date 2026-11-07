@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Sockets;
 using System.Text.Json;
 using IdNet.Core.Net;
 using IdNet.Client.App;
@@ -245,26 +244,25 @@ public class MacPlatformTests
         Assert.Equal(["com.google.Chrome"], platform.CurrentAppRoutes().TunnelApps.Keys); // read fresh, not captured at wiring time
     }
 
-    // ---- "this device" for app groups: the local relay (plan macos-app-groups, phase 2 — shipped gated off) -------------------
+    // ---- "this device" for app groups: the userspace termination relay (issue #19) ------------------------------------------
 
     private static readonly IPAddress OverlayIp = IPAddress.Parse("100.64.0.7");
     private static readonly IPAddress RemoteIp = IPAddress.Parse("93.184.216.34");
+    private static readonly IPAddress WanIp = IPAddress.Parse("192.0.2.55"); // the fake egress interface's address
     private static readonly TunnelRouting AppRouting = new("utun7", IPAddress.Parse("203.0.113.10"), OverlayIp, null);
 
     [Fact]
-    public void Implements_App_Local_Egress_But_This_Device_Stays_Gated_Off()
+    public void Implements_App_Local_Egress_But_This_Device_Stays_Gated_Off_Until_Host_Verification()
     {
         Assert.IsAssignableFrom<IAppLocalEgress>(Platform);
-        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported); // phase 2 disabled until the relay spike passes on macOS 26 (plan step 9)
+        Assert.Equal(MacPlatform.AppLocalPendingReason, Platform.AppLocalUnsupported); // the rewrite ships gated off until host verification (#19)
     }
 
     [Fact]
-    public void Install_App_Direct_Starts_The_Relay_Then_Writes_The_Block_With_Its_Port_Then_Answers_Local()
+    public void Install_App_Direct_Starts_The_Relay_On_The_Escape_Route_Wan_Then_Answers_Local_No_pf()
     {
-        var calls = new List<string>();
-        var installs = new List<(string Utun, IPAddress Overlay, int Port)>();
-        var removes = 0;
-        var platform = RelayingPlatform(installs, () => removes++, calls: calls);
+        var starts = new List<string>();
+        var platform = RelayingPlatform(starts);
 
         var mapsFlow = new FlowKey(Tcp, Overlay, 50_123, Remote, 443);
         Assert.Null(platform.GatewayFor(mapsFlow)); // before the relay: a "this device" app has no answer
@@ -273,26 +271,24 @@ public class MacPlatformTests
         platform.InstallAppDirect(AppRouting);
 
         var relay = Assert.IsType<MacLocalRelay>(platform.Relay);
-        Assert.Equal(["relay on en0", $"block utun7 100.64.0.7 → {relay.Port}"], calls); // the relay first (scoped to the escape route's WAN), then the block naming ITS port
-        Assert.Equal([("utun7", OverlayIp, relay.Port)], installs);
+        Assert.Equal(["relay on en0"], starts); // the WAN of the server escape route; no pf rule is installed — the relay terminates, nothing is redirected
         Assert.True(platform.AppDirectInstalled);
         Assert.Equal(Gateway.Local, platform.GatewayFor(mapsFlow)); // the flow resolver now reports "this device"
 
         platform.InstallAppDirect(AppRouting with { OverlayIp = IPAddress.Parse("100.64.0.9") }); // overlay reassigned: re-install
 
-        Assert.Same(relay, platform.Relay); // the running relay is kept …
-        Assert.Equal(("utun7", IPAddress.Parse("100.64.0.9"), relay.Port), installs[1]); // … only the block is rewritten
-        Assert.Single(calls, c => c.StartsWith("relay", StringComparison.Ordinal));
-        Assert.Equal(RelayAction.WriteBack, relay.Handle(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10))); // still running
+        Assert.Same(relay, platform.Relay); // the running relay is kept: it follows the packets' source, there is no block to rewrite
+        Assert.Single(starts);
+        Assert.Equal(RelayAction.Consumed, relay.Handle(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02))); // still running
 
         platform.RemoveAppDirect();
     }
 
     [Fact]
-    public void Remove_App_Direct_Switches_Back_Removes_The_Block_And_Disposes_The_Relay()
+    public void Remove_App_Direct_Stripps_The_Legacy_Block_Disposes_The_Relay_And_Switches_Back()
     {
         var removes = 0;
-        var platform = RelayingPlatform([], () => removes++);
+        var platform = RelayingPlatform([], remove: () => removes++); // the legacy PfAppDirect.Remove stand-in still runs: sessions of older versions leave a block
         var mapsFlow = new FlowKey(Tcp, Overlay, 50_123, Remote, 443);
         platform.InstallAppDirect(AppRouting);
         var relay = platform.Relay!;
@@ -310,31 +306,28 @@ public class MacPlatformTests
     [Fact]
     public void Install_App_Direct_Refuses_Without_Server_Or_Overlay_Before_Starting_Anything()
     {
-        var calls = new List<string>();
-        var installs = new List<(string, IPAddress, int)>();
-        var platform = RelayingPlatform(installs, () => { }, calls: calls);
+        var starts = new List<string>();
+        var platform = RelayingPlatform(starts);
 
         Assert.Throws<Exception>(() => platform.InstallAppDirect(AppRouting with { OverlayIp = null }));
         Assert.Throws<Exception>(() => platform.InstallAppDirect(AppRouting with { ServerIp = null }));
 
-        Assert.Empty(calls);
-        Assert.Empty(installs);
+        Assert.Empty(starts); // nothing was resolved, no relay was started
         Assert.Null(platform.Relay);
         Assert.False(platform.AppDirectInstalled);
     }
 
     [Fact]
-    public void A_Failed_Install_Disposes_The_Relay_And_Leaves_The_Resolver_Off()
+    public void A_Failing_Relay_Start_Leaves_Nothing_Half_Started_And_The_Resolver_Off()
     {
-        MacLocalRelay? started = null;
-        var platform = RelayingPlatform([], () => { }, install: (_, _, _) => throw new Exception("pfctl: Rules must be in order"), started: r => started = r);
+        var starts = new List<string>();
+        var platform = RelayingPlatform(starts,
+            relayFactory: (_, _) => throw new IOException("cannot open /dev/bpf0 on en0"));
 
-        var ex = Assert.Throws<Exception>(() => platform.InstallAppDirect(AppRouting));
+        var ex = Assert.Throws<IOException>(() => platform.InstallAppDirect(AppRouting));
 
-        Assert.Contains("Rules must be in order", ex.Message); // rethrown as is
-        Assert.NotNull(started);
-        Assert.Equal(RelayAction.Dropped, started.Handle(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02))); // disposed
-        Assert.Null(platform.Relay);
+        Assert.Contains("/dev/bpf0", ex.Message); // rethrown as is
+        Assert.Null(platform.Relay); // nothing half-started behind
         Assert.False(platform.AppDirectInstalled);
         Assert.Null(platform.GatewayFor(new FlowKey(Tcp, Overlay, 50_123, Remote, 443)));
         platform.RemoveAppDirect(); // the engine's follow-up after a failed install: never throws
@@ -344,25 +337,26 @@ public class MacPlatformTests
     public void Remove_App_Direct_Never_Throws()
     {
         new MacPlatform { AppDirectRemover = () => throw new IOException("pf.conf is read-only") }.RemoveAppDirect();
-        new MacPlatform().RemoveAppDirect(); // the real remover off-macOS: a quiet no-op
+        new MacPlatform().RemoveAppDirect(); // the real remover (PfAppDirect.Remove) off-macOS: a quiet no-op
     }
 
     [Fact]
-    public void Reflect_Writes_Tcp_Back_Into_The_Tun_But_Hands_Udp_To_The_Relay()
+    public void Reflect_Terminates_In_The_Relay_And_Writes_Nothing_Back_Itself()
     {
         var tun = new RecordingTun();
-        var platform = RelayingPlatform([], () => { }, tun: tun);
+        var platform = RelayingPlatform([], tun: tun);
         platform.InstallAppDirect(AppRouting);
-        using var server = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp); // a silent UDP destination
-        server.Bind(new IPEndPoint(IPAddress.Loopback, 0));
         var tcp = MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02);
-        var udp = UdpOverIpv4.Build(OverlayIp, IPAddress.Loopback, 50_124, ((IPEndPoint)server.LocalEndPoint!).Port, [1, 2, 3]);
+        var udp = UdpOverIpv4.Build(OverlayIp, RemoteIp, 50_124, 53, [1, 2, 3]);
 
-        platform.Reflect(udp);
-        platform.Reflect(tcp);
+        platform.Reflect(udp); // the fake egress answers nothing → no reply to inject
+        platform.Reflect(tcp); // the SYN terminates: the utun sees only the relay's own SYN-ACK, never the packet itself
 
-        Assert.Equal([tcp], tun.Written); // TCP is written back for pf's route-to; the UDP datagram is not
-        Assert.True(platform.Relay!.HasUdpSession(50_124)); // … the relay took it over on its own socket
+        var written = Assert.Single(tun.Written); // exactly one packet — the reflected ones were not written back
+        Assert.NotEqual(tcp, written);
+        Assert.Equal(0x12, written[33]); // SYN-ACK from the terminating relay …
+        Assert.Equal(MacLocalRelayTests.U32(OverlayIp), MacLocalRelayTests.ReadU32(written, 16)); // … at the only deliverable destination
+        Assert.True(platform.Relay!.HasUdpSession(50_124)); // the UDP datagram terminated in the relay too
         platform.RemoveAppDirect();
     }
 
@@ -375,8 +369,11 @@ public class MacPlatformTests
         {
             Tun = tun,
             WanResolver = _ => "en0",
-            RelayFactory = (_, reply) => { sink = reply; return LoopbackRelay(reply); },
-            AppDirectInstaller = (_, _, _) => { },
+            RelayFactory = (_, reply) =>
+            {
+                sink = reply;
+                return new MacLocalRelay(new MacLocalRelayTests.FakeEgress(MacLocalRelayTests.U32(WanIp)), reply, diag: _ => { });
+            },
             AppDirectRemover = () => { },
         };
         platform.InstallAppDirect(AppRouting);
@@ -396,69 +393,97 @@ public class MacPlatformTests
         new MacPlatform { Tun = noRelay }.Reflect(tcp); // not installed: dropped, not written
         Assert.Empty(noRelay.Written);
 
-        var noTun = RelayingPlatform([], () => { });
+        var noTun = RelayingPlatform([]);
         noTun.InstallAppDirect(AppRouting);
-        noTun.Reflect(tcp);
+        noTun.Reflect(tcp); // no Tun at all (no session): the relay runs, its injection has nowhere to go — no throw
+        var relay = noTun.Relay!;
         noTun.RemoveAppDirect();
+        Assert.Equal(RelayAction.Dropped, relay.Handle(tcp)); // disposed: a racing Reflect drops, never throws
 
-        var platform = RelayingPlatform([], () => { }, tun: new RecordingTun { Fail = true });
+        var platform = RelayingPlatform([], tun: new RecordingTun { Fail = true });
         platform.InstallAppDirect(AppRouting);
         for (var i = 0; i < 100; i++)
         {
-            platform.Reflect(tcp); // a dead utun under load: dropped quietly (the warning is rate-limited)
+            platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02)); // dead utun under load: every SYN-ACK write fails, dropped quietly (the warning is rate-limited)
         }
 
         platform.RemoveAppDirect();
     }
 
     [Fact]
+    public void Platform_Injects_Only_Local_Destinations_End_To_End()
+    {
+        // plan AC5 on the platform side: with a real relay over the fake egress, everything Reflect + the tap put into the utun
+        // carries dst = the overlay address — TCP handshake and splice, UDP, ICMP echo. Nothing else ever reaches the utun.
+        var egress = new MacLocalRelayTests.FakeEgress(MacLocalRelayTests.U32(WanIp));
+        var tun = new RecordingTun();
+        var platform = RelayingPlatform([], tun: tun,
+            relayFactory: (wan, reply) => new MacLocalRelay(egress, reply, diag: _ => { }));
+        platform.InstallAppDirect(AppRouting);
+
+        platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02, seq: 1000));
+        var upstream = Assert.Single(egress.SentAll());
+        var localPort = MacLocalRelayTests.ReadU16(upstream, 20); // the relay-chosen upstream source port
+        egress.Tap(MacLocalRelayTests.ServerToEgressTcp(5, 1, 0x12, RemoteIp, WanIp, 443, localPort));
+        platform.Reflect(MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x10, seq: 1001));
+        platform.Reflect(UdpOverIpv4.Build(OverlayIp, RemoteIp, 50_124, 53, [7, 8]));
+        egress.Tap(MacLocalRelayTests.ServerToEgressUdp(RemoteIp, WanIp, 53, 50_124, [9]));
+
+        var syn = MacLocalRelayTests.TcpPacket(OverlayIp, 50_123, RemoteIp, 443, flags: 0x02, seq: 1000);
+        Assert.DoesNotContain(tun.Written, p => p.SequenceEqual(syn)); // nothing reflected is ever written back (#19)
+        Assert.Equal(2, tun.Written.Count); // SYN-ACK + UDP answer — and no write-backs of the reflected packets
+        foreach (var written in tun.Written)
+        {
+            Assert.Equal(MacLocalRelayTests.U32(OverlayIp), MacLocalRelayTests.ReadU32(written, 16)); // AC5: every injected dst is the overlay
+        }
+
+        platform.RemoveAppDirect();
+    }
+
+    /// <summary>A /etc/pf.conf as an older idnet build left it behind a killed app-mode session. Nothing writes this any more
+    /// (issue #19: the relay terminates in userspace), so the doctor reads it as a stale run in either mode.</summary>
+    private const string StaleAppDirectConf = PfAppDirect.MarkerBegin + "\n" +
+        "pass in quick on utun7 route-to (lo0 127.0.0.1) inet proto tcp from 100.64.0.7/32 to ! 100.64.0.0/10 keep state\n" +
+        PfAppDirect.MarkerEnd + "\n";
+
+    [Fact]
     public void Doctor_Flags_A_Leftover_App_Direct_Block_Outside_App_Mode()
     {
-        var conf = PfAppDirect.BuildFileContent("", "utun7", OverlayIp, 51_234);
-        var platform = new MacPlatform { PfConfReader = () => conf };
+        var platform = new MacPlatform { PfConfReader = () => StaleAppDirectConf };
 
         var result = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
 
         Assert.False(result.Ok);
-        Assert.Contains("leftover app-direct pf block", result.Detail);
+        Assert.Contains("stale app-direct pf block", result.Detail);
+        Assert.Contains("cleanup-routing", result.Detail);
         Assert.True(new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh).Ok); // no block, no app mode: untouched
     }
 
     [Fact]
-    public void Doctor_Expects_The_App_Direct_Block_In_App_Mode()
+    public void Doctor_Expects_No_pf_Block_In_App_Mode_Either()
     {
         var conf = "";
-        var platform = new MacPlatform
-        {
-            WanResolver = _ => "en0",
-            RelayFactory = (_, reply) => LoopbackRelay(reply),
-            AppDirectInstaller = (_, _, _) => { },
-            AppDirectRemover = () => { },
-            PfConfReader = () => conf,
-        };
-        platform.InstallAppDirect(AppRouting);
+        var platform = RelayingPlatform([], pfConf: () => conf);
+        platform.InstallAppDirect(AppRouting); // the relay runs — and installs no pf block (#19)
 
-        var missing = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
-        Assert.False(missing.Ok);
-        Assert.Contains("no app-direct block", missing.Detail);
+        var clean = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        Assert.True(clean.Ok); // the app-mode signature is now a clean pf.conf: nothing to expect, nothing to say
+        Assert.DoesNotContain("app-direct", clean.Detail);
 
-        conf = PfAppDirect.BuildFileContent("", "utun7", OverlayIp, platform.Relay!.Port);
-        var present = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
-        Assert.True(present.Ok);
-        Assert.Contains("app-direct pf block installed", present.Detail);
+        conf = StaleAppDirectConf; // the same stale block an older version left, seen while an app-mode session runs
+        var stale = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        Assert.False(stale.Ok);
+        Assert.Contains("stale app-direct pf block", stale.Detail);
+        Assert.Contains("cleanup-routing", stale.Detail); // the same note as outside app mode — the verdict no longer branches on it
         platform.RemoveAppDirect();
     }
 
-    /// <summary>A relay whose upstream sockets are plain IPv4 sockets (no <c>IP_BOUND_IF</c> off macOS) and whose warnings go nowhere.</summary>
-    private static MacLocalRelay LoopbackRelay(Action<byte[]> reply) =>
-        new((type, protocol) => new Socket(AddressFamily.InterNetwork, type, protocol), reply, diag: _ => { });
-
     /// <summary>A platform whose Maps app (pid 812, owner of the flow 100.64.0.7:50123 → 93.184.216.34:443) sits in a "this device"
-    /// group, with the WAN and the pf installer / remover replaced by recorders and the relay by a loopback one (recorded in
-    /// <paramref name="calls"/> as "relay on &lt;wan&gt;", the block as "block &lt;utun&gt; &lt;overlay&gt; → &lt;port&gt;").</summary>
-    private static MacPlatform RelayingPlatform(List<(string, IPAddress, int)> installs, Action remove,
-        Action<string, IPAddress, int>? install = null, List<string>? calls = null, Action<MacLocalRelay>? started = null,
-        IdNet.Core.Tun.ITun? tun = null)
+    /// group, with the WAN resolved to <c>en0</c> and the relay replaced by one over a fake egress (recorded in
+    /// <paramref name="starts"/> as "relay on &lt;wan&gt;"). There is no pf installer seam any more — nothing installs a block;
+    /// <paramref name="remove"/> counts the legacy <c>PfAppDirect.Remove</c> that strips stale ones.</summary>
+    private static MacPlatform RelayingPlatform(List<string> starts, Action? remove = null,
+        Func<string, Action<byte[]>, MacLocalRelay>? relayFactory = null, IdNet.Core.Tun.ITun? tun = null, Func<string>? pfConf = null)
     {
         var blob = new MacSocketOwnerTests.PcbBlob().Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true).Build();
         var platform = new MacPlatform
@@ -470,23 +495,18 @@ public class MacPlatformTests
                 bundleIdOf: bundle => bundle == "/System/Applications/Maps.app" ? "com.apple.Maps" : null),
             Tun = tun,
             WanResolver = _ => "en0",
-            RelayFactory = (wan, reply) =>
+            RelayFactory = relayFactory ?? ((wan, reply) =>
             {
-                calls?.Add($"relay on {wan}");
-                var relay = LoopbackRelay(reply);
-                started?.Invoke(relay);
-                return relay;
-            },
-            AppDirectInstaller = install ?? ((u, o, p) =>
-            {
-                calls?.Add($"block {u} {o} → {p}");
-                installs.Add((u, o, p));
+                starts.Add($"relay on {wan}");
+                return new MacLocalRelay(new MacLocalRelayTests.FakeEgress(MacLocalRelayTests.U32(WanIp)), reply, diag: _ => { });
             }),
-            AppDirectRemover = remove,
+            AppDirectRemover = remove ?? (() => { }),
+            PfConfReader = pfConf,
         };
         platform.AppRoutesProvider = () => AppRoutes.From([new AppGroup("Direct", Gateway.Local, ["com.apple.Maps"])]);
         return platform;
     }
+
 
     private sealed class RecordingTun : IdNet.Core.Tun.ITun
     {
