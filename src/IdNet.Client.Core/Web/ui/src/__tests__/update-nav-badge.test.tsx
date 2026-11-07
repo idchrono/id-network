@@ -2,7 +2,7 @@
 // /api/update mirror: an update-available snapshot puts a "new" badge on the Updates nav item in BOTH NavBar forms — the strip
 // button and the compact ☰ sheet — while up-to-date and error snapshots never do; an SSE "update" frame flips the badge live off the
 // refetch it triggers. And with an offer standing, the apply path (POST /api/update/run) is reachable from the collapsed card's
-// summary row — the Update CTA rides the summary, same handler as the body's #run-update.
+// summary row — the Update CTA rides the summary and is the card's only apply button (plan #90 removed the details-head #run-update).
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";

@@ -1,475 +1,588 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading.Channels;
 using IdNet.Client.Mac;
 using IdNet.Core.Protocol;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace IdNet.Tests;
 
-/// <summary>The macOS "this device" relay (plan macos-app-groups, phase 2 step 11) off-macOS, on loopback: <c>Handle</c>'s packet
-/// classification, and the TCP leg end to end — a synthetic SYN seeded through <c>Handle</c> records the destination, a client
-/// bound to the SYN's source port connects to the relay listener (standing in for pf's <c>rdr</c>), and the relay splices it to a
-/// loopback echo server through an injected plain-socket factory (no <c>IP_BOUND_IF</c> off macOS). A "reset" is asserted as a
-/// <see cref="SocketError.ConnectionReset"/> on receive — a 0-byte read (FIN) fails the assertion. The ICMP leg is covered by its
-/// pure reply builder / parser everywhere and end to end only where ICMP datagram sockets exist (macOS, permitted Linux).</summary>
+/// <summary>The macOS "this device" termination relay (issue #19), off-macOS on a fake egress: <c>Handle</c> classifies and
+/// terminates with realistic wire bytes, the fake <see cref="IUpstreamEgress"/> records the IPv4 packets the relay puts
+/// upstream, and tap frames fed back through it drive the answers — TCP termination through <see cref="LocalTcpFlow"/>'s exact
+/// numbers, UDP two-destinations-one-source-port, ICMP id preservation, the drop counters, the sweep. No sockets, no root: the
+/// raw BPF device itself (open, ioctls, Wi-Fi frame translation under a live /1 split) is a manual host check, never faked
+/// here. AC5 — every packet the relay injects has dst = the overlay address — is guarded by the validating reply sink every
+/// scenario drives its packets through.</summary>
 public sealed class MacLocalRelayTests
 {
-    private static readonly TimeSpan Io = TimeSpan.FromSeconds(15); // generous: a refused loopback connect takes ~2 s on Windows
+    private static readonly TimeSpan Io = TimeSpan.FromSeconds(15);
     private static readonly IPAddress Overlay = IPAddress.Parse("100.64.0.7");
+    private static readonly IPAddress Wan = IPAddress.Parse("192.0.2.55"); // the egress interface address
+    private static readonly IPAddress Remote = IPAddress.Parse("93.184.216.34");
+    private static readonly IPAddress Other = IPAddress.Parse("1.0.0.53");
+    private static readonly byte[] ServerMac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
+    private static readonly byte[] WanMac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+    private const byte Fin = 0x01;
     private const byte Syn = 0x02;
+    private const byte Rst = 0x04;
+    private const byte Psh = 0x08;
     private const byte Ack = 0x10;
 
-    private readonly ITestOutputHelper _output;
+    private readonly Channel<byte[]> _replies = Channel.CreateUnbounded<byte[]>();
+    private readonly ConcurrentQueue<string> _warnings = [];
     private long _nowMs = 1_000_000;
 
-    public MacLocalRelayTests(ITestOutputHelper output) => _output = output;
+    /// <summary>A relay over a fresh fake egress (source address <see cref="Wan"/>) on the test clock; every reply sink packet
+    /// lands in <see cref="_replies"/> after the AC5 guard (dst = overlay) is asserted right there, warnings are recorded.</summary>
+    private (MacLocalRelay Relay, FakeEgress Egress) NewRelay()
+    {
+        var egress = new FakeEgress(U32(Wan));
+        var relay = new MacLocalRelay(egress, Reply, () => Interlocked.Read(ref _nowMs), _warnings.Enqueue);
+        return (relay, egress);
+    }
 
-    /// <summary>A relay over plain loopback sockets (UDP ones bound to <c>127.0.0.1:0</c>) on the test clock; synthesized UDP /
-    /// ICMP replies go to <paramref name="replies"/> (default: discarded), warnings to <paramref name="diag"/> (default:
-    /// discarded). The ICMP socket is a loopback UDP stand-in (its sends fail and are swallowed), so ICMP classification is the
-    /// same on every host — unless <paramref name="realIcmp"/> asks for a real <c>SOCK_DGRAM</c> / <c>IPPROTO_ICMP</c> one.</summary>
-    private MacLocalRelay NewRelay(Channel<byte[]>? replies = null, ConcurrentQueue<Socket>? udpSockets = null,
-        Action<string>? diag = null, bool realIcmp = false) =>
-        new((type, protocol) =>
+    /// <summary>The reply sink: <b>the AC5 guard</b> — every packet the relay injects must have dst = the overlay address.</summary>
+    private void Reply(byte[] packet)
+    {
+        Assert.True(packet.Length >= 20, $"{packet.Length}-byte injected packet");
+        Assert.Equal(0x45, packet[0]); // no options, IPv4
+        Assert.Equal(U32(Overlay), ReadU32(packet, 16));
+        _replies.Writer.TryWrite(packet);
+    }
+
+    // ---- TCP termination ------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Syn_Terminates_Locally_And_Opens_An_Upstream_Syn()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            Assert.Equal(RelayAction.Consumed, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 0x11223344)));
+
+            var synAck = ReadReply();
+            Assert.Equal(U32(Remote), ReadU32(synAck, 12)); // src = the real server …
+            Assert.Equal(6, synAck[9]);
+            Assert.Equal(443, ReadU16(synAck, 20));
+            Assert.Equal(50_000, ReadU16(synAck, 22));
+            Assert.Equal(Syn | Ack, synAck[33]);
+            Assert.Equal(0x11223344u + 1, ReadU32(synAck, 28)); // … and the handshake answers the app's own SYN
+
+            var upstream = Assert.Single(egress.SentAll());
+            Assert.Equal(0x45, upstream[0]); // a full IPv4 packet — the egress does the Ethernet framing
+            Assert.Equal(6, upstream[9]);
+            Assert.Equal(U32(Wan), ReadU32(upstream, 12));
+            Assert.Equal(U32(Remote), ReadU32(upstream, 16));
+            Assert.Equal(443, ReadU16(upstream, 22));
+            Assert.Equal(Syn, upstream[33]);
+            Assert.InRange(ReadU16(upstream, 20), (ushort)1024, ushort.MaxValue); // the relay-chosen upstream source port
+            Assert.Equal(1, relay.TcpFlowCount);
+        }
+    }
+
+    [Fact]
+    public void Handshake_Completes_On_The_Tap_And_Data_Splices_Both_Ways()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply(); // SYN-ACK
+            var localPort = OpenUpstream(egress);
+
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack)); // the server's answer arrives on the tap
+            Assert.Equal(RelayAction.Consumed, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Ack, seq: 1001)));
+
+            // app → server: the payload leaves through the egress with the relay's source
+            Assert.Equal(RelayAction.Consumed,
+                relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Psh | Ack, seq: 1001, payload: Encoding.ASCII.GetBytes("GET /"))));
+            ReadReply(); // the terminating relay ACKs the app itself
+            var outFront = Last(egress);
+            Assert.Equal("GET /", Encoding.ASCII.GetString(outFront, outFront.Length - 5, 5));
+            Assert.Equal(U32(Wan), ReadU32(outFront, 12));
+            Assert.Equal(localPort, ReadU16(outFront, 20));
+
+            // server → app: a tap frame becomes an injection with dst = the overlay
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 6, 1001, Psh | Ack, Encoding.ASCII.GetBytes("HTTP/1.1 200 OK")));
+            var down = ReadReply();
+            Assert.Equal(443, ReadU16(down, 20));
+            Assert.Equal(50_000, ReadU16(down, 22));
+            Assert.Equal("HTTP/1.1 200 OK", Encoding.ASCII.GetString(down, 40, 15));
+        }
+    }
+
+    [Fact]
+    public void Half_Close_Travels_Both_Ways_And_The_Closed_Flow_Leaves_On_The_Sweep()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            var localPort = OpenUpstream(egress);
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack));
+
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Fin | Ack, seq: 1001)); // the app half-closes
+            var upFin = Last(egress);
+            Assert.Equal(Fin | Ack, upFin[33]);
+            Assert.Equal(U32(Remote), ReadU32(upFin, 16));
+
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 6, 1002, Fin | Ack)); // the server half-closes back
+            var downFin = ReadUntil(p => (p[33] & Fin) != 0);
+            Assert.Equal(443, ReadU16(downFin, 20));
+
+            relay.Sweep(); // both legs FINed: the finished flow is simply gone
+            Assert.Equal(0, relay.TcpFlowCount);
+        }
+    }
+
+    [Fact]
+    public void Server_Reset_Reaches_The_App_As_A_Reset()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            var localPort = OpenUpstream(egress);
+            // a refused connect shows up on the wire as a reset: the app learns it only after "connected" (the documented
+            // limitation of termination)
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Rst));
+            var down = ReadUntil(p => (p[33] & Rst) != 0);
+            Assert.Equal(443, ReadU16(down, 20));
+        }
+    }
+
+    [Fact]
+    public void Re_Syn_On_A_Live_Tuple_Resets_And_Replaces_The_Flow()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            var firstPort = OpenUpstream(egress);
+
+            Assert.Equal(RelayAction.Consumed, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 2000))); // last SYN wins
+            var synAck = ReadReply();
+            Assert.Equal(2001u, ReadU32(synAck, 28)); // the new SYN's numbers, not the old flow's
+            Assert.Equal(1, relay.TcpFlowCount);
+            var replacement = Last(egress);
+            Assert.Equal(Syn, replacement[33]);
+            Assert.NotEqual(firstPort, ReadU16(replacement, 20)); // a fresh upstream port: late answers of the old tuple miss
+        }
+    }
+
+    [Fact]
+    public void Unknown_Flow_Segments_Are_Dropped_Counted_And_Warned_Once_A_Minute()
+    {
+        var (relay, _) = NewRelay();
+        using (relay)
+        {
+            // a bare ACK of a never-opened tuple, and a kernel-forged RST (src = overlay) for a dead one
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Ack)));
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Rst)));
+            Assert.Equal(2L, relay.DroppedUnknownFlow);
+            var warning = Assert.Single(_warnings); // the first drop took the slot: the line names every counter as of then
+            Assert.Contains("unknown flows 1", warning);
+
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Ack)));
+            Assert.Equal(3L, relay.DroppedUnknownFlow);
+            Assert.Single(_warnings); // one line a minute …
+            Interlocked.Add(ref _nowMs, 60_000);
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Ack)));
+            Assert.Equal(2, _warnings.Count); // … and the next minute gets the next line
+        }
+    }
+
+    [Fact]
+    public void Forged_Kernel_Rst_On_A_Live_Flow_Is_Ignored_Not_Counted()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            var localPort = OpenUpstream(egress);
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack));
+
+            // spike #2 leg (c): the kernel forges an RST (src = overlay) whose numbers are of a lost packet, never of ours
+            Assert.Equal(RelayAction.Consumed, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Rst, seq: 999999)));
+            Assert.Equal(0L, relay.DroppedUnknownFlow);
+
+            // the flow still owns the tuple: data still splices
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Psh | Ack, seq: 1001, payload: [0x0a]));
+            Assert.Equal(0x0a, Last(egress)[^1]);
+        }
+    }
+
+    [Fact]
+    public void Sweep_Resets_Idle_Tcp_Flows()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            OpenUpstream(egress);
+            Assert.Equal(1, relay.TcpFlowCount);
+
+            Interlocked.Add(ref _nowMs, LocalTcpFlow.ConnectTimeoutMs + 1); // the upstream never answered
+            relay.Sweep();
+            Assert.Equal(0, relay.TcpFlowCount);
+            var reset = ReadReply(); // the app is reset, not left hanging on a dead connection
+            Assert.Equal(Rst, reset[33] & Rst);
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Ack, seq: 1001)));
+            Assert.Equal(1L, relay.DroppedUnknownFlow); // after the sweep the tuple is a stranger again
+        }
+    }
+
+    [Fact]
+    public void Tcp_Flow_Cap_Is_Enforced()
+    {
+        var (relay, _) = NewRelay();
+        using (relay)
+        {
+            for (var i = 0; i <= MacLocalRelay.TcpFlowCap; i++)
             {
-                if (protocol == ProtocolType.Icmp && !realIcmp)
-                {
-                    protocol = ProtocolType.Udp;
-                }
+                Assert.Equal(RelayAction.Consumed, relay.Handle(TcpPacket(Overlay, 20_000 + i % 40_000, Remote, 443, Syn, seq: (uint)i)));
+            }
 
-                var socket = new Socket(AddressFamily.InterNetwork, type, protocol);
-                if (type == SocketType.Dgram && protocol == ProtocolType.Udp)
-                {
-                    socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                    udpSockets?.Enqueue(socket);
-                }
-
-                return socket;
-            },
-            packet => replies?.Writer.TryWrite(packet),
-            () => Interlocked.Read(ref _nowMs),
-            diag ?? (_ => { }));
-
-    // ---- Handle --------------------------------------------------------------------------------------------
-
-    [Fact]
-    public void Handle_Answers_WriteBack_For_Tcp_And_Consumed_For_Udp_And_Icmp_Echo()
-    {
-        using var relay = NewRelay();
-
-        Assert.Equal(RelayAction.WriteBack, relay.Handle(TcpPacket(Overlay, 50_000, IPAddress.Parse("93.184.216.34"), 443, Syn)));
-        Assert.Equal(RelayAction.WriteBack, relay.Handle(TcpPacket(Overlay, 50_000, IPAddress.Parse("93.184.216.34"), 443, Ack)));
-        Assert.Equal(RelayAction.WriteBack, relay.Handle(TcpPacket(Overlay, 50_000, IPAddress.Parse("93.184.216.34"), 443, Syn | Ack)));
-        Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, 50_001, ClosedPort(), [1, 2, 3])));
-        Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpProbe.BuildEchoRequest(Overlay)));
+            Assert.Equal(MacLocalRelay.TcpFlowCap, relay.TcpFlowCount); // oldest evicted, table bounded
+        }
     }
 
+    // ---- UDP -------------------------------------------------------------------------------------------------------
+
     [Fact]
-    public void Handle_Drops_Malformed_And_Short_Input_Without_Throwing()
+    public void Udp_Two_Destinations_One_Source_Port_Go_Out_And_Answer_Back()
     {
-        using var relay = NewRelay();
-        var tcp = TcpPacket(Overlay, 50_000, IPAddress.Parse("93.184.216.34"), 443, Syn);
-
-        Assert.Equal(RelayAction.Dropped, relay.Handle([]));
-        Assert.Equal(RelayAction.Dropped, relay.Handle(tcp.AsSpan(0, 19)));            // shorter than an IPv4 header
-        Assert.Equal(RelayAction.Dropped, relay.Handle(tcp.AsSpan(0, 30)));            // TCP header cut short
-        Assert.Equal(RelayAction.Dropped, relay.Handle(With(tcp, 0, 0x65)));           // IPv6 version nibble
-        Assert.Equal(RelayAction.Dropped, relay.Handle(With(tcp, 0, 0x44)));           // IHL below the minimum
-        Assert.Equal(RelayAction.Dropped, relay.Handle(With(tcp, 0, 0x4F)));           // IHL past the end of the packet
-        Assert.Equal(6, relay.DroppedMalformed);
-
-        var random = new Random(1234);
-        for (var i = 0; i < 2_000; i++)
+        var (relay, egress) = NewRelay();
+        using (relay)
         {
-            var junk = new byte[random.Next(0, 80)];
-            random.NextBytes(junk);
-            var action = relay.Handle(junk); // must not throw, whatever the bytes
-            Assert.True(Enum.IsDefined(action));
+            var query = Encoding.ASCII.GetBytes("dns-query!");
+            Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 40_000, 53, query)));
+            Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, Other, 40_000, 53, query)));
+            Assert.Equal(1, relay.UdpSessionCount); // one session, both destinations
+
+            var outFront = egress.SentAll();
+            Assert.Equal(2, outFront.Length);
+            for (var d = 0; d < 2; d++)
+            {
+                Assert.Equal(U32(Wan), ReadU32(outFront[d], 12));                             // the source is rewritten to the egress address …
+                Assert.Equal(40_000, ReadU16(outFront[d], 20));                                // … the port stays the app's, so answers demultiplex
+                Assert.Equal(d == 0 ? U32(Remote) : U32(Other), ReadU32(outFront[d], 16));
+                Assert.Equal(53, ReadU16(outFront[d], 22));
+                Assert.True(query.SequenceEqual(outFront[d].AsSpan(28, 10)));
+                var pseudo = OnesSum(outFront[d].AsSpan(12, 8), 17u + (uint)(outFront[d].Length - 20));
+                Assert.Equal(0xFFFFu, OnesSum(outFront[d].AsSpan(20), pseudo)); // the rewrite kept the UDP checksum honest
+            }
+
+            // both answers arrive on the tap and go back to the app's source port
+            egress.Tap(BuildUdp(Remote, Wan, 53, 40_000, [1, 2, 3]));
+            egress.Tap(BuildUdp(Other, Wan, 53, 40_000, [4, 5, 6]));
+            AssertSynthesizedReply(ReadReply(), Remote, 40_000, [1, 2, 3]);
+            AssertSynthesizedReply(ReadReply(), Other, 40_000, [4, 5, 6]);
         }
     }
 
     [Fact]
-    public void Handle_Answers_Dropped_After_Dispose()
+    public void Udp_Two_Sessions_To_The_Same_Destination_Stay_Apart()
     {
-        var relay = NewRelay();
-        relay.Dispose();
-
-        Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, IPAddress.Parse("93.184.216.34"), 443, Syn)));
-    }
-
-    // ---- the TCP relay -------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task Seeded_Syn_Relays_To_The_Original_Destination_And_Back()
-    {
-        using var echo = new EchoServer();
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        Assert.Equal(RelayAction.WriteBack, relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, echo.Port, Syn)));
-
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-        await client.SendAsync(Encoding.ASCII.GetBytes("hello"), SocketFlags.None);
-
-        Assert.Equal("hello", await ReadExactly(client, 5));
-    }
-
-    [Fact]
-    public async Task Half_Close_Propagates_Both_Ways()
-    {
-        using var echo = new EchoServer();
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, echo.Port, Syn));
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-
-        await client.SendAsync(Encoding.ASCII.GetBytes("ping"), SocketFlags.None);
-        client.Shutdown(SocketShutdown.Send); // our FIN must reach the echo server as EOF ...
-
-        await echo.SawEof.Task.WaitAsync(Io);
-        // ... while its direction stays open: "bye" is sent only AFTER that EOF, then its own FIN ends our read
-        Assert.Equal("pingbye", await ReadToEnd(client));
-    }
-
-    [Fact]
-    public async Task Last_Syn_For_A_Source_Port_Wins()
-    {
-        using var echo = new EchoServer();
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, ClosedPort(), Syn));
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, echo.Port, Syn));
-
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-        await client.SendAsync(Encoding.ASCII.GetBytes("again"), SocketFlags.None);
-
-        Assert.Equal("again", await ReadExactly(client, 5));
-    }
-
-    [Fact]
-    public async Task No_Pending_Entry_Resets_The_Client()
-    {
-        using var echo = new EchoServer();
-        using var relay = NewRelay();
-        using var client = BoundClient(out _);
-        relay.Handle(TcpPacket(Overlay, 1, IPAddress.Loopback, echo.Port, Syn)); // a different source port: not ours
-
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-
-        await AssertReset(client);
-        Assert.Equal(0, echo.Accepted);
-    }
-
-    [Fact]
-    public async Task Upstream_Refused_Resets_The_Client()
-    {
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, ClosedPort(), Syn));
-
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-
-        await AssertReset(client);
-    }
-
-    [Fact]
-    public async Task Entry_Older_Than_30_Seconds_Is_Not_Claimed()
-    {
-        using var echo = new EchoServer();
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, echo.Port, Syn));
-        Interlocked.Add(ref _nowMs, MacLocalRelay.PendingTtlMs + 1);
-
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-
-        await AssertReset(client);
-        Assert.Equal(0, echo.Accepted);
-    }
-
-    [Fact]
-    public async Task Upstream_Reset_Resets_The_Client()
-    {
-        using var echo = new EchoServer(resetOnData: true);
-        using var relay = NewRelay();
-        using var client = BoundClient(out var clientPort);
-        relay.Handle(TcpPacket(Overlay, clientPort, IPAddress.Loopback, echo.Port, Syn));
-        await client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, relay.Port));
-
-        await client.SendAsync(Encoding.ASCII.GetBytes("x"), SocketFlags.None);
-
-        await AssertReset(client);
-    }
-
-    [Fact]
-    public async Task Dispose_Closes_The_Listener()
-    {
-        var relay = NewRelay();
-        var port = relay.Port;
-        relay.Dispose();
-
-        using var client = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        await Assert.ThrowsAnyAsync<SocketException>(() => client.ConnectAsync(new IPEndPoint(IPAddress.Loopback, port)).WaitAsync(Io));
-    }
-
-    // ---- the UDP relay -------------------------------------------------------------------------------------
-
-    [Fact]
-    public async Task Udp_One_Source_Port_Reaches_Two_Servers_And_Gets_Synthesized_Replies()
-    {
-        var replies = Channel.CreateUnbounded<byte[]>();
-        using var a = new UdpEchoServer();
-        using var b = new UdpEchoServer();
-        using var relay = NewRelay(replies);
-        const int appPort = 40_000;
-
-        Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, appPort, a.Port, "to-a"u8.ToArray())));
-        Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, appPort, b.Port, "to-b!"u8.ToArray())));
-
-        var byServer = new Dictionary<int, string>();
-        for (var i = 0; i < 2; i++)
+        var (relay, egress) = NewRelay();
+        using (relay)
         {
-            var (serverPort, payload) = AssertSynthesizedReply(await NextReply(replies), appPort);
-            byServer[serverPort] = payload;
-        }
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 40_000, 53, [1]));
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 40_001, 53, [2]));
+            Assert.Equal(2, relay.UdpSessionCount);
 
-        Assert.Equal("to-a", byServer[a.Port]);
-        Assert.Equal("to-b!", byServer[b.Port]); // odd length: the checksum's zero pad byte
-        Assert.Equal(1, relay.UdpSessionCount); // endpoint-independent: one upstream socket for both destinations ...
-        Assert.Equal(await a.FirstSender.Task.WaitAsync(Io), await b.FirstSender.Task.WaitAsync(Io)); // ... seen from one port
+            egress.Tap(BuildUdp(Remote, Wan, 53, 40_001, [9])); // answers demultiplex on the local port too
+            var reply = ReadReply();
+            Assert.Equal(40_001, ReadU16(reply, 22));
+            Assert.Equal(9, reply[28]);
+        }
     }
 
     [Fact]
-    public async Task Udp_Session_Idles_Out_After_Two_Minutes()
+    public void Udp_Session_Idles_Out_After_Two_Minutes()
     {
-        var replies = Channel.CreateUnbounded<byte[]>();
-        var made = new ConcurrentQueue<Socket>();
-        using var echo = new UdpEchoServer();
-        using var relay = NewRelay(replies, made);
-        relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, 40_001, echo.Port, "x"u8.ToArray()));
-        await NextReply(replies);
+        var (relay, _) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 50_001, 53, [1]));
+            Assert.True(relay.HasUdpSession(50_001));
 
-        Interlocked.Add(ref _nowMs, MacLocalRelay.UdpIdleMs);
-        relay.SweepUdp();
-        Assert.True(relay.HasUdpSession(40_001)); // exactly at the TTL: kept
+            Interlocked.Add(ref _nowMs, 120_000); // exactly the TTL is not "idle for longer than"
+            relay.Sweep();
+            Assert.True(relay.HasUdpSession(50_001));
 
-        Interlocked.Add(ref _nowMs, 1);
-        relay.SweepUdp();
-        Assert.Equal(0, relay.UdpSessionCount);
-        Assert.True(made.TryPeek(out var closed));
-        Assert.Throws<ObjectDisposedException>(() => closed.Available); // its socket is closed
+            Interlocked.Add(ref _nowMs, 1);
+            relay.Sweep();
+            Assert.False(relay.HasUdpSession(50_001));
 
-        relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, 40_001, echo.Port, "y"u8.ToArray()));
-        Assert.Equal((echo.Port, "y"), AssertSynthesizedReply(await NextReply(replies), 40_001)); // a fresh session works
-        Assert.Equal(2, made.Count);
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 50_001, 53, [1])); // the app keeps using the port: a new session
+            Assert.True(relay.HasUdpSession(50_001));
+        }
     }
 
     [Fact]
     public void Udp_Cap_Evicts_The_Least_Recently_Used_Session()
     {
-        var made = new ConcurrentQueue<Socket>();
-        using var sink = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp); // never reads
-        sink.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var sinkPort = ((IPEndPoint)sink.LocalEndPoint!).Port;
-        using var relay = NewRelay(udpSockets: made);
-        const int firstPort = 10_000;
-
-        for (var i = 0; i < MacLocalRelay.UdpSessionCap; i++)
+        var (relay, _) = NewRelay();
+        using (relay)
         {
-            Interlocked.Increment(ref _nowMs);
-            Assert.Equal(RelayAction.Consumed, relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, firstPort + i, sinkPort, [0])));
-        }
-
-        Interlocked.Increment(ref _nowMs);
-        relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, firstPort, sinkPort, [0])); // the oldest is used again
-        Interlocked.Increment(ref _nowMs);
-        relay.Handle(UdpOverIpv4.Build(Overlay, IPAddress.Loopback, firstPort + MacLocalRelay.UdpSessionCap, sinkPort, [0]));
-
-        Assert.Equal(MacLocalRelay.UdpSessionCap, relay.UdpSessionCount);
-        Assert.True(relay.HasUdpSession(firstPort));
-        Assert.False(relay.HasUdpSession(firstPort + 1)); // the least recently used went
-        Assert.True(relay.HasUdpSession(firstPort + MacLocalRelay.UdpSessionCap));
-        Assert.Throws<ObjectDisposedException>(() => made.ElementAt(1).Available);
-    }
-
-    [Fact]
-    public void Fragmented_Udp_Is_Dropped()
-    {
-        using var relay = NewRelay();
-        var moreFragments = UdpOverIpv4.Build(Overlay, IPAddress.Loopback, 40_002, 53, [1, 2, 3]);
-        moreFragments[6] = 0x20; // MF, offset 0
-        var laterFragment = UdpOverIpv4.Build(Overlay, IPAddress.Loopback, 40_002, 53, [1, 2, 3]);
-        laterFragment[6] = 0x00;
-        laterFragment[7] = 0x10; // offset 16 × 8 bytes
-
-        Assert.Equal(RelayAction.Dropped, relay.Handle(moreFragments));
-        Assert.Equal(RelayAction.Dropped, relay.Handle(laterFragment));
-        Assert.Equal(0, relay.UdpSessionCount);
-        Assert.Equal(2, relay.DroppedFragments);
-    }
-
-    // ---- the ICMP echo relay and drop accounting -----------------------------------------------------------
-
-    [Fact]
-    public void Echo_Reply_Builder_Keeps_Id_And_Seq_Swaps_Addresses_And_Checksums_Verify()
-    {
-        var remote = IPAddress.Parse("93.184.216.34");
-        var request = IcmpPacket(Overlay, remote, type: 8, id: 0xBEEF, seq: 0x0102, "abcde"u8.ToArray()); // odd length
-
-        var reply = MacLocalRelay.BuildEchoReply(U32(new IPAddress(request.AsSpan(16, 4))), U32(new IPAddress(request.AsSpan(12, 4))),
-            0xBEEF, 0x0102, request.AsSpan(28));
-
-        Assert.Equal(request.Length, reply.Length);
-        Assert.Equal(0x45, reply[0]);
-        Assert.Equal(1, reply[9]);
-        Assert.Equal(reply.Length, (reply[2] << 8) | reply[3]);
-        Assert.Equal(0xFFFFu, OnesSum(reply.AsSpan(0, 20), 0)); // IPv4 header checksum
-        Assert.Equal(remote, new IPAddress(reply.AsSpan(12, 4)));  // swapped: from the remote ...
-        Assert.Equal(Overlay, new IPAddress(reply.AsSpan(16, 4))); // ... to the overlay source of the request
-        Assert.Equal(0, reply[20]); // echo reply
-        Assert.Equal(0, reply[21]);
-        Assert.Equal(0xBEEF, (reply[24] << 8) | reply[25]);
-        Assert.Equal(0x0102, (reply[26] << 8) | reply[27]);
-        Assert.Equal("abcde", Encoding.ASCII.GetString(reply, 28, reply.Length - 28));
-        Assert.Equal(0xFFFFu, OnesSum(reply.AsSpan(20), 0)); // ICMP checksum over header + data
-    }
-
-    [Fact]
-    public void Echo_Reply_Parser_Takes_Both_Socket_Forms_And_Rejects_Everything_Else()
-    {
-        var withHeader = IcmpPacket(IPAddress.Parse("93.184.216.34"), Overlay, type: 0, id: 0x1234, seq: 9, "data"u8.ToArray());
-        var bare = withHeader.AsSpan(20).ToArray(); // what a Linux ping socket returns; macOS keeps the IPv4 header
-
-        Assert.True(MacLocalRelay.TryParseEchoReply(bare, out var id, out var seq, out var dataAt));
-        Assert.Equal((0x1234, 9, 8), ((int)id, (int)seq, dataAt));
-        Assert.True(MacLocalRelay.TryParseEchoReply(withHeader, out id, out seq, out dataAt));
-        Assert.Equal((0x1234, 9, 28), ((int)id, (int)seq, dataAt));
-
-        Assert.False(MacLocalRelay.TryParseEchoReply([], out _, out _, out _));
-        Assert.False(MacLocalRelay.TryParseEchoReply(bare.AsSpan(0, 7), out _, out _, out _));       // short ICMP header
-        Assert.False(MacLocalRelay.TryParseEchoReply(withHeader.AsSpan(0, 27), out _, out _, out _)); // short after the IP header
-        Assert.False(MacLocalRelay.TryParseEchoReply(With(bare, 0, 8), out _, out _, out _));         // an echo request
-        Assert.False(MacLocalRelay.TryParseEchoReply(With(bare, 0, 3), out _, out _, out _));         // destination unreachable
-        Assert.False(MacLocalRelay.TryParseEchoReply(With(bare, 1, 1), out _, out _, out _));         // a non-zero code
-        Assert.False(MacLocalRelay.TryParseEchoReply(With(withHeader, 9, 17), out _, out _, out _));  // not ICMP
-        Assert.False(MacLocalRelay.TryParseEchoReply(With(withHeader, 0, 0x44), out _, out _, out _)); // IHL below the minimum
-    }
-
-    [Fact]
-    public void Icmp_Echo_Goes_Out_One_Datagram_Icmp_Socket_Per_Relay()
-    {
-        var asked = new ConcurrentQueue<(SocketType, ProtocolType)>();
-        using var relay = new MacLocalRelay((type, protocol) =>
+            for (var port = 40_000; port < 40_000 + MacLocalRelay.UdpSessionCap; port++)
             {
-                asked.Enqueue((type, protocol));
-                var standIn = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp); // sends fail, swallowed
-                standIn.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-                return standIn;
-            },
-            _ => { },
-            () => Interlocked.Read(ref _nowMs),
-            _ => { });
-        var remote = IPAddress.Parse("93.184.216.34");
+                relay.Handle(UdpOverIpv4.Build(Overlay, Remote, port, 53, [1]));
+            }
 
-        Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpPacket(Overlay, remote, type: 8, id: 1, seq: 1, [1, 2])));
-        Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpPacket(Overlay, remote, type: 8, id: 1, seq: 2, [1, 2])));
+            Assert.Equal(MacLocalRelay.UdpSessionCap, relay.UdpSessionCount); // at the cap: all still live
+            Assert.True(relay.HasUdpSession(40_000));
 
-        Assert.Equal((SocketType.Dgram, ProtocolType.Icmp), Assert.Single(asked)); // one socket, made on first use
-        var truncated = IcmpPacket(Overlay, remote, type: 8, id: 1, seq: 3, []);
-        Assert.Equal(RelayAction.Dropped, relay.Handle(truncated.AsSpan(0, 27))); // ICMP header cut short
-        Assert.Equal(1, relay.DroppedMalformed);
+            Interlocked.Add(ref _nowMs, 1);
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 50_000, 53, [1]));
+            Assert.Equal(MacLocalRelay.UdpSessionCap, relay.UdpSessionCount);
+            Assert.False(relay.HasUdpSession(40_000)); // the least recently used one made room
+            Assert.True(relay.HasUdpSession(50_000));
+        }
+    }
+
+    // ---- ICMP ------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public void Icmp_Echo_Goes_Out_With_The_Apps_Id_And_Comes_Back_With_It()
+    {
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            var data = Encoding.ASCII.GetBytes(new string('p', 32));
+            Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpPacket(Overlay, Remote, 8, 0xBEEF, 7, data)));
+            Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpPacket(Overlay, Remote, 8, 0x1234, 8, data)));
+
+            var outFront = egress.SentAll();
+            for (var i = 0; i < 2; i++)
+            {
+                Assert.Equal(1, outFront[i][9]);
+                Assert.Equal(U32(Wan), ReadU32(outFront[i], 12)); // the source is the egress address …
+                Assert.Equal(8, outFront[i][20]);                 // … the request leaves as an echo request …
+                ushort id = i == 0 ? (ushort)0xBEEF : (ushort)0x1234;
+                Assert.Equal(id, ReadU16(outFront[i], 24));       // … with the APP's id and sequence, by construction
+                Assert.Equal((ushort)(7 + i), ReadU16(outFront[i], 26));
+                Assert.True(data.SequenceEqual(outFront[i].AsSpan(28, 32)));
+                Assert.Equal(0xFFFFu, OnesSum(outFront[i].AsSpan(0, 20), 0)); // the source rewrite kept both checksums valid
+                Assert.Equal(0xFFFFu, OnesSum(outFront[i].AsSpan(20), 0));
+            }
+
+            // answers come back with the ids the relay itself put on the wire — round-trip exactly
+            egress.Tap(BuildIcmp(Remote, Wan, 0, 0x1234, 8, data));
+            AssertIcmpReply(ReadReply(), Remote, 0x1234, 8, data);
+            egress.Tap(BuildIcmp(Remote, Wan, 0, 0xBEEF, 7, data));
+            AssertIcmpReply(ReadReply(), Remote, 0xBEEF, 7, data);
+
+            egress.Tap(BuildIcmp(Remote, Wan, 0, 0xBEEF, 7, data)); // a duplicate has no pending request any more
+            Assert.False(_replies.Reader.TryRead(out _));
+        }
     }
 
     [Fact]
-    public void Gre_Icmp_Timestamp_And_Fragment_Are_Dropped_Counted_And_Warned_Once_A_Minute()
+    public void Non_Echo_Icmp_Other_Protocols_And_Fragments_Are_Dropped_And_Counted()
     {
-        var warnings = new ConcurrentQueue<string>();
-        using var relay = NewRelay(diag: warnings.Enqueue);
-        var remote = IPAddress.Parse("93.184.216.34");
-        var gre = With(TcpPacket(Overlay, 50_000, remote, 443, Syn), 9, 47);
-        var timestamp = IcmpPacket(Overlay, remote, type: 13, id: 1, seq: 1, new byte[12]);
-        var fragment = With(IcmpPacket(Overlay, remote, type: 8, id: 1, seq: 1, [1, 2, 3]), 6, 0x20); // MF set
+        var (relay, _) = NewRelay();
+        using (relay)
+        {
+            Assert.Equal(RelayAction.Dropped, relay.Handle(IcmpPacket(Overlay, Remote, 11, 1, 1, [0x45, 0x50]))); // time exceeded
+            Assert.Equal(RelayAction.Dropped, relay.Handle(With(UdpOverIpv4.Build(Overlay, Remote, 40_000, 53, [1]), 6, 0x20))); // fragmented UDP
+            Assert.Equal(RelayAction.Dropped, relay.Handle(With(TcpPacket(Overlay, 50_000, Remote, 443, Syn), 6, 0x20))); // and TCP:
+            // the write-back era's "later TCP fragments go for kernel reassembly" is gone — a terminating relay reassembles nothing
+            var gre = TcpPacket(Overlay, 50_000, Remote, 443, Syn);
+            gre[9] = 47;
+            Assert.Equal(RelayAction.Dropped, relay.Handle(gre)); // GRE — protocols outside the legacy trio die with it
 
-        Assert.Equal(RelayAction.Dropped, relay.Handle(gre));
-        Assert.Equal(RelayAction.Dropped, relay.Handle(timestamp));
-        Assert.Equal(RelayAction.Dropped, relay.Handle(fragment));
-
-        Assert.Equal((1L, 1L, 1L, 0L), (relay.DroppedProtocol, relay.DroppedIcmpType, relay.DroppedFragments, relay.DroppedMalformed));
-        var first = Assert.Single(warnings); // three drops within the same minute: one warning
-        Assert.Contains("IP protocol 47", first);
-
-        Interlocked.Add(ref _nowMs, 59_999);
-        relay.Handle(gre);
-        Assert.Single(warnings); // still within the minute
-
-        Interlocked.Add(ref _nowMs, 1);
-        relay.Handle(timestamp);
-        Assert.Equal(2, warnings.Count);
-        Assert.Contains("ICMP message of type 13", warnings.Last());
-        Assert.Contains("other protocols 2, ICMP types 2", warnings.Last());
-        Assert.Equal((2L, 2L), (relay.DroppedProtocol, relay.DroppedIcmpType));
+            Assert.Equal(1L, relay.DroppedIcmpType);
+            Assert.Equal(2L, relay.DroppedFragments);
+            Assert.Equal(1L, relay.DroppedProtocol);
+            Assert.Equal(0L, relay.DroppedMalformed);
+            var warning = Assert.Single(_warnings); // the first drop took the minute's slot naming every counter as of then —
+            Assert.Contains("ICMP types 1", warning); // the three drops after it only moved the counters above
+            Assert.Contains("fragments 0", warning);
+            Assert.Contains("other protocols 0", warning);
+            Assert.Contains("malformed 0", warning);
+            Assert.Contains("unknown flows 0", warning);
+        }
     }
 
-    /// <summary>The ICMP leg end to end through a real <c>SOCK_DGRAM</c> / <c>IPPROTO_ICMP</c> socket, pinging 127.0.0.1. Runs
-    /// on macOS, and on Linux when <c>net.ipv4.ping_group_range</c> admits the test's group (there the kernel rewrites the id:
-    /// the (remote, seq) fallback must restore it). Returns early — skipped — where no such socket can be made: Windows has no
-    /// ICMP datagram sockets (ProtocolNotSupported), a Linux host outside ping_group_range gets EACCES. xunit 2 has no runtime
-    /// skip; the reason is in the test output.</summary>
+    // ---- the tap, the guard and the never-throw contract ------------------------------------------------------------
+
     [Fact]
-    public async Task Icmp_Echo_To_Loopback_Comes_Back_With_The_Original_Id_And_Seq()
+    public void Tap_Frames_Miss_By_Tuple_And_Our_Own_Echoed_Transmits_Are_Dropped()
     {
-        try
+        var (relay, egress) = NewRelay();
+        using (relay)
         {
-            new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Icmp).Dispose();
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            ReadReply();
+            var localPort = OpenUpstream(egress);
+
+            // the tap echoes our own transmissions (measured, spike #2 leg (b)): the same SYN-ACK Outbound connects nothing
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack), BpfFrameDirection.Outbound);
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Psh | Ack, seq: 1001, payload: [0x0a])); // terminates (ACK), buffers
+            ReadReply();
+            Assert.Single(egress.SentAll()); // still only the SYN upstream — the Outbound frame never established the flow
+
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack)); // Inbound now establishes: the buffer flushes
+            var sent = egress.SentAll();
+            Assert.Equal(2, sent.Length);
+            Assert.Equal(0x0a, sent[^1][^1]);
+
+            // frames that match no tuple of ours simply miss — the WAN carries the whole host's traffic
+            egress.Tap(BuildTcp(Remote, Wan, 443, 9_999, 5, 1, Psh | Ack, [1]));  // a stranger's local port
+            egress.Tap(BuildUdp(Other, Wan, 53, 40_000, [1]));                    // no UDP session
+            egress.Tap(BuildIcmp(Other, Wan, 0, 1, 1, [1]));                      // no pending echo
+            egress.Tap(BuildTcp(Remote, Other, 443, localPort, 5, 1, Psh | Ack)); // not addressed to this egress
+            egress.Tap([.. new byte[14], .. new byte[46]]);                       // an all-zero (non-IPv4) frame
+            Assert.False(_replies.Reader.TryRead(out _));
+            Assert.Equal(2, egress.SentAll().Length);
         }
-        catch (SocketException ex)
-        {
-            _output.WriteLine($"skipped: no ICMP datagram sockets on this host ({ex.SocketErrorCode})");
-            return;
-        }
-
-        var replies = Channel.CreateUnbounded<byte[]>();
-        using var relay = NewRelay(replies, realIcmp: true);
-
-        Assert.Equal(RelayAction.Consumed, relay.Handle(IcmpPacket(Overlay, IPAddress.Loopback, type: 8, id: 0x4242, seq: 7, "ping!"u8.ToArray())));
-
-        var reply = await NextReply(replies);
-        Assert.Equal(0xFFFFu, OnesSum(reply.AsSpan(0, 20), 0));
-        Assert.Equal(IPAddress.Loopback, new IPAddress(reply.AsSpan(12, 4)));
-        Assert.Equal(Overlay, new IPAddress(reply.AsSpan(16, 4)));
-        Assert.Equal((0, 0x4242, 7), ((int)reply[20], (reply[24] << 8) | reply[25], (reply[26] << 8) | reply[27]));
-        Assert.Equal("ping!", Encoding.ASCII.GetString(reply, 28, reply.Length - 28));
-        Assert.Equal(0xFFFFu, OnesSum(reply.AsSpan(20), 0));
     }
 
-    // ---- helpers -------------------------------------------------------------------------------------------
-
-    private static async Task<byte[]> NextReply(Channel<byte[]> replies)
+    [Fact]
+    public void Handle_Answers_Dropped_For_Junk_And_Never_Throws_The_Fuzz()
     {
-        using var cts = new CancellationTokenSource(Io);
-        return await replies.Reader.ReadAsync(cts.Token);
+        var (relay, _) = NewRelay();
+        using (relay)
+        {
+            Assert.Equal(RelayAction.Dropped, relay.Handle([1, 2, 3]));                                    // short
+            Assert.Equal(RelayAction.Dropped, relay.Handle(With(TcpPacket(Overlay, 1, Remote, 2, Syn), 0, 0x60))); // not IPv4
+            Assert.Equal(RelayAction.Dropped, relay.Handle(With(TcpPacket(Overlay, 1, Remote, 2, Syn), 0, 0x44))); // IHL < 20
+            Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 1, Remote, 2, Syn)[..30]));        // truncated TCP
+            var udp = UdpOverIpv4.Build(Overlay, Remote, 50_001, 53, [1]);
+            Assert.Equal(RelayAction.Dropped, relay.Handle(udp[..24]));                                        // truncated UDP
+            Assert.Equal(RelayAction.Dropped, relay.Handle(With(udp, 24, 0x10)));                               // lying UDP length
+            Assert.Equal(RelayAction.Dropped, relay.Handle(IcmpPacket(Overlay, Remote, 8, 1, 1, [1])[..26]));   // truncated ICMP
+
+            var rnd = new Random(20261107); // no crash, no hang, no throw: only the two defined answers
+            for (var i = 0; i < 300; i++)
+            {
+                var junk = new byte[rnd.Next(0, 64)];
+                rnd.NextBytes(junk);
+                var action = relay.Handle(junk);
+                Assert.True(action is RelayAction.Consumed or RelayAction.Dropped, $"fuzz iteration {i} answered {action}");
+            }
+        }
     }
 
-    /// <summary>Checks a synthesized reply — IPv4/UDP, no options, valid header and UDP checksums (the UDP one non-zero), from
-    /// a loopback server to the overlay IP and <paramref name="appPort"/> — and returns the server port and the payload.</summary>
-    private static (int ServerPort, string Payload) AssertSynthesizedReply(byte[] p, int appPort)
+    [Fact]
+    public void Every_Injected_Packet_Carries_The_Overlay_Destination_End_To_End()
+    {
+        // the plan's AC5 at relay level: drive everything through and let the validating sink guard each write — TCP handshake,
+        // data both ways, FIN, UDP two-destinations, ICMP echo. A single non-overlay destination throws inside Reply().
+        var (relay, egress) = NewRelay();
+        using (relay)
+        {
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1000));
+            var localPort = OpenUpstream(egress);
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 5, 1, Syn | Ack));
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Psh | Ack, seq: 1001, payload: [0x0a]));
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 6, 1001, Psh | Ack, [0x0b]));
+            relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Fin | Ack, seq: 1002));
+            egress.Tap(BuildTcp(Remote, Wan, 443, localPort, 7, 1003, Fin | Ack));
+
+            relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 40_000, 53, [1, 2]));
+            egress.Tap(BuildUdp(Remote, Wan, 53, 40_000, [3, 4]));
+
+            var data = Encoding.ASCII.GetBytes(new string('p', 32));
+            relay.Handle(IcmpPacket(Overlay, Remote, 8, 0xBEEF, 7, data));
+            egress.Tap(BuildIcmp(Remote, Wan, 0, 0xBEEF, 7, data));
+
+            var seen = 0;
+            while (_replies.Reader.TryRead(out _))
+            {
+                seen++;
+            }
+
+            Assert.True(seen >= 6, $"{seen} injected packets"); // guard held across every protocol; the writes really flowed
+        }
+    }
+
+    [Fact]
+    public void Dispose_Closes_The_Egress_And_Drops_Everything()
+    {
+        var (relay, egress) = NewRelay();
+        relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1));
+        relay.Handle(UdpOverIpv4.Build(Overlay, Remote, 50_001, 53, [1]));
+        relay.Handle(IcmpPacket(Overlay, Remote, 8, 1, 1, [1]));
+        relay.Dispose();
+
+        Assert.True(egress.Disposed); // no BPF descriptors after cleanup leans on this (production: closes the device)
+        Assert.Equal(RelayAction.Dropped, relay.Handle(TcpPacket(Overlay, 50_000, Remote, 443, Syn, seq: 1)));
+        Assert.Equal(0, relay.TcpFlowCount);
+        Assert.Equal(0, relay.UdpSessionCount);
+        relay.Dispose(); // idempotent
+    }
+
+    // ---- helpers -----------------------------------------------------------------------------------------------------
+
+    /// <summary>The upstream SYN the relay sent first — its relay-chosen source port.</summary>
+    private static int OpenUpstream(FakeEgress egress) => ReadU16(egress.SentAll()[0], 20);
+
+    private static byte[] Last(FakeEgress egress)
+    {
+        var sent = egress.SentAll();
+        return sent[^1];
+    }
+
+    private byte[] ReadReply()
+    {
+        Assert.True(_replies.Reader.WaitToReadAsync().AsTask().Wait(Io), "no reply within the timeout");
+        Assert.True(_replies.Reader.TryRead(out var packet));
+        return packet;
+    }
+
+    private byte[] ReadUntil(Func<byte[], bool> match)
+    {
+        while (true)
+        {
+            var p = ReadReply();
+            if (match(p))
+            {
+                return p;
+            }
+        }
+    }
+
+    /// <summary>Checks a synthesized UDP answer — IPv4/UDP from the server to the overlay IP and <paramref name="appPort"/>,
+    /// valid checksums — and its payload.</summary>
+    private static void AssertSynthesizedReply(byte[] p, IPAddress server, int appPort, byte[] payload)
     {
         Assert.True(p.Length >= 28, $"{p.Length}-byte reply");
         Assert.Equal(0x45, p[0]);
         Assert.Equal(17, p[9]);
-        Assert.Equal(p.Length, (p[2] << 8) | p[3]);
+        Assert.Equal(p.Length, ReadU16(p, 2));
         Assert.Equal(0xFFFFu, OnesSum(p.AsSpan(0, 20), 0)); // IPv4 header checksum
-        Assert.Equal(IPAddress.Loopback, new IPAddress(p.AsSpan(12, 4)));
-        Assert.Equal(Overlay, new IPAddress(p.AsSpan(16, 4)));
-        Assert.Equal(appPort, (p[22] << 8) | p[23]);
-        Assert.Equal(p.Length - 20, (p[24] << 8) | p[25]);
-        Assert.NotEqual(0, (p[26] << 8) | p[27]); // 0 would mean "no checksum"
+        Assert.Equal(U32(server), ReadU32(p, 12));
+        Assert.Equal(appPort, ReadU16(p, 22));
+        Assert.Equal(p.Length - 20, ReadU16(p, 24));
+        Assert.NotEqual(0, ReadU16(p, 26)); // 0 would mean "not computed"
         var pseudo = OnesSum(p.AsSpan(12, 8), 17u + (uint)(p.Length - 20));
-        Assert.Equal(0xFFFFu, OnesSum(p.AsSpan(20), pseudo)); // UDP checksum over pseudo-header + header + payload
-        return ((p[20] << 8) | p[21], Encoding.ASCII.GetString(p, 28, p.Length - 28));
+        Assert.Equal(0xFFFFu, OnesSum(p.AsSpan(20), pseudo)); // UDP over pseudo-header + header + payload
+        Assert.True(payload.SequenceEqual(p.AsSpan(28, payload.Length)));
+    }
+
+    /// <summary>Checks an injected ICMP echo reply: from the remote to the overlay, the id / seq / payload and both checksums.</summary>
+    private static void AssertIcmpReply(byte[] p, IPAddress remote, ushort id, ushort seq, byte[] data)
+    {
+        Assert.Equal(0x45, p[0]);
+        Assert.Equal(1, p[9]);
+        Assert.Equal(p.Length, ReadU16(p, 2));
+        Assert.Equal(0xFFFFu, OnesSum(p.AsSpan(0, 20), 0));
+        Assert.Equal(U32(remote), ReadU32(p, 12));
+        Assert.Equal(0, p[20]);
+        Assert.Equal(id, ReadU16(p, 24));
+        Assert.Equal(seq, ReadU16(p, 26));
+        Assert.True(data.SequenceEqual(p.AsSpan(28, data.Length)));
+        Assert.Equal(0xFFFFu, OnesSum(p.AsSpan(20), 0));
     }
 
     /// <summary>The folded 16-bit ones'-complement sum of <paramref name="data"/> (zero-padded to even) on top of
@@ -489,22 +602,26 @@ public sealed class MacLocalRelayTests
         return sum;
     }
 
-    /// <summary>A 40-byte IPv4 + TCP packet (no options; checksums are not looked at by the relay).</summary>
-    internal static byte[] TcpPacket(IPAddress src, int srcPort, IPAddress dst, int dstPort, byte flags)
+    /// <summary>A 40-byte IPv4 + TCP packet (no options; seq / ack / payload as asked — the relay and the flows do not read
+    /// checksums, the tap-frame builders below do compute them).</summary>
+    internal static byte[] TcpPacket(IPAddress src, int srcPort, IPAddress dst, int dstPort, byte flags, uint seq = 0,
+        uint ack = 0, byte[]? payload = null)
     {
-        var p = new byte[40];
+        var p = new byte[40 + (payload?.Length ?? 0)];
         p[0] = 0x45;
-        p[3] = 40;
+        p[2] = (byte)(p.Length >> 8);
+        p[3] = (byte)p.Length;
         p[8] = 64;
         p[9] = 6;
         src.GetAddressBytes().CopyTo(p, 12);
         dst.GetAddressBytes().CopyTo(p, 16);
-        p[20] = (byte)(srcPort >> 8);
-        p[21] = (byte)srcPort;
-        p[22] = (byte)(dstPort >> 8);
-        p[23] = (byte)dstPort;
+        WriteU16(p, 20, (ushort)srcPort);
+        WriteU16(p, 22, (ushort)dstPort);
+        WriteU32(p, 24, seq);
+        WriteU32(p, 28, ack);
         p[32] = 0x50; // data offset 5 words
         p[33] = flags;
+        payload?.CopyTo(p, 40);
         return p;
     }
 
@@ -523,10 +640,8 @@ public sealed class MacLocalRelayTests
         p[10] = (byte)(ip >> 8);
         p[11] = (byte)ip;
         p[20] = type;
-        p[24] = (byte)(id >> 8);
-        p[25] = (byte)id;
-        p[26] = (byte)(seq >> 8);
-        p[27] = (byte)seq;
+        WriteU16(p, 24, id);
+        WriteU16(p, 26, seq);
         data.CopyTo(p, 28);
         var icmp = (ushort)~OnesSum(p.AsSpan(20), 0);
         p[22] = (byte)(icmp >> 8);
@@ -534,9 +649,35 @@ public sealed class MacLocalRelayTests
         return p;
     }
 
-    /// <summary>The big-endian <c>uint</c> form of an IPv4 address (what the relay's builders take).</summary>
-    private static uint U32(IPAddress address) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(address.GetAddressBytes());
+    /// <summary>A real Ethernet tap frame carrying that TCP segment (what the BPF device hands the relay).</summary>
+    private static byte[] BuildTcp(IPAddress src, IPAddress dst, int srcPort, int dstPort, uint seq, uint ack, byte flags,
+        ReadOnlySpan<byte> payload = default) =>
+        BpfFraming.BuildTcpFrame(ServerMac, WanMac, U32(src), U32(dst), (ushort)srcPort, (ushort)dstPort, seq, ack, flags, payload);
 
+    private static byte[] BuildUdp(IPAddress src, IPAddress dst, int srcPort, int dstPort, ReadOnlySpan<byte> payload) =>
+        BpfFraming.BuildUdpFrame(ServerMac, WanMac, U32(src), U32(dst), (ushort)srcPort, (ushort)dstPort, payload);
+
+    private static byte[] BuildIcmp(IPAddress src, IPAddress dst, byte type, ushort id, ushort seq, ReadOnlySpan<byte> payload) =>
+        BpfFraming.BuildIcmpFrame(ServerMac, WanMac, U32(src), U32(dst), type, 0, id, seq, payload);
+
+    /// <summary>A server → egress tap TCP frame, for the platform-level scenario in <c>MacPlatformTests</c>.</summary>
+    internal static byte[] ServerToEgressTcp(uint seq, uint ack, byte flags, IPAddress server, IPAddress wan, int serverPort, int localPort) =>
+        BuildTcp(server, wan, serverPort, localPort, seq, ack, flags);
+
+    /// <summary>A server → egress tap UDP frame, for the platform-level scenario in <c>MacPlatformTests</c>.</summary>
+    internal static byte[] ServerToEgressUdp(IPAddress server, IPAddress wan, int serverPort, int appPort, ReadOnlySpan<byte> payload) =>
+        BuildUdp(server, wan, serverPort, appPort, payload);
+
+    /// <summary>The big-endian <c>uint</c> form of an IPv4 address (what the relay and framing take).</summary>
+    internal static uint U32(IPAddress address) =>
+        System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(address.GetAddressBytes());
+
+    internal static ushort ReadU16(byte[] p, int at) => (ushort)((p[at] << 8) | p[at + 1]);
+    internal static uint ReadU32(byte[] p, int at) => System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(p.AsSpan(at, 4));
+    private static void WriteU16(byte[] p, int at, ushort v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(p.AsSpan(at, 2), v);
+    private static void WriteU32(byte[] p, int at, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(p.AsSpan(at, 4), v);
+
+    /// <summary>A copy of <paramref name="packet"/> with the byte at <paramref name="offset"/> replaced.</summary>
     private static byte[] With(byte[] packet, int offset, byte value)
     {
         var copy = (byte[])packet.Clone();
@@ -544,186 +685,49 @@ public sealed class MacLocalRelayTests
         return copy;
     }
 
-    /// <summary>A client socket already bound to a loopback port, so the test knows its source port before connecting.</summary>
-    private static Socket BoundClient(out int port)
+    /// <summary>A fake <see cref="IUpstreamEgress"/>: records the IPv4 packets the relay sends, feeds tap frames back into the
+    /// relay's registered read-loop callback (the production loop is the BPF device's; tests stay deterministic).</summary>
+    internal sealed class FakeEgress : IUpstreamEgress
     {
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        port = ((IPEndPoint)socket.LocalEndPoint!).Port;
-        return socket;
-    }
+        private readonly TaskCompletionSource _loopStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Action<ReadOnlySpan<byte>, BpfFrameDirection>? _onFrame;
 
-    /// <summary>A loopback port nothing listens on (bound, then released).</summary>
-    private static int ClosedPort()
-    {
-        using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        return ((IPEndPoint)socket.LocalEndPoint!).Port;
-    }
+        internal FakeEgress(uint localAddress) => LocalAddress = localAddress;
 
-    private static async Task<string> ReadExactly(Socket socket, int count)
-    {
-        using var cts = new CancellationTokenSource(Io);
-        var buffer = new byte[count];
-        var read = 0;
-        while (read < count)
+        public string InterfaceName => "fake0";
+        public uint LocalAddress { get; }
+        public bool Disposed { get; private set; }
+
+        private readonly ConcurrentQueue<byte[]> _sent = [];
+
+        /// <summary>A snapshot of the IPv4 packets handed to <see cref="TryTransmit"/> so far.</summary>
+        public byte[][] SentAll() => [.. _sent];
+
+        public bool TryTransmit(ReadOnlySpan<byte> ipv4Packet)
         {
-            var n = await socket.ReceiveAsync(buffer.AsMemory(read), SocketFlags.None, cts.Token);
-            Assert.True(n > 0, $"EOF after {read} of {count} bytes");
-            read += n;
-        }
-
-        return Encoding.ASCII.GetString(buffer);
-    }
-
-    private static async Task<string> ReadToEnd(Socket socket)
-    {
-        using var cts = new CancellationTokenSource(Io);
-        var all = new MemoryStream();
-        var buffer = new byte[256];
-        while (true)
-        {
-            var n = await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
-            if (n == 0)
+            if (Disposed)
             {
-                return Encoding.ASCII.GetString(all.ToArray());
+                return false;
             }
 
-            all.Write(buffer, 0, n);
-        }
-    }
-
-    /// <summary>The peer reset the connection: a receive fails with <see cref="SocketError.ConnectionReset"/>. A graceful EOF
-    /// (0-byte read) or a timeout fails the assertion.</summary>
-    private static async Task AssertReset(Socket socket)
-    {
-        using var cts = new CancellationTokenSource(Io);
-        var buffer = new byte[64];
-        var ex = await Assert.ThrowsAsync<SocketException>(async () =>
-        {
-            while (true)
-            {
-                var n = await socket.ReceiveAsync(buffer, SocketFlags.None, cts.Token);
-                Assert.True(n > 0, "graceful EOF (FIN) where a reset (RST) was expected");
-            }
-        });
-        Assert.Equal(SocketError.ConnectionReset, ex.SocketErrorCode);
-    }
-
-    /// <summary>A loopback echo server: echoes every read; on EOF sends "bye" and half-closes (or, with
-    /// <c>resetOnData</c>, resets the connection on the first read).</summary>
-    private sealed class EchoServer : IDisposable
-    {
-        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
-        private readonly bool _resetOnData;
-        private readonly CancellationTokenSource _life = new();
-        private int _accepted;
-
-        public EchoServer(bool resetOnData = false)
-        {
-            _resetOnData = resetOnData;
-            _listener.Start();
-            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
-            _ = AcceptLoop();
+            _sent.Enqueue(ipv4Packet.ToArray());
+            return true;
         }
 
-        public int Port { get; }
-
-        public int Accepted => Volatile.Read(ref _accepted);
-
-        public TaskCompletionSource SawEof { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void Dispose()
+        public void RunReadLoop(CancellationToken cancellation, Action<ReadOnlySpan<byte>, BpfFrameDirection> onFrame)
         {
-            _life.Cancel();
-            _listener.Stop();
+            Volatile.Write(ref _onFrame, onFrame);
+            _loopStarted.TrySetResult();
+            cancellation.WaitHandle.WaitOne(); // stands in for the device's blocking read until Dispose cancels it
         }
 
-        private async Task AcceptLoop()
+        /// <summary>Hands one frame to the relay's tap, like the device's read loop (default <see cref="BpfFrameDirection.Inbound"/>).</summary>
+        public void Tap(byte[] frame, BpfFrameDirection direction = BpfFrameDirection.Inbound)
         {
-            try
-            {
-                while (true)
-                {
-                    var socket = await _listener.AcceptSocketAsync(_life.Token);
-                    Interlocked.Increment(ref _accepted);
-                    _ = Serve(socket);
-                }
-            }
-            catch (Exception) { /* stopped */ }
+            Assert.True(_loopStarted.Task.Wait(Io), "the relay never started its tap loop");
+            Volatile.Read(ref _onFrame)!(frame, direction);
         }
 
-        private async Task Serve(Socket socket)
-        {
-            using (socket)
-            {
-                try
-                {
-                    var buffer = new byte[1024];
-                    while (true)
-                    {
-                        var n = await socket.ReceiveAsync(buffer, SocketFlags.None, _life.Token);
-                        if (n == 0)
-                        {
-                            SawEof.TrySetResult();
-                            await socket.SendAsync(Encoding.ASCII.GetBytes("bye"), SocketFlags.None, _life.Token);
-                            socket.Shutdown(SocketShutdown.Send);
-                            await socket.ReceiveAsync(buffer, SocketFlags.None, _life.Token); // until the relay closes
-                            return;
-                        }
-
-                        if (_resetOnData)
-                        {
-                            socket.LingerState = new LingerOption(true, 0);
-                            socket.Close();
-                            return;
-                        }
-
-                        await socket.SendAsync(buffer.AsMemory(0, n), SocketFlags.None, _life.Token);
-                    }
-                }
-                catch (Exception) { /* connection ended */ }
-            }
-        }
-    }
-
-    /// <summary>A loopback UDP echo server that remembers the first sender.</summary>
-    private sealed class UdpEchoServer : IDisposable
-    {
-        private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-        private readonly CancellationTokenSource _life = new();
-
-        public UdpEchoServer()
-        {
-            _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
-            _ = Serve();
-        }
-
-        public int Port { get; }
-
-        public TaskCompletionSource<IPEndPoint> FirstSender { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        public void Dispose()
-        {
-            _life.Cancel();
-            _socket.Dispose();
-        }
-
-        private async Task Serve()
-        {
-            try
-            {
-                var buffer = new byte[2048];
-                while (true)
-                {
-                    var got = await _socket.ReceiveFromAsync(buffer, SocketFlags.None, new IPEndPoint(IPAddress.Any, 0), _life.Token);
-                    var sender = (IPEndPoint)got.RemoteEndPoint;
-                    FirstSender.TrySetResult(sender);
-                    await _socket.SendToAsync(buffer.AsMemory(0, got.ReceivedBytes), SocketFlags.None, sender, _life.Token);
-                }
-            }
-            catch (Exception) { /* stopped */ }
-        }
+        public void Dispose() => Disposed = true;
     }
 }

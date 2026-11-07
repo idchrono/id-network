@@ -1688,11 +1688,13 @@ public sealed class Engine
         try { cts.Cancel(); } catch (ObjectDisposedException) { /* already gone */ }
     }
 
-    /// <summary>App mode's reflection (plan macos-app-groups): once the TUN base is up, the platform installs its reflection plumbing
-    /// (macOS: the <c>PfAppDirect</c> block; its flow resolver starts answering <c>local</c>) and only then is
-    /// <see cref="IAppLocalEgress.Reflect"/> wired as the node's <see cref="MeshNode.LocalEgress"/> — a packet reflected without the
-    /// block would loop back into the TUN. A failure never takes the session down: it is logged, the half-installed plumbing is
-    /// removed, and the sink stays unwired, so local verdicts fall through to the tunnel's pick.</summary>
+    /// <summary>App mode's direct-traffic sink (plan macos-app-groups, re-designed by issue #19): once the TUN base is up, the
+    /// platform starts its userspace termination machinery (macOS: the <c>MacLocalRelay</c> over its raw-BPF WAN egress — no pf
+    /// rule is installed any more — and its flow resolver starts answering <c>local</c>) and only then is
+    /// <see cref="IAppLocalEgress.Reflect"/> wired as the node's <see cref="MeshNode.LocalEgress"/>, because a direct verdict
+    /// handed to a session without the running relay has no egress and is dropped. A failure never takes the session down: it is
+    /// logged, the half-installed plumbing is removed, and the sink stays unwired, so local verdicts fall through to the
+    /// tunnel's pick.</summary>
     private void InstallAppDirect(Session s)
     {
         var egress = (IAppLocalEgress)_platform; // AppModeFor checked it

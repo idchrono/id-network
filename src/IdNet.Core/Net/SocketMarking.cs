@@ -49,44 +49,4 @@ public static class SocketMarking
             return false;
         }
     }
-
-    private const int IpProtoIp = 0;  // IPPROTO_IP
-    private const int IpBoundIf = 25; // IP_BOUND_IF (Darwin netinet/in.h)
-
-    /// <summary>The macOS sibling of <see cref="TryMark"/> (plan macos-app-groups): scopes <paramref name="socket"/> to the
-    /// interface with index <paramref name="ifIndex"/> (<c>setsockopt(IPPROTO_IP, IP_BOUND_IF)</c>), so Darwin's scoped
-    /// routing sends it out that interface and ignores the utun <c>/1</c> split. Call before connect / bind. Same handle seam
-    /// as <see cref="TryMark"/>; true when applied, false off-macOS or when the kernel refuses (<paramref name="diag"/> gets
-    /// one line).</summary>
-    public static bool TryBindInterface(Socket socket, int ifIndex, Action<string>? diag = null)
-    {
-        if (!OperatingSystem.IsMacOS())
-        {
-            diag?.Invoke($"IP_BOUND_IF is macOS-only — interface {ifIndex} will not apply on this platform");
-            return false;
-        }
-        try
-        {
-            const BindingFlags NP = BindingFlags.NonPublic | BindingFlags.Instance;
-            object? raw = typeof(Socket).GetProperty("InternalSafeHandle", NP)?.GetValue(socket)
-                ?? typeof(Socket).GetField("_handle", NP)?.GetValue(socket);
-            if (raw is not SafeHandle sh || sh.IsInvalid)
-            {
-                diag?.Invoke("IP_BOUND_IF: could not resolve the socket handle — interface not bound");
-                return false;
-            }
-            int fd = checked((int)(nint)sh.DangerousGetHandle()), len = sizeof(int);
-            if (setsockopt(fd, IpProtoIp, IpBoundIf, ref ifIndex, (uint)len) != 0)
-            {
-                diag?.Invoke($"IP_BOUND_IF {ifIndex} refused by the kernel (errno {Marshal.GetLastWin32Error()})");
-                return false;
-            }
-            return true;
-        }
-        catch (Exception ex)
-        {
-            diag?.Invoke($"IP_BOUND_IF failed: {ex.Message}");
-            return false;
-        }
-    }
 }

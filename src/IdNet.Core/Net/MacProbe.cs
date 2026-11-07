@@ -99,8 +99,10 @@ public static class MacProbe
     public static bool EscapeRouteIsPhysical(string routeGetOutput)
         => ParseField(routeGetOutput, "interface") is { } iface && !iface.StartsWith(TunPrefix, StringComparison.Ordinal);
 
-    /// <summary>Whether a pf-config body carries the app-direct relay block (<see cref="PfAppDirect"/>, plan macos-app-groups):
-    /// its begin marker on a line of its own (indentation tolerated, like the strip).</summary>
+    /// <summary>Whether a pf-config body carries an app-direct pf block (<see cref="PfAppDirect"/>): its begin marker on a line of
+    /// its own (indentation tolerated, like the strip). Nothing writes such a block any more — issue #19 terminated the relay in
+    /// userspace and retired the pf redirection — so a hit is a stale block of an older-version run, see
+    /// <see cref="AppDirectVerdict"/>.</summary>
     public static bool HasAppDirectBlock(string pfConf)
     {
         foreach (var raw in pfConf.Split('\n'))
@@ -114,14 +116,10 @@ public static class MacProbe
         return false;
     }
 
-    /// <summary>The doctor's reading of the app-direct block (plan macos-app-groups): expected while the session runs app mode (its
-    /// absence means direct verdicts are written into the utun and dropped), a leftover otherwise (a killed run — <c>cleanup-routing</c>
-    /// removes it). Null note = nothing to say (no app mode, no block).</summary>
-    public static (bool Ok, string? Note) AppDirectVerdict(bool hasBlock, bool appMode) => (hasBlock, appMode) switch
-    {
-        (true, true) => (true, "app-direct pf block installed"),
-        (false, true) => (false, $"app mode is on but /etc/pf.conf has no app-direct block — \"this device\" app flows are dropped"),
-        (true, false) => (false, "leftover app-direct pf block in /etc/pf.conf while not in app mode — run cleanup-routing"),
-        _ => (true, null),
-    };
+    /// <summary>The doctor's reading of the app-direct pf block (issue #19): <c>pf.conf</c> is expected to carry no such block in
+    /// any mode — the relay terminates in userspace and installs no rule, so a block that is there was left by a run that never
+    /// cleaned up, whether or not an app-mode session is running now. Null note = nothing to say (no block).</summary>
+    public static (bool Ok, string? Note) AppDirectVerdict(bool hasBlock) => hasBlock
+        ? (false, "stale app-direct pf block in /etc/pf.conf — run cleanup-routing (the relay no longer uses pf)")
+        : (true, null);
 }
