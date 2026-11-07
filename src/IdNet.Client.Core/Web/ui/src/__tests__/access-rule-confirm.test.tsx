@@ -57,4 +57,15 @@ describe("access-rule delete confirmation", () => {
     await settle();
     expect(sentDeletes()).toEqual(["/api/access-rules/r-all"]);
   });
+
+  it("the node cell of an unnamed peer shows ONE truncated hex — no doubled prefix (plan #92 dedupe)", async () => {
+    const HEX64 = "ab12cd34" + "ef56ab74".repeat(7); // a real 64-char public-key-hex node id
+    stubServer({ "/api/access-rules": { rules: [{ id: "r-hex", nodeId: HEX64, action: "block", ports: [] }, { id: "r-peer", nodeId: "aa11", action: "allow", ports: [] }] } });
+    const { view } = await renderAuthed();
+    act(() => (view.container.querySelector('[data-page="firewall"]') as HTMLButtonElement).click());
+    await settle();
+    const cells = [...view.container.querySelectorAll("#access-rules tbody tr td:first-child")].map((td) => td.textContent);
+    expect(cells[0]).toBe(HEX64.slice(0, 12) + "…"); // unnamed: the 12-char short form once — the dim hex8 suffix stays with a name
+    expect(cells[1]).toBe("peer-a aa11"); // named: the disambiguating dim id suffix rides on
+  });
 });

@@ -33,11 +33,9 @@ describe("Connection page hierarchy (plan #74)", () => {
     const settings = page.querySelector(".conn-settings")!;
     const card = settings.closest(".section")!;
     expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
-    const status = page.querySelector("#gateway-status")!;
-    expect(status).not.toBeNull();
-    expect(status.textContent).toContain("auto-selecting from 1 exit-node(s)"); // the live auto-pick line…
-    expect(card.contains(status)).toBe(true); // …in the card, not dragged into the bar
-    expect(bar.contains(status)).toBe(false);
+    // plan #92 dedupe: the live auto-pick line rides the hero once — the card's #gateway-status copy is absent here
+    expect(page.querySelector("#gateway-status")).toBeNull();
+    expect(page.querySelector("#hero-exit")?.textContent).toContain("auto-selecting from 1 exit-node(s)");
     const hint = [...card.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
     expect(hint).not.toBeNull(); // the explanatory Hint stayed with the status lines
   });

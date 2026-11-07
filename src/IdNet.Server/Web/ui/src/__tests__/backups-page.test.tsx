@@ -3,7 +3,7 @@
 // following the server; a discard control restores the server values while dirty; "save settings" PATCHes only the
 // fields that differ from the loaded snapshot (plan #84 — PATCH-partial, ProxyPage's diff() convention) and leaves
 // the form pristine. Driven through the real page mounted in <AdminProvider>.
-import { cleanup, fireEvent } from "@testing-library/react";
+import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackupsResponse } from "../types";
 import { FakeEventSource, renderAuthed, settle } from "./fakeServer";
@@ -187,5 +187,25 @@ describe("backups page form", () => {
         const intro = [...document.querySelectorAll("p")].find((p) => p.textContent?.includes("Restoring"));
         expect(intro).toBeDefined();
         expect(intro!.textContent).toContain("./scripts/deploy-server.sh <host> --restore <archive>.tar.gz");
+    });
+
+    // plan #92 — the archives table's sha-256 cell is the kit ShaCell: 16-char prefix shown, one click copies
+    // the FULL hash, and the page's toast fires through ShaCell's onCopied hook (the admin reporting idiom —
+    // this is the wiring the three duplicated inline cells used to leave untested).
+    it("the sha-256 cell shows the 16-char prefix, copies the full hash on click and toasts \"sha-256 copied\"", async () => {
+        const { fetchMock } = await renderAuthed();
+        armBackups(fetchMock);
+        await openTab("Backups");
+
+        const writeText = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("navigator", { userAgent: "jsdom", platform: "", clipboard: { writeText } });
+
+        const cell = document.querySelector('[data-label="sha-256"]') as HTMLTableCellElement;
+        expect(cell.textContent).toContain("abababababababab…"); // FIRST.sha256's 16-char prefix, not the 64-char hash
+        expect(cell.textContent).not.toContain("ab".repeat(32));
+        fireEvent.click(cell.querySelector("button") as HTMLButtonElement);
+
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("sha-256 copied"));
+        expect(writeText).toHaveBeenCalledWith("ab".repeat(32));
     });
 });

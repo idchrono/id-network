@@ -26,6 +26,7 @@ import {
   checkResultLine,
   compareFamilies,
   compareMembers,
+  gatewayStatusLine,
   isRuled,
   routingCheckBody,
   rulePatternSet,
@@ -540,5 +541,16 @@ describe("dnsModeLineView", () => {
   it("removed mode names (plan dns-two-mode-unification) fall back to the raw wire name, never a provider suffix", () => {
     expect(dnsModeLineView({ dnsMode: "tunnel-doh", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: tunnel-doh");
     expect(dnsModeLineView({ dnsMode: "gateway", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: gateway");
+  });
+});
+
+describe("gatewayStatusLine", () => {
+  it("an active id not in the live list renders gatewayLabel's 12-char short form, never the raw 64-char hex (plan #92 dedupe)", () => {
+    const gone64 = "3f7c1e8a9b2d4c6e0f1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"; // a real public-key-hex node id
+    const gateways = [{ nodeId: "gw1aaaaaaaa", name: "berlin", overlayIp: "10.0.0.9" }];
+    const line = gatewayStatusLine({ activeGateway: gone64, gateways });
+    expect(line).toBe("routing via 3f7c1e8a9b2d… (?)");
+    expect(line).not.toContain(gone64); // the hero/status lines never emit the 64-char token
+    expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone… (?)"); // short unknown ids get the same form
   });
 });

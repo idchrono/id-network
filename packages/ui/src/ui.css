@@ -34,7 +34,7 @@ h1 .dim { font-weight: 400; }
 h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
 
 /* ---- token gate — verbatim (byte-identical in both apps; .warn vs .warn-text stay app-side) ---- */
-.gate { height: 100%; display: flex; align-items: center; justify-content: center; }
+.gate { min-height: 100%; display: flex; align-items: center; justify-content: center; } /* min-height, not height (plan #92): a card taller than the viewport (640×360 landscape, 2FA + open keyboard) stretches the gate and the document scrolls — the centered top never becomes unreachable */
 .gate .card { width: 340px; }
 .gate input { margin: 12px 0; }
 .gate button { width: 100%; }
@@ -86,7 +86,7 @@ th, td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px soli
 th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); font-weight: 500; }
 tr:last-child td { border-bottom: none; }
 td.name { font-weight: 600; }
-td .mono, .mono { font-family: var(--mono); font-size: 12.5px; }
+td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; } /* anywhere (plan #92): raw hex / 64-hex keys / connection strings wrap inside their cell instead of widening it */
 .row-actions { text-align: right; }
 /* calm palette (plan dashboard-redesign): data badges are flat neutral/accent text chips — no borders; --err stays reserved for real problems */
 .badge { font-size: var(--fs-sm); border-radius: 4px; padding: 0 var(--s2); color: var(--dim); }

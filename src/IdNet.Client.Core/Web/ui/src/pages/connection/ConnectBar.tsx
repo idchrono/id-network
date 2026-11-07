@@ -9,6 +9,7 @@
 import { memo } from "react";
 import { Button, Select } from "@idnet/ui";
 import { useClient } from "../../client";
+import { useConnectBarHeight } from "../../hooks/useConnectBarHeight";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
 import ExitNodeSetting from "./ExitNodeSetting";
@@ -30,9 +31,12 @@ export default function ConnectBar() {
   // clicking routes to doConnect, which already connects with the selected profile. Same label otherwise: Disconnect / Connecting… / Connect.
   const sel = s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
   const switchTo = up && !!s.st.profile && !!sel && sel.name !== s.st.profile;
+  // plan #92: the compact fixed bar feeds --connect-bar-h from its measured height (a long "Connect with <name>" wraps the
+  // picker under and grows the bar past the 60 px fallback); the ref adds no DOM, the hook is inert where ResizeObserver is absent
+  const barRef = useConnectBarHeight<HTMLDivElement>();
 
   return (
-    <div className="conn-primary connect-bar" id="connect-bar">
+    <div ref={barRef} className="conn-primary connect-bar" id="connect-bar">
       <Select
         id="profile-select"
         aria-label="profile"

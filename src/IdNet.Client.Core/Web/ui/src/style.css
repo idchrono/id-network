@@ -108,8 +108,10 @@ input.input-error, input.input-error:focus { border-color: var(--err); }
 #capture-table tr.cap-family > td { background: var(--panel-2); border-top: 1px solid var(--line); }
 #capture-table tr.cap-member > td:nth-child(2) { padding-left: 28px; }
 #capture-table th.cap-check-col { width: 24px; }
-.capture-bar { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
-#capture-filter { flex: 1; }
+/* flex-wrap at the BASE (plan #92): with the kit select's min-width 220px the filter + sort + group row overflowed its card
+   from 600–1199px too, where responsive.css's compact wrap does not apply; the compact override there stays harmless. */
+.capture-bar { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
+#capture-filter { flex: 1; min-width: 0; } /* shrink to the line's remainder (flex-basis 0 alone lets the input's content set a floor) — the selects keep the kit's 220px min and wrap below */
 
 /* the DNS-observation panel (#dns-obs): the health dot's colour stays inline — it is the one dynamic value */
 #dns-obs-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
@@ -171,7 +173,11 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
   #page-logs.page { margin: var(--s3); } /* the Logs card's 18 px page margin shrinks like the server's main padding / `:root .single` (responsive.css) */
   /* Connect pinned to the viewport bottom (thumb reach). fixed, not sticky: the bar sits near the TOP of the page, and `sticky; bottom: 0`
      only pins an element whose flow position is below the viewport — it would just scroll away with the page's .hidden (display:none) on every other page. z 5: under the header (30) and modals (40). */
-  :root { --connect-bar-h: 60px; } /* the 44 px coarse-pointer Connect + 2 × s2; the page padding and the toast lift below both use it */
+  /* declared FALLBACK (plan #92): the 44 px coarse-pointer Connect + 2 × s2, safe-area excluded — every formula below re-adds
+     env(). ConnectBar measures the real bar with a ResizeObserver and overwrites this on document.documentElement when a long
+     "Connect with <name>" toggle + wrapped picker grow it past 60 px; where RO never fires the fallback below still governs.
+     The page padding and the toast lift keep reading the variable — no hard 60 px in the compensation formulas. */
+  :root { --connect-bar-h: 60px; }
   #connect-bar {
     position: fixed; left: 0; right: 0; bottom: 0; z-index: 5; margin: 0; /* margin: .conn-primary's bottom margin would lift it off the edge */
     flex-wrap: nowrap; min-height: calc(var(--connect-bar-h) + env(safe-area-inset-bottom, 0px)); /* nowrap: over the shared .conn-primary wrap */

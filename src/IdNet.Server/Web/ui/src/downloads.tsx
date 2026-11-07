@@ -2,6 +2,7 @@ import "@idnet/ui/themes.css"; // plan #66 P7 (decision 8): the public downloads
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { ShaCell } from "@idnet/ui"; // plan #92: the shared sha-256 cell atom — the page stays kit-atom-light (join.tsx's idiom: no app stylesheet, no toast here), and ShaCell without onCopied keeps its own "copied" flip
 
 // Port of the server-rendered index (Downloads.cs VersionsHtml) driven by a live fetch of /downloads/manifest.json —
 // every load reads the current catalog, so a publish is visible without a restart. Wire shape: DownloadsManifest.cs
@@ -91,14 +92,8 @@ function installNote(platform: string | null): string {
     return "download the build for your device, make it executable (chmod +x) where applicable, and run — see the client docs for setup.";
 }
 
-// The one gesture to the full hash (plan #84 AC4): the cell shows the admin table's 16-char prefix, this button puts
-// the full 64-char hash on the clipboard. The page is dependency-light by design — no kit Button/toast here — so the
-// lightest honest feedback is the button's own label flipping to "copied" once the write resolves.
-function CopySha({ sha }: { sha: string }): ReactNode {
-    const [copied, setCopied] = useState(false);
-    return <button type="button" title="copy the full sha-256" onClick={() => { void navigator.clipboard.writeText(sha).then(() => setCopied(true)); }}>{copied ? "copied" : "copy"}</button>;
-}
-
+// The one gesture to the full hash (plan #84 AC4) lives in the kit ShaCell (plan #92): 16-char prefix + the
+// "copy the full sha-256" control, the label flipping to "copied" once the write lands — no toast on this page.
 // One release: version heading, latest badge, artifact table. Rendered for the lead release above the fold and,
 // unchanged, for every older release inside the toggle — the badge and the "your device" mark work in both areas.
 function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: string | null; visitor: string | null }): ReactNode {
@@ -112,7 +107,7 @@ function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: strin
                         <td>{a.platform}{visitor !== null && a.platform === visitor && <>{" "}<span className="badge" title="the build for the device you are reading this page on">your device</span></>}</td>
                         <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>{/* download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers. A JSX comment, not a // one — a line comment here is a text child of the tr, visible on the page and warned about by React on every mount */}</td>
                         <td className="num">{formatSize(a.size ?? 0)}</td>
-                        <td className="sha" title={a.sha256}>{a.sha256 && <>{a.sha256.slice(0, 16) + "…"}{" "}<CopySha sha={a.sha256} /></>}{/* 16-char prefix (plan #84 AC4, the admin DownloadsPage convention) — the full hash rides the cell title and the copy button */}</td>
+                        <td className="sha" title={a.sha256}>{a.sha256 && <ShaCell sha={a.sha256} />}{/* the kit ShaCell (plan #92; plan #84 AC4's 16-char prefix) — the full hash rides the cell title and the copy button */}</td>
                     </tr>
                 ))}
             </table>

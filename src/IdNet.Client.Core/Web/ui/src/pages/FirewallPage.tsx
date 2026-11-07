@@ -150,7 +150,8 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
                   ) : (
                     <>
                       {peerNameFor(r.nodeId) || r.nodeId.slice(0, 12) + "…"}
-                      <span className="dim"> {r.nodeId.slice(0, 8)}</span>
+                      {/* the dim id suffix disambiguates same-named peers; without a name the hex would print twice (plan #92 dedupe) */}
+                      {peerNameFor(r.nodeId) && <span className="dim"> {r.nodeId.slice(0, 8)}</span>}
                     </>
                   )}
                 </Td>

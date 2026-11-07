@@ -91,11 +91,9 @@ export default function UpdatesCard() {
   };
 
   const available = u?.state === "update-available";
-  let stateLine = "";
-  if (u) {
-    stateLine =
-      u.state === "update-available" ? `update available — v${u.version}` : u.state === "error" ? u.error || "the last update run failed" : "up to date";
-  }
+  // plan #92 dedupe: the body line exists only for the error state — its u.error wording is unique; the up-to-date /
+  // update-available words the summary already prints are no longer repeated inside the collapsed body.
+  const stateLine = u?.state === "error" ? u.error || "the last update run failed" : "";
   // content diet: the collapsed <summary> shows this plain-string state line from the polled offer — plus, while an offer stands,
   // the Update CTA itself (plan 71-silent-state-traps task 05): applying an announced update must not hide behind the details toggle
   const summaryLine = !u ? "updates: checking…" : available ? `update available v${u.version}` : u.state === "error" ? "updates: last run failed — open for details" : "updates: up to date";
@@ -130,9 +128,12 @@ export default function UpdatesCard() {
             this build v{u?.currentVersion || "?"} · source latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
           </span>
         </SectionHead>
-        <p id="update-state" className={"mono" + (u?.state === "error" ? " warn-text" : " dim")}>
-          {stateLine}
-        </p>
+        {/* rendered only for the error state (plan #92 dedupe) — the summary line already states the other two */}
+        {u?.state === "error" && (
+          <p id="update-state" className="mono warn-text">
+            {stateLine}
+          </p>
+        )}
         <h3>Update sources</h3>
         {u && !u.source && (
           <p id="update-no-source" className="warn-text">

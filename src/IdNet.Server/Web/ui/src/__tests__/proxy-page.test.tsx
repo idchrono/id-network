@@ -61,6 +61,12 @@ describe("proxy page", () => {
         expect(document.body.textContent!.match(/available only inside the mesh/g)!.length).toBe(1);
         expect(text("#proxy-conn")).toBe("socks5h://alice@100.64.0.1:1080"); // no password — it is write-only on the wire
         expect(text("#proxy-http-hint")).toContain(`HTTP_PROXY=http://alice@<server-mesh-ip>:3128`); // env-var hint, never a password
+        // Plan #92: an endpoint is printed exactly twice — status line + connection string. The port captions are just
+        // the label text again, so the bound socks5 ip:port appears only in its status line and the copyable string,
+        // and the unbound HTTP placeholder only on its two env-var lines (a caption suffix would make it three).
+        expect(document.body.textContent!.match(/100\.64\.0\.1:1080/g)!.length).toBe(2);
+        expect(document.body.textContent!.match(/<server-mesh-ip>:3128/g)!.length).toBe(2);
+        expect([...document.querySelectorAll(".field > label")].map((l) => l.textContent!).filter((t) => t.includes("port"))).toEqual(["SOCKS5 port", "HTTP port"]);
         expect(document.querySelector("#proxy-pw-set")).not.toBeNull(); // hasPassword → "password set"
 
         const rows = [...document.querySelectorAll("#proxy-devices label")];
@@ -228,9 +234,9 @@ describe("proxy page", () => {
         expect(document.querySelector("#proxy-once")).toBeNull();
     });
 
-    // Plan #82 task 03: the three dead ends became inline hints — the lost password names its way out, and the two
-    // server-side 400/silent-drop rules (ProxyService) are warned about before the save, never instead of it.
-    it("the password hint says a forgotten password is replaced by saving a new one — at the field and in the reveal panel", async () => {
+    // Plan #82 task 03: the inline hints name the way out of each dead end. Plan #92 deduped the password-reset
+    // sentence: #proxy-pw-hint stays the page's single render of it — the #proxy-once panel keeps only the hash fact.
+    it("the reset sentence renders once on screen — the one-time reveal keeps only the hash sentence", async () => {
         const { fetchMock } = await renderAuthed(seed);
         await openTab("Proxy");
 
@@ -240,7 +246,8 @@ describe("proxy page", () => {
         fireEvent.click(document.querySelector("#proxy-save")!);
         await settle();
         expect(puts(fetchMock).length).toBe(1);
-        expect(text("#proxy-once")).toContain("never asks for the previous password"); // the one-time panel says it too
+        expect(text("#proxy-once")).toContain("this string cannot be shown again"); // the panel keeps the first sentence…
+        expect(document.body.textContent!.match(/never asks for the previous password/g)!.length).toBe(1); // …and the reveal no longer repeats the reset hint
     });
 
     it("enabling a protocol without credentials warns inline under the checkbox, and saving still reaches the server", async () => {

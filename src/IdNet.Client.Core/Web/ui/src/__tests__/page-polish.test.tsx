@@ -126,17 +126,17 @@ describe("gatewayStatusLine", () => {
     expect(gatewayStatusLine({ activeGateway: "local", platform: null })).toBe("“this device” exit is not available on this OS () — traffic follows the mesh default");
     expect(gatewayStatusLine({ activeGateway: "gw1aaaaaaaa", gateways })).toBe("routing via berlin (10.0.0.9)");
     expect(gatewayStatusLine({ activeGateway: "gw2bbbbbbbb", gateways })).toBe("routing via gw2bbbbb (?)"); // unnamed: short id
-    expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone (?)"); // not in the live list
+    expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone… (?)"); // not in the live list: gatewayLabel's short form (plan #92 dedupe)
     expect(gatewayStatusLine({ activeGateway: null, gateways })).toBe("auto-selecting from 2 exit-node(s)");
     expect(gatewayStatusLine({ activeGateway: null, gateways: [] })).toBe("");
   });
 
-  it("the Connection page shows it under the Exit node line and in the status hero", async () => {
+  it("the live exit line shows ONCE on a connected session — the status hero; the Exit-node card copy steps back (plan #92 dedupe)", async () => {
     stubServer({ "/api/state": { state: "connected", status: "connected", peers: [], gateways, activeGateway: "gw1aaaaaaaa", overlayIp: "10.0.0.5", appVersion: "1.0" } });
     const { view } = await renderAuthed();
     const root = view.container;
-    expect(root.querySelector("#gateway-status")?.textContent).toBe("routing via berlin (10.0.0.9)");
-    expect(root.querySelector("#hero-exit")?.textContent).toBe("exit: routing via berlin (10.0.0.9)");
+    expect(root.querySelector("#hero-exit")?.textContent).toBe("exit: routing via berlin (10.0.0.9)"); // the hero carries the line
+    expect(root.querySelector("#gateway-status")).toBeNull(); // …and the card's #gateway-status renders nothing it would repeat
     expect(root.querySelector("#status-hero #status")?.textContent).toBe("connected"); // the ids moved into the hero
     // the old glued #summary string is now individual chips: server · transport (configured wording, no live plane) · mode
     expect(root.querySelector("#summary")).toBeNull();
@@ -276,13 +276,24 @@ describe("updates card disclosure", () => {
     });
     const { view } = await renderAuthed();
     await settle();
-    expect(view.container.querySelector("#update-state")?.textContent).toBe("up to date");
+    // plan #92 dedupe: the summary alone states the state — the body has no #update-state line for it…
+    expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("updates: up to date");
+    expect(view.container.querySelector("#update-state")).toBeNull();
 
     act(() => (view.container.querySelector("#check-update") as HTMLButtonElement).click());
     await settle();
     const press = fetchMock.mock.calls.filter(([p, init]) => p === "/api/update/check" && (init as RequestInit | undefined)?.method === "POST");
     expect(press.length).toBe(1); // exactly one POST — the reply's fresh snapshot is rendered straight from it
-    expect(view.container.querySelector("#update-state")?.textContent).toBe("update available — v2.0");
+    expect(view.container.querySelector("#updates-card summary")?.textContent).toContain("update available v2.0");
+    expect(view.container.querySelector("#update-state")).toBeNull(); // …nor for the offer: the summary names it once
+  });
+
+  it("the error state keeps its body line — the unique u.error wording the summary never prints (plan #92 dedupe)", async () => {
+    stubServer({ "/api/update": { state: "error", error: "download failed — hash mismatch", currentVersion: "1.0", latestVersion: "1.0", autoUpdate: false } });
+    const { view } = await renderAuthed();
+    await settle();
+    expect(view.container.querySelector("#updates-card summary")?.textContent).toBe("updates: last run failed — open for details");
+    expect(view.container.querySelector("#update-state")?.textContent).toBe("download failed — hash mismatch");
   });
 });
 

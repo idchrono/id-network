@@ -4,8 +4,14 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-07T17:35:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:30:00+05:00 }
 sources:
+  - id: plan-ui-audit-fixes
+    resource: https://github.com/idchrono/id-network/issues/92
+    title: 'Web UI audit fixes: the exit-node target named once (hero #hero-exit vs the card #gateway-status), the two group header rows consolidated into GroupHeaderRowBase'
+  - id: group-header-row-base
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/GroupHeaderRowBase.tsx
+    title: 'GroupHeaderRowBase — the one group header row the domain GroupHeaderRow and AppGroupHeaderRow both render (plan #92): switch, fold, rename + duplicate check, gateway select, delete-with-confirm'
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -717,7 +723,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     fallback never reads as pending and an unsaved app-group draft never changes it. The reconnect banner reason is
     "routing mode".
   - The **target picker** (`ExitNodeSetting`, `#gateway-select`) sits in the hoisted connect bar next to the toggle ("Exit node",
-    no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card — there is no separate Exit Node card, and the
+    no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card, though since plan #92 the card's `#gateway-status` renders only in the states the hero cannot show (idle, mesh-only, an explicit target) because the hero's `#hero-exit` line already names a live auto-pick — there is no separate Exit Node card, and the
     Connection page is a single column at every width, ≥1200px included). It is shown in Full tunnel, connected or not,
     and replaced by the dim mesh-only hint in the bar in Mesh only. Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
     where `localTargetOffered` (`platform.localExit === true || platform.apps === true`). A stored `local` the host cannot
@@ -744,8 +750,10 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   - **App rules** (`AppGroupsEditor`, `<h3>App rules`, table `#app-groups`): the section switch `input#app-rules-enabled`
     (a checkbox in `label.toggle-line.section-switch` labelled "on", after the h3 with its single apply badge (plan #74: `live` on Linux/macOS with a `wording` override naming the next-connect boundary, `next-connect` elsewhere — the contradictory next-connect/live pair is gone);
     disabled in Mesh only; absent in the unavailable variant); while off a dim `#app-rules-off` reads "off — kept, not
-    applied; switch on and save to apply" and everything stays editable. Like the domain groups — header rows
-    (`AppGroupHeaderRow`: the group switch `app-group-enabled-<uid>` first ("enable group <name>"; off → `tr.off` on the
+    applied; switch on and save to apply" and everything stays editable. Like the domain groups — header rows (plan #92
+    consolidated the two row components into one `GroupHeaderRowBase` (the domain `GroupHeaderRow` and the app
+    `AppGroupHeaderRow` are adapters passing nouns, ids, texts, gateway options and their extra slot), so the behaviour below
+    is shared: the group switch `app-group-enabled-<uid>` first ("enable group <name>"; off → `tr.off` on the
     header and its member rows plus an "off" badge), fold chevron, all folded by default and name-keyed; the name committed on blur / Enter, empty reverts, a duplicate
     toasts + reverts; the gateway select; the app count; delete, confirmed when non-empty, the members go with it) and
     member rows (label + id + `#app-remove-<id>`; the id alone when the inventory lacks it); no ↑/↓, the order means

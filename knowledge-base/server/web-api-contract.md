@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-07T03:20:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:44:00+05:00 }
 sources:
+  - id: plan-server-ux-dedupe-round2
+    resource: https://github.com/idchrono/id-network/issues/92
+    title: "Web UI audit fixes (UI-side only): Proxy tab prints each endpoint twice (status line + connection string) and the password-reset sentence once on #proxy-pw-hint"
   - id: plan-server-ux-dedupe-glossary
     resource: https://github.com/idchrono/id-network/issues/84
     title: "Server UX 4/4: dedupe texts and columns, one glossary, honest hierarchy (UI-side only — no wire-shape changes: devices table re-cut + row detail, traffic table on Devices, Backups diff PATCH body, Proxy overlay-first line, tab order, ADMIN_TOKEN_TERM glossary)"
@@ -615,10 +618,15 @@ the save cannot do: either protocol's enable toggle, while on and without a comp
 OR a freshly typed password counts as the password), gets "a username and a password are required — saving now will
 not start the proxy", and an out-of-range port gets "the port must be a whole number between 1024 and 65535" (the
 same integer 1024..65535 rule `ProxyService.ValidatePort` applies). The forgotten-password dead end is named too: a
-dim hint under the password field — repeated on the one-time credential panel — says just save a new password, the
-server never asks for the previous one. Since plan #84 the tab states its scope **first**: `#proxy-status` opens with
+dim hint under the password field (`#proxy-pw-hint`) says just save a new password, the server never asks for the previous
+one — since plan #92 that is the page's **single** render of the sentence, the one-time panel keeping only its hash fact.
+Since plan #84 the tab states its scope **first**: `#proxy-status` opens with
 the line **"The proxies are available only inside the mesh (overlay address)."** (`#proxy-overlay-note`) — the
-restriction moved out of the intro paragraph to sit directly above the per-protocol listener lines it qualifies.
+restriction moved out of the intro paragraph to sit directly above the per-protocol listener lines it qualifies. Plan #92
+also cut the duplicated endpoint: the port fields' captions are the plain labels `SOCKS5 port` / `HTTP port` (the old
+`#proxy-socks-endpoint` / `#proxy-http-endpoint` spans are gone), so an endpoint appears exactly twice on the page — its
+`#proxy-status-<protocol>` line and its `#proxy-conn` / `#proxy-http-hint` string (the unbound placeholder likewise twice,
+on the two env-var lines).
 
 ### Downloads — read the catalog + publish/roll back releases
 

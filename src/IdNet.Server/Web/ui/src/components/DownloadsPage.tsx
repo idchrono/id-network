@@ -3,7 +3,7 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http)
+import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { getDownloadsSource, putDownloadsSource } from "../api";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
@@ -436,14 +436,7 @@ export default function DownloadsPage() {
                                                 <Td label="size" className="dim">{fmtBytes(a.size)}</Td>
                                                 <Td label="sha-256">
                                                     {/* :736-741 — clients verify downloads against this hash; it rides the authenticated control channel, not just this page */}
-                                                    <span className="mono dim">{a.sha256.slice(0, 16) + "…"}</span>{" "}
-                                                    <Button
-                                                        variant="ghost" // :738-740 copy button — vanilla's title attr verbatim
-                                                        title="copy the full sha-256"
-                                                        onClick={() => void navigator.clipboard.writeText(a.sha256).then(() => toast("sha-256 copied"))}
-                                                    >
-                                                        copy
-                                                    </Button>
+                                                    <ShaCell sha={a.sha256} onCopied={() => toast("sha-256 copied")} />
                                                 </Td>
                                             </Tr>
                                         )),

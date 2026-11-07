@@ -11,6 +11,8 @@
 // password, missing credentials, invalid port) — the server stays the authority; a warning only says what the save cannot achieve.
 // Plan #84 moved the overlay-only fact out of the middle of the intro into its own statement at the top of the #proxy-status
 // block — the restriction now sits right next to the listener lines it qualifies.
+// Plan #92 deduped the page: the port captions no longer repeat the listener endpoint (status line = live truth, connection
+// string = copyable form), and the #proxy-once panel keeps only the hash sentence — the reset hint stays solely on #proxy-pw-hint.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
@@ -231,10 +233,7 @@ export default function ProxyPage() {
                             dismiss
                         </Button>
                     </div>
-                    <p className="dim">
-                        The server keeps only a hash — this string cannot be shown again. Forgot it later? Just save a new
-                        password: the server never asks for the previous password, saving replaces it.
-                    </p>
+                    <p className="dim">{"The server keeps only a hash — this string cannot be shown again."}</p>
                 </Section>
             )}
             <Checkbox id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
@@ -245,7 +244,7 @@ export default function ProxyPage() {
                     {"a username and a password are required — saving now will not start the proxy."}
                 </p>
             )}
-            <Field label={<>{"SOCKS5 port "}<span id="proxy-socks-endpoint" className="dim mono">{`(${socksEp})`}</span></>}>
+            <Field label="SOCKS5 port">
                 <Input type="number" id="proxy-port" min={1024} max={65535} value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
             </Field>
             {form.enabled && !portOk(form.port) && (
@@ -261,7 +260,7 @@ export default function ProxyPage() {
                     {"a username and a password are required — saving now will not start the proxy."}
                 </p>
             )}
-            <Field label={<>{"HTTP port "}<span id="proxy-http-endpoint" className="dim mono">{`(${httpEp})`}</span></>}>
+            <Field label="HTTP port">
                 <Input type="number" id="proxy-http-port" min={1024} max={65535} value={form.httpPort} onChange={(e) => setForm({ ...form, httpPort: e.target.value })} />
             </Field>
             {form.httpEnabled && !portOk(form.httpPort) && (

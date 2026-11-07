@@ -42,6 +42,10 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
   // auto: what the live session actually picked (shared with the status hero's exit line); an explicit target: that target
   const live = target === AUTO_TARGET ? gatewayStatusLine(st) : "";
   const gatewayStatus = live || `unmatched traffic → ${unmatchedTargetLabel(target, gateways)}`;
+  // plan #92 dedupe: the hero prints gatewayStatusLine(st) itself — mirror StatusHero's visibility rule (connected, live session not
+  // mesh-only, non-empty line) and stay silent when it shows the very words this line would repeat. Everything the hero hides
+  // (idle, a mesh-only session, an explicit "unmatched traffic → …" target) keeps its single card copy.
+  const heroShowsLive = live !== "" && up && !st.meshOnly;
   // a live session that applies the pick right away: Full tunnel, not an exit node
   const liveFull = up && !st.exitNode && st.routeMode === "full";
 
@@ -101,10 +105,13 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
 
   return (
     <>
-      {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines like #route-mode-desc */}
-      <p id="gateway-status" className="dim hint mono">
-        {gatewayStatus}
-      </p>
+      {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines like #route-mode-desc.
+          The live auto-pick words ride the hero's #hero-exit when it shows them — no second copy here (plan #92 dedupe). */}
+      {!heroShowsLive && (
+        <p id="gateway-status" className="dim hint mono">
+          {gatewayStatus}
+        </p>
+      )}
       {appsOnlyLocal && (
         <p id="gateway-local-hint" className="dim hint">
           this device (direct): only the selected apps use the tunnel

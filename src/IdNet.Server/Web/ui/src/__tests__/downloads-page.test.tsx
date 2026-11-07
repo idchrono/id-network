@@ -75,6 +75,25 @@ describe("downloads page", () => {
         expect(document.body.textContent).toContain("The download endpoint is off"); // the existing explainer paragraph renders instead
         expect(document.body.textContent).toContain("--dl together with --web"); // it is switched on with the web host, no port of its own
     });
+
+    // plan #92 — the sha-256 cell is the kit ShaCell: the 16-char prefix stands in for the hash, one click
+    // puts the FULL hash on the clipboard, and the page's toast fires through ShaCell's onCopied hook (the
+    // button itself never flips here — the admin pages report with the toast, the public page flips).
+    it("the sha-256 cell shows the 16-char prefix, copies the full hash on click and toasts \"sha-256 copied\"", async () => {
+        await renderAuthed({ "/api/downloads": downloadsOn });
+        await openTab("Downloads");
+
+        const writeText = vi.fn(() => Promise.resolve());
+        vi.stubGlobal("navigator", { userAgent: "jsdom", platform: "", clipboard: { writeText } });
+
+        const cell = document.querySelector('[data-label="sha-256"]') as HTMLTableCellElement;
+        expect(cell.textContent).toContain("aaaaaaaaaaaaaaaa…"); // 16 chars + ellipsis — not the 64-char wall
+        expect(cell.textContent).not.toContain("a".repeat(64)); // the full hash is never rendered as text
+        fireEvent.click(cell.querySelector("button") as HTMLButtonElement);
+
+        await waitFor(() => expect(document.querySelector("#toasts")?.textContent).toContain("sha-256 copied"));
+        expect(writeText).toHaveBeenCalledWith("a".repeat(64)); // the complete hash, not the visible prefix
+    });
 });
 
 // Plan #38 task 09 — the "update source for clients" section: the operator sees the BaseUrl clients are announced, can fill
