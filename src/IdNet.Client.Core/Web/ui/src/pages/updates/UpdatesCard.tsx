@@ -116,18 +116,14 @@ export default function UpdatesCard() {
             </Button>
           )}
         </summary>
-        {/* kit SectionHead, title-less (plan #66 P5): the info line is not a heading — the head renders no title, actions right */}
+        {/* kit SectionHead, title-less (plan #66 P5): the info line is not a heading — the head renders no title, actions right.
+            plan #90: the only apply button is the summary-row #run-update-cta above — no details-head duplicate next to "check now" */}
         <SectionHead
           actions={
-            <>
-              {/* plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot */}
-              <Button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
-                {checking ? "checking…" : "check now"}
-              </Button>
-              <Button id="run-update" variant="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
-                {busy ? "updating…" : "update"}
-              </Button>
-            </>
+            // plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot
+            <Button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
+              {checking ? "checking…" : "check now"}
+            </Button>
           }
         >
           <span className="dim mono">
