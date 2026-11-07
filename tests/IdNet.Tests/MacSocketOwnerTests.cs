@@ -10,10 +10,15 @@ namespace IdNet.Tests;
 /// <summary>macOS per-flow app identity (plan macos-app-groups steps 2–3) off-macOS: the <c>pcblist_n</c> parser, the owner match,
 /// the snapshot reuse window, and pid → app id.
 /// <para/>
-/// LAYOUT-DERIVED: no macOS host is available, so every blob here is SYNTHETIC — built by <see cref="PcbBlob"/> from the xnu
-/// headers' documented layout (the offsets cited in <c>MacSocketOwner.cs</c>), not recorded from a kernel. Replace / complement
-/// them with <c>net.inet.{tcp,udp}.pcblist_n</c> dumps recorded on a macOS 26 host (plan acceptance criterion
-/// "tests/IdNet.Tests/Fixtures/mac-pcblist-*.bin") — those are what proves the offsets.</summary>
+/// The parse and owner-match tests drive REAL recorded bytes: <c>Fixtures/mac-pcblist-{tcp,udp}.bin</c> are
+/// <c>net.inet.{tcp,udp}.pcblist_n</c> dumps read with <c>sysctlbyname</c>, unprivileged, on a macOS 26.6.2 host and sanitized
+/// in place — the kernel's record lengths, kinds, alignment and counts, ports and protocol/family bytes are kept exactly as
+/// emitted, every IPv4 field and both pids are remapped to synthetic values that keep their class and equality (issue #45
+/// task 01). They are what prove the xnu offsets <c>MacSocketOwner</c> cites.
+/// <see cref="PcbBlob"/> builds synthetic blobs only for what no real dump can contain — malformed, truncated, unknown-kind
+/// or empty lists — and for the delegated (<c>so_e_pid != so_last_pid</c>) case: macOS 26.6.2 will not record one for an
+/// unprivileged setter (<c>SO_DELEGATED</c> to another pid answers EACCES, and nsurlsessiond leaves <c>so_e_pid</c> 0 for its
+/// own transfers, both verified on the host — issue #45), so that branch stays synthetic until a root-captured dump lands.</summary>
 public sealed class MacSocketOwnerTests
 {
     private const byte Tcp = 6;
@@ -21,25 +26,62 @@ public sealed class MacSocketOwnerTests
     private static readonly uint Overlay = Ip("100.64.0.7");
     private static readonly uint Remote = Ip("93.184.216.34");
 
-    // ---- the parser ----------------------------------------------------------------------------------------
+    // ---- the recorded fixtures -----------------------------------------------------------------------------
 
     [Fact]
-    public void Parses_Tcp_Records_Skipping_Buffers_Stats_And_Tcpcb()
+    public void The_Recorded_Tcp_Dump_Parses_As_The_Kernel_Wrote_It()
     {
-        var blob = new PcbBlob()
-            .Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true)
-            .Socket(0, 22, 0, 0, lastPid: 1, ePid: 0, tcp: true) // a listener
-            .Build();
+        var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-tcp.bin"));
 
-        var entries = MacSocketOwner.ParsePcbList(blob);
-
-        Assert.Equal(
-            [
-                new PcbEntry(Overlay, 50_123, Remote, 443, 812, 0),
-                new PcbEntry(0, 22, 0, 0, 1, 0),
-            ],
-            entries);
+        // shape facts of a real host's TCP table — loose thresholds, not exact volatile counts:
+        Assert.True(entries.Count >= 25, $"{entries.Count} entries in a 45 KB recorded dump");
+        Assert.Contains(entries, e => e.ForeignIp == 0 && e.ForeignPort == 0); // listeners present
+        Assert.Contains(entries, e => e.ForeignIp != 0); // connected sockets present
     }
+
+    [Fact]
+    public void The_Recorded_Udp_Dump_Parses_As_The_Kernel_Wrote_It()
+    {
+        var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-udp.bin"));
+
+        Assert.True(entries.Count >= 20, $"{entries.Count} entries in a 24 KB recorded dump");
+        Assert.Contains(entries, e => e.LocalIp == 0); // wildcard binds, the UDP norm on a real host
+    }
+
+    [Fact]
+    public void The_Recorded_Tcp_Dump_Answers_OwnerPid_For_A_Flow_Built_From_Its_Own_Entry()
+    {
+        var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-tcp.bin"));
+        // a connected socket whose local port appears once, so the match below is unambiguous (the frozen fixture
+        // makes this a deterministic pick). OwnerPid — not LastPid — is the expectation so this test keeps its meaning,
+        // and starts proving the effective-pid rule on real bytes, when the root-captured re-record (issue #45 manual
+        // step) puts a delegated entry into the fixture:
+        var entry = entries
+            .Where(e => e.ForeignIp != 0 && e.LastPid > 0 && entries.Count(o => o.LocalPort == e.LocalPort) == 1)
+            .First();
+
+        var owner = Owner(tcp: Fixture("mac-pcblist-tcp.bin"));
+        Assert.Equal(entry.OwnerPid, owner.OwnerPid(new FlowKey(Tcp, entry.LocalIp, entry.LocalPort, entry.ForeignIp, entry.ForeignPort)));
+
+        var freePort = Enumerable.Range(1, 65534).First(p => entries.All(e => e.LocalPort != p));
+        Assert.Null(owner.OwnerPid(new FlowKey(Tcp, entry.LocalIp, freePort, entry.ForeignIp, entry.ForeignPort))); // no such socket
+        Assert.Null(owner.OwnerPid(new FlowKey(Tcp, entry.LocalIp ^ 0x0000FF00u, entry.LocalPort, entry.ForeignIp, entry.ForeignPort))); // another source
+    }
+
+    [Fact]
+    public void The_Recorded_Udp_Dump_Attributes_A_Source_Port_On_A_Wildcard_Bind()
+    {
+        var entries = MacSocketOwner.ParsePcbList(Fixture("mac-pcblist-udp.bin"));
+        var entry = entries
+            .Where(e => e.LocalIp == 0 && e.LocalPort > 0 && e.LastPid > 0 &&
+                        entries.Count(o => o.LocalPort == e.LocalPort) == 1)
+            .First();
+
+        var owner = Owner(udp: Fixture("mac-pcblist-udp.bin"));
+        Assert.Equal(entry.OwnerPid, owner.OwnerPid(new FlowKey(Udp, Overlay, entry.LocalPort, Remote, 53))); // UDP matches INADDR_ANY binds
+    }
+
+    // ---- the parser ----------------------------------------------------------------------------------------
 
     [Fact]
     public void Leaves_Out_Ipv6_Only_Sockets_And_Skips_Unknown_Kinds()
@@ -80,19 +122,6 @@ public sealed class MacSocketOwnerTests
     // ---- the owner match -----------------------------------------------------------------------------------
 
     [Fact]
-    public void Tcp_Owner_Is_The_Socket_Bound_To_The_Flow_Source()
-    {
-        var owner = Owner(tcp: new PcbBlob()
-            .Socket(Overlay, 50_000, Remote, 443, lastPid: 100, ePid: 0, tcp: true)
-            .Socket(Overlay, 50_123, Remote, 443, lastPid: 812, ePid: 0, tcp: true)
-            .Build());
-
-        Assert.Equal(812, owner.OwnerPid(new FlowKey(Tcp, Overlay, 50_123, Remote, 443)));
-        Assert.Null(owner.OwnerPid(new FlowKey(Tcp, Overlay, 50_999, Remote, 443)));      // no such port
-        Assert.Null(owner.OwnerPid(new FlowKey(Tcp, Ip("10.0.0.9"), 50_123, Remote, 443))); // another source address
-    }
-
-    [Fact]
     public void A_Tcp_Socket_Connected_Elsewhere_On_A_Reused_Port_Does_Not_Answer()
     {
         var owner = Owner(tcp: new PcbBlob()
@@ -104,11 +133,10 @@ public sealed class MacSocketOwnerTests
     }
 
     [Fact]
-    public void Udp_Matches_An_Inaddr_Any_Socket_But_Prefers_An_Exact_Bind()
+    public void Udp_Prefers_An_Exact_Bind_Over_Inaddr_Any_But_Tcp_Ignores_It()
     {
-        var anyOnly = Owner(udp: new PcbBlob().Socket(0, 5353, 0, 0, lastPid: 300, ePid: 0).Build());
-        Assert.Equal(300, anyOnly.OwnerPid(new FlowKey(Udp, Overlay, 5353, Remote, 53)));
-
+        // (wildcard matching itself is proven on real bytes by The_Recorded_Udp_Dump_Attributes_A_Source_Port_On_A_Wildcard_Bind;
+        // no recorded dump can guarantee this port owned by BOTH an ANY and an exact bind, so the preference rule stays synthetic)
         var both = Owner(udp: new PcbBlob()
             .Socket(0, 6000, 0, 0, lastPid: 300, ePid: 0)
             .Socket(Overlay, 6000, 0, 0, lastPid: 400, ePid: 0)
@@ -255,6 +283,22 @@ public sealed class MacSocketOwnerTests
     // ---- fixtures -------------------------------------------------------------------------------------------
 
     private static uint Ip(string dotted) => LanCidr.ToUInt32(IPAddress.Parse(dotted));
+
+    /// <summary>A recorded <c>pcblist_n</c> dump under <c>tests/IdNet.Tests/Fixtures</c>, resolved by walking up from
+    /// the build output to the <c>IdNet.slnx</c> anchor (the <c>ApiContractGoldenTests</c> goldens pattern) so it loads
+    /// from any layout on any OS — the parser and this file I/O are pure BCL, there is no OS gate on this path.</summary>
+    private static byte[] Fixture(string name)
+    {
+        var dir = AppContext.BaseDirectory; // walk up to the repo root (the IdNet.slnx anchor) so the fixtures resolve from any build output layout
+        while (dir is not null && !File.Exists(Path.Combine(dir, "IdNet.slnx")))
+        {
+            dir = Path.GetDirectoryName(dir);
+        }
+
+        var file = Path.Combine(dir!, "tests", "IdNet.Tests", "Fixtures", name);
+        Assert.True(File.Exists(file), $"recorded pcblist fixture {file} missing");
+        return File.ReadAllBytes(file);
+    }
 
     private static MacSocketOwner Owner(byte[]? tcp = null, byte[]? udp = null) =>
         new(readSysctl: name => (name == MacSocketOwner.TcpPcbListSysctl ? tcp : udp) ?? new PcbBlob().Build(trailer: false),

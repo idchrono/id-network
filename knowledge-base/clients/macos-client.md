@@ -4,8 +4,14 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT, app-direct relay), app groups by socket-owner lookup, launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-07T15:45:00+05:00 }
 sources:
+  - id: plan-macos-phase1-verify
+    resource: https://github.com/idchrono/id-network/issues/45
+    title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
+  - id: pcb-fixtures
+    resource: tests/IdNet.Tests/Fixtures/mac-pcblist-tcp.bin
+    title: sanitized real macOS 26.6.2 pcblist_n dumps (tcp + udp) recorded unprivileged, parsed by MacSocketOwnerTests
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
     title: 'Client UX 3/4: manage the running client from the terminal (Unix token file on both binaries; status/connect/disconnect dispatch)'
@@ -210,11 +216,16 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
   that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
-  to the flow's source address and port, and takes its owner pid (`so_e_pid` for a delegated socket, else `so_last_pid`);
+  to the flow's source address and port, and takes its owner pid (`so_e_pid` for a delegated socket, else `so_last_pid` —
+  delegation is live on macOS 26.6.2, verified 2026-11-07 under plan [#45](https://github.com/idchrono/id-network/issues/45):
+  WebKit helper sockets carry `so_e_pid` = the Safari.app pid, `nsurlsessiond` background transfers leave it 0);
   `proc_pidpath` + `realpath` give the executable, and the **outermost** `.app` on that path gives the bundle id
   (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
   So group app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
-  entitlement, kext, NetworkExtension or Full Disk Access.
+  entitlement, kext, NetworkExtension or Full Disk Access. The xnu layout the parser cites is proven by **sanitized real
+  macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
+  verbatim, addresses/pids synthetic — `MacSocketOwnerTests`); the delegated `so_e_pid ≠ so_last_pid` entry is not among
+  them (an unprivileged setter cannot create one on 26.6.2 — a root re-record stands as a manual check).
 - **Picker.** `/api/apps` lists the `.app` bundles of `/Applications`, `/Applications/Utilities`, `/System/Applications`,
   `/System/Applications/Utilities` and `/Users/*/Applications` (`MacAppInventory`; Info.plist as XML or binary via
   `BinaryPlist`). CLI tools are added by path in the "+ add app" modal (`platform.appPaths`); the stored id is the
@@ -222,7 +233,10 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
 - **Node pinning.** `MacPlatform.GatewayFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
   `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
   app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
-  warning a minute.
+  warning a minute. On-host verified on macOS 26.6.2 under plan
+  [#45](https://github.com/idchrono/id-network/issues/45) (2026-11-07): a grouped CLI tool added by path and a GUI bundle's
+  helper flows exit with the pinned node's egress IP, non-group apps beside an active group keep the rule › target order,
+  an open connection keeps its node across a group gateway change, a symlinked path is stored resolved.
 - **"This device" — the local relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the engine's app mode,
   the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `PfAppDirect`), but `AppLocalUnsupported` = `AppLocalPendingReason`
   until the relay spike on a macOS 26 host (plan step 9) verifies it. Meanwhile the UI shows "this device" disabled with
@@ -250,7 +264,9 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   [routing settings](../features/exit-routing/routing-settings.md)).
   The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
   rules ([route modes](../features/exit-routing/route-modes.md#section-and-group-switches)).
-- **Limits.** IPv4 only; Safari / WebKit and background downloads (`nsurlsessiond`) may not be attributed to their app; a
+- **Limits.** IPv4 only; Safari / WebKit flows ARE attributed to their app (the kernel sets `so_e_pid` to the Safari.app
+  pid on the WebKit helper's socket — macOS 26.6.2), background downloads (`nsurlsessiond`) are not — they resolve to the
+  daemon itself, which matches no user group; a
   pid reused within 30 s can misattribute a new flow; a path id for an interpreter covers every script it runs.
 
 ## Configuration storage

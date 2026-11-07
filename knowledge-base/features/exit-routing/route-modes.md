@@ -4,8 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-07T15:40:00+05:00 }
 sources:
+  - id: plan-macos-phase1-verify
+    resource: https://github.com/idchrono/id-network/issues/45
+    title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
   - id: plan-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/71
     title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
@@ -244,7 +247,10 @@ A platform that can do only part of the order applies that part:
   (target "this device" → LOCAL base, auto/node → TUN base with direct `/32` carve-outs for `local` rules) and the per-flow
   hook pins the flows that DO enter the utun. Consequences until app mode is enabled: under target "this device" only
   traffic routed into the tunnel (node-rule destinations) can be pinned, and on the TUN base a `local` rule's carve-out
-  route still takes a node app's flow to that destination direct. App-group edits reach new flows live (the resolver reads
+  route still takes a node app's flow to that destination direct. Observed on a macOS 26.6.2 host (plan
+  [#45](https://github.com/idchrono/id-network/issues/45)): a `local`-gateway rule's match injects an `en0` host route for
+  the resolved IP, so a grouped app's flow to that destination leaves direct at the routing level — the utun never sees it
+  and the group's node is never consulted. App-group edits reach new flows live (the resolver reads
   the routes per new flow). See [macOS owner lookup and the local relay](#macos-owner-lookup-and-the-local-relay).
 - **Android** (`Platform.LocalExitUnsupported` set — VpnService bakes routes at `Establish()`): domain rule controls are
   disabled with `platform.localExitReason`. Which apps use the tunnel is baked at `Establish()` (next connect) from the app
@@ -443,6 +449,10 @@ kext, Developer ID or Full Disk Access.
   `PcbListFormatException`) → `OwnerPid`: the socket with that local port and address (exact address beats UDP
   `INADDR_ANY`; a connected socket must also match the flow's destination, so a TIME_WAIT predecessor never answers) →
   `so_e_pid` when non-zero and different from `so_last_pid` (a delegated socket), else `so_last_pid`; pid 0 → no owner.
+  Delegation is live on macOS 26 — observed on a macOS 26.6.2 host (2026-11-07, plan [#45](https://github.com/idchrono/id-network/issues/45)):
+  WebKit helper sockets carry `so_e_pid` = the Safari.app pid, and that delegation is what attributes a Safari flow to
+  `com.apple.Safari` at all (the helper's own path sits outside any `.app` and would match no group), while
+  `nsurlsessiond` background-URLSession sockets leave `so_e_pid` 0 and are attributed to the daemon.
   A parsed snapshot per protocol is reused for 50 ms (`SnapshotReuseMs`), so a burst of new flows costs one sysctl; a miss
   in a reused snapshot re-reads once.
 - **pid → app id** (`AppsOf` / `AppIdForExecutable`). `proc_pidpath` → `realpath` → the **outermost** `.app` on the path →
@@ -460,7 +470,11 @@ kext, Developer ID or Full Disk Access.
 - **The pin.** `MacPlatform.GatewayFor` → `AppFlowGatewayResolver(owner.OwnerPid, owner.AppsOf, routes, ownerTtlMs: 30 s)`:
   per-flow cache, nothing read while no group names a node (and, with `ReportLocal`, no app is on this device); a failing
   sysctl or an unknown layout answers null with at most one warning per minute — the session keeps the plain pick order.
-  ICMP and other non-TCP/UDP traffic never reaches the hook.
+  ICMP and other non-TCP/UDP traffic never reaches the hook. Verified on the same macOS 26.6.2 host (plan
+  [#45](https://github.com/idchrono/id-network/issues/45)): a grouped CLI tool (added by path) and bundle-helper flows exit
+  with the group node's egress IP while a non-group app beside the active group keeps the rule › target order, an
+  already-open connection keeps its node after the group's gateway is changed and saved (a new connection follows the new
+  choice once the change reaches it), and a symlinked path id is stored resolved.
 - **App mode — the local relay** (implemented, **disabled**: `AppLocalUnsupported` = `AppLocalPendingReason` until the
   relay spike on a macOS 26 host — plan step 9 — proves the path end to end). In app mode (see
   [Engine gating](#engine-gating)) every direct verdict — a "this device" app, a `local` domain rule, target "this
@@ -547,8 +561,9 @@ kext, Developer ID or Full Disk Access.
   `PfNat`. The doctor's routing probe (`MacPlatform.RoutingProbe`) reads `/etc/pf.conf`: `MacProbe.HasAppDirectBlock` +
   `AppDirectVerdict` — the block is expected while the platform has it installed (`AppDirectInstalled`), and a leftover
   ("… run cleanup-routing") otherwise; either mismatch fails the probe.
-- **Limits.** IPv4 only (the macOS full tunnel is the IPv4 `/1` split); Safari / WebKit and `nsurlsessiond` background
-  transfers may resolve to system binaries rather than the app; a reused pid within 30 s can misattribute a new flow;
+- **Limits.** IPv4 only (the macOS full tunnel is the IPv4 `/1` split); Safari / WebKit flows are attributed to their app
+  via the kernel-delegated `so_e_pid` (observed on 26.6.2), `nsurlsessiond` background transfers are not — they resolve to
+  `/usr/libexec/nsurlsessiond`, which matches no user group; a reused pid within 30 s can misattribute a new flow;
   attribution is per connection, so open connections keep their verdict when a group changes.
 
 ## Linux `ip rule` and SNAT slots
@@ -703,8 +718,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     the **App rules** section, then the **Domain rules** section (`ExitRulesEditor`, without a save of its own —
     [exit-node domain routing](exit-node-domain-routing.md#interface)), then one hint that follows the host (Linux menu
     apps and the `run` helper; "App rules come first"; one sentence that each section and each group has its own "on"
-    switch; macOS `#traffic-hint-macos` — "App rules apply to new connections; Safari/WebKit and system
-    background downloads may not be attributed to their app; CLI tools can be added by path." plus the next-connect / live
+    switch; macOS `#traffic-hint-macos` — "App rules apply to new connections; system background downloads may not be
+    attributed to their app (Safari/WebKit are); CLI tools can be added by path." plus the next-connect / live
     wording written for app mode; Android next connect and "outside the tunnel"; no app list).
   - **App rules** (`AppGroupsEditor`, `<h3>App rules`, table `#app-groups`): the section switch `input#app-rules-enabled`
     (a checkbox in `label.toggle-line.section-switch` labelled "on", after the h3 with its single apply badge (plan #74: `live` on Linux/macOS with a `wording` override naming the next-connect boundary, `next-connect` elsewhere — the contradictory next-connect/live pair is gone);
@@ -791,8 +806,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - `RouteModeCliTests`, `DesktopWebApiTests`: unknown names rejected with the exact message, nothing written; app groups
   replace / keep / clear, each 400, a bad rule leaves the app groups unwritten, the platform flags
   (`appLocal` / `appLocalReason` / `appPaths`), `local` and path ids refused, normalized ids stored.
-- macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over layout-derived blobs — to be
-  replaced by recorded macOS 26 dumps —, `so_e_pid` ≠ `so_last_pid`, 50 ms reuse, `AppIdForExecutable`),
+- macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1), fixtures + on-host facts from plan [#45](https://github.com/idchrono/id-network/issues/45)), all off-macOS: `MacSocketOwnerTests` (PCB-list parser over **sanitized real macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` — recorded unprivileged, kernel lengths / kinds / counts / ports verbatim, addresses and pids synthetic with classes and equalities kept; layout-derived `PcbBlob`s stay for malformed / truncated / unknown-kind cases and for the delegated `so_e_pid` ≠ `so_last_pid` entry, which an unprivileged setter cannot put into a real dump (a root re-record stands as a manual check) —, 50 ms reuse, `AppIdForExecutable`),
   `BinaryPlistTests`, `MacAppInventoryTests`, `MacPlatformTests` (capabilities, `NormalizeAppId` / `RealPath`, `GatewayFor`
   pinning a Chrome-helper flow, relay start / re-install keeps it / failed install disposes it / remove disposes it,
   `Reflect` TCP written back vs UDP consumed, doctor verdicts), `PfAppDirectTests` (block text, no `nat`, placement,
@@ -816,9 +830,11 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   first-packet latency), on Android 8–9 the disabled node select; plus the earlier per-target checks (a `local` rule hit
   by a tunnel app, live target flip, files with an unknown mode and no key); on macOS 26 the
   relay spike (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1) step 9 — until it passes "this device" stays disabled; the earlier reflection
-  spike failed), per-group exit IPs
-  (helper processes included), a CLI tool by path, and a clean `/etc/pf.conf` after disconnect / `kill -9` +
-  `cleanup-routing`.
+  spike failed) and a clean `/etc/pf.conf` after disconnect / `kill -9` +
+  `cleanup-routing`. Already verified on a macOS 26.6.2 host (plan [#45](https://github.com/idchrono/id-network/issues/45),
+  2026-11-07 — evidence on the issue): per-group exit IPs (bundle helpers included), a CLI tool by path (a symlink stored
+  resolved), the rule › target order next to an active group, and an open connection keeping its node across a group
+  gateway change.
 
 # Dependencies & scope
 

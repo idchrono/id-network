@@ -622,10 +622,10 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
     expect(dialog()!.querySelector("#add-app-path-add")).toBeNull();
   });
 
-  it("the macOS host hint (new connections, WebKit / background downloads, CLI tools by path); next-connect AND live badges", async () => {
+  it("the macOS host hint (new connections, background downloads vs attributed Safari/WebKit, CLI tools by path); next-connect AND live badges", async () => {
     const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
     expect(c.querySelector("#traffic-hint-macos")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
-      "App rules apply to new connections; Safari/WebKit and system background downloads may not be attributed to their app; CLI tools can be added by path.",
+      "App rules apply to new connections; system background downloads may not be attributed to their app (Safari/WebKit are); CLI tools can be added by path.",
     );
     expect(c.querySelector("#routing-panel-rules")!.textContent).not.toContain("idnet-client-linux run");
     expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: one badge per host on the App rules head
