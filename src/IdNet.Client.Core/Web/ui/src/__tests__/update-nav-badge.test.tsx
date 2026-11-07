@@ -1,8 +1,8 @@
 // The update offer is visible from EVERY tab (plan 71-silent-state-traps task 05), driven through the real App against fakeServer's
 // /api/update mirror: an update-available snapshot puts a "new" badge on the Updates nav item in BOTH NavBar forms — the strip
 // button and the compact ☰ sheet — while up-to-date and error snapshots never do; an SSE "update" frame flips the badge live off the
-// refetch it triggers. And with an offer standing, the apply path (POST /api/update/run) is reachable from the collapsed card's
-// summary row — the Update CTA rides the summary and is the card's only apply button (plan #90 removed the details-head #run-update).
+// refetch it triggers. And with an offer standing the summary row carries no apply control at all (plan #90 correction —
+// the summary-row CTA is gone); applying goes through the details-head #run-update, which POSTs /api/update/run.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -21,7 +21,7 @@ const FAILED: UpdateResponse = { state: "error", error: "download failed — has
 const badgeIn = (root: ParentNode, item: string) => root.querySelector<HTMLElement>(`[data-page="${item}"] .badge`);
 const openSheet = (root: HTMLElement) => act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
 
-describe("update-available: nav badge + visible apply CTA", () => {
+describe("update-available: nav badge + the single details-head apply button", () => {
   it("an update-available snapshot badges the Updates item in the strip AND in the ☰ sheet — no other item badges", async () => {
     stubServer({ "/api/update": OFFER });
     const { view } = await renderAuthed();
@@ -45,7 +45,9 @@ describe("update-available: nav badge + visible apply CTA", () => {
     expect(badgeIn(root, "updates")).toBeNull();
     openSheet(root);
     expect(root.querySelector('[data-menu-page="updates"] .badge')).toBeNull();
-    expect(root.querySelector("#updates-card details summary #run-update-cta")).toBeNull();
+    // plan #90 correction: the summary row is state text only — no button rides it, offer or not
+    expect(root.querySelectorAll("#updates-card details summary button").length).toBe(0);
+    expect(root.querySelector("#updates-card details summary")?.textContent).toBe("updates: up to date");
   });
 
   it("an error snapshot (last run failed) does not badge — only an offer stands", async () => {
@@ -75,18 +77,23 @@ describe("update-available: nav badge + visible apply CTA", () => {
     expect(badgeIn(root, "updates")).toBeNull(); // a withdrawn offer clears the badge too
   });
 
-  it("offer + collapsed card: the Update CTA rides the summary row and clicking it POSTs /api/update/run", async () => {
+  it("offer + collapsed card: no apply control in the summary row; expanding reveals #run-update, whose click POSTs /api/update/run", async () => {
     const fetchMock = stubServer({ "/api/update": OFFER });
     const { view } = await renderAuthed();
     const root = view.container;
 
     const details = root.querySelector("#updates-card details") as HTMLDetailsElement;
     expect(details.open).toBe(false); // the card collapsed by default — nobody expanded it
-    const cta = details.querySelector("summary #run-update-cta") as HTMLButtonElement;
-    expect(cta).not.toBeNull(); // the apply path is IN the summary row, reachable without opening the details
-    expect(cta.textContent).toBe("update");
+    expect(details.querySelector("summary button")).toBeNull(); // plan #90 correction: the summary row carries no apply control
 
-    fireEvent.click(cta);
+    act(() => {
+      details.open = true;
+    });
+    const run = details.querySelector("#run-update") as HTMLButtonElement;
+    expect(run).not.toBeNull(); // the apply button sits in the details head
+    expect(run.textContent).toBe("update");
+
+    fireEvent.click(run);
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([path, init]) => path === "/api/update/run" && init?.method === "POST")).toBe(true),
     );

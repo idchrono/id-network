@@ -5,9 +5,10 @@
 // The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
 // different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
-// collapsed behind a one-line state summary — while an offer stands the summary row also carries the Update CTA itself
-// (plan 71-silent-state-traps task 05), and every fetched snapshot is mirrored into the store for the nav badge; the 10 s
-// poll stays mounted regardless of open/closed. "check now" posts
+// collapsed behind a one-line state summary — the summary row carries state text only, no apply button (plan #90
+// correction: the single apply button is the details-head #run-update) — and every fetched snapshot is mirrored
+// into the store for the nav badge (plan 71-silent-state-traps task 05); the 10 s poll stays mounted
+// regardless of open/closed. "check now" posts
 // /api/update/check (plan off-mesh-updates #28) — an immediate check of the announced source, answered with the fresh snapshot.
 // Update source (plan #53): ONE read-only source — the downloads address announced by the server this client last connected
 // to, refreshed on every connect and persisted (update-settings.json). Nothing here edits it: the card shows the mono URL with
@@ -94,8 +95,8 @@ export default function UpdatesCard() {
   // plan #92 dedupe: the body line exists only for the error state — its u.error wording is unique; the up-to-date /
   // update-available words the summary already prints are no longer repeated inside the collapsed body.
   const stateLine = u?.state === "error" ? u.error || "the last update run failed" : "";
-  // content diet: the collapsed <summary> shows this plain-string state line from the polled offer — plus, while an offer stands,
-  // the Update CTA itself (plan 71-silent-state-traps task 05): applying an announced update must not hide behind the details toggle
+  // content diet: the collapsed <summary> shows this plain-string state line from the polled offer — state text only;
+  // the apply path lives in the details head (plan #90 correction: no CTA rides the summary row)
   const summaryLine = !u ? "updates: checking…" : available ? `update available v${u.version}` : u.state === "error" ? "updates: last run failed — open for details" : "updates: up to date";
 
   return (
@@ -104,24 +105,20 @@ export default function UpdatesCard() {
       <SectionHead title="Updates" />
       {/* content diet: the body collapses behind the state summary; a closed <details> keeps its children in the DOM, so every id below stays queryable and the poll effect above runs regardless of open/closed */}
       <details>
-        <summary>
-          {summaryLine}
-          {/* the run-update CTA also rides the summary row while an offer stands — the apply path is reachable without expanding;
-              preventDefault keeps the click on the button from toggling the details (interactive-content suppression isn't universal) */}
-          {available && (
-            <Button id="run-update-cta" variant="primary" disabled={busy} onClick={(e) => { e.preventDefault(); void runUpdate(); }}>
-              {busy ? "updating…" : "update"}
-            </Button>
-          )}
-        </summary>
+        <summary>{summaryLine}</summary>
         {/* kit SectionHead, title-less (plan #66 P5): the info line is not a heading — the head renders no title, actions right.
-            plan #90: the only apply button is the summary-row #run-update-cta above — no details-head duplicate next to "check now" */}
+            plan #90 correction: the single apply button is this details-head #run-update — the summary-row CTA was removed */}
         <SectionHead
           actions={
-            // plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot
-            <Button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
-              {checking ? "checking…" : "check now"}
-            </Button>
+            <>
+              {/* plan #28 / #53: manual check of the announced source's manifest (connected or not); with no source yet it fetches nothing and just refreshes the snapshot */}
+              <Button id="check-update" disabled={busy || checking} onClick={() => void checkNow()}>
+                {checking ? "checking…" : "check now"}
+              </Button>
+              <Button id="run-update" variant="primary" disabled={!available || busy} onClick={() => void runUpdate()}>
+                {busy ? "updating…" : "update"}
+              </Button>
+            </>
           }
         >
           <span className="dim mono">
