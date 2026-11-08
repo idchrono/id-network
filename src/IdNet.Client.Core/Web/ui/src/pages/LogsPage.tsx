@@ -15,6 +15,7 @@ import { useCallback, useMemo, useState } from "react";
 import { Card, LogConsole, LogManagement } from "@idnet/ui";
 import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { useClient } from "../client";
+import { downloadBlob } from "../transport";
 
 const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
 const FOLLOW_LIMIT = 200; // small newest-first page per ~2 s tick — the interval itself lives inside LogConsole
@@ -85,7 +86,9 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
     <Card page id="page-logs" className={hidden ? "hidden" : undefined}>
       {bootHash !== null && (
         <>
-          <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" />
+          {/* saveBlob (spec #99): in the native shell downloadBlob ships the bytes over the dl-* bridge and resolves true, skipping the strip's
+              anchor click the WebView silently drops; in a browser it resolves false and the anchor path runs untouched. */}
+          <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" saveBlob={(name, mime, blob) => downloadBlob(name, mime, blob)} />
 
           {/* one console, mounted on the first visit — it restores state from the boot-time hash snapshot */}
           <LogConsole

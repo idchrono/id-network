@@ -41,9 +41,14 @@ public sealed class MainActivity : Activity
     private static readonly object ConsentGate = new();
     private TaskCompletionSource<bool>? _consentTcs;      // guarded by ConsentGate: the in-flight Prepare() dialog, if any
     private CancellationTokenSource? _consentDeadline;    // …and its answer-me grace period
+    private static readonly object SaveGate = new();
+    private byte[]? _saveBytes;   // guarded by SaveGate: the #99 payload waiting on the SAF dialog; null = no save in flight.
+    private string? _saveName;    // …and its identity: name rides the chooser title + the saved-toast, mime filters the chooser.
+    private string? _saveMime;    // No TCS: nobody awaits across the dialog — OnActivityResult is the whole continuation.
     private WebView _web = null!;
     private Interceptor _interceptor = null!;      // rooted peers (plan #2 V1): Java-side registrations must never outlive their Mono bridge peer
     private ConsoleToLogcat _consoleToLogcat = null!; // …so both live in fields for exactly as long as the WebView holds them
+    private SaveFallback _saveFallback = null!;    // …same V1 rule for the #99 download listener (SetDownloadListener below)
     private Android.Widget.FrameLayout _shell = null!;    // the content view: holds _web, padded by the window insets
 
     protected override void OnCreate(Bundle? savedInstanceState)
@@ -54,6 +59,10 @@ public sealed class MainActivity : Activity
         if (startupToast is not null) Intent?.PutExtra(ExtraStartupToast, (string?)null); // one-shot: an activity recreation must not replay the toast
         ApiDispatcher.Init(AppHost.App, this, RequestVpnConsentAsync);
         ApiDispatcher.SetStartupToast(startupToast);
+        // #99: the blob bridge's commit hands the assembled bytes here on a Task.Run thread → SAF save dialog. Set once
+        // per process; the static delegate rooting this activity instance is the accepted cost of the single-task shell —
+        // a fresh shell re-registers on the live activity, so a stale registration across recreation self-heals.
+        DownloadBridge.CommitHook = SaveViaSafAsync;
 
         // An OEM kill takes the whole process down together with the tunnel, but the desire ("wanted connected") stands
         // on disk — and the desktop contract restores that desire on every interactive start. The shell does the same:
@@ -74,6 +83,8 @@ public sealed class MainActivity : Activity
         _interceptor = new Interceptor();
         _web.SetWebChromeClient(_consoleToLogcat);
         _web.SetWebViewClient(_interceptor);
+        _saveFallback = new SaveFallback(SaveViaSafAsync);
+        _web.SetDownloadListener(_saveFallback); // #99: plain http(s) downloads never reach ShouldInterceptRequest — Chromium routes them here (V1 rooting: field + KeepAlive, like the peers above)
         // Edge-to-edge is enforced from Android 15 (target 36 here) and adjustResize is ignored there, while inside the
         // WebView env(safe-area-inset-*) is always 0 — so the native side keeps the page clear of the bars, the cutout
         // and the keyboard by padding the WebView's container (InsetsAsPadding); the strips it leaves wear the page's --bg.
@@ -113,6 +124,15 @@ public sealed class MainActivity : Activity
         return $"window.dispatchEvent(new CustomEvent(\"idnet-shell-message\",{{detail:{detail}}}))";
     }
 
+    /// <summary>Toast-only sibling of <see cref="ShellMessageScript"/>: the same DOM channel with refreshProfiles:false,
+    /// which trips App.tsx's refetch gate — a finished save changed no page data, so the page must not round-trip its
+    /// profiles for it (the import path above genuinely did).</summary>
+    private static string ShellToastScript(string message)
+    {
+        var detail = System.Text.Json.JsonSerializer.Serialize(new { message, refreshProfiles = false });
+        return $"window.dispatchEvent(new CustomEvent(\"idnet-shell-message\",{{detail:{detail}}}))";
+    }
+
     /// <summary>The system back gesture walks the page history first (desktop-browser behaviour: sub-page → main),
     /// and only exits when there's nowhere left to go back to.</summary>
     public override void OnBackPressed()
@@ -130,10 +150,14 @@ public sealed class MainActivity : Activity
         Android.Util.Log.Info(ApiDispatcher.LogTag, "shell destroy: closing bridge sessions, tearing down the webview");
         EventBridge.CloseAll(_web);
         Complete(Volatile.Read(ref _consentTcs), granted: false, "shell destroyed before an answer");
+        // #99: a save waiting on its SAF dialog can never be answered from here (no activity to receive the result) —
+        // drop the payload so up to 256 MiB of bytes does not outlive the shell through the static CommitHook root.
+        lock (SaveGate) { _saveBytes = null; _saveName = null; _saveMime = null; }
         _web.StopLoading();
         _shell.RemoveView(_web);
         GC.KeepAlive(_interceptor);  // peers stay rooted through the last native dispatch Destroy() may flush
         GC.KeepAlive(_consoleToLogcat);
+        GC.KeepAlive(_saveFallback);
         // Deregister the client wrappers BEFORE destroying the view (plan #2 discriminator bisect, task 10): Chromium
         // holds JNI globals on these Java-side wrappers and hands callbacks to their Mono trampolines from pool threads.
         // While those interceptions are in flight, Destroy()/reclaim makes Chromium drop the wrapper globals from the UI
@@ -144,6 +168,7 @@ public sealed class MainActivity : Activity
         // task 10 came up clean against reproducing fix-set controls.
         _web.SetWebViewClient(null);
         _web.SetWebChromeClient(null);
+        _web.SetDownloadListener(null); // …and the same for the #99 download listener before Destroy
         _web.Destroy();
         base.OnDestroy();
     }
@@ -248,8 +273,15 @@ public sealed class MainActivity : Activity
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
-        if (requestCode != RequestCodePrepare) return;
-        Complete(Volatile.Read(ref _consentTcs), resultCode == Result.Ok, resultCode == Result.Ok ? "accepted in the system dialog" : "denied in the system dialog");
+        if (requestCode == RequestCodePrepare)
+        {
+            Complete(Volatile.Read(ref _consentTcs), resultCode == Result.Ok, resultCode == Result.Ok ? "accepted in the system dialog" : "denied in the system dialog");
+            return;
+        }
+        if (requestCode == RequestCodeSave)
+        {
+            FinishPendingSave(resultCode, data);
+        }
     }
 
     /// <summary>Closes the in-flight consent exactly once (first answer wins — dialog, denial or deadline).</summary>
@@ -265,6 +297,146 @@ public sealed class MainActivity : Activity
         }
         Android.Util.Log.Info(ApiDispatcher.LogTag, $"consent: {outcome}");
         tcs.TrySetResult(granted);
+    }
+
+    // ─────────────────────────── download save target (#99) ───────────────────────────
+
+    private const int RequestCodeSave = 43; // 42 is the VPN consent code
+
+    /// <summary>The #99 save target — <see cref="DownloadBridge.CommitHook"/>, also called by the plain-URL fallback.
+    /// Arrives on a WebView/Task.Run thread (the commit dispatch is fire-and-forget precisely so an interceptor thread
+    /// never waits on a user over a dialog), so the only thing done inline is stashing the payload under
+    /// <see cref="SaveGate"/> and hopping to the UI thread. The page's exports are user-clicked and effectively serial,
+    /// so a second concurrent save is a bug to log, not a queue to build.</summary>
+    private Task SaveViaSafAsync(string name, string mime, byte[] bytes)
+    {
+        lock (SaveGate)
+        {
+            if (_saveBytes is not null)
+            {
+                Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: {name} dropped — finish the current save first");
+                return Task.CompletedTask;
+            }
+            _saveBytes = bytes;
+            _saveName = name;
+            _saveMime = string.IsNullOrWhiteSpace(mime) ? DownloadBridge.DefaultMime : mime; // SAF refuses a type-less create
+        }
+        RunOnUiThread(RunSaveDialog);
+        return Task.CompletedTask; // the dialog's answer (OnActivityResult, code 43) is the whole continuation
+    }
+
+    /// <summary>UI thread: open the SAF create-document chooser with the page's name pre-filled and its mime as the
+    /// filter. SAF every save (the #99 open-question resolution — an explicit destination each time, remember-last
+    /// later); it grants this app URI permission on the chosen document, so the manifest needs no new permission.</summary>
+    private void RunSaveDialog()
+    {
+        string name, mime;
+        lock (SaveGate)
+        {
+            if (_saveBytes is null)
+            {
+                return; // payload dropped between the hook and this dispatch (shell torn down)
+            }
+            name = _saveName!;
+            mime = _saveMime!;
+        }
+        try
+        {
+            StartActivityForResult(new Intent(Intent.ActionCreateDocument).SetType(mime).PutExtra(Intent.ExtraTitle, name), RequestCodeSave);
+        }
+        catch (Exception ex)
+        {
+            // No chooser (dying activity, no SAF app on the device): the payload can never land — drop it now.
+            DropPendingSave($"save dialog failed to open: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>The chooser's answer. Cancel drops the pending payload with one log line and no toast — the user said
+    /// no, silence is the contract. Ok claims the payload (fields nulled first, so a late second answer or a teardown
+    /// finds nothing) and moves the bytes off the UI thread: a SAF provider can sit on an SD card or a cloud sync, and
+    /// blocking the UI through it is exactly the ANR the 5 000-line export criterion is about.</summary>
+    private void FinishPendingSave(Result resultCode, Intent? data)
+    {
+        byte[]? bytes;
+        string? name;
+        lock (SaveGate)
+        {
+            bytes = _saveBytes;
+            name = _saveName;
+            _saveBytes = null;
+            _saveName = null;
+            _saveMime = null;
+        }
+        if (bytes is null || name is null)
+        {
+            return; // payload already dropped (teardown raced the dialog)
+        }
+        if (resultCode != Result.Ok)
+        {
+            Android.Util.Log.Info(ApiDispatcher.LogTag, $"~ download: {name} discarded — save dialog cancelled");
+            return;
+        }
+        var uri = data?.Data;
+        if (uri is null)
+        {
+            Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: {name} discarded — chooser answered Ok without a uri");
+            return;
+        }
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var stream = ContentResolver?.OpenOutputStream(uri); // default "wt": truncate, so an overwrite leaves no stale tail
+                if (stream is null)
+                {
+                    Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: {name} discarded — provider refused the output stream");
+                    return;
+                }
+                await stream.WriteAsync(bytes).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Android.Util.Log.Info(ApiDispatcher.LogTag, $"!! download: saving {name} failed — {ex.GetType().Name}: {ex.Message}");
+                return;
+            }
+            // The toast names the destination the user just picked: LastPathSegment decodes to the file path on the
+            // usual providers, the raw uri is the honest summary where it does not.
+            var where = Android.Net.Uri.Decode(uri.LastPathSegment) ?? uri.ToString();
+            RunOnUiThread(() => ToastOnPage($"saved {name} → {where}"));
+        });
+    }
+
+    /// <summary>Drops a pending payload with one log line — the failure paths that leave no dialog to answer.</summary>
+    private void DropPendingSave(string reason)
+    {
+        string? name;
+        lock (SaveGate)
+        {
+            name = _saveName;
+            _saveBytes = null;
+            _saveName = null;
+            _saveMime = null;
+        }
+        Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: {name ?? "save"} dropped — {reason}");
+    }
+
+    /// <summary>Toast over the page channel (App.tsx's toast component renders it; a native toast would ignore the
+    /// shell theme and sit under system dialogs). Safe off the UI thread and on a dying shell: the file is already on
+    /// disk, so a lost toast is a log line, never an exception.</summary>
+    private void ToastOnPage(string message)
+    {
+        if (IsFinishing || IsDestroyed)
+        {
+            return;
+        }
+        try
+        {
+            _web.EvaluateJavascript(ShellToastScript(message), null);
+        }
+        catch (Exception ex)
+        {
+            Android.Util.Log.Info(ApiDispatcher.LogTag, $"download: save toast lost — {ex.GetType().Name}");
+        }
     }
 
     /// <summary>Host of the shell. Intercepts every request made from <see cref="Origin"/> and serves it from the
@@ -319,6 +491,73 @@ public sealed class MainActivity : Activity
             if (consoleMessage is not null)
                 Android.Util.Log.Info(ApiDispatcher.LogTag, $"[page] {consoleMessage.Message()}");
             return true;
+        }
+    }
+
+    /// <summary>#99 fallback for downloads the blob bridge never sees: plain http(s) links Chromium won't navigate to
+    /// are handed to the DownloadListener instead of reaching the interceptor. Nothing may block or throw back into
+    /// Chromium here (the same V1 lifetime rule as <see cref="Interceptor"/>), so the callback only hops to a pool
+    /// thread: bounded GET → guessed filename → the very same SAF save target the blob path uses. No in-SPA caller
+    /// today (every export is a blob); the spec asked for the fallback anyway.</summary>
+    sealed class SaveFallback(Func<string, string, byte[], Task> save) : Java.Lang.Object(), IDownloadListener
+    {
+        // Shared client across saves (connection pool); the per-request ResponseHeadersRead is what keeps an unknown-size
+        // body from being buffered whole before the cap check. Default 100 s timeout bounds a stalled download.
+        private static readonly HttpClient Http = new();
+
+        public void OnDownloadStart(string? url, string? userAgent, string? contentDisposition, string? mimeType, long contentLength)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await FetchAndSaveAsync(url, contentDisposition, mimeType).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    // Swallowed by contract: an exception leaving a client wrapper marshals into Chromium mid-download
+                    // (the tombstone class plan #2 documented), and there is no user-facing retry either way.
+                    Android.Util.Log.Info(ApiDispatcher.LogTag, $"!! download: fallback {url} failed — {ex.GetType().Name}: {ex.Message}");
+                }
+            });
+        }
+
+        private async Task FetchAndSaveAsync(string? url, string? contentDisposition, string? mimeType)
+        {
+            // Only fetchable schemes; blob:/data:/filesystem: never arrive here (the blob bridge owns those paths).
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var target)
+                || (target.Scheme != Uri.UriSchemeHttp && target.Scheme != Uri.UriSchemeHttps))
+            {
+                Android.Util.Log.Info(ApiDispatcher.LogTag, $"~ download: fallback skipped unfetchable url: {url}");
+                return;
+            }
+            using var resp = await Http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode(); // non-2xx lands in OnDownloadStart's catch, status code in its message
+            const long cap = DownloadBridge.DefaultMaxTotalBytes; // same memory ceiling as the blob bridge — bounded either way
+            if (resp.Content.Headers.ContentLength is long declared && declared > cap)
+            {
+                Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: fallback {url} declares {declared} B over the {cap} B cap — dropped");
+                return;
+            }
+            using var ms = new MemoryStream();
+            await using var src = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false);
+            var buf = new byte[81920];
+            int n;
+            while ((n = await src.ReadAsync(buf).ConfigureAwait(false)) > 0)
+            {
+                if (ms.Length + n > cap) // lying Content-Length (or none): the counted copy is the real cap
+                {
+                    Android.Util.Log.Info(ApiDispatcher.LogTag, $"! download: fallback {url} passed the {cap} B cap — dropped");
+                    return;
+                }
+                ms.Write(buf, 0, n);
+            }
+            // UrlUtil names it from Content-Disposition/URL exactly as Chromium's own downloader would; the save target
+            // only ever uses it as the SAF dialog title, where the user still picks the real destination.
+            var name = URLUtil.GuessFileName(url, contentDisposition, mimeType);
+            await save(string.IsNullOrWhiteSpace(name) ? DownloadBridge.DefaultFileName : name,
+                       string.IsNullOrWhiteSpace(mimeType) ? DownloadBridge.DefaultMime : mimeType,
+                       ms.ToArray()).ConfigureAwait(false);
         }
     }
 }
