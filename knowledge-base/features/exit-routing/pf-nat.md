@@ -4,7 +4,7 @@ title: macOS exit-node NAT (pf)
 description: 'macOS exit-node role: a marker block in /etc/pf.conf that NATs the overlay space out the WAN and passes its flows, plus ip forwarding (the pf twin of Linux MASQUERADE).'
 tags: [core, net, nat, macos]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-10-29T08:19:09Z }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T09:12:00+05:00 }
 sources:
   - id: component
     resource: src/IdNet.Core/Net/PfNat.cs
@@ -22,17 +22,14 @@ A mesh member running `--exit-node` forwards other members' packets out its phys
 
 - **The NAT line.** `nat on {wan} inet from 100.64.0.0/10 to any -> ({wan})` — pf's form of MASQUERADE: overlay sources leave as the WAN interface's own address. The range is the whole CGNAT block the overlay allocates from (`ExitNode.OverlaySpace`, shared constant) so every possible overlay address exits — a narrower rule would silently fail re-addressing.
 - **The pass line.** `pass quick inet from 100.64.0.0/10 to any keep state` — new connections overlay→out only; replies ride the created states, so inbound-initiated flows into the mesh are never opened (the pf twin of Linux' RELATED,ESTABLISHED-only reverse rule).
-- **WAN resolution.** The exit node does not full-tunnel itself, so there is no server IP to resolve against — `MacNetConfig.ResolveDefaultInterface()` reads the interface from `route -n get default` at install time. Re-installing over a crashed run or a changed uplink converges: strip-first, then append one fresh block (same pattern as [pf-dns-redirect](../system-dns/pf-dns-redirect.md)).
+- **Placement.** `BuildFileContent` hands the block to the seam [pf-dns-redirect](../system-dns/pf-dns-redirect.md) uses — `PfDnsRedirect.InsertInTranslationSection` — so it lands **before the first top-level filter statement** (`anchor "com.apple/*"` in the stock macOS file) and never between another idnet block's markers. pf enforces rule order — options, normalization, queueing, translation (`nat`/`rdr`), filtering — and refuses the whole file ("Rules must be in order") when a `nat` line trails a filter statement, which is what an append at EOF did on the stock file; the block's own `pass quick` line is legal at that slot because filter statements may follow translation rules. A config with no top-level filter statement keeps the append-at-EOF behavior. Verified on macOS 26.6.2 with `pfctl -nf` (parse only, no root): the built file is accepted, the appended shape rejected — `PfNatTests.Pfctl_Accepts_The_Placed_Block_And_Rejects_The_Old_Append_At_Eof`.
+- **WAN resolution.** The exit node does not full-tunnel itself, so there is no server IP to resolve against — `MacNetConfig.ResolveDefaultInterface()` reads the interface from `route -n get default` at install time. Re-installing over a crashed run or a changed uplink converges: strip-first, then re-insert one fresh block in the translation section (same pattern as [pf-dns-redirect](../system-dns/pf-dns-redirect.md)).
 - **Coexistence.** The block uses its OWN marker pair in the same /etc/pf.conf — stripping it leaves the DNS-redirect block byte-for-byte and vice versa. `EnsurePfEnabled` is shared: one pf daemon serves both blocks, enabled once on either install path.
 - **Forwarding split.** Runtime `sysctl -w net.inet.ip.forwarding=1` happens in `Install()` (throws with stderr if it fails — NAT without forwarding would be silently broken); persistence across reboots belongs to the exit profile: `scripts/install-service-macos.sh --exit-node` appends `net.inet.ip.forwarding=1` to /etc/sysctl.conf (append, never clobber — shared system file) and passes `--exit-node` through. Same split as Linux' ExitNode + install script.
 
 # Teardown & crash recovery
 
 `Remove()` never throws: strips only this client's exit-node block from /etc/pf.conf and reloads pf when it actually owned something (the running ruleset keeps a stale NAT rule until reloaded — harmless but cleaned). `MacPlatform.CleanupRouting()` runs the pf-block removals (DNS redirect, exit NAT, plus the cleanup-only `PfAppDirect` strip of a stale pair — see [macOS client](../../clients/macos-client.md#the-pf-blocks)) unconditionally, so `idnet-client-mac cleanup-routing` recovers a killed run.
-
-# Known issue (not fixed)
-
-`BuildFileContent` appends the whole block — the `nat` line included — at the END of /etc/pf.conf. On the stock macOS file that puts it after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules ("Rules must be in order"), so `pfctl -f` may reject the file on a real exit node. Found while building `PfAppDirect` (plan macos-app-groups), which put its own translation half into the translation section through `PfDnsRedirect.InsertInTranslationSection` for exactly this reason; since issue #19 terminated the local relay in userspace `PfAppDirect` installs nothing at all (it only strips a stale pair a killed older run left), so `PfNat` is the only idnet block that adds a `nat` line; `PfNat` was not changed and has not been verified on a stock macOS 26 pf.conf.
 
 # Dependencies & scope
 
