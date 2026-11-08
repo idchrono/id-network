@@ -104,7 +104,9 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           />
         </div>
         <TableWrap>
-          <Table id="peers" columns={["name", "overlay ip", "dns name", "lan subnets", "status", ""]}>
+          {/* .wide (plan #100): six nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
+              responsive.css turns the table into cards below 840 and pins the actions column above it */}
+          <Table id="peers" className="wide" columns={["name", "overlay ip", "dns name", "lan subnets", "status", ""]}>
             {shownPeers.map((p) => (
               <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
             ))}

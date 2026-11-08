@@ -3,14 +3,15 @@
 
    Contract — keep every rule below inside it:
    - zones: compact  @media (max-width: 599.98px)                        phones, designed for ≥ 400 px
-            medium   @media (min-width: 600px) and (max-width: 1199.98px)  tablets / narrow windows
+            medium   @media (min-width: 600px) and (max-width: 1199.98px)  tablets / narrow windows; its action-bearing tables
+              (.rt.wide, plan #100) form a sub-zone: card conversion up to < 840, pinned actions column + edge shadow 840–1199.98
             wide     ≥ 1200 px                                             untouched: nothing here applies there
      touch sizing is orthogonal to the zones: @media (pointer: coarse) only, so mouse users keep today's sizes at every width.
      Two rules sit outside these blocks: the modal max-height/overflow, which only changes anything when a modal is taller than the viewport,
      and the sr-only .btn-label, invisible at every width until a compact card action row reveals it (the compact-only ☰ page menu and its
      all-widths display:none line now live in @idnet/ui/ui.css — plan #57 task 04).
    - selectors: generic elements (header, main, button, input, select, textarea, table/th/td) and the convention classes both apps share
-     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt), plus the known control rows
+     (.card, .modal-backdrop, .btns, .single, .header-right, #toasts/.toast, .btn-label, .rt, .rt.wide), plus the known control rows
      and nav bars named below. Id- or page-specific fixes belong in the app's own style.css, inside its own zone block.
    - variables: only tokens BOTH apps define in :root (--s*, --fs-*, --r-card, the colour tokens; not the client-only --tx).
    - cascade: this file loads first, so an app rule of equal specificity wins. A rule here that must override an app BASE rule
@@ -96,6 +97,47 @@
   table.rt tr.rt-section:first-child { margin-top: 0; }
   table.rt tr.rt-section > td { flex: 0 1 auto; min-width: 0; justify-content: flex-start; padding: 0; text-align: left; } /* min-width 0: a wide band (group name + picker + buttons) wraps inside it */
   table.rt tr.rt-section > td[colspan] { flex-basis: 100%; } /* a spanning header cell (the exit-rule group band) takes the whole line */
+}
+
+/* ---- action-bearing tables (table.rt.wide) — plan #100 ----
+   In the 600–1199 audit the row actions of the wide tables were a blind swipe: the client peers' block / ip / dns+ssh and the server
+   devices' details / traffic / rename / revoke sat off-screen in .table-wrap with no affordance. Convention: a table.rt whose actions
+   column overflows the medium zone passes className="wide" (kit Table merges it after "rt"); the two blocks follow suit. The card
+   conversion below is the compact block above mirrored for .wide up to < 840 — the two move together; a .wide table under 600 matches
+   both with identical declarations. Tables that stay tables in the 840–1199.98 band pin their actions column instead (second block). */
+@media (max-width: 839.98px) {
+  table.rt.wide thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; } /* kept for a11y */
+  table.rt.wide { display: block; margin-top: var(--s2); border: none; border-radius: 0; background: none; overflow: visible; }
+  table.rt.wide tbody, table.rt.wide tr { display: block; }
+  table.rt.wide tr { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--r-card); padding: var(--s2) var(--s3); margin-bottom: var(--s2); }
+  table.rt.wide td {
+    display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: var(--s1) var(--s2);
+    border: none; padding: var(--s1) 0; white-space: normal; overflow-wrap: anywhere; text-align: right;
+  }
+  table.rt.wide td[data-label]:not([data-label=""])::before {
+    content: attr(data-label); margin-right: auto; color: var(--dim); font-size: var(--fs-sm); font-weight: 500;
+    text-transform: uppercase; letter-spacing: .06em; text-align: left;
+  }
+  table.rt.wide td[data-label=""] { justify-content: flex-start; }
+  table.rt.wide td input[type="checkbox"] { width: auto; }
+  table.rt.wide td.row-actions { justify-content: flex-end; gap: var(--s2); margin-top: var(--s1); padding-top: var(--s2); border-top: 1px solid var(--line); }
+  table.rt.wide td.row-actions:empty { display: none; }
+  table.rt.wide td.row-actions .btn-label { position: static; width: auto; height: auto; margin: 0; overflow: visible; clip: auto; }
+  table.rt.wide tr.rt-section {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3);
+    background: none; border: none; border-radius: 0; padding: var(--s1) 0; margin: var(--s3) 0 var(--s1); font-weight: 600;
+  }
+  table.rt.wide tr.rt-section:first-child { margin-top: 0; }
+  table.rt.wide tr.rt-section > td { flex: 0 1 auto; min-width: 0; justify-content: flex-start; padding: 0; text-align: left; }
+  table.rt.wide tr.rt-section > td[colspan] { flex-basis: 100%; }
+}
+@media (min-width: 840px) and (max-width: 1199.98px) {
+  /* the scroller is still a table here: the actions column — its head cell with it — pins to the right edge over the content
+     sliding under it (--panel is the card face it covers), and the --shadow along its left edge is the visible seam that says
+     columns continue to the left — the AC's "edge shadow + the column pinned" */
+  table.rt.wide th:last-child, table.rt.wide td.row-actions {
+    position: sticky; right: 0; z-index: 1; background: var(--panel); box-shadow: -12px 0 12px -12px var(--shadow);
+  }
 }
 
 /* ---- compact page menu (.page-menu*) — its rules and the compact nav-bar hiding moved to @idnet/ui/ui.css (plan #57 task 04); the sticky header stays ---- */

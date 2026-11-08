@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:40:00+05:00 }
+generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-09T01:40:00+05:00 }
 sources:
+  - id: plan-100-wide-table-actions
+    resource: https://github.com/idchrono/id-network/issues/100
+    title: 'Web UIs: action columns hidden by horizontal scroll in the 600-1199 px zone — the .rt.wide convention (server #clients marked): compact card conversion up to < 840 px, sticky right-pinned actions column + edge shadow 840–1199.98'
   - id: plan-server-ux-dedupe-round2
     resource: https://github.com/idchrono/id-network/issues/92
     title: "Web UI audit fixes: Proxy tab prints each endpoint twice (status + connection string) and the password-reset sentence once; Downloads/Backups sha cells + the public index share the kit ShaCell; public index phone-width table block; kit coarse-pointer rules cover details > summary and a[download]/a.ghost"
@@ -116,7 +119,7 @@ sources:
     title: "admin nav — thin wrapper (#60, git mv from TabBar.tsx) rendering the kit NavBar: canonical nav.tab-bar > button.tab.active[aria-current=page] strip + compact ☰ form (menu footer \"change token\", menuInto portal into App's <header>); still exports TABS, which feeds both representations — ordered by frequency of use since plan #84: Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups"
   - id: responsive-css
     resource: packages/ui/src/responsive.css
-    title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables; page-menu + compact nav-hiding CSS lives in ui.css (#57)
+    title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables, the .rt.wide action-table sub-zone (cards < 840 px, actions column pinned + edge shadow 840–1199.98, plan #100); page-menu + compact nav-hiding CSS lives in ui.css (#57)
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
     title: dev-only fixture backend for `npm run dev:demo`
@@ -386,6 +389,9 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
   the old "flatten the inner `.card`" rule is gone with #66 P5); toasts go full width.
 - **medium (600–1199 px)**: tables stay tables with tighter padding and scroll inside their `.table-wrap`; `main` is a
   `minmax(0, 1fr)` grid track, so nowrap log lines or a wide table scroll in their own box instead of widening the page.
+  `#clients` is the plan #100 `.rt.wide` case (its `details / traffic / rename / revoke` column clipped at 768 px): cards up
+  to <840 px, and 840–1199.98 its actions column pins to the scroller's right edge behind a `var(--shadow)` seam — pinned in
+  `src/__tests__/responsive-conventions.test.tsx`, physical check the demo fixture at 601/768/900 px.
 - **coarse pointer** (any width): ≥40/44 px tap targets and 16 px form fonts — from the shared layer alone, which since
   plan #92 also covers every `details > summary` (the revoked / older-releases disclosures included) and the plain
   `a[download]` / `a.ghost` anchors (the Downloads rows, the Backups "download" link); the server's

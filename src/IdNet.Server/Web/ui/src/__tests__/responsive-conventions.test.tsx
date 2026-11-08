@@ -3,6 +3,8 @@
 // display:block in compact drops native table semantics; (b) every td carries a data-label equal to the header text of its column
 // (rowSpan-aware: the Downloads version cell spans its release's artifact rows; "" for header-less action columns); (c) a button with
 // no visible text names itself through a .btn-label or an aria-label. Server tables also sit in a .table-wrap scroller for medium widths.
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BackupsResponse, ClientRow, DashboardResponse, DownloadsResponse, ProxySettings } from "../types";
@@ -173,5 +175,37 @@ describe("responsive conventions", () => {
         fireEvent.click(devices); // the real entry point: switching through the strip
         await settle();
         check("Devices");
+    });
+
+    it("the wide-table convention (plan #100): #clients carries .wide and responsive.css keeps what .wide triggers (jsdom has no layout, so the rule text is pinned; physical sweep: demo fixture at 601/768/900 px)", async () => {
+        await renderAuthed(SEED); // the Dashboard is the landing tab — the audited table lives on Devices, so click there
+        const devices = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
+        if (!devices) throw new Error("the Devices tab is missing from the tab bar");
+        fireEvent.click(devices);
+        await settle();
+        expect(document.querySelector("#clients")?.classList.contains("wide"), "#clients is marked .wide — its actions clipped at 768 px").toBe(true);
+        expect(document.querySelector("#traffic")?.classList.contains("wide"), "#traffic has no action column — it stays a plain table").toBe(false);
+
+        let dir = process.cwd(); // vitest runs from the server workspace; walk up to the repo root, then the kit
+        let css = "";
+        for (let up = 0; up < 8 && !css; up++) {
+            const p = join(dir, "packages/ui/src/responsive.css");
+            if (existsSync(p)) css = readFileSync(p, "utf8");
+            else dir = join(dir, "..");
+        }
+        expect(css.length, "packages/ui/src/responsive.css located").toBeGreaterThan(0);
+        // up to < 840 px a .wide table renders as the compact cards (the mirror of the < 600 block, which keeps converting all .rt tables)
+        const cards = /@media \(max-width: 839\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+        expect(cards.length, "(max-width: 839.98px) block located").toBeGreaterThan(0);
+        expect(cards, "the .wide table becomes a block of row-cards").toContain("table.rt.wide { display: block");
+        expect(cards, "the card lines keep the td[data-label] caption contract").toContain('table.rt.wide td[data-label]:not([data-label=""])::before');
+        expect(cards, "the row actions land in a wrapping action bar").toContain("table.rt.wide td.row-actions { justify-content: flex-end");
+        // 840–1199.98 the table stays a table — its actions column pins to the scroller's right edge behind an edge shadow
+        const pin = /@media \(min-width: 840px\) and \(max-width: 1199\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+        expect(pin.length, "(min-width: 840px) and (max-width: 1199.98px) block located").toBeGreaterThan(0);
+        expect(pin, "the pinned column = head cell + actions cell").toContain("table.rt.wide th:last-child, table.rt.wide td.row-actions");
+        expect(pin, "pinned to the right edge of the .table-wrap scroller").toContain("position: sticky; right: 0");
+        expect(pin, "opaque over the content sliding under it").toContain("background: var(--panel)");
+        expect(pin, "the edge shadow that announces the hidden columns").toContain("box-shadow:");
     });
 });
