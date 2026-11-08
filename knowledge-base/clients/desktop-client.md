@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-08T04:40:00+05:00 }
+generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-08T23:35:00+05:00 }
 sources:
+  - id: plan-98-compact-bar-ellipsis
+    resource: https://github.com/idchrono/id-network/issues/98
+    title: 'Client web UI: Exit-node picker in the fixed connect bar overflows the screen at 320-400 px — compact bar items get min-width: 0 + a shrinkable flex basis; the bar selects get appearance: none + text-overflow: ellipsis + a drawn themed chevron (Chromium clips appearance:auto selects mid-glyph with no dots)'
   - id: plan-ui-audit-fixes
     resource: https://github.com/idchrono/id-network/issues/92
     title: 'Web UI audit fixes: exit-node target named once, measured --connect-bar-h, updates card one state line, access-rule node cell single hex, capture filter row wraps, routing code twins consolidated (CidrListCard / GroupHeaderRowBase), kit ShaCell + mono/gate/coarse-pointer CSS'
@@ -116,7 +119,7 @@ sources:
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
   - id: web-ui-style
     resource: src/IdNet.Client.Core/Web/ui/src/style.css
-    title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the wide-screen Firewall grid, the id-specific compact block — its --connect-bar-h 60 px FALLBACK plus the measured override, plan #92 — and the always-wrapping .capture-bar filter row) with zero rules byte-identical to the kit sheets or the server SPA
+    title: page-layout CSS + client-only extras — design tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule (base/type, gate, header, table, card/modal, toasts) in packages/ui/src/ui.css; what is left is client geometry (button.big, the hero, statistics, diagnostics, the wide-screen Firewall grid, the id-specific compact block — its --connect-bar-h 60 px FALLBACK plus the measured override, plan #92, and since plan #98 its shrinkable bar items + appearance/ellipsis trio + drawn themed chevron — and the always-wrapping .capture-bar filter row) with zero rules byte-identical to the kit sheets or the server SPA
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
@@ -668,10 +671,11 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
 
 | Zone | Media query | What changes |
 | --- | --- | --- |
-| compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ NavBar compact form instead of the nav strip; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom; full-width toasts |
+| compact | `max-width: 599.98px` (phones, designed for ≥400 px) | ☰ NavBar compact form instead of the nav strip; card tables; modals become full-screen sheets; control rows wrap; tighter page gutters (`--s3`); Connect bar fixed at the bottom with every item shrinkable to the screen edge (#98); full-width toasts |
 | medium | `600px … 1199.98px` (tablets, narrow windows) | tables stay tables with tighter cell padding (wide ones scroll inside `TableWrap`); everything else as on desktop, single column |
 | wide | `≥1200px` | untouched by the shared layer — the Firewall two-column grid and sticky top Connect bar above |
 
+- **The compact Connect bar never crosses the screen edge (plan [#98](https://github.com/idchrono/id-network/issues/98)).** The bar stays `flex-wrap: nowrap`, and BOTH `#profile-select` and the "Exit node" line (`#connect-bar .conn-setting`) carry `min-width: 0` + `flex: 1` — without the shrinkable basis an unsized flex item holds the bar at its longest `<option>`'s intrinsic width (~508 px with real node names), the screen edge clips the select mid-word and pushes its arrow off-screen, and the kit's `select { max-width: 100% }` has nothing to resolve against. Because Chromium paints a collapsed `appearance:auto` `<select>` value mid-glyph with **no** dots (proven against a zero-CSS reference — no page state renders the wanted "…" natively), the bar's two selects drop the native appearance inside the compact zone (`appearance: none` + `text-overflow: ellipsis`) and draw a theme-aware chevron as an encoded-SVG background (dark default → OS-light switch guarded with `:root:not([data-theme])` → `[data-theme]` pins — themes.css's own idiom); from 600 px up the native select and the desktop bar layout are untouched, and the opened popup list stays platform-drawn. The label wrapping above its select can grow the bar — the measured `--connect-bar-h` (plan #92) keeps the page bottom and the toasts clear. `responsive-conventions.test.tsx` pins the rule text (jsdom has no layout); the physical check is the demo fixture at 320/360/393 px in both themes.
 - **Touch sizing** is orthogonal to the zones: only under `@media (pointer: coarse)` buttons, chips, sub-tabs, nav buttons,
   inputs and selects get ≥40 px tap targets (primary/big actions such as Connect and Save ≥44 px, icon-only row actions
   40×40), inputs/selects/textareas a 16 px font (smaller makes iOS Safari zoom on focus), every `details > summary` a taller
