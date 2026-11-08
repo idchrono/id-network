@@ -16,10 +16,12 @@ namespace IdNet.Core.Net;
 /// <para/>
 /// The WAN interface is resolved from the CURRENT default route at install time (<c>route -n get default</c>) — an exit
 /// node does not full-tunnel itself, so there is no server IP to resolve against. Re-installing over a crashed run or a
-/// changed uplink converges: strip-first, then append one fresh block. Runtime forwarding is set here; persistence across
-/// reboots belongs to the exit profile (<c>scripts/install-service-macos.sh</c> writes <c>/etc/sysctl.conf</c>) — the same
-/// split as Linux' ExitNode + install script. The line/block builders are pure data (testable off-macOS); execution needs
-/// root and shells out to <c>pfctl</c>/<c>sysctl</c>, reusing <see cref="MacNetConfig"/>'s run helpers.</summary>
+/// changed uplink converges: strip-first, then re-insert one fresh block in the translation section, before the filter
+/// anchors (pf enforces rule order — see <see cref="PfDnsRedirect.InsertInTranslationSection"/>). Runtime forwarding is
+/// set here; persistence across reboots belongs to the exit profile (<c>scripts/install-service-macos.sh</c> writes
+/// <c>/etc/sysctl.conf</c>) — the same split as Linux' ExitNode + install script. The line/block builders are pure
+/// data (testable off-macOS); execution needs root and shells out to <c>pfctl</c>/<c>sysctl</c>, reusing
+/// <see cref="MacNetConfig"/>'s run helpers.</summary>
 public static class PfNat
 {
     /// <summary>The source range that gets NATed — the whole CGNAT block every hosted network allocates from (default is a
@@ -65,7 +67,7 @@ public static class PfNat
     }
 
     /// <summary>The full pf-config body after install: the user's rules (any stale idnet exit-node block stripped first) plus our
-    /// block at the end — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
+    /// block in the translation section — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
     internal static string BuildFileContent(string existing, string wan)
     {
         var pristine = StripBlock(existing);
@@ -74,7 +76,7 @@ public static class PfNat
             pristine += "\n";
         }
 
-        return pristine + Block(wan);
+        return PfDnsRedirect.InsertInTranslationSection(pristine, Block(wan));
     }
 
     /// <summary>Install the exit-node NAT (macOS, needs root): resolve the WAN interface, enable ip forwarding at runtime, write

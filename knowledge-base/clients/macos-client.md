@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), app groups by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-07T17:30:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T09:30:00+05:00 }
 sources:
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
@@ -211,7 +211,7 @@ by `cleanup-routing`; pf is enabled through the shared `PfDnsRedirect.EnsurePfEn
 | block | markers | when | content |
 |---|---|---|---|
 | `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
-| `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick` ([pf-nat](../features/exit-routing/pf-nat.md)) — appended at the end of the file (see [Known pitfalls](#known-pitfalls)) |
+| `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick`, the pair inserted in the translation section ([pf-nat](../features/exit-routing/pf-nat.md)) |
 | `PfAppDirect` | `# idnet app direct begin/end` | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 
 `PfDnsRedirect.InsertInTranslationSection` places a translation rule before the first top-level filter statement (on the
@@ -373,12 +373,7 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   pages intermittently leaves pages non-executable) — dotnet/runtime#132627 / #132710, fixed in the
   **.NET 10.0.13** runtime. Until the binary is built with that runtime: run with `DOTNET_TieredCompilation=0`,
   or rebuild with `scripts/build.sh --no-compress` (disables `EnableCompressionInSingleFile`).
-- **Exit-node NAT after Apple's filter anchor (known issue, NOT fixed)**: `PfNat` appends its block — `nat` line
-  included — at the END of `/etc/pf.conf`. In the stock file that is after Apple's `anchor "com.apple/*"` filter
-  statement, and pf requires translation rules before filter rules, so `pfctl -f` may reject the file ("Rules must be in
-  order") on a real exit node. Found while building `PfAppDirect` (which placed its old translation rules — the phase-2
-  relay's `rdr`, dead since issue [#19](https://github.com/idchrono/id-network/issues/19) — in the translation section for
-  this reason); `PfNat` itself was left unchanged.
+- **Exit-node NAT placed after Apple's filter anchor (fixed, macOS 26.6.2, issue [#46](https://github.com/idchrono/id-network/issues/46))**: `PfNat` used to append its block — `nat` line included — at the END of `/etc/pf.conf`, which in the stock file is after Apple's `anchor "com.apple/*"` filter statement, and pf requires translation rules before filter rules, so `pfctl -f` refused the whole file ("Rules must be in order"). `BuildFileContent` now hands the block to `PfDnsRedirect.InsertInTranslationSection`, the same placement the DNS block uses: before the first top-level filter statement, never between the markers of another idnet block ([pf-nat](../features/exit-routing/pf-nat.md)). The lesson stands for anything new that writes pf rules: **translation before filtering, always**.
 
 ## MVP limits
 
@@ -388,8 +383,8 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
 - This client joins and full-tunnels its own traffic by default ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)
   opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
-  the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — mind the
-  pf.conf ordering issue under [Known pitfalls](#known-pitfalls).
+  the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — the block
+  goes in the translation section, before Apple's filter anchor (pf enforces rule order).
 - App rules (app groups): node pinning only for now; "this device" for app groups is implemented (userspace termination
   relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
   the `AppLocalUnsupported` gate flips.
