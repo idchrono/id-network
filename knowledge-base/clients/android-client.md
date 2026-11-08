@@ -4,8 +4,11 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app groups as tunnel membership, in-tunnel DNS modes and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:34:00+05:00 }
+generated: { by: agent/lead-dsh, at: 2026-11-09T03:05:00+05:00 }
 sources:
+  - id: plan-101-connection-dedupe
+    resource: https://github.com/idchrono/id-network/issues/101
+    title: 'Client web UI (shared SPA): Connection screen renders facts once — heroExitLine exported visibility rule drives the #gateway-status mirror for every target'
   - id: plan-ui-audit-fixes
     resource: https://github.com/idchrono/id-network/issues/92
     title: 'Web UI audit fixes (shared SPA): the exit-node target named once (hero #hero-exit vs the card #gateway-status); the compact Connect bar reserves the MEASURED --connect-bar-h (ResizeObserver over the 60 px fallback)'
@@ -189,7 +192,7 @@ Copy-paste / file import moved into the SPA's Import modal (link URL or raw conf
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only where the hero's `#hero-exit` line does not already name a live auto-pick — plan #92; no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect". In Mesh only the picker in the bar is replaced by the dim mesh-only hint.
+The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only while the hero's `#hero-exit` line prints nothing — the shared exported `heroExitLine` rule names any live target, auto-pick or explicit (plans #92, #101); no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect". In Mesh only the picker in the bar is replaced by the dim mesh-only hint.
 
 ## Android surfaces in the shared SPA
 

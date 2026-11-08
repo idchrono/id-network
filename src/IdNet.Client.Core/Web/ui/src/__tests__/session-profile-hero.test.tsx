@@ -1,8 +1,9 @@
 // Plan #71 task 02: a connected session is named by the SESSION, not by the dropdown. GET /api/state carries the live session's
 // profile label (`profile`, = the profile's name at connect time — the field the desktop host has always served); while a session
-// is live the hero's #chip-server shows THAT value, and when the selection names a different profile the #toggle spells out the
-// switch ("Connect with <selected name>", routed through doConnect) instead of the misleading "Disconnect". An idle frame — or a
-// frame without the field — keeps the old selected-profile fallbacks.
+// runs on ANOTHER profile than the selection the hero's #chip-server shows THAT value and the #toggle spells out the switch
+// ("Connect with <selected name>", routed through doConnect) instead of the misleading "Disconnect". Plan #101 C-7: the chip is
+// that difference and nothing else — an idle frame, a session on the selected profile, or a frame without the label leave the
+// chip unrendered; the profiles table's active row is then the screen's single render of the server address.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -45,23 +46,23 @@ describe("the hero names the session profile (task 02)", () => {
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/disconnect")).toBe(false);
   });
 
-  it("the disconnect frame falls back: the chip names the selection host:port, the toggle reads Connect", async () => {
+  it("the disconnect frame: the chip steps back — the table is the single server render; the toggle reads Connect", async () => {
     const { page, es } = await renderSession();
     expect(page.querySelector("#chip-server")?.textContent).toBe("beta.srv:8787");
     act(() => es.emit("state", IDLE)); // the SSE frame beta's session ended with
-    expect(page.querySelector("#chip-server")?.textContent).toBe("alpha.example:7443");
+    expect(page.querySelector("#chip-server")).toBeNull(); // plan #101: idle — no chip, the table names the server
     expect(page.querySelector<HTMLElement>("#toggle")?.textContent).toBe("Connect");
   });
 
-  it("selection equal to the session label keeps Disconnect — no phantom switch offered", async () => {
+  it("selection equal to the session label keeps Disconnect — and the chip has nothing the table doesn't show", async () => {
     const { page } = await renderSession({ ...LIVE, profile: "alpha" });
-    expect(page.querySelector("#chip-server")?.textContent).toBe("alpha"); // the live session's own name, as beta's was
+    expect(page.querySelector("#chip-server")).toBeNull(); // session == selection — no second copy (plan #101)
     expect(page.querySelector<HTMLElement>("#toggle")?.textContent).toBe("Disconnect");
   });
 
-  it("a live frame without profile (the null the desktop serializer drops) falls back with Disconnect", async () => {
+  it("a live frame without profile (the null the desktop serializer drops) shows no chip but keeps Disconnect", async () => {
     const { page } = await renderSession({ state: "connected", status: "connected — 100.64.0.9", peers: [], appVersion: "1.0" });
-    expect(page.querySelector("#chip-server")?.textContent).toBe("alpha.example:7443");
+    expect(page.querySelector("#chip-server")).toBeNull(); // no session label to name — the table row is the single render
     expect(page.querySelector<HTMLElement>("#toggle")?.textContent).toBe("Disconnect");
   });
 });

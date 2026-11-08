@@ -260,14 +260,16 @@ describe("exit-node target picker", () => {
     expect(puts(fetchMock)).toEqual([{ exitNodes: { default: "gw2" } }]);
     expect(selects(fetchMock)).toEqual([{ nodeIdHex: "gw2" }]);
     expect(gwSel(c).value).toBe("gw2"); // the stored default followed
-    expect(c.querySelector("#gateway-status")?.textContent).toBe("unmatched traffic → amsterdam");
+    // plan #101: while the hero prints its exit line (here "auto-selecting from 2 exit-node(s)"), the mirror stays silent — the
+    // select is the control naming the pick, the hero the single status sentence
+    expect(c.querySelector("#gateway-status")).toBeNull();
 
     fetchMock.mockClear();
     pickTarget(c, "local");
     await settle();
     expect(puts(fetchMock)).toEqual([{ exitNodes: { default: "local" } }]);
     expect(selects(fetchMock)).toEqual([{ nodeIdHex: "local" }]);
-    expect(c.querySelector("#gateway-status")?.textContent).toBe("unmatched traffic → this device (direct)");
+    expect(c.querySelector("#gateway-status")).toBeNull(); // same: the hero's line still shows, no card copy
 
     fetchMock.mockClear();
     pickTarget(c, "");
@@ -294,7 +296,25 @@ describe("exit-node target picker", () => {
     const { c } = await boot(connected(), routing({}, "gw9deadbeef"));
     expect(gwSel(c).value).toBe("gw9deadbeef");
     expect(options(c).find(([v]) => v === "gw9deadbeef")?.[1]).toContain("(offline)");
-    expect(c.querySelector("#gateway-status")?.textContent).toContain("unmatched traffic → gw9deadbeef");
+    // plan #101: the hero prints "auto-selecting from 2 exit-node(s)" for this connected frame — the mirror steps back,
+    // the (offline) option in the select stays the render of the stored pick
+    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: auto-selecting from 2 exit-node(s)");
+    expect(c.querySelector("#gateway-status")).toBeNull();
+  });
+
+  it("plan #101 C-5: explicit target + live session — the node is printed twice at most: the bar's control + the hero sentence", async () => {
+    // the demo fixture's shape: exitNodes.default = a node AND the live session routes through it
+    const { c } = await boot(connected({ activeGateway: "gw2" }), routing({}, "gw2"));
+    expect(gwSel(c).value).toBe("gw2"); // the control names the pick (render #1)
+    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: routing via amsterdam (10.0.0.12)"); // the one status sentence (render #2)
+    expect(c.querySelector("#gateway-status")).toBeNull(); // the mirror never repeats the node the hero just printed
+    expect(c.querySelector("#gateway-local-hint")).toBeNull();
+  });
+
+  it("plan #101 C-5: an idle frame has no hero line — the card's mirror stays its single copy", async () => {
+    const { c } = await boot({ state: "idle", status: "idle", peers: [], platform: PLATFORM_ALL }, routing({}, "gw2"));
+    expect(c.querySelector("#hero-exit")).toBeNull();
+    expect(c.querySelector("#gateway-status")?.textContent).toContain("unmatched traffic → ");
   });
 
   it("Android (an app list, no per-destination routing): 'this device' is offered with the selected-apps hint", async () => {
