@@ -10,6 +10,7 @@ import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { decodeConnectError } from "../../connectErrors";
 import { connStateKind, gatewayStatusLine, rateSparkProps } from "../../utils";
+import type { StateFrame } from "../../types";
 
 function HeroRates() {
   const r = useStore((x) => (x.stats?.session ? { rx: x.stats.rxBps, tx: x.stats.txBps } : null), shallowEqual);
@@ -40,19 +41,21 @@ function HeroPing() {
   );
 }
 
-// The server the user sees — the first fact of the old glued #summary string, now its own chip. While a session is live the chip names
-// the SESSION's profile (st.profile, like the transport/mode chips name the live plane and mode): selecting a different profile in the
-// dropdown must not silently re-label the live connection (plan #71 task 02). Idle, it falls back to the selected profile's host:port.
-// A tiny subscriber on st/profiles only: neither stats nor state frames touch it unless the named fact changes.
+// The server the user sees — the first fact of the old glued #summary string, now its own chip. Since plan #101 C-7 it renders ONLY
+// when the live session belongs to a different profile than the selection (the same rule ConnectBar uses for its "Connect with …"
+// wording): a live session names ITS profile (st.profile, plan #71 task 02), and in every other state — idle, session == selection,
+// a frame without the label — the profiles table's active row is the screen's single render of the server address. A tiny
+// subscriber on st/profiles only: neither stats nor state frames touch it unless the named fact changes.
 function ServerChip() {
   const text = useStore((x) => {
-    if (x.st.state === "connected" && x.st.profile) return x.st.profile; // the live session's server, not the current selection
-    const p = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0]; // app.js's selectedProfile()
-    return p ? `${p.host}:${p.tcpPort}` : null;
+    if (x.st.state !== "connected" || !x.st.profile) return null; // no live session (or no session label) — the table names the server
+    const sel = x.profiles.find((y) => y.id === x.activeId) || x.profiles[0];
+    if (!sel || sel.name === x.st.profile) return null; // session == selection — the table row already shows this server
+    return x.st.profile; // the live session's server, not the current selection
   });
-  if (!text) return null; // no profiles at all — nothing to name
+  if (!text) return null; // nothing the table doesn't already show — the chip says nothing
   return (
-    <Badge id="chip-server" mono chip title="active profile's server">
+    <Badge id="chip-server" mono chip title="live session's server — differs from the selected profile">
       {text}
     </Badge>
   );
@@ -110,6 +113,14 @@ function HeroSpark() {
   return <Sparkline height={28} className="hero-spark" {...spark} />;
 }
 
+// The hero's exit-line visibility rule, shared with the Exit-node status mirror (plan #101 C-5): the words the hero prints below
+// the chips — the live session's gatewayStatusLine — or "" when it prints no exit line at all (idle, or a mesh-only session, whose
+// "none — mesh only" words are a different fact, not a render of the target). ExitNodeSetting part="status" stays silent exactly
+// while this returns non-empty, so the same node never shows in the hero AND the card's #gateway-status mirror.
+export function heroExitLine(st: StateFrame): string {
+  return st.state === "connected" && !st.meshOnly ? gatewayStatusLine(st) : "";
+}
+
 export default function StatusHero({ onImport }: { onImport: () => void }) {
   const { d } = useClient();
   const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
@@ -119,8 +130,9 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
   const kind = connStateKind(st);
   const statusText = st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
-  // the live session's exit: a mesh-only session has none; otherwise the Exit node line's own #gateway-status words (ExitNodeSetting)
-  const exitLine = up ? (st.meshOnly ? "none — mesh only" : gatewayStatusLine(st)) : "";
+  // the live session's exit: a mesh-only session has none (its own words, kept here — see heroExitLine); otherwise the Exit node
+  // line's own #gateway-status words (ExitNodeSetting), rendered through the shared rule so the mirror knows when to step back
+  const exitLine = up && st.meshOnly ? "none — mesh only" : heroExitLine(st);
   // Known refusal → decoded one-liner + its action; unknown texts stay null, leaving today's raw rendering untouched (plan §Risks).
   const fix = connectError ? decodeConnectError(connectError) : null;
 
