@@ -207,7 +207,7 @@ describe("restart overlay", () => {
     stubServer({ "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", autoUpdate: false } });
     const { view, es } = await renderAuthed();
     const root = view.container;
-    act(() => (root.querySelector("#run-update-cta") as HTMLButtonElement).click());
+    act(() => (root.querySelector("#run-update") as HTMLButtonElement).click()); // details-head apply button, in the DOM inside the closed <details>
     await settle();
     expect(root.querySelector("#restart-overlay")?.textContent).toBe("restarting into v2.0…");
     act(() => es.onerror!()); // the old process exits
@@ -237,7 +237,7 @@ describe("updates card disclosure", () => {
     expect(view.container.querySelector("#updates-card summary")?.textContent).toContain("update available v2.0");
   });
 
-  it("plan #90: exactly one apply button — the summary-row #run-update-cta, expanded or collapsed; the details-head #run-update is gone", async () => {
+  it("plan #90 correction: exactly one apply button — the details-head #run-update next to #check-update; the summary-row CTA is gone", async () => {
     const fetchMock = stubServer({
       "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", latestVersion: "2.0", url: "https://dl.example/downloads/2.0/idnet-client-linux-x64", autoUpdate: false },
       "/api/update/run": { ok: true },
@@ -247,26 +247,30 @@ describe("updates card disclosure", () => {
     await settle();
     const det = root.querySelector("#updates-card details") as HTMLDetailsElement;
 
-    // expanded: the summary stays visible, so its CTA is the one and only update button — nothing next to "check now"
+    // expanded: the details head holds the one and only apply button, riding next to "check now" — nothing in the summary row
     act(() => {
       det.open = true;
     });
-    expect(det.querySelector("#run-update")).toBeNull();
-    expect(det.querySelectorAll("#run-update-cta").length).toBe(1);
-    expect(det.querySelector("summary #run-update-cta")).not.toBeNull();
+    // no summary-row CTA anywhere (guards the deleted id without naming it — any other run-update* id fails here)
+    expect(Array.from(det.querySelectorAll("[id^='run-update']")).every((el) => el.id === "run-update")).toBe(true);
+    expect(det.querySelectorAll("#run-update").length).toBe(1);
+    const run = det.querySelector("#run-update") as HTMLButtonElement;
+    const check = det.querySelector("#check-update") as HTMLButtonElement;
+    expect(run.disabled).toBe(false);
+    expect(run.parentNode).toBe(check.parentNode); // both sit in the details head's actions row
 
     // clicking it still runs the update
-    act(() => (det.querySelector("#run-update-cta") as HTMLButtonElement).click());
+    act(() => run.click());
     await settle();
     const runs = fetchMock.mock.calls.filter(([p, init]) => p === "/api/update/run" && (init as RequestInit | undefined)?.method === "POST");
     expect(runs.length).toBe(1);
 
-    // no offer: no update button anywhere on the card
+    // no offer: the button is still there (the head never drops it) but disabled — and no summary CTA reappears
     stubServer({ "/api/update": { state: "up-to-date", currentVersion: "1.0", latestVersion: "1.0", autoUpdate: false } });
     const again = await renderAuthed();
     await settle();
-    expect(again.view.container.querySelector("#updates-card #run-update-cta")).toBeNull();
-    expect(again.view.container.querySelector("#updates-card #run-update")).toBeNull();
+    expect(again.view.container.querySelector("#updates-card [id^='run-update']:not([id='run-update'])")).toBeNull();
+    expect((again.view.container.querySelector("#updates-card #run-update") as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("check now posts /api/update/check and renders the snapshot it answers (plan off-mesh-updates #28)", async () => {
