@@ -15,6 +15,11 @@ import { Th } from "./Th";
 // (a `<Th className="mono dim">`, or one carrying the capture-all checkbox) renders as written;
 // roles still come from `Th`, never from the call site. `children` are the body rows: `Tr`,
 // `TrSection`, or a page component that returns them.
+//
+// `className="wide"` is the plan #100 convention class for an action-bearing table: responsive.css
+// renders it as compact-style cards up to 840 px and pins its actions column (edge shadow) in the
+// 840–1199.98 band, where the row actions would otherwise hide behind a blind horizontal scroll.
+// Both sweeps pin it (responsive-conventions.test.tsx).
 export interface TableProps {
   id?: string; // table ids anchor the sweeps and app CSS (#clients, #profiles, …)
   className?: string; // merged after "rt" (e.g. the Statistics drops table's `hidden` toggle)

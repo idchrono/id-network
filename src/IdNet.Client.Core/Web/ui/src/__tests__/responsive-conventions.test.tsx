@@ -208,4 +208,33 @@ describe("responsive conventions", () => {
     // desktop (≥600 px) must keep the native select — none of this may live outside the compact block
     expect(css.replace(compact, ""), "the appearance trio lives only inside the compact block").not.toContain("#connect-bar select");
   });
+
+  it("the wide-table convention (plan #100): #peers carries .wide and responsive.css keeps what .wide triggers (jsdom has no layout, so the rule text is pinned; physical sweep: demo fixture at 601/768/900 px)", async () => {
+    const root = await sweep(() => {});
+    const peers = root.querySelector("#peers");
+    expect(peers?.classList.contains("rt"), "#peers is an rt card table").toBe(true);
+    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its actions (block/ip/dns+ssh) clipped at 768 px").toBe(true);
+
+    let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
+    let css = "";
+    for (let up = 0; up < 8 && !css; up++) {
+      const p = join(dir, "packages/ui/src/responsive.css");
+      if (existsSync(p)) css = readFileSync(p, "utf8");
+      else dir = join(dir, "..");
+    }
+    expect(css.length, "packages/ui/src/responsive.css located").toBeGreaterThan(0);
+    // up to < 840 px a .wide table renders as the compact cards (the mirror of the < 600 block, which keeps converting all .rt tables)
+    const cards = /@media \(max-width: 839\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(cards.length, "(max-width: 839.98px) block located").toBeGreaterThan(0);
+    expect(cards, "the .wide table becomes a block of row-cards").toContain("table.rt.wide { display: block");
+    expect(cards, "the card lines keep the td[data-label] caption contract").toContain('table.rt.wide td[data-label]:not([data-label=""])::before');
+    expect(cards, "the row actions land in a wrapping action bar").toContain("table.rt.wide td.row-actions { justify-content: flex-end");
+    // 840–1199.98 the table stays a table — its actions column pins to the scroller's right edge behind an edge shadow
+    const pin = /@media \(min-width: 840px\) and \(max-width: 1199\.98px\) \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(pin.length, "(min-width: 840px) and (max-width: 1199.98px) block located").toBeGreaterThan(0);
+    expect(pin, "the pinned column = head cell + actions cell").toContain("table.rt.wide th:last-child, table.rt.wide td.row-actions");
+    expect(pin, "pinned to the right edge of the .table-wrap scroller").toContain("position: sticky; right: 0");
+    expect(pin, "opaque over the content sliding under it").toContain("background: var(--panel)");
+    expect(pin, "the edge shadow that announces the hidden columns").toContain("box-shadow:");
+  });
 });

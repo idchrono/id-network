@@ -86,7 +86,9 @@ export default function ClientsTable() {
                 </Checkbox>
             </div>
             <TableWrap>
-                <Table id="clients" columns={["name", "status", "overlay ip", "last seen", "version", ""]}>
+                {/* .wide (plan #100): the audit measured LAST SEEN clipped and details/traffic/rename/revoke off-screen at 768 px —
+                    responsive.css turns the table into cards below 840 and pins the actions column above it */}
+                <Table id="clients" className="wide" columns={["name", "status", "overlay ip", "last seen", "version", ""]}>
                     {rows.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>

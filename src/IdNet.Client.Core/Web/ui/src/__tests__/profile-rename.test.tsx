@@ -1,8 +1,9 @@
 // Plan import-only-profiles (#20): a profile comes only from importing a server config. The Connection card offers "import config" and
-// no "+ new profile"; the profile row's edit opens a rename dialog — name is its one input, the server (host, tcp/udp port) and the
-// device identity (device name, client id) are read-only text, and so is the server's public key (plan per-client-keys: the profile
-// API returns serverPubHex and never the device's private key) — and save sends PUT /api/profiles/{id} with a body of exactly
-// {"name": …}, never a POST.
+// no "+ new profile"; the profile row's edit opens a rename dialog — name is its one input, the udp port and the device identity
+// (device name, client id) are read-only text, and so is… plan #101 C-8: host, tcp port and the server-key state are NOT in the
+// dialog — the table row the edit opened already renders them (SERVER column, IDENTITY badge). Save sends PUT /api/profiles/{id}
+// with a body of exactly {"name": …}, never a POST (plan per-client-keys: the profile API returns serverPubHex and never the
+// device's private key).
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -36,29 +37,29 @@ describe("import-only profiles in the web UI", () => {
     expect([...page.querySelectorAll("button")].filter((b) => /new profile/i.test(b.textContent || ""))).toEqual([]);
   });
 
-  it("the edit dialog is a rename: one input (the name), the server, its key and the identity read-only", async () => {
+  it("the edit dialog is a rename: one input (the name), the table cannot-show facts read-only, the table's own facts absent", async () => {
     const { dlg } = await openEdit();
     expect(dlg.querySelector("h2")?.textContent).toBe("Edit profile");
     const controls = [...dlg.querySelectorAll<HTMLInputElement>("input, select, textarea")];
     expect(controls.map((c) => c.id)).toEqual(["f-name"]);
     expect(controls[0].value).toBe("home");
     expect(controls[0].labels?.[0]?.textContent).toBe("name");
-    // host, ports, server key, device name and client id are plain text, not form controls
-    for (const [id, text] of [["f-host", "mesh.example.net"], ["f-tcp", "7443"], ["f-udp", "51820"], ["f-server-key", "ab".repeat(32)], ["f-device", "work-laptop"], ["f-client", "c-42"]]) {
+    // udp port, device name and client id are plain text, not form controls
+    for (const [id, text] of [["f-udp", "51820"], ["f-device", "work-laptop"], ["f-client", "c-42"]]) {
       const el = dlg.querySelector<HTMLElement>("#" + id)!;
       expect(el, id).not.toBeNull();
       expect(["INPUT", "SELECT", "TEXTAREA"]).not.toContain(el.tagName);
       expect(el.textContent).toBe(text);
     }
+    // plan #101 C-8: host, tcp port and the server-key state are the table row's render — no second copy in the modal
+    for (const id of ["f-host", "f-tcp", "f-server-key"]) expect(dlg.querySelector("#" + id)).toBeNull();
     expect(dlg.textContent).not.toMatch(/pre-shared|network key/i); // there is no network-wide secret any more
   });
 
-  it("a profile without a server key (an outdated config) says to import a fresh one, in the dialog and the table", async () => {
+  it("a profile without a server key (an outdated config) says to re-import — in the table row, its single render", async () => {
     stubServer({ "/api/profiles": { profiles: [{ ...PROFILES.profiles[0], serverPubHex: "" }], activeId: "p1" } });
     const { view } = await renderAuthed();
     expect(view.container.querySelector('#profiles .prof-row [data-label="identity"]')?.textContent).toBe("no server key — re-import");
-    act(() => view.container.querySelector<HTMLButtonElement>('#profiles button[aria-label="edit"]')!.click());
-    expect(document.querySelector("#f-server-key")?.textContent).toBe("— (outdated config: import a fresh one)");
   });
 
   it("the profiles table marks a keyed profile; the page names the server key, never a network secret", async () => {
