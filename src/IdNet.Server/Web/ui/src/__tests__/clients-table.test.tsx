@@ -216,6 +216,21 @@ describe("waiting-to-join state and empty-state CTA (plan #82 task 01)", () => {
         await settle();
         expect(document.querySelector("#modal-card h2")?.textContent).toBe("add device"); // the same card the head button opens
     });
+
+    // Plan #103 (issue #103): the head button and the empty-state CTA are one CTA per state — at zero devices the
+    // empty state offers it and the head hides its copy; once a device exists the head carries the only one.
+    it("offers exactly one + add device CTA at zero devices — the empty state's, no head button (plan #103)", async () => {
+        await bootDevices({ "/api/clients": { clients: [] } });
+        expect(document.getElementById("add-device")).toBeNull(); // the head stays silent while the empty state offers the CTA
+        const ctas = [...document.querySelectorAll("button")].filter((b) => b.textContent === "+ add device");
+        expect(ctas).toHaveLength(1);
+        expect(document.getElementById("clients-empty")!.contains(ctas[0])).toBe(true); // …and it is the empty state's
+    });
+
+    it("keeps the head + add device button once the network has a device (plan #103)", async () => {
+        const { view } = await bootDevices(); // the canned two-row table
+        expect(view.container.querySelector("#add-device")).not.toBeNull(); // the head CTA is back with rows on screen
+    });
 });
 
 // Plan #83 items 3 + 5 — the devices-table toolbar (search by name/IP fragment + online-first sort with its toggle),

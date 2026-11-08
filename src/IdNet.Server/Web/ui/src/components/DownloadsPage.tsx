@@ -79,9 +79,8 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
                 )}
             </p>
             <p>
-                The downloads root this server announces to clients as their update source — they read its manifest.json for
-                new releases. Behind a reverse proxy use its public https address (e.g. https://vpn.example.com/downloads/);
-                clear the field to fall back to this server's own mesh address.
+                Clients read this root's manifest.json for new releases. Behind a reverse proxy use its public https
+                address (e.g. https://vpn.example.com/downloads/); clear the field to fall back to this server's own mesh address.
             </p>
             {meshDefault && !cleartextWarn && (
                 <p className="dim" id="dl-source-default">
@@ -369,8 +368,8 @@ export default function DownloadsPage() {
                     </p>
                     <h3>upload release</h3> {/* app.js:760; plan #84: the frequent action leads the page */}
                     <UploadSection />
-                    {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line (the folder now sits above, not below)
-                        <p>{`The download endpoint is on but ${data.dir} has no published versions yet — pick a staged release folder above to publish one.`}</p>
+                    {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line (the folder now sits above, not below); plan #103: the dir is named once, by the intro
+                        <p>{"The download endpoint is on but no versions are published yet — pick a staged release folder above to publish one."}</p>
                     ) : (
                         // kit TableWrap scrolls inside this box; kit Table/Td emit rt, the roles and the compact-card labels themselves (plan #66 P4, AC3)
                         <TableWrap>

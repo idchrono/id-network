@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/96-qwen3.8-flash-next, at: 2026-11-09T01:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T04:46:00+05:00 }
 sources:
+  - id: plan-103-dedupe-server-ui-copy
+    resource: https://github.com/idchrono/id-network/issues/103
+    title: "Server web UI dedupe: Backups tooltips say only the action, proxy intro without the moved facts, one devices-tab CTA per state, downloads dir once"
   - id: plan-100-wide-table-actions
     resource: https://github.com/idchrono/id-network/issues/100
     title: 'Web UIs: action columns hidden by horizontal scroll in the 600-1199 px zone — the .rt.wide convention (server #clients marked): compact card conversion up to < 840 px, sticky right-pinned actions column + edge shadow 840–1199.98'
@@ -270,7 +273,9 @@ button in flight, and a never-joined device row offers **regenerate join link** 
 what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`lastSeenUtc == null`,
 offline, not revoked) reads **waiting to join** — a Badge beside the dot instead of the misleading "offline"; the
 wording stays honest and never claims the one-time join link still works. The zero-device clients empty state carries
-the **+ add device** button itself (the same `AddDeviceCard` modal as the head button), and #82 had made the traffic
+the **+ add device** button itself (the same `AddDeviceCard` modal as the head button — and since plan
+[#103](https://github.com/idchrono/id-network/issues/103) the tab's only one, the head button hiding while the empty state
+offers it), and #82 had made the traffic
 table's zero-device empty state a "**+ add your first device**" CTA onto the Devices tab — once plan
 [#84](https://github.com/idchrono/id-network/issues/84) moved that table onto Devices itself the CTA became redundant
 (it would have pointed at the list right above it), so there the state reads the plain sentence again. The add-device
@@ -346,14 +351,18 @@ the card's own reminder and exit-role lines merged into one sentence that no lon
 frequency-of-use: **Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups** (`TABS`, both forms). The
 **Downloads** tab reordered the same way — intro + shareable link, then **upload release** first, the versions catalog,
 and the set-once **update source for clients** last (the empty-catalog line reads "pick a staged release folder
-*above*") — and the update-source section now carries **one hint per meaning**: it opens with the effective URL, and
+*above*" and — plan [#103](https://github.com/idchrono/id-network/issues/103) — repeats no artifacts dir, the intro owns
+that mention; the section's explanatory paragraph opens with the manifest.json fact, not a restatement of the heading) — and the update-source section now carries **one hint per meaning**: it opens with the effective URL, and
 while nothing is set and the mesh default itself is cleartext, the mesh-reach caveat and the plain-http warning merge
 into a single warn line naming the consequence ("clients could install binaries an attacker swapped on the way"); the
 dim mesh-default hint shows only when that default is *not* cleartext, so the two never stack. The **Proxy** tab states
 its scope first: `#proxy-status` opens with "The proxies are available only inside the mesh (overlay address)." — the
-restriction sits next to the listener lines it qualifies instead of mid-intro. **Backups** saves like Proxy does: the
+restriction sits next to the listener lines it qualifies instead of mid-intro; plan [#103](https://github.com/idchrono/id-network/issues/103)
+finished that intro — `#proxy-intro` carries neither the mesh-IP fragment nor the Basic-auth copy, each fact staying on its
+dedicated line. **Backups** saves like Proxy does: the
 PATCH carries **only the fields that differ** from the loaded snapshot (the server's partial body keeps the rest), and
-an unchanged form toasts **nothing to save** without a round trip. On the **public `/downloads/` page** the latest
+an unchanged form toasts **nothing to save** without a round trip; plan #103 says the full credential-dump warning **once**
+— the tab's intro paragraph owns it, the "create now" and "download" tooltips name only their action. On the **public `/downloads/` page** the latest
 release leads and older ones collapse behind a closed **older versions (N)** `<details>`; each sha256 cell shows the
 admin table's **16-char prefix** with the full hash as the cell `title` plus a **copy** button whose own label flips to
 "copied" — the page stays dependency-light (no toast, no app stylesheet), and the deliberate call was noise over a 1:1 port.

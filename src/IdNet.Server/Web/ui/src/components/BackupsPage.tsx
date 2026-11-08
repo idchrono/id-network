@@ -101,7 +101,7 @@ export default function BackupsPage() {
                 <Button
                     variant="primary"
                     disabled={creating}
-                    title="snapshot the data dir now — the server's private key and all client records land in the archive (treat it as a secret)"
+                    title="snapshot the data dir now" // plan #103: the full credential-dump warning lives once, in the intro — a tooltip says only the action
                     onClick={() => {
                         setErr("");
                         setCreating(true);
@@ -179,7 +179,7 @@ export default function BackupsPage() {
                                         // dual credential slots like the SSE URL in store.tsx: ?token= serves the legacy
                                         // bare-token fallback (2FA off), ?session= passes the central session gate (2FA on).
                                         href={`/api/backups/${encodeURIComponent(b.fileName)}?token=${encodeURIComponent(String(store.token))}&session=${encodeURIComponent(String(store.token))}`}
-                                        title="download the archive — a full credential dump, store it safely"
+                                        title="download the archive" // plan #103: action only — the intro carries the warning (see "create now" above)
                                     >
                                         download
                                     </a>
