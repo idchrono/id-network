@@ -45,7 +45,7 @@ Per-domain exit routing observes what this machine resolves — which requires s
 
 # Inert rules are never silent
 
-When ≥1 exit rule is active but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `exit-rules inert: DNS observation not running (<reason>) — per-domain rules cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the Routing page shows an amber `exit-rules inert — <reason>` label). Observe-only capture (zero rules) never warns — zone-only is its intended state. Field diagnosis: troubleshooting skill FM9; mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
+When ≥1 exit rule is active but an apply ends without observation — upstream capture empty (zone-only), the bind chain exhausted, or redirection not installed after its retries — the Engine logs `exit-rules inert: DNS observation not running (<reason>) — per-domain rules cannot match` **once per apply**, and `DnsObservationStatus` carries `ObservationActive` + `ObservationInertReason` (stats frame + `/api/state`; the Routing page shows an amber `exit-rules inert — <reason>` label). Observe-only capture (zero rules) never warns — zone-only is its intended state. Mechanism: [exit-node domain routing](../exit-routing/exit-node-domain-routing.md).
 
 # Dependencies & scope
 
