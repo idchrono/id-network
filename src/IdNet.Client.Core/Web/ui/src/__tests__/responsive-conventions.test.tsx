@@ -175,4 +175,37 @@ describe("responsive conventions", () => {
     const tab = /\.tab-bar \.tab \{[^}]*\}/.exec(css)?.[0] ?? "";
     expect(tab).toContain("flex: none"); // tabs keep their width — one line, the strip scrolls
   });
+
+  it("the compact bar's exit-node line is given min-width: 0 + a shrinkable flex basis so it cannot regress to intrinsic-min sizing, and its selects the appearance/ellipsis trio + drawn themed chevron so the collapsed value cannot regress to a mid-glyph clip (plan #98 — jsdom has no layout, so the rule text is pinned; physical sweep: demo fixture at 320/360/393 px)", () => {
+    // the nowrap #connect-bar otherwise keeps label.conn-setting at its longest-<option> min-content width and the screen edge clips the select —
+    // the same treatment #profile-select got (see the compact block), scoped to the bar so every other .conn-setting line is untouched;
+    // Chromium paints a collapsed appearance:auto <select> mid-glyph with NO dots (task 03's UA reference), so the real ellipsis REQUIRES
+    // appearance: none + text-overflow: ellipsis, and dropping the native appearance REQUIRES the drawn chevron + its padding room
+    let dir = process.cwd(); // vitest runs from the client workspace; walk up in case the suite is launched higher in the tree
+    let css = "";
+    for (let up = 0; up < 8 && !css; up++) {
+      const p = join(dir, "src/style.css");
+      if (existsSync(p)) css = readFileSync(p, "utf8");
+      else dir = join(dir, "..");
+    }
+    expect(css.length, "src/style.css located").toBeGreaterThan(0);
+    const compact = /@media \(max-width: 599\.98px\) \{[\s\S]*?\n\}/.exec(css)?.[0] ?? "";
+    expect(compact.length, "compact @media (max-width: 599.98px) block located").toBeGreaterThan(0);
+    const pick = /#connect-bar \.conn-setting \{[^}]*\}/.exec(compact)?.[0] ?? "";
+    expect(pick, "#connect-bar .conn-setting rule in the compact block").toContain("min-width: 0");
+    expect(pick, "shrinkable flex basis — the kit select max-width: 100% finally has one to resolve against").toContain("flex: 1 1 auto");
+    const sel = /#connect-bar select \{[^}]*\}/.exec(compact)?.[0] ?? "";
+    expect(sel, "#connect-bar select rule in the compact block").toContain("appearance: none");
+    expect(sel, "the pair Chromium still honours without the unprefixed longhand").toContain("-webkit-appearance: none");
+    expect(sel, "the ellipsis itself — without it the collapsed value clips mid-glyph (task 03 proof)").toContain("text-overflow: ellipsis");
+    expect(sel, "drawn chevron: an encoded-SVG background replacing the native arrow, kept on the kit var(--bg) fill").toContain("data:image/svg+xml");
+    expect(sel, "chevron room — the value would run under the drawn arrow without it").toContain("padding-right:");
+    // theme-awareness follows themes.css's own idiom: dark default, guarded OS-light switch, both attribute pins
+    expect(compact, "OS-light switch guarded like themes.css so an explicit pin wins").toContain("@media (prefers-color-scheme: light)");
+    expect(compact, "the :not([data-theme]) guard").toContain(":root:not([data-theme]) #connect-bar select");
+    expect(compact, "light pin").toContain('[data-theme="light"] #connect-bar select');
+    expect(compact, "dark pin").toContain('[data-theme="dark"] #connect-bar select');
+    // desktop (≥600 px) must keep the native select — none of this may live outside the compact block
+    expect(css.replace(compact, ""), "the appearance trio lives only inside the compact block").not.toContain("#connect-bar select");
+  });
 });
