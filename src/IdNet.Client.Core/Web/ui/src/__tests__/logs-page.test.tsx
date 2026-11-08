@@ -2,7 +2,9 @@
 // the server admin UI's page shape. Driven through the real App over the fakeServer's /api/logs mirror: no sub-tab controls, a lazy boot
 // with exactly ONE minimal request, a committed search mirrored into "#/logs?q=…" (replaceState) that a remount restores, no `sort` in hash
 // or localStorage, the follow poll over own GET /api/logs, the .log download of the committed filters, row-click ±context, and markup parity
-// of the management strip with the server host's props (LogManagement's own behaviour is proven by the server's log-management.test.tsx).
+// of the management strip with the server host's props (LogManagement's own behaviour is proven by the server's log-management.test.tsx), and
+// the spec #99 saveBlob seam: a host hook gets the download's name/mime/bytes and the anchor path is skipped; without it, the anchor path is
+// the untouched default (the download tests above).
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LogManagement } from "@idnet/ui";
@@ -226,6 +228,74 @@ describe("client logs page — download and row detail", () => {
     expect(detail.textContent).toContain("before one");
     expect(detail.textContent).toContain("after one");
     expect(document.querySelector(".lc-ctx-current")!.textContent).toContain("boom here");
+  });
+});
+
+describe("client logs page — native save seam (#99)", () => {
+  // The seam is a host prop, so — like the parity test below — the strip renders directly with the CLIENT page's props; the stub saveBlob is
+  // what LogsPage's transport.downloadBlob resolves to per environment (true over the Android bridge, false/absent in a browser).
+  async function openStrip(saveBlob: (fileName: string, mimeType: string, data: Blob) => Promise<boolean>, toast: (msg: string, isError?: boolean) => void = () => {}) {
+    const fetchMock = stubServer({ [LOG_SEED_KEY]: [row(3, "info", "one"), row(4, "warn", "two")] });
+    const api = async <T,>(path: string, init?: { method?: string; body?: string }): Promise<T> => (await (await fetch(path, init)).json()) as T;
+    const r = render(<LogManagement apiJson={api} fetchBlob={(u) => fetch(u)} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" saveBlob={saveBlob} />);
+    await settle(); // the strip's level GET lands
+    return { fetchMock, ...r };
+  }
+  const blobText = (b: Blob): Promise<string> => new Promise((resolve) => { // jsdom's Blob has no .text() — FileReader reads it
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result));
+    fr.readAsText(b);
+  });
+
+  it("a saveBlob resolving true gets the idnet-client-<stamp>.log name, mime and byte-equal body; no object URL, no anchor click", async () => {
+    const saved: { name: string; mime: string; blob: Blob }[] = [];
+    const saveBlob = vi.fn(async (name: string, mime: string, blob: Blob) => { saved.push({ name, mime, blob }); return true; });
+    const { fetchMock } = await openStrip(saveBlob);
+
+    const createObjectURL = vi.fn(() => "blob:must-not-happen");
+    (URL as unknown as Record<string, unknown>).createObjectURL = createObjectURL;
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click");
+
+    fireEvent.click(document.querySelector("#logs-download")!);
+    await waitFor(() => expect(saveBlob).toHaveBeenCalledTimes(1));
+
+    expect(saved[0].name).toMatch(/^idnet-client-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.log$/); // the very name the anchor would have carried
+    expect(saved[0].mime).toBe("text/plain"); // the endpoint's type rides along
+    expect(await blobText(saved[0].blob)).toBe(`${T(3)} one\n${T(4)} [warn] two\n`); // byte-equal to the fake server's rendered body
+    expect(callsTo(fetchMock, "/api/logs/download")).toHaveLength(1); // fetched once through the host's auth'd fetchBlob
+    expect(createObjectURL).not.toHaveBeenCalled(); // the WebView-dropped blob: path never runs…
+    expect(click).not.toHaveBeenCalled(); // …and nothing is ever clicked
+  });
+
+  it("a saveBlob resolving false (browser mode) falls through to the untouched anchor path", async () => {
+    const saveBlob = vi.fn(async () => false);
+    await openStrip(saveBlob);
+
+    let downloadName = "";
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download;
+    });
+    (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn(() => "blob:client-hook-false");
+    const revoke = vi.fn();
+    (URL as unknown as Record<string, unknown>).revokeObjectURL = revoke;
+
+    fireEvent.click(document.querySelector("#logs-download")!);
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("blob:client-hook-false"));
+    expect(saveBlob).toHaveBeenCalledTimes(1);
+    expect(downloadName).toMatch(/^idnet-client-.*\.log$/); // object URL → anchor click → revoke, exactly as without the prop
+  });
+
+  it("a throwing saveBlob lands in the usual “download failed:” toast — no anchor click", async () => {
+    const toasts: string[] = [];
+    const saveBlob = vi.fn(async () => {
+      throw new Error("bridge down");
+    });
+    await openStrip(saveBlob, (msg) => void toasts.push(msg));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click");
+
+    fireEvent.click(document.querySelector("#logs-download")!);
+    await waitFor(() => expect(toasts.some((m) => m.startsWith("download failed:") && m.includes("bridge down"))).toBe(true));
+    expect(click).not.toHaveBeenCalled();
   });
 });
 

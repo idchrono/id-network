@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T21:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T03:15:00+05:00 }
 sources:
+  - id: plan-dl-bridge
+    resource: https://github.com/idchrono/id-network/issues/99
+    title: 'Android: log download and export do nothing — WebView has no download/blob bridge — kit LogManagement gains the optional saveBlob host hook (true = host took the bytes, skip the anchor click; a throw lands in the usual download failed toast); the client LogsPage wires it to transport.ts downloadBlob so .log/.gz actually land on disk on Android via the dl-* bridge + SAF chooser'
   - id: plan-server-ux-actions
     resource: https://github.com/idchrono/id-network/issues/82
     title: "Server UX 2/4: from state to action — the admin SPA boots on the Logs tab for a shared \"#/logs?…\" hash (filters restored at mount)"
@@ -110,7 +113,7 @@ sources:
     title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
   - id: kit-logconsole
     resource: packages/ui/src/logconsole/
-    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
+    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
@@ -287,7 +290,11 @@ to `IdNetLogging.DefaultLevel` (debug); there is no flag or env on Android. Sinc
 shows the SPA's Logs page like every platform: those lines come from the **shared Client.Core AppLog**, streamed over
 the JS bridge as `log` frames — and all `/api/logs*` routes answer on Android too: query/download/archive from the ring
 alone (archive = valid gzip of the ring slice), clean reports zero without creating any file, PUT level moves the
-switch for the run but persists nothing (no settings store wired). This Droid-side ring (shell/service/platform lines)
+switch for the run but persists nothing (no settings store wired). Since [#99](https://github.com/idchrono/id-network/issues/99)
+the strip's two download taps also *save* there: the blob hands itself to the shell's `__idnet/dl-*` chunked bridge
+(`LogManagement`'s `saveBlob` hook → `transport.ts` `downloadBlob`) and lands on disk through the SAF create-document
+chooser ([Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android-99)) — before that the WebView silently dropped the `blob:` anchor click and nothing ever arrived.
+This Droid-side ring (shell/service/platform lines)
 reads back via logcat; the old native `LogActivity` panel is deleted.
 
 ## Server (`ServerLog`, namespace `IdNet.Server.Logging`)
@@ -366,7 +373,14 @@ names: `idnet-client-<stamp>.log` (client) / `server-logs-<stamp>.log` (server).
 the query route; errors before streaming answer plain `{ error }` JSON. In both web UIs the shared management strip's
 **download .log** / **download .gz** buttons carry the console's last committed filters via an authorized fetch-blob →
 object-URL click (saved as `idnet-client-<stamp>.log` / `.log.gz` on the client, `server-logs-<stamp>.log` /
-`logs-<stamp>.log.gz` on the server).
+`logs-<stamp>.log.gz` on the server). Since [#99](https://github.com/idchrono/id-network/issues/99) the fetched blob
+first goes to the strip's optional **`saveBlob(fileName, mimeType, blob) → Promise<boolean>`** host hook: resolving true
+means the host took the bytes and the anchor click is skipped, a throw lands in the usual `download failed: …` toast.
+Only the client page supplies the hook (wired to `transport.ts` `downloadBlob`): on Android the WebView silently drops
+`blob:` anchor clicks, so the bytes ride the shell's `__idnet/dl-*` chunked bridge into the SAF save dialog
+([Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android-99)); in a
+browser the hook resolves false and the anchor path runs untouched — desktop and the server admin tab (no hook at all)
+are byte-identical to before.
 
 ## Web-UI tools — shared LogConsole (`@idnet/ui`'s `src/logconsole/`)
 
@@ -411,7 +425,8 @@ wrapper, raw attachment fetch, toast, label word, file-name prefixes — arrive 
   (`#logs-level-warning`) says the startup override wins again at the next restart.
 * **download .log / download .gz** — `/api/logs/download` / `/api/logs/archive` with the committed search's filters
   only (resolved from the URL hash at click time, so preset chips become concrete bounds; paging params never ride
-  along).
+  along). The fetched blob passes the optional **`saveBlob` host hook** first (#99) — resolving true skips the strip's
+  object-URL anchor click; unset (server admin) or resolving false (browser) keeps the anchor path exactly as before.
 * **clean older than 7 days** — one bounded oldest-first preview (`to` = now − 7 d, 500-row page) → nothing to delete
   is toasted, otherwise an accessible confirm dialog (the kit `ConfirmProvider` promise dialog — `role="dialog"` +
   `aria-modal`, labelled by its title, focus on
