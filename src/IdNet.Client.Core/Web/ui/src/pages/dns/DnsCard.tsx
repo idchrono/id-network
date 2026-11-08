@@ -71,18 +71,17 @@ export default function DnsCard() {
           }
         >
           <span className="dim">
-            Where foreign-name lookups go while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
+            DNS for foreign names while connected — one machine-wide choice for every profile (<code>*.idnet</code>{" "}
             always resolves from the mesh)
           </span>
         </SectionHead>
         {/* plan web-ui-dns-updates-pages: no more self-hiding under mesh-only — the card stays editable, this line says why nothing happens now */}
         {meshOnly && <p className="warn-text hint">DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections.</p>}
-        <Field label="DNS for foreign names" htmlFor="dns-mode">
-          <Select id="dns-mode" value={mode} onChange={(e) => setMode(e.target.value)}>
-            <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>
-            <option value="direct-doh">DoH, direct — from this machine's own connection</option>
-          </Select>
-        </Field>
+        {/* plan #102 dedupe: the select is this page's only control in its default shape — the Field twin went, the subtitle names it once (aria-label keeps it named for AT) */}
+        <Select id="dns-mode" aria-label="DNS for foreign names" value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>
+          <option value="direct-doh">DoH, direct — from this machine's own connection</option>
+        </Select>
         {mode === "direct-doh" && (
           // only direct-doh has a provider choice; system mode has none (the old dead #dns-provider-box id left with the row div — kit Field, plan #66 P2)
           <Field label="DoH provider" htmlFor="dns-provider">

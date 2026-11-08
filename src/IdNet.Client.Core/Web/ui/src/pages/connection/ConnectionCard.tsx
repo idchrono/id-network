@@ -44,7 +44,7 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
     }),
     shallowEqual,
   );
-  // stats contributes just the DNS-mode line — selected as its rendered {text,warn}, so an unchanged line skips the render
+  // stats contributes just the DoH-warning line (plan #102 dedupe: the DNS tab owns the mode words) — selected as its rendered {text,warn}, so an unchanged line skips the render
   const dnsLine = useStore((x) => dnsModeLineView(x.stats?.dns), shallowEqual);
 
   // The Routing mode selector (plan route-mode-selector, replacing plan mesh-only-mode's "Full tunnel" checkbox): optimistic

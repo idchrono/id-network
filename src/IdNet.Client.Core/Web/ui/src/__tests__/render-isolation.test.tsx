@@ -151,10 +151,10 @@ describe("render isolation", () => {
   it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
     const { view, es } = await renderAuthed();
     expect(view.container.querySelector("#connect-bar #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in the connect bar (plan #74 hierarchy move)
-    act(() => es.emit("stats", { rxBps: 1, dns: { dnsMode: "system" } }));
+    act(() => es.emit("stats", { rxBps: 1, dns: { doH: { errorCount: 1, lastErrorMessage: "refused" } } }));
     reset();
-    act(() => es.emit("stats", { rxBps: 2, dns: { dnsMode: "direct-doh", dohProvider: "quad9", port: 5353 } }));
-    expect(view.container.querySelector("#dns-mode-line")?.textContent).toContain("quad9"); // the line did change…
+    act(() => es.emit("stats", { rxBps: 2, dns: { doH: { errorCount: 3, lastErrorMessage: "timeout" } } })); // plan #102: the line is the DoH warning — an error frame moves it…
+    expect(view.container.querySelector("#dns-mode-line")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the line did change…
     expect(count("connCard")).toBeGreaterThan(0); // …so the card re-rendered (the counters are live)
     expect(count("exitNode")).toBe(0);
   });

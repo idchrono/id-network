@@ -17,10 +17,8 @@ import { cidrDraftDirty, validateCidrList } from "../../utils";
 export interface CidrListCardProps {
   field: "localSubnets" | "advertisedSubnets"; // the store field holding the stored truth
   dirtyKey: DraftDirtyKey; // the unsaved-guard key this card owns
-  summaryNoun: string; // the collapsed summary: "<summaryNoun>: N"
-  title: string; // the card head's title text (its single ApplyBadge carries applyKind)
+  summaryNoun: string; // the collapsed summary — the card's single name/state line: "<summaryNoun>: N" + the apply badge
   applyKind: ApplyKind;
-  headHint: ReactNode; // the dim line under the head
   saveId: string;
   savedToast: string;
   reconnectReason?: ReconnectReason; // a successful save means the next connect changes something
@@ -29,12 +27,12 @@ export interface CidrListCardProps {
   inputId: string; // the input's id; the inline error reads <inputId>-error
   inputAriaLabel: string;
   placeholder: string;
-  hint: ReactNode;
+  hint: ReactNode; // the card's single full explanation (plan #102: no headHint twin — one text per card)
   sectionId?: string; // the wrapper id (advertised-lans-card)
   sectionClassName?: string; // …and its hidden toggle (a non-exit device never advertises)
 }
 
-export default function CidrListCard({ field, dirtyKey, summaryNoun, title, applyKind, headHint, saveId, savedToast, reconnectReason, patch, reread, inputId, inputAriaLabel, placeholder, hint, sectionId, sectionClassName }: CidrListCardProps) {
+export default function CidrListCard({ field, dirtyKey, summaryNoun, applyKind, saveId, savedToast, reconnectReason, patch, reread, inputId, inputAriaLabel, placeholder, hint, sectionId, sectionClassName }: CidrListCardProps) {
   const { d } = useClient();
   const putRouting = useRoutingPut();
   const s = useStore((x) => ({ value: x[field], routingRev: x.routingRev }), shallowEqual);
@@ -66,23 +64,20 @@ export default function CidrListCard({ field, dirtyKey, summaryNoun, title, appl
   return (
     <Section id={sectionId} className={sectionClassName}>
       {/* collapsed by default: the summary shows the current state; a closed <details> keeps every id below queryable (UpdatesCard precedent) */}
+      {/* plan #102 dedupe: the summary is the card's ONE name/state line (the apply badge rides it, visible collapsed too) — no SectionHead title twin */}
       <details>
-        <summary>{`${summaryNoun}: ${s.value.length}`}</summary>
-        {/* card-head unification: kit SectionHead — title left, save right */}
+        <summary>
+          {`${summaryNoun}: ${s.value.length} `}
+          <ApplyBadge kind={applyKind} />
+        </summary>
+        {/* title-less head (UpdatesCard precedent): just the card's save on the right */}
         <SectionHead
-          title={
-            <>
-              {title} <ApplyBadge kind={applyKind} />
-            </>
-          }
           actions={
             <Button id={saveId} variant="primary" disabled={!!err} onClick={() => void save()}>
               save
             </Button>
           }
-        >
-          <span className="dim">{headHint}</span>
-        </SectionHead>
+        />
         <Input
           id={inputId}
           aria-label={inputAriaLabel}

@@ -85,6 +85,9 @@ tr.prof-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2
 #exit-rules .er-gname, #app-groups .er-gname { width: auto; min-width: 220px; max-width: 340px; font-weight: 600; }
 #exit-rules .er-group-cell button, #app-groups .er-group-cell button { font-size: 12px; flex-shrink: 0; }
 #exit-rules th.er-pattern-col { width: 42%; }
+/* plan #102 dedupe: the per-rule "via X" mirror cell repeats the group header's gateway pick in the table view — above the compact
+   zone the column is hidden (the header row names the group's gateway); the < 600 px card tables keep the mirror row per rule card */
+@media (min-width: 600px) { #exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none; } }
 /* plan traffic-rules-switches: the on/off switches are plain checkboxes — a section's in its head (.toggle-line without the block margin),
    a group's first in its header band (glyph-sized, never stretched by `input { width: 100% }`); a switched-off group's header and member
    rows are dimmed with the existing --dim token (kept, editable, not applied) and the header carries a small "off" tag */

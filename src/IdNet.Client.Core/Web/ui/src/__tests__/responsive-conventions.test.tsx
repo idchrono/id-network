@@ -237,4 +237,18 @@ describe("responsive conventions", () => {
     expect(pin, "opaque over the content sliding under it").toContain("background: var(--panel)");
     expect(pin, "the edge shadow that announces the hidden columns").toContain("box-shadow:");
   });
+
+  it("plan #102 dedupe: the domain-rule 'via X' mirror cell is card-view-only — style.css hides it (and its head) above the compact zone (jsdom has no layout, so the rule text is pinned; the DOM stays, so data-label/glossary pins hold)", async () => {
+    let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the client app's style.css
+    let css = "";
+    for (let up = 0; up < 8 && !css; up++) {
+      const p = join(dir, "src/IdNet.Client.Core/Web/ui/src/style.css");
+      if (existsSync(p)) css = readFileSync(p, "utf8");
+      else dir = join(dir, "..");
+    }
+    expect(css.length, "client src/style.css located").toBeGreaterThan(0);
+    const above = /@media \(min-width: 600px\) \{([^}]*er-gw[^}]*)\}/.exec(css)?.[1] ?? "";
+    expect(above.length, "(min-width: 600px) er-gw block located").toBeGreaterThan(0);
+    expect(above, "the mirror cell AND its head column hide on desktop — the group header row names the gateway").toContain("#exit-rules .er-gw-col, #exit-rules .er-gw-mirror { display: none;");
+  });
 });

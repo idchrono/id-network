@@ -104,9 +104,10 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           />
         </div>
         <TableWrap>
-          {/* .wide (plan #100): six nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
-              responsive.css turns the table into cards below 840 and pins the actions column above it */}
-          <Table id="peers" className="wide" columns={["name", "overlay ip", "dns name", "lan subnets", "status", ""]}>
+          {/* .wide (plan #100): the nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
+              responsive.css turns the table into cards below 840 and pins the actions column above it.
+              plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix */}
+          <Table id="peers" className="wide" columns={["name", "overlay ip", "lan subnets", "status", ""]}>
             {shownPeers.map((p) => (
               <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
             ))}
@@ -243,12 +244,16 @@ function PeerRow({
   onToggle: () => void;
   onCopy: (text: string) => Promise<void>;
 }) {
-  const name = p.name || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
+  // plan #102 dedupe: ONE name per row — the dns name rides the name cell as a dim mono suffix (its part beyond the display
+  // name; the full string when it is not a prefix of the dns name), and an unnamed peer with a dns name shows just that.
+  const displayName = p.name || p.dnsName || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
+  const dnsSuffix = !p.dnsName || !p.name ? "" : p.dnsName.toLowerCase().startsWith(p.name.toLowerCase()) ? p.dnsName.slice(p.name.length) : " " + p.dnsName;
   const sshTarget = p.dnsName || p.overlayIp;
   return (
     <Tr>
       <Td label="name" className="name">
-        {name}
+        {displayName}
+        {dnsSuffix ? <span className="dim mono">{dnsSuffix}</span> : null}
         {p.gateway ? ' ' : null}
         {p.gateway ? <Badge tone="accent">exit</Badge> : null}
         {p.version ? (
@@ -259,7 +264,6 @@ function PeerRow({
         ) : null}
       </Td>
       <Td label="overlay ip" className="mono">{p.overlayIp || "—"}</Td>
-      <Td label="dns name" className="mono dim">{p.dnsName || "—"}</Td>
       <Td
         label="lan subnets"
         className="mono dim"

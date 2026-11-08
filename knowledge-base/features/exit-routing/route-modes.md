@@ -4,8 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app groups, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:30:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-09T06:10:00+05:00 }
 sources:
+  - id: plan-102-ui-copy-dedupe
+    resource: https://github.com/idchrono/id-network/issues/102
+    title: 'Client web UI: repeated section hints, double card titles and duplicated name columns (dedupe pass)'
   - id: plan-ui-audit-fixes
     resource: https://github.com/idchrono/id-network/issues/92
     title: 'Web UI audit fixes: the exit-node target named once (hero #hero-exit vs the card #gateway-status), the two group header rows consolidated into GroupHeaderRowBase'
@@ -734,8 +737,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 - **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation | Capture**
   (`RoutingSub = "rules" | "dns" | "capture"`; bare `#/routing` is Traffic rules; an old `#/routing/apps` link opens
   Traffic rules and is rewritten to `#/routing` in place, without a dead Back step). The sub-tab section renders ABOVE the two collapsed LAN cards (order flipped by plan #74), and an inert state states its reason ONCE in a page-level `#routing-inert` banner at the top of the page (plan #74; the per-section hint copies are gone).
-  - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` (subtitle "app rules first, then the domain rules —
-    the rest goes to the target picked on the Connection page") — h2 "Traffic rules" with the on-save badge,
+  - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` (no subtitle since plan [#102](https://github.com/idchrono/id-network/issues/102) — the priority sentence lives once in the sub-tab's Hint below, and where the default
+    lives is named once by the read-only mirror line directly under the bar) — h2 "Traffic rules" with the on-save badge,
     `#discard-traffic-rules` (confirmed; shown while dirty) and `#save-traffic-rules`, enabled while anything is dirty and
     the stored mode is not Mesh only (on Android that means app-rule edits, since the domain rules are inert there); a Save disabled by Mesh only states its reason as a visible dim `#save-traffic-rules-reason` line under the bar too (plan #74; the tooltip stays) — then
     the read-only **unmatched-traffic line** (`UnmatchedTargetLine`: `div#unmatched-target` with `label[for=exit-default]` +
