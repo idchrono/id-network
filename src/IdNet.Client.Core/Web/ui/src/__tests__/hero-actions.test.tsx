@@ -99,3 +99,34 @@ describe("hero action slot", () => {
     expect(view.container.querySelector("#toasts")?.textContent).toContain("already running");
   });
 });
+
+// Plan #113 D4 (#104 audit): one screen, one import CTA while an error leads — the card head's #import-cfg goes secondary (dim,
+// clickable) exactly while the hero shows the decoded import fix, and stays normal when no such fix renders.
+describe("card head import CTA follows the hero error", () => {
+  it("a decoded import fix: the head's #import-cfg is dim, enabled, and still opens the ImportModal", async () => {
+    stubConnectRefusal(409, "profile 'home': missing or malformed server key — import a fresh config from the server's web ui");
+    const { view } = await renderAuthed();
+    const head = view.container.querySelector<HTMLButtonElement>("#import-cfg")!;
+    expect(head.classList.contains("cta-dim")).toBe(false); // sanity: no error yet, the head's CTA is normal
+
+    act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
+    await settle();
+
+    expect(heroOf(view).querySelector("#hero-connect-error")).not.toBeNull(); // the hero carries its own import CTA…
+    expect(head.classList.contains("cta-dim")).toBe(true); // …so the head's twin renders secondary
+    expect(head.disabled).toBe(false); // dim, never hidden, never dead
+    act(() => head.click());
+    await settle();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import device"); // …and still opens the same modal
+  });
+
+  it("an unknown refusal decodes to nothing — the head's CTA stays normal", async () => {
+    stubConnectRefusal(409, "a session is already running — disconnect first");
+    const { view } = await renderAuthed();
+    act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
+    await settle();
+
+    expect(heroOf(view).querySelector("#hero-connect-error")).toBeNull();
+    expect(view.container.querySelector("#import-cfg")!.classList.contains("cta-dim")).toBe(false);
+  });
+});

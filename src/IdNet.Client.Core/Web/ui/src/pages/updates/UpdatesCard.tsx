@@ -101,8 +101,8 @@ export default function UpdatesCard() {
 
   return (
     <Section id="updates-card">
-      {/* card-head unification: kit SectionHead (the collapsed body's own row below already splits info left / action right) */}
-      <SectionHead title="Updates" />
+      {/* plan #113 D5 single-title rule: the nav names this single-card page once — the old title-only head went entirely;
+          the collapsed <summary> state line opens the card */}
       {/* content diet: the body collapses behind the state summary; a closed <details> keeps its children in the DOM, so every id below stays queryable and the poll effect above runs regardless of open/closed */}
       <details>
         <summary>{summaryLine}</summary>

@@ -16,6 +16,7 @@
 import { memo } from "react";
 import { ApplyBadge, Button, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
+import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
 import { ROUTE_MODES, dnsModeLineView, nextConnectRouteMode, routeModeLabel, routeModePending } from "../../utils";
@@ -46,6 +47,10 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
   );
   // stats contributes just the DoH-warning line (plan #102 dedupe: the DNS tab owns the mode words) — selected as its rendered {text,warn}, so an unchanged line skips the render
   const dnsLine = useStore((x) => dnsModeLineView(x.stats?.dns), shallowEqual);
+  // plan #113 D4: while the hero decodes the last refusal into its own import action (#hero-import-cfg inside #hero-connect-error),
+  // this card head's CTA renders secondary — dimmed, never hidden — so the error leads with exactly one CTA. A boolean selector on
+  // the same condition the hero gates on: frames that don't change the decoded fix never re-render the head.
+  const importFix = useStore((x) => x.connectError != null && decodeConnectError(x.connectError)?.action === "import-config");
 
   // The Routing mode selector (plan route-mode-selector, replacing plan mesh-only-mode's "Full tunnel" checkbox): optimistic
   // pick, reverted + toasted on failure. Persisted machine-wide via PUT /api/routing { routeMode }; a live session keeps the
@@ -96,7 +101,7 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
           // plan state-to-action #72: with zero profiles the card shows the single #profiles-empty onboarding block below —
           // the head's import button joins it only once a profile exists, so first run has one CTA the eye lands on
           s.noProfiles ? undefined : (
-            <Button id="import-cfg" variant="ghost" onClick={onImport}>
+            <Button id="import-cfg" variant="ghost" className={importFix ? "cta-dim" : undefined} onClick={onImport}>
               import config
             </Button>
           )

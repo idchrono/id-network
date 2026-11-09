@@ -3,7 +3,7 @@
 // mode and Transport live inside a COLLAPSED <details> whose summary names when they apply (closed by default, every id inside); the
 // profiles table precedes that block in #page-connection DOM order, so first paint shows the list above the fold; and the picker's
 // status/hint ids (#gateway-status, the "how it works" Hint) stay in the Connection card. With no profile at all none of the
-// machine-wide lines render — the connect bar holds just the profile select and the (disabled) toggle.
+// machine-wide lines render — the connect bar holds just the profile label and the (disabled) toggle.
 import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NO_PROFILES, renderAuthed, stubServer } from "./fakeServer";
@@ -27,7 +27,7 @@ describe("Connection page hierarchy (plan #74)", () => {
   it("first paint: the connect bar carries the Exit-node select; the status + 'how it works' stay in the card", async () => {
     const page = await renderPage();
     const bar = page.querySelector("#connect-bar")!;
-    expect(bar.querySelector("#profile-select")).not.toBeNull(); // sanity: this is the hoisted bar
+    expect(bar.querySelector("#profile-label")).not.toBeNull(); // sanity: this is the hoisted bar (plan #113 D1: the label, not a select)
     expect(bar.querySelector("#toggle")).not.toBeNull();
     expect(bar.querySelector("#gateway-select")).not.toBeNull(); // the pick that acts live on a connected session, next to the toggle
     const settings = page.querySelector(".conn-settings")!;

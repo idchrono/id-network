@@ -1,6 +1,7 @@
 // The profile table with edit/delete (the active profile carries the ● marker), rendered by ConnectionPage above the Connection card
 // since plan #74 so the list sits right below the connect bar.
-// A row is itself a button: click / Enter / Space picks that profile through the select's own path (useSelectProfile);
+// A row is itself a button: click / Enter / Space picks that profile (useSelectProfile) — since plan #113 the screen's ONE profile
+// pick; the connect bar only labels the active one.
 // the row's edit/delete buttons (and keys pressed on them) never select it. With no profile at all (plan import-only-profiles #20: nothing
 // is seeded) the table gives way to #profiles-empty — the card's single first-run onboarding block (plan state-to-action #72): a "no
 // profiles yet" line naming where the one-time JSON comes from (the server's web UI, Add device) plus the one "import config" CTA opening
@@ -21,7 +22,7 @@ export default function ProfilesTable({ onEdit, onImport }: { onEdit: (profile: 
   const selectProfile = useSelectProfile();
 
   const pick = (id: string) => {
-    if (id !== s.activeId) selectProfile(id); // the select fires only on a change — re-picking the active row is a no-op too
+    if (id !== s.activeId) selectProfile(id); // picking the active row is a no-op too — nothing left to change
   };
   const onRowClick = (e: MouseEvent<HTMLTableRowElement>, id: string) => {
     if ((e.target as HTMLElement).closest("button")) return; // edit / delete
