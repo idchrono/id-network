@@ -57,17 +57,16 @@ export default function DnsCard() {
   return (
     <>
       <Section id="dns-card">
-        {/* card-head unification: kit SectionHead — title left, save right */}
+        {/* card-head unification: kit SectionHead — plan #113 D5 single-title rule: the nav names this page once, so the head carries
+            no title: the dim subtitle reads, the apply badge + save sit right */}
         <SectionHead
-          title={
-            <>
-              DNS <ApplyBadge kind="next-connect" />
-            </>
-          }
           actions={
-            <Button id="save-dns" variant="primary" disabled={!!dohErr} onClick={() => void save()}>
-              save
-            </Button>
+            <>
+              <ApplyBadge kind="next-connect" />{" "}
+              <Button id="save-dns" variant="primary" disabled={!!dohErr} onClick={() => void save()}>
+                save
+              </Button>
+            </>
           }
         >
           <span className="dim">

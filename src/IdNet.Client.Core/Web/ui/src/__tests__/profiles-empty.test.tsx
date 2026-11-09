@@ -1,6 +1,7 @@
 // Plan import-only-profiles (#20): a fresh install has no profile — nothing is seeded, GET /api/profiles answers an empty list with
-// activeId omitted. The ConnectBar's #profile-select then holds only a placeholder option and #toggle cannot connect; the profile
-// table gives way to #profiles-empty, whose "import config" button opens the same ImportModal as the card head's #import-cfg.
+// activeId omitted. The ConnectBar's #profile-label then shows its "no profile yet" placeholder and #toggle cannot connect (plan #113 D1
+// took the bar's #profile-select out — the profiles table's rows are the screen's ONE profile pick); the
+// profile table gives way to #profiles-empty, whose "import config" button opens the same ImportModal as the card head's #import-cfg.
 // Plan state-to-action (#72): that empty state is the card's single first-run onboarding block — it names where the one-time JSON
 // comes from (the server's web UI, Add device), and until the first profile exists the head's #import-cfg and the machine-wide
 // .conn-settings lines (Routing mode, Transport, Exit node) stay hidden, so the eye lands on exactly one "import config" CTA.
@@ -24,11 +25,11 @@ async function renderEmpty() {
 }
 
 describe("zero profiles: the Connection page's empty state", () => {
-  it("#profile-select shows only the placeholder option", async () => {
+  it("#profile-label shows the 'no profile yet' placeholder — and the bar offers no selector (plan #113 D1)", async () => {
     const { page } = await renderEmpty();
-    const sel = page.querySelector<HTMLSelectElement>("#profile-select")!;
-    expect([...sel.options].map((o) => [o.value, o.textContent])).toEqual([["", "no profile — import a config"]]);
-    expect(sel.value).toBe("");
+    const label = page.querySelector<HTMLElement>("#profile-label")!;
+    expect(label.textContent).toBe("no profile yet");
+    expect(page.querySelectorAll("select")).toHaveLength(0); // the rows are the pick: with profiles they are its only form too
   });
 
   it("#toggle is disabled — a click never POSTs /api/connect", async () => {
@@ -101,7 +102,7 @@ describe("zero profiles: the Connection page's empty state", () => {
     stubServer({ "/api/state": IDLE });
     const { view } = await renderAuthed();
     const page = view.container.querySelector<HTMLElement>("#page-connection")!;
-    expect([...page.querySelector<HTMLSelectElement>("#profile-select")!.options].map((o) => o.value)).toEqual(["p1"]);
+    expect(page.querySelector<HTMLElement>("#profile-label")!.textContent).toBe("home"); // plan #113 D1: the bar labels the active profile, it no longer selects
     expect(page.querySelector("#profiles-empty")).toBeNull();
     expect(page.querySelector("#profiles .prof-row")).not.toBeNull();
     expect(page.querySelector<HTMLButtonElement>("#toggle")!.disabled).toBe(false);

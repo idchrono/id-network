@@ -18,7 +18,8 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 .single { display: flex; flex-direction: column; gap: 16px; padding: 18px; max-width: 1480px; margin: 0 auto; }
 /* the .section page panel + .section.inset sub-panel chrome is the kit Section's rule in ui.css (plan #66 task 12) — no client twin */
 
-.conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile picker + big Connect toggle (sticky target) */
+.conn-primary { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); } /* THE primary action row: profile label + big Connect toggle (sticky target) */
+.profile-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* plan #113 D1: the active profile as static text (the profiles table is the pick) — a long name ellipsises, it never pushes the toggle */
 .conn-settings { display: flex; flex-direction: column; gap: var(--s2); margin-bottom: var(--s3); } /* machine-wide settings as stacked lines, below the primary row */
 .apps-list { max-height: 340px; overflow-y: auto; list-style: none; margin: 0 0 var(--s3); padding: 0; } /* the add-app picker (plan full-tunnel-app-domain-rules, traffic-rules-app-groups): a launcher list can be long — scroll inside instead of stretching the page */
 .apps-list button { font-size: 12px; padding: var(--s1) var(--s2); display: inline-flex; align-items: center; gap: var(--s1); } /* same box as .row-actions icons */
@@ -158,6 +159,7 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 .diag-hint { color: var(--warn); font-size: var(--fs-md); margin: 2px 0 0; }
 .diag-dur { white-space: nowrap; }
 .diag-stale { opacity: .5; }               /* previous verdict shown while this run hasn't re-reported the row yet */
+.cta-dim { opacity: .45; }                 /* plan #113 D4: a secondary CTA while the hero's decoded error carries the action — dimmed, still clickable, never hidden */
 #diag-live { list-style: none; margin: var(--s2) 0; padding: 0; }
 #diag-live li { display: flex; align-items: baseline; gap: var(--s2); padding: var(--s1) 0; }
 /* .spinner + @keyframes spin live in @idnet/ui's ui.css P1-atoms zone (kit Spinner) */
@@ -190,13 +192,14 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
     padding: var(--s2) var(--s3) calc(var(--s2) + env(safe-area-inset-bottom, 0px));
     background: var(--panel); border-top: 1px solid var(--line);
   }
-  #profile-select { flex: 1; min-width: 0; max-width: none; } /* the picker takes what Connect leaves */
+  .profile-label { flex: 1; min-width: 0; } /* plan #113 D1: the static label takes what Connect leaves (it truncates via the base rule) */
   #toggle { flex: none; white-space: nowrap; } /* Connect keeps its natural width */
-  #connect-bar .conn-setting { min-width: 0; flex: 1 1 auto; } /* plan #98: the same treatment #profile-select got — without min-width: 0 the nowrap bar never takes the exit-node line below its longest <option> (~508 px) and the screen edge clips the select; with the shrinkable basis the kit :root select max-width: 100% finally applies — the value truncates via the appearance rule below, label wraps above via .conn-setting's compact wrap */
+  #connect-bar .conn-setting { min-width: 0; flex: 1 1 auto; } /* plan #98: the same treatment the bar's controls get — without min-width: 0 the nowrap bar never takes the exit-node line below its longest <option> (~508 px) and the screen edge clips the select; with the shrinkable basis the kit :root select max-width: 100% finally applies — the value truncates via the appearance rule below, label wraps above via .conn-setting's compact wrap */
   /* #98: Chromium paints a collapsed appearance:auto <select> value mid-glyph with NO dots (task 03's zero-CSS UA reference) — dropping
      the native appearance lets the collapsed value end in a real "…" ellipsis, at the price of drawing the dropdown arrow: a 10 px encoded-SVG
-     chevron in the background, room for it in padding-right, kit var(--bg) fill kept. One rule covers BOTH bar selects (#profile-select +
-     #gateway-select) so the bar stays consistent; the opened popup list stays platform-drawn. Theme switch mirrors themes.css's own token
+     chevron in the background, room for it in padding-right, kit var(--bg) fill kept. The rule covers the bar's remaining select
+     (#gateway-select — plan #113 D1 dropped #profile-select, the table rows are the pick) so the bar stays consistent; the opened popup list stays platform-drawn.
+     Theme switch mirrors themes.css's own token
      idiom (dark default → prefers-light media guarded with :not([data-theme]) so a pin wins → [data-theme] pins); stroke is each palette's
      --dim, the same softer weight the native arrow had, hairline-crisp vector at 2×. */
   #connect-bar select { appearance: none; -webkit-appearance: none; text-overflow: ellipsis; padding-right: calc(10px + var(--s2) + var(--s2)); background: var(--bg) no-repeat right var(--s2) center / 10px auto url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%237d8b99' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E"); }

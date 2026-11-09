@@ -1,16 +1,17 @@
 // THE primary action of the Connection page, hoisted out of the card into a slim sub-bar under the hero (plan dashboard-redesign item 13):
-// at ≥1200px it sticks to the viewport top while scrolling so Connect/Disconnect never scrolls away. It owns #profile-select + #toggle,
-// since plan #74 also the Exit-node target picker (#gateway-select, the live switch of a connected session belongs next to the primary
-// action) — the machine-wide Advanced setting lines stay collapsed in ConnectionCard below, and ProfilesTable stays a sibling of that
-// card (the 1 Hz stats frames must not re-render it). The picker keeps its own store subscription and mounts memo()'d, so a frame this
-// bar follows re-renders it only through its own selector. With no profile at all (plan import-only-profiles #20: nothing is seeded, a
-// profile comes only from an import) the select holds just a placeholder option and the toggle cannot connect — a live session can still
+// at ≥1200px it sticks to the viewport top while scrolling so Connect/Disconnect never scrolls away. It owns the active-profile label
+// (#profile-label) + #toggle, since plan #74 also the Exit-node target picker (#gateway-select, the live switch of a connected session
+// belongs next to the primary action) — the machine-wide Advanced setting lines stay collapsed in ConnectionCard below, and ProfilesTable
+// stays a sibling of that card (the 1 Hz stats frames must not re-render it). The picker keeps its own store subscription and mounts
+// memo()'d, so a frame this bar follows re-renders it only through its own selector. Since plan #113 (#104 audit D1) the bar LABELS the
+// active profile instead of offering a second selector for the same activeId: the profiles table's rows are the screen's ONE profile
+// pick. With no profile at all (plan import-only-profiles #20: nothing is seeded, a profile comes only from an import) the label shows a
+// "no profile yet" placeholder and the toggle cannot connect — a live session can still
 // be disconnected, and the machine-wide lines incl. the picker stay hidden until the first import (plan state-to-action #72).
 import { memo } from "react";
-import { Button, Select } from "@idnet/ui";
+import { Button } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useConnectBarHeight } from "../../hooks/useConnectBarHeight";
-import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
 import ExitNodeSetting from "./ExitNodeSetting";
 
@@ -20,7 +21,6 @@ const ExitNodePicker = memo(ExitNodeSetting);
 
 export default function ConnectBar() {
   const { api, toast, doConnect } = useClient();
-  const selectProfile = useSelectProfile();
   const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId }), shallowEqual);
 
   const up = s.st.state === "connected";
@@ -37,20 +37,11 @@ export default function ConnectBar() {
 
   return (
     <div ref={barRef} className="conn-primary connect-bar" id="connect-bar">
-      <Select
-        id="profile-select"
-        aria-label="profile"
-        title="profile"
-        value={s.activeId ?? ""}
-        onChange={(e) => selectProfile(e.target.value)}
-      >
-        {none && <option value="">no profile — import a config</option>}
-        {s.profiles.map((prof) => (
-          <option key={prof.id} value={prof.id}>
-            {prof.name}
-          </option>
-        ))}
-      </Select>
+      {/* plan #113 D1: the table-only pick — the bar shows WHO is selected as static text (the rows above are the selector);
+          with no profile at all it names the absence the same way the old placeholder option did */}
+      <span id="profile-label" className="profile-label" title={none ? undefined : "profile — pick another in the table"}>
+        {none ? "no profile yet" : sel!.name}
+      </span>
       {/* plan #52 task 05 pilot: @idnet/ui Button — variant "primary" + the app-local .big/.active classes via className render the same class list. */}
       <Button
         id="toggle"

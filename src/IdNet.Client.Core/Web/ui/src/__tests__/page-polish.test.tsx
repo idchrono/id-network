@@ -351,25 +351,26 @@ describe("profile rows", () => {
   const selections = (fetchMock: ReturnType<typeof stubServer>) =>
     fetchMock.mock.calls.filter(([p]) => p === "/api/selection").map(([, init]) => JSON.parse(String(init?.body)).profileId);
 
-  it("Enter / Space / click select a row like the select does; the row's buttons never select it", async () => {
+  it("Enter / Space / click select a row — since plan #113 the rows are the screen's ONE profile pick; the row's buttons never select it", async () => {
     const fetchMock = stubServer({
       "/api/profiles": { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }, { id: "p2", name: "work", host: "w", tcpPort: 3, udpPort: 4 }], activeId: "p1" },
     });
     const { view } = await renderAuthed();
     const root = view.container;
     const rows = () => [...root.querySelectorAll<HTMLTableRowElement>("#profiles tbody tr")];
-    const select = () => (root.querySelector("#profile-select") as HTMLSelectElement).value;
+    // plan #113 D1: no bar select to read — the selection truth is the rows' aria-pressed (+ the persisted /api/selection POSTs)
+    const pressed = () => rows().map((r) => r.getAttribute("aria-pressed"));
     expect(rows().map((r) => [r.getAttribute("role"), r.tabIndex])).toEqual([["button", 0], ["button", 0]]);
 
     rows()[1].focus();
     fireEvent.keyDown(rows()[1], { key: "Enter" });
-    expect(select()).toBe("p2");
+    expect(pressed()).toEqual(["false", "true"]);
     expect(rows()[1].classList.contains("active-prof")).toBe(true);
     expect(selections(fetchMock)).toEqual(["p2"]);
 
     const space = fireEvent.keyDown(rows()[0], { key: " " });
     expect(space).toBe(false); // preventDefault — Space doesn't scroll the page
-    expect(select()).toBe("p1");
+    expect(pressed()).toEqual(["true", "false"]);
 
     fireEvent.keyDown(rows()[0], { key: "Enter" }); // already active: a no-op, like re-picking the same option
     fireEvent.keyDown(rows()[0], { key: "x" });
@@ -378,27 +379,27 @@ describe("profile rows", () => {
     const editBtn = rows()[1].querySelector("button")!;
     fireEvent.keyDown(editBtn, { key: "Enter" }); // bubbles to the row — but belongs to the button
     act(() => editBtn.click()); // opens the edit modal, does not select
-    expect(select()).toBe("p1");
+    expect(pressed()).toEqual(["true", "false"]);
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
 
     act(() => (rows()[1].querySelector("button.danger") as HTMLButtonElement).click()); // delete → confirm, not select
-    expect(select()).toBe("p1");
+    expect(pressed()).toEqual(["true", "false"]);
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
 
     act(() => (rows()[1].querySelector("td.name") as HTMLElement).click());
-    expect(select()).toBe("p2");
+    expect(pressed()).toEqual(["false", "true"]);
     expect(selections(fetchMock)).toEqual(["p2", "p1", "p2"]);
   });
 });
 
 describe("connection card rows", () => {
-  it("profile select + the big toggle + the Exit-node picker share .conn-primary; Routing mode and Transport collapse in the card below it", async () => {
+  it("profile label + the big toggle + the Exit-node picker share .conn-primary; Routing mode and Transport collapse in the card below it", async () => {
     stubServer(); // a stored token signs in on load — renderAuthed needs the fetch/EventSource stubs first
     const { view } = await renderAuthed();
     const c = view.container;
     const primary = c.querySelector(".conn-primary")!;
-    expect(primary.contains(c.querySelector("#profile-select"))).toBe(true);
+    expect(primary.contains(c.querySelector("#profile-label"))).toBe(true); // plan #113 D1: the bar LABELS the active profile (the old #profile-select is gone)
     expect(primary.contains(c.querySelector("#toggle"))).toBe(true);
     expect(primary.contains(c.querySelector("#gateway-select"))).toBe(true); // plan #74: the Exit-node select line joins the bar
     // plan #74: Routing mode + Transport collapse into a closed "Advanced" details in the card's .conn-settings
@@ -414,6 +415,6 @@ describe("connection card rows", () => {
     const settings = c.querySelector(".conn-settings")!;
     expect(settings.contains(c.querySelector("#gateway-status"))).toBe(true);
     expect(settings.contains(c.querySelector("#gateway-select"))).toBe(false);
-    expect(c.querySelectorAll("#profile-select, #toggle, #route-mode, #transport-select, #gateway-select")).toHaveLength(5); // all ids present and unique
+    expect(c.querySelectorAll("#profile-label, #toggle, #route-mode, #transport-select, #gateway-select")).toHaveLength(5); // all ids present and unique (plan #113 D1: #profile-select → #profile-label)
   });
 });
