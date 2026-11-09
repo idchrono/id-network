@@ -118,7 +118,11 @@ internal static class ApiDispatcher
         {
             // "?" fallbacks: when the snapshot itself died with an already-disposed peer there is no method/path to name.
             Log($"!! {req?.Method ?? "?"} {req?.Path ?? "?"}: {e.GetType().Name}: {e.Message}");
-            return Json(ApiStatus.InternalServerError, JsonSerializer.SerializeToUtf8Bytes(new { error = e.Message }, ApiJson.Options));
+            // #105 A-3: a main-frame error body IS the page the WebView paints — JSON there renders as raw JSON.
+            // API/bridge routes keep the JSON contract; anything page-shaped answers as the minimal HTML error.
+            return req?.Path is { } path && !path.StartsWith("/api/", StringComparison.Ordinal) && !path.StartsWith("/__idnet/", StringComparison.Ordinal)
+                ? Html(ApiStatus.InternalServerError, ErrorPage(e))
+                : Json(ApiStatus.InternalServerError, JsonSerializer.SerializeToUtf8Bytes(new { error = e.Message }, ApiJson.Options));
         }
     }
 
@@ -415,9 +419,28 @@ internal static class ApiDispatcher
 
     private static WebResourceResponse Spa()
     {
-        _spaHtml ??= InjectNativeScript(LoadSpaBundle(), _startupToast);
-        return Response(ApiStatus.Ok, "text/html", new MemoryStream(_spaHtml));
+        byte[] html;
+        try
+        {
+            html = _spaHtml ??= InjectNativeScript(LoadSpaBundle(), _startupToast);
+        }
+        catch (Exception e)
+        {
+            // #105 A-3 known cascade: this answer IS the page the WebView paints — an {error:…} JSON body showed
+            // up as raw JSON on screen. A 500 that carries a page must BE a page: minimal themed HTML, never JSON.
+            Log($"!! SPA load failed: {e.GetType().Name}: {e.Message}");
+            return Html(ApiStatus.InternalServerError, ErrorPage(e));
+        }
+        return Response(ApiStatus.Ok, "text/html", new MemoryStream(html));
     }
+
+    /// <summary>The minimal page shown when the SPA itself cannot be served — palette-pinned (the CSS/custom
+    /// resources are exactly what failed), one message, no script. Message HTML-escaped: it embeds an exception.</summary>
+    private static string ErrorPage(Exception e) => $$"""
+        <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>idnet</title><style>body{background:#101418;color:#e8eaed;font:16px/1.5 system-ui,sans-serif;display:flex;min-height:100vh;margin:0;align-items:center;justify-content:center;text-align:center;padding:24px}p{max-width:32em}</style>
+        </head><body><p><b>idnet could not open the page</b><br>{{System.Net.WebUtility.HtmlEncode(e.Message)}}<br><small>Close and reopen the app; if it keeps happening, the app log has the detail.</small></p></body></html>
+        """;
 
     /// <summary>Document-start script (must run BEFORE the bundle scripts): flips window.__IDNET_NATIVE__ so the SPA
     /// picks its transport and skips the token gate; mirrors string fetch bodies into a header (getBody() JNI gap);
@@ -460,6 +483,8 @@ internal static class ApiDispatcher
     // ---- response helpers ----------------------------------------------------------------------------------------
 
     private static WebResourceResponse Json(int status, byte[] utf8) => Response(status, "application/json", new MemoryStream(utf8));
+
+    private static WebResourceResponse Html(int status, string html) => Response(status, "text/html", new MemoryStream(Encoding.UTF8.GetBytes(html)));
 
     private static WebResourceResponse Response(int status, string? mimeType, Stream? data, IDictionary<string, string>? extraHeaders = null, string? contentDisposition = null)
     {

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Night shell palette — see values/colors.xml for why this pair exists. -->
+<resources>
+  <color name="shell_bg">#101418</color>
+</resources>
