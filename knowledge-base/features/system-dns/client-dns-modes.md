@@ -4,8 +4,11 @@ title: Client DNS modes (direct-doh / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `direct-doh` (DoH out the machine''s own connection, provider pinned, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T20:54:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-09T06:10:00+05:00 }
 sources:
+  - id: plan-102-ui-copy-dedupe
+    resource: https://github.com/idchrono/id-network/issues/102
+    title: 'Client web UI: repeated section hints, double card titles and duplicated name columns (dedupe pass)'
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
@@ -44,10 +47,10 @@ sources:
     title: dnsMode / dohProvider slots on GET/PUT /api/routing (strict PUT, removed names 400)
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
-    title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default), provider box shown for direct-doh only; under mesh-only it stays visible with an in-card warning instead of hiding
+    title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default, no visible Field label since plan #102 — the subtitle states the choice once), provider box shown for direct-doh only; under mesh-only it stays visible with an in-card warning instead of hiding
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: dnsModeLineView — the Connection card's dns line labels (two entries)
+    title: dnsModeLineView — the Connection card's dns line: the DoH warning only (null without errors; plan #102 dropped the mode/provider words and the 60 s highlight)
   - id: tunresponder
     resource: src/IdNet.Core/Dns/TunDnsResponder.cs
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, protected DoH, no UDP fallback)
@@ -206,13 +209,16 @@ Android has no desktop-style redirect — its `direct-doh` is answered inside th
 # Status / UI
 
 The 1 Hz stats frame's `dns` object carries the fields above (`doH` = error-only DoH stats: count, last time, last
-message). The Connection card shows a `dns:` line (effective mode, provider, pinned IPs, resolver port, DoH errors —
-highlighted for a minute after the last one) and the dedicated **DNS** page's card holds the mode selector and the provider presets /
-custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile; while the preset is `custom` the URL draft is validated client-side (plan #72): `validateDohUrl` flags a non-empty non-`https://` value with the `SetDns` 400 wording verbatim ("unknown DoH provider '<x>' — use cloudflare, google, adguard or an https URL") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables `#save-dns` until fixed; an empty URL defers to the server, like before (the check holds custom endpoints to https although `DohProviders.Resolve` also admits http://); under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
+message). The Connection card shows a `dns:` line ONLY as the DoH warning — `dns: N DoH error(s), last: <msg>` in warn
+colour, printed whenever the resolver reported errors (count > 0; no recency gate since plan
+[#102](https://github.com/idchrono/id-network/issues/102), which retired the old effective-mode/provider/pins/port line
+and the one-minute highlight — the DNS tab owns the mode words); the dedicated **DNS** page's card holds the mode selector and the provider presets /
+custom URL (shown for `direct-doh` only) — one machine-wide choice for every profile, stated once in the card's own subtitle ("DNS for foreign
+names while connected — one machine-wide choice for every profile (*.idnet always resolves from the mesh)") — plan #102 dropped the `#dns-mode`
+Field label twin (the select keeps `aria-label="DNS for foreign names"`); while the preset is `custom` the URL draft is validated client-side (plan #72): `validateDohUrl` flags a non-empty non-`https://` value with the `SetDns` 400 wording verbatim ("unknown DoH provider '<x>' — use cloudflare, google, adguard or an https URL") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables `#save-dns` until fixed; an empty URL defers to the server, like before (the check holds custom endpoints to https although `DohProviders.Resolve` also admits http://); under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "DoH, direct — from
-this machine's own connection". A `system` session reports `dnsMode: "system"`, `dohProvider: null`, `dohPinned: []`,
-and its dns line reads `dns: system DNS (not forwarded)` with no provider/port suffix (`dnsModeLineView` adds the
-suffix only for direct-doh). The Routing page's observation panel understands the `doh` resolver.
+this machine's own connection". A `system` session reports `dnsMode: "system"`, `dohProvider: null`, `dohPinned: []` —
+and the Connection card prints no dns line for it at all (`dnsModeLineView` returns null without DoH errors). The Routing page's observation panel understands the `doh` resolver.
 
 # Verification
 

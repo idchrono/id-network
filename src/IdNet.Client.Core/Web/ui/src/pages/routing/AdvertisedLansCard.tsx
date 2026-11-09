@@ -16,9 +16,7 @@ export default function AdvertisedLansCard() {
       field="advertisedSubnets"
       dirtyKey="advertisedLans"
       summaryNoun="advertised LANs"
-      title="Advertised LANs"
       applyKind="re-register"
-      headHint="CIDRs this device's exit node can reach — other mesh devices route to them through here (plan: exit-node-lan-access)"
       saveId="save-advertised-subnets"
       savedToast="advertised LANs saved — peers pick them up at the next re-registration" // captured into Register on (re)connect, not pushed live in v1
       patch={(advertisedSubnets) => ({ advertisedSubnets })}

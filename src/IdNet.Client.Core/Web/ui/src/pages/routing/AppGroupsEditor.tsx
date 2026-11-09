@@ -196,7 +196,7 @@ export default function AppGroupsEditor() {
           />{" "}
           on
         </SettingLine>
-        <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device — ahead of the domain rules</span>
+        <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device</span>
       </SectionHead>
       {!s.appRulesEnabled && (
         <p id="app-rules-off" className="dim hint">

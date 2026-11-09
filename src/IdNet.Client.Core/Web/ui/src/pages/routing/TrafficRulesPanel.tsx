@@ -61,9 +61,7 @@ function TrafficRulesBar() {
             </Button>
           </>
         }
-      >
-        <span className="dim">app rules first, then the domain rules — the rest goes to the target picked on the Connection page</span>
-      </SectionHead>
+      />
       {/* plan #74: the Mesh-only block is a visible line under the bar, not only the tooltip (the tooltip stays) */}
       {s.mesh && (
         <p id="save-traffic-rules-reason" className="dim hint">
@@ -123,7 +121,7 @@ function TrafficRulesHint() {
       least one rule exists), tried in table order — the first match sends the traffic through its group's exit-node or, with “this
       device”, out your own internet; a gateway that is offline simply never matches. Rules are collected into named groups (one name +
       ONE exit-node per group, e.g. “Youtube Video”); deleting a group deletes its rules (or, for an app group, its apps) with it.
-      Unmatched traffic goes to the target picked on the Connection page (auto, a node, or this device). Each section and each group has
+      Each section and each group has
       its own “on” switch: switched off, it keeps its apps or rules — stored and editable — but none of them apply until it is switched
       back on and saved.{" "}
       {p.linux ? (

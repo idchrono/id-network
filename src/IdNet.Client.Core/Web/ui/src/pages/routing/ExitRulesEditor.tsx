@@ -165,10 +165,7 @@ export default function ExitRulesEditor() {
           />{" "}
           on <ApplyBadge kind="live" />
         </SettingLine>
-        <span className="dim">
-          Per-domain exit-node routing — regex rules (first matching rule wins); unmatched traffic goes to the target picked
-          on the Connection page
-        </span>
+        <span className="dim">Per-domain exit-node routing — regex rules (first matching rule wins)</span>
       </SectionHead>
 
       {!s.domainOn && (
@@ -178,7 +175,7 @@ export default function ExitRulesEditor() {
       )}
 
       <TableWrap>
-        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, "exit node", ""]}>
+        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, <Th className="er-gw-col">exit node</Th>, ""]}>
           {ruleRows}
         </Table>
       </TableWrap>

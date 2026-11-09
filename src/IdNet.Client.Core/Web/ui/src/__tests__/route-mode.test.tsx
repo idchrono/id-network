@@ -337,7 +337,10 @@ describe("exit-node target picker", () => {
       expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy(); // the bar sits above the card — the status still follows the select
     }
     const hint = [...settings.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
-    expect(hint?.parentElement?.textContent).toContain("everything else goes to the target picked here");
+    // plan #102 dedupe: the card's hint is a one-liner pointing at the owner of the full explanation + its own apply semantics
+    expect(hint?.parentElement?.textContent).toContain("the whole explanation lives on Routing → Traffic rules");
+    expect(hint?.parentElement?.textContent).toContain("a live session switches right away");
+    expect(hint?.parentElement?.textContent).not.toContain("auto (the first available exit-node), a mesh exit-node"); // the retired order paragraph
   });
 
   it("a host with neither per-destination routing nor an app list has no 'this device' target", async () => {
@@ -423,6 +426,11 @@ describe("Routing page gating", () => {
     expect(panel.textContent).toContain("Traffic rules apply in Full tunnel");
     expect(panel.textContent).toContain("App rules come first");
     expect(panel.textContent).toContain("Then the domain rules");
+    // plan #102 dedupe: where the default lives is named once in the viewport — the read-only mirror's label;
+    // and the priority sentence survives once, in this Hint (not the bar/section subtitles)
+    expect(panel.textContent!.match(/picked on the Connection page/g)).toHaveLength(1);
+    expect(panel.textContent!.match(/App rules come first/g)).toHaveLength(1);
+    expect(panel.textContent).not.toContain("ahead of the domain rules");
   });
 
   it.each([
@@ -454,7 +462,7 @@ describe("Routing page gating", () => {
     expect(target.compareDocumentPosition(domainHead) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.title).toBe("auto — the first available exit-node");
-    expect(c.querySelector("#traffic-rules-bar")!.textContent).toContain("app rules first, then the domain rules");
+    expect(c.querySelector("#traffic-rules-bar")!.textContent).not.toContain("first, then the domain rules"); // plan #102 dedupe: no facts ride the bar
   });
 
   it("mesh: everything disabled with the one page-level mesh-only banner (app groups and DNS observation included)", async () => {

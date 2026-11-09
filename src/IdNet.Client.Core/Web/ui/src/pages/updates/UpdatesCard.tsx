@@ -121,9 +121,11 @@ export default function UpdatesCard() {
             </>
           }
         >
-          <span className="dim mono">
-            this build v{u?.currentVersion || "?"} · source latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}
-          </span>
+          {/* plan #102 dedupe: no "this build vY" (the header #ver names the running build once); "source latest" only when it would not
+              re-print the summary's version — while the offer IS the source's latest, the summary already names it */}
+          {!(available && u?.version && u.version === u.latestVersion) && (
+            <span className="dim mono">source latest {u?.latestVersion ? "v" + u.latestVersion : "unknown"}</span>
+          )}
         </SectionHead>
         {/* rendered only for the error state (plan #92 dedupe) — the summary line already states the other two */}
         {u?.state === "error" && (

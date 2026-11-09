@@ -4,8 +4,9 @@
 // routing (platform.localExit) or a per-app tunnel (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
 // live-selected (POST /api/gateway/select) when a Full-tunnel session runs; a host that bakes the tunnel's shape at connect answers
-// "applies at the next connect" instead (the select thunk toasts that). Mesh only — no line, the dim hint instead. The full
-// explanation lives in a collapsed Hint, not inline.
+// "applies at the next connect" instead (the select thunk toasts that). Mesh only — no line, the dim hint instead. A collapsed Hint carries
+// the one-liner pointing at Routing → Traffic rules — that card's Hint owns the full explanation (plan #102 dedupe), plus this pick's own
+// apply semantics (stored + live switch).
 // Plan exit-node-picker-in-connection-card: this was the separate Exit Node card (a section.card-block with its own .net-head and "Exit Node"
 // h2, pinned to column 2 of the wide grid), then a single .conn-settings line. Plan #74 (dedupe-hints-glossary-hierarchy) splits the one
 // component in two by its `part` prop, mounted and memo()'d separately: "picker" is the label.conn-setting "Exit node" row wrapping
@@ -125,10 +126,9 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
         </EmptyState>
       )}
       <Hint>
-        Full tunnel decides in a fixed order (Routing → Traffic rules): an app in an app group sends all its traffic the group's way — through its
-        exit-node or straight out this device; otherwise a matching domain rule sends it through that rule's exit-node or straight out this device;
-        everything else goes to the target picked here — auto (the first available exit-node), a mesh exit-node, or this device's own internet (direct).
-        The pick is stored and also used by the next connect; a live session switches right away.
+        Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
+        explanation lives on Routing → Traffic rules. The pick is stored and also used by the next connect; a live
+        session switches right away.
       </Hint>
     </>
   );

@@ -518,29 +518,24 @@ describe("captured domains: ruled badge + sort", () => {
 });
 
 describe("dnsModeLineView", () => {
-  it("hides without a reported mode", () => {
+  // plan #102 dedupe: the line is the DoH warning only — the DNS tab owns the mode/provider words (its plan #92 tests left with them)
+  it("hidden while no DoH errors are reported — mode, provider, pins and port print nowhere here (the parameter type no longer even carries them)", () => {
     expect(dnsModeLineView(null)).toBeNull();
-    expect(dnsModeLineView({ dnsMode: null })).toBeNull();
+    expect(dnsModeLineView({})).toBeNull();
+    expect(dnsModeLineView({ doH: { errorCount: 0 } })).toBeNull();
+    expect(dnsModeLineView({ doH: null })).toBeNull();
   });
 
-  it("appends provider, pins and port for the DoH modes", () => {
-    expect(dnsModeLineView({ dnsMode: "direct-doh", dohProvider: "cloudflare", dohPinned: ["1.1.1.1"], port: 5353 })?.text).toBe(
-      "dns: DoH direct (this machine's connection) · cloudflare (1.1.1.1) · resolver :5353",
-    );
-  });
-
-  it("system mode: labelled as not forwarded, never a provider suffix", () => {
-    expect(dnsModeLineView({ dnsMode: "system", dohProvider: null, dohPinned: [], port: 5353 })).toEqual({
-      text: "dns: system DNS (not forwarded)",
-      warn: false,
+  it("a DoH error is the only content: count + last message, warn set regardless of the error's age", () => {
+    expect(dnsModeLineView({ doH: { errorCount: 2, lastErrorMessage: "timeout" } })).toEqual({
+      text: "dns: 2 DoH error(s), last: timeout",
+      warn: true,
     });
-    // even a stray provider is not shown — the suffix belongs to the DoH modes only
-    expect(dnsModeLineView({ dnsMode: "system", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: system DNS (not forwarded)");
-  });
-
-  it("removed mode names (plan dns-two-mode-unification) fall back to the raw wire name, never a provider suffix", () => {
-    expect(dnsModeLineView({ dnsMode: "tunnel-doh", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: tunnel-doh");
-    expect(dnsModeLineView({ dnsMode: "gateway", dohProvider: "cloudflare", port: 5353 })?.text).toBe("dns: gateway");
+    // the retired 60 s recency gate: the view no longer even reads lastErrorAtUtc — any error count warns (it resets with the session)
+    expect(dnsModeLineView({ doH: { errorCount: 1 } })).toEqual({
+      text: "dns: 1 DoH error(s), last: ?",
+      warn: true,
+    });
   });
 });
 

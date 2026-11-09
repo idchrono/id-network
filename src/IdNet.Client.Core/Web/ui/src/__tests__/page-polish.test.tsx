@@ -103,9 +103,12 @@ describe("firewall peer helpers", () => {
     const root = view.container;
     const rows = () => [...root.querySelectorAll("#peers tbody td.name")].map((td) => td.textContent);
     expect(rows()).toHaveLength(4);
+    // plan #102 dedupe (AC7): name + dim dns suffix in ONE cell — suffix beyond the name, full dns name when not a prefix, bare name without one
+    expect(rows()).toEqual(["zeta", "Alpha.idnet", "beta box.idnet", "dd44…"]);
+    expect(root.querySelectorAll("#peers thead th").length).toBe(5); // the "dns name" column is gone
     const chip = (label: string) => [...root.querySelectorAll("#page-firewall button.chip")].find((b) => (b.textContent ?? "").trim() === label) as HTMLButtonElement;
     act(() => chip("blocked").click());
-    expect(rows()).toEqual(["Alpha"]);
+    expect(rows()).toEqual(["Alpha.idnet"]); // plan #102: one name cell — the dns name's part beyond the name rides it (no "dns name" column)
     act(() => chip("online first").click());
     fireEvent.change(root.querySelector("#peer-search")!, { target: { value: "zzz" } });
     expect(root.querySelector("#peers-none-shown")).not.toBeNull();
@@ -229,6 +232,12 @@ describe("updates card disclosure", () => {
     expect(det.open).toBe(false); // collapsed by default (content diet)
     expect(det.querySelector("summary")?.textContent).toBe("updates: up to date");
     expect(root.querySelector("#auto-update-toggle")).not.toBeNull(); // closed <details> keeps children in the DOM
+    // plan #102 dedupe: up to date — the body states the source's version once, and never re-prints the build ("this build" is gone; the header #ver owns it)
+    act(() => {
+      det.open = true;
+    });
+    expect(det.querySelector("span.dim.mono")?.textContent).toBe("source latest v1.0");
+    expect(det.textContent).not.toContain("this build");
   });
 
   it("the summary shows an available update version", async () => {
@@ -236,6 +245,13 @@ describe("updates card disclosure", () => {
     const { view } = await renderAuthed();
     await settle();
     expect(view.container.querySelector("#updates-card summary")?.textContent).toContain("update available v2.0");
+    // plan #102 dedupe: the offer being the source's latest — the summary names that version once; the body repeats nothing
+    const det = view.container.querySelector("#updates-card details") as HTMLDetailsElement;
+    act(() => {
+      det.open = true;
+    });
+    expect(det.textContent).not.toContain("source latest");
+    expect(det.textContent).not.toContain("this build");
   });
 
   it("plan #90 correction: exactly one apply button — the details-head #run-update next to #check-update; the summary-row CTA is gone", async () => {

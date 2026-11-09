@@ -129,7 +129,8 @@ describe("Traffic rules → app groups: capability gating", () => {
     const panel = c.querySelector("#routing-panel-rules")!;
     expect(panel.textContent).not.toMatch(banned);
     expect(c.querySelector("#app-groups-editor h3")!.textContent).toMatch(/^App rules/);
-    expect(c.querySelector("#traffic-rules-bar")!.textContent).toContain("app rules first, then the domain rules");
+    // plan #102 dedupe: the bar carries no subtitle — the priority sentence lives once, in the sub-tab's Hint
+    expect(c.querySelector("#traffic-rules-bar")!.textContent).not.toContain("first, then the domain rules");
     expect(panel.textContent).toContain("App rules come first");
   });
 

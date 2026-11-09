@@ -780,19 +780,14 @@ export function dnsObsView(
 
 export type DnsModeLineView = { text: string; warn: boolean } | null;
 
-// The Connection card's DNS line: the session's EFFECTIVE mode, the DoH provider and its pinned addresses, and the provider's error-only stats when it has failed. Ported from renderDnsModeLine.
-export function dnsModeLineView(d: { dnsMode?: string | null; dohProvider?: string | null; dohPinned?: string[] | null; port?: number | null; doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null } | null | undefined): DnsModeLineView {
-  if (!d || !d.dnsMode) return null; // hidden — no session / resolver not reporting its mode yet
-  const label: Record<string, string> = { "direct-doh": "DoH direct (this machine's connection)", system: "system DNS (not forwarded)" };
-  let text = `dns: ${label[d.dnsMode] || d.dnsMode}`;
-  if (d.dnsMode === "direct-doh" && d.dohProvider) {
-    // the provider suffix belongs to direct-doh only — system carries no provider
-    text += ` · ${d.dohProvider}` + ((d.dohPinned || []).length ? ` (${(d.dohPinned || []).join(", ")})` : "") + ` · resolver :${d.port}`;
-    if (d.doH && (d.doH.errorCount || 0) > 0)
-      text += ` · ${d.doH.errorCount} DoH error(s), last: ${d.doH.lastErrorMessage || "?"}`;
-  }
-  const warn = !!(d.doH && (d.doH.errorCount || 0) > 0 && d.doH.lastErrorAtUtc && Date.now() - new Date(d.doH.lastErrorAtUtc).getTime() < 60000);
-  return { text, warn };
+// The Connection card's DNS line (plan #102 dedupe): the DoH WARNING only — while the resolver reports no DoH errors there is no line,
+// the DNS tab owns the mode/provider words. When errors exist: count + last message, warn always set (the retired 60 s recency gate
+// hid a still-failing resolver; errorCount only resets with the session). Ported from renderDnsModeLine, halved here.
+export function dnsModeLineView(d: { doH?: { errorCount?: number | null; lastErrorMessage?: string | null } | null } | null | undefined): DnsModeLineView {
+  const doh = d?.doH;
+  const count = (doh?.errorCount || 0) as number;
+  if (!doh || count <= 0) return null;
+  return { text: `dns: ${count} DoH error(s), last: ${doh.lastErrorMessage || "?"}`, warn: true };
 }
 
 // ---- rate history (the sparkline) -----------------------------------------------------------
