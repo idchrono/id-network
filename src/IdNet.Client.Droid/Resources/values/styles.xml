@@ -3,5 +3,9 @@
      from the embedding app's resolved night/light theme, and a hard-coded .Light parent kept the SPA light forever
      (device-verified 2026-10-25: cmd uimode night yes never reached matchMedia under Theme.Material.Light). -->
 <resources>
-  <style name="Shell" parent="@android:style/Theme.Material.Light.NoActionBar" />
+  <!-- windowBackground = @color/shell_bg (#105 A-1): the window carries the palette from its very first
+       frame, so the splash→WebView handover never flashes the Material grey. -->
+  <style name="Shell" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@color/shell_bg</item>
+  </style>
 </resources>

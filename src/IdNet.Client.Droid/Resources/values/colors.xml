@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shell palette (#105 A-1): the page's bg colour (client Web/ui/src/style.css: light #f4f6f8, dark #101418),
+     carried by the window itself (Shell's android:windowBackground) and by the WebView, so no frame between
+     the splash and the first SPA paint ever shows Chromium's default white or the Material grey. Keep in sync
+     with MainActivity.ShellBackground, which paints the same pair at runtime. -->
+<resources>
+  <color name="shell_bg">#f4f6f8</color>
+</resources>

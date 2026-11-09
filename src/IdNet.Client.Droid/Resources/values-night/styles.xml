@@ -2,5 +2,9 @@
 <!-- Night variant of the shell theme — with this pair the activity resolves dark when the system does, which is what
      makes prefers-color-scheme inside the WebView follow the system setting. See values/styles.xml. -->
 <resources>
-  <style name="Shell" parent="@android:style/Theme.Material.NoActionBar" />
+  <!-- windowBackground = @color/shell_bg (#105 A-1): dark from the first frame — no Material-grey flash
+       before the (dark) page paints. -->
+  <style name="Shell" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">@color/shell_bg</item>
+  </style>
 </resources>
