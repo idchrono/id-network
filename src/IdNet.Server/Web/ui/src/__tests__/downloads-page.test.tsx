@@ -595,3 +595,22 @@ function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: s
     vi.stubGlobal("fetch", wrapper);
     return { deletes, pending, gets: () => gets };
 }
+
+// Plan #103 (issue #103): the enabled tab names the artifacts dir once — the intro owns it and the empty-catalog line
+// no longer echoes it — and the "update source for clients" paragraph opens with the new fact (the manifest clients
+// read), not a paraphrase of its own heading.
+describe("downloads page — copy dedupe (plan #103)", () => {
+    it("empty catalog: the artifacts dir is named once and the update-source paragraph adds instead of restating", async () => {
+        await renderAuthed({ "/api/downloads": { enabled: true, dir: "/var/lib/idnet/downloads", versions: [] } });
+        await openTab("Downloads");
+
+        const body = document.body.textContent!;
+        expect(body).toContain("Published client artifacts from /var/lib/idnet/downloads"); // the intro keeps the path
+        expect(body.match(/\/var\/lib\/idnet\/downloads/g)!.length).toBe(1); // the empty state no longer repeats it
+
+        const paragraph = document.querySelectorAll("#dl-source p")[1]; // [0] is the "clients get:" line
+        expect(paragraph.textContent).toContain("manifest.json"); // the paragraph leads with new information
+        expect(paragraph.textContent).not.toContain("update source"); // the h3 paraphrase is gone
+        expect([...document.querySelectorAll("h3")].some((h) => h.textContent === "update source for clients")).toBe(true); // the heading owns the phrase
+    });
+});

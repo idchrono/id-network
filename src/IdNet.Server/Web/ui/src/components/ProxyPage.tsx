@@ -13,6 +13,8 @@
 // block — the restriction now sits right next to the listener lines it qualifies.
 // Plan #92 deduped the page: the port captions no longer repeat the listener endpoint (status line = live truth, connection
 // string = copyable form), and the #proxy-once panel keeps only the hash sentence — the reset hint stays solely on #proxy-pw-hint.
+// Plan #103 finished that sweep on the intro: the stale "on the server's mesh IP" fragment (#84 moved the fact) and the
+// Basic-auth half-sentence (#220's line owns it) are gone — one sentence, one owner.
 import { useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
@@ -190,10 +192,11 @@ export default function ProxyPage() {
     return (
         <Card page>
             <h2>proxy</h2>
-            <p>
-                A SOCKS5 and an HTTP proxy on the server's mesh IP: mesh devices reach the public internet through the
-                server without switching their exit node. Both share one username and password (HTTP via Basic auth), and
-                admit only the devices allowed below. Use <code>socks5h://</code> so names
+            {/* plan #103: the intro says what the proxies are and how to point at them; the Basic-auth fact reads once on
+                its own line under the connection strings, the mesh-only fact once on #proxy-overlay-note below. */}
+            <p id="proxy-intro">
+                A SOCKS5 and an HTTP proxy: mesh devices reach the public internet through the
+                server without switching their exit node. Both admit only the devices allowed below. Use <code>socks5h://</code> so names
                 resolve on the server; for HTTP set <code>http_proxy</code>/<code>https_proxy</code>.
             </p>
             <div id="proxy-status" className={st.state === "unavailable" ? "warn" : "dim"}>

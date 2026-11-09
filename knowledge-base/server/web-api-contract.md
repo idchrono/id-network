@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T01:44:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T04:46:00+05:00 }
 sources:
+  - id: plan-103-dedupe-server-ui-copy
+    resource: https://github.com/idchrono/id-network/issues/103
+    title: "Server web UI dedupe: proxy intro without Basic-auth/mesh-IP fragments, one devices-tab CTA per state, Backups tooltips action-only, downloads dir named once"
   - id: plan-server-ux-dedupe-round2
     resource: https://github.com/idchrono/id-network/issues/92
     title: "Web UI audit fixes (UI-side only): Proxy tab prints each endpoint twice (status line + connection string) and the password-reset sentence once on #proxy-pw-hint"
@@ -418,7 +421,9 @@ transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for of
 seen (`lastSeenUtc == null`, offline, not revoked) reads **waiting to join** (a Badge beside the status dot) instead of
 "offline" — added but never connected is a different state with a different next step — the wording never claiming the
 one-time join link still works (plan #82). The zero-device empty state is a sentence plus the **+ add device** button
-itself, not a pointer at the head button (plan #82). Since plan #83 the table carries a toolbar — a search box (a
+itself, not a pointer at the head button (plan #82). Plan [#103](https://github.com/idchrono/id-network/issues/103) made it
+the tab's **only** one — while there are no non-revoked devices to list the head's own **+ add device** button hides, and it
+returns the moment the network has a device. Since plan #83 the table carries a toolbar — a search box (a
 case-insensitive name or overlay-IP fragment, filtered client-side; a search matching nothing reads "no devices match
 the search", distinct from the zero-device state) and an **online first** toggle (default on: online → waiting to
 join → offline, stable, so creation order survives inside each group; off restores plain creation order) — the overlay
@@ -626,7 +631,9 @@ restriction moved out of the intro paragraph to sit directly above the per-proto
 also cut the duplicated endpoint: the port fields' captions are the plain labels `SOCKS5 port` / `HTTP port` (the old
 `#proxy-socks-endpoint` / `#proxy-http-endpoint` spans are gone), so an endpoint appears exactly twice on the page — its
 `#proxy-status-<protocol>` line and its `#proxy-conn` / `#proxy-http-hint` string (the unbound placeholder likewise twice,
-on the two env-var lines).
+on the two env-var lines). Plan [#103](https://github.com/idchrono/id-network/issues/103) finished the intro: `#proxy-intro`
+says what the proxies are and how to point at them — the mesh-IP fragment and the shared-credentials Basic-auth
+half-sentence are gone, leaving `#proxy-overlay-note` and the line under the env-var hints as their facts' only renders.
 
 ### Downloads — read the catalog + publish/roll back releases
 

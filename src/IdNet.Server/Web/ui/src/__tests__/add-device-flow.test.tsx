@@ -67,7 +67,11 @@ async function openAddDeviceCard(
     const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
     if (!tab) throw new Error("the Devices tab is missing from the tab bar");
     fireEvent.click(tab);
-    fireEvent.click(document.querySelector<HTMLButtonElement>("#add-device")!);
+    // Plan #103: with the default zero-device table the tab's one "+ add device" CTA is the empty state's;
+    // the head button appears only once the network has a device.
+    const cta = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "+ add device");
+    if (!cta) throw new Error("the zero-device empty state offers no + add device CTA");
+    fireEvent.click(cta);
     fireEvent.change(document.querySelector<HTMLInputElement>("#modal-card input")!, { target: { value: "phone" } });
     return { posts, resolveNext, fetch: base };
 }
