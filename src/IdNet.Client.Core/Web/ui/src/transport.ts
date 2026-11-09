@@ -113,3 +113,47 @@ class BridgeEventStream implements EventStream {
     if (type === "error") this._onerror?.();
   }
 }
+
+// Download bridge (spec #99): a tap on <a download> over a blob: URL is silently dropped by this WebView — the shell
+// installs no DownloadListener, and even one couldn't fetch blob:. In native mode exports therefore hand their bytes
+// to the shell as tiny intercepted GETs, same es-open/es-close shape and for the same reasons: query-string only
+// because the request-body channel is unreliable on this WebView build (task-04 gotcha 3), and chunked so a single
+// request URL stays under the WebView/interceptor URL caps (48 KiB bytes → 64 KiB base64 before % escaping).
+// Session: dl-open → dl-chunk×N (seq 0..N-1) → dl-commit carrying N; the native side validates seq === received
+// count, so an empty payload still runs open→commit(seq=0); any break best-effort dl-aborts the session.
+
+const DL_CHUNK = 49152; // 48 KiB of bytes per dl-chunk — URL-size math above
+
+// btoa over a binary string built in slices: spreading a whole 48 KiB chunk into String.fromCharCode(...) would
+// blow the engine's max-argument-count, so feed it 8 KiB at a time.
+function toBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  return btoa(bin);
+}
+
+/** Save a generated file through the native shell's save path; returns false in non-native mode — where browser
+ *  downloads work — so callers keep their existing `<a download>` anchor path untouched. Resolves true only after
+ *  the shell committed the full byte stream; a mid-sequence failure fires dl-abort and rejects (callers already
+ *  toast "download failed: …"). */
+export async function downloadBlob(fileName: string, mimeType: string, data: Blob | ArrayBuffer): Promise<boolean> {
+  if (!isNativeMode()) return false;
+  const bytes = new Uint8Array(data instanceof Blob ? await data.arrayBuffer() : data);
+  const id = ++seq; // the bridge's existing counter: ids stay unique across every bridge call on the page
+  const call = async (url: string) => {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(`${url.split("?")[0]} -> HTTP ${res.status}`);
+  };
+  try {
+    await call(`/__idnet/dl-open?id=${id}&name=${encodeURIComponent(fileName)}&mime=${encodeURIComponent(mimeType)}`);
+    let chunks = 0;
+    for (let off = 0; off < bytes.length; off += DL_CHUNK, chunks++) {
+      await call(`/__idnet/dl-chunk?id=${id}&seq=${chunks}&b64=${encodeURIComponent(toBase64(bytes.subarray(off, off + DL_CHUNK)))}`);
+    }
+    await call(`/__idnet/dl-commit?id=${id}&seq=${chunks}`); // chunks = total count; 0 for an empty payload (native checks seq === received)
+  } catch (e) {
+    void fetch(`/__idnet/dl-abort?id=${id}`).catch(() => {}); // best-effort — an abort failure must never mask the original error
+    throw e;
+  }
+  return true;
+}

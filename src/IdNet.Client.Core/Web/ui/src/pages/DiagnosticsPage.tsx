@@ -1,5 +1,6 @@
 // The Diagnostics page (plan diagnostics-doctor-page task 08): one "Run diagnostics" button over the layer-ordered doctor
-// checklist. On mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
+// checklist, plus a "download report" action saving the report as shown (spec #99: bridge first, anchor in browsers). On
+// mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
 // and waits for the full report (the server bounds it at ~20 s). The Connection hero can also start one through
 // diagRunRequested (plan 72-state-to-action task 01) — this page consumes that flag when it becomes visible.
 // Live progress rides the shared SSE channel as tiny
@@ -11,6 +12,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Button, Badge, EmptyState, Hint, Section, SectionHead, Spinner } from "@idnet/ui";
 import { useClient } from "../client";
 import { useStore } from "../store";
+import { downloadBlob } from "../transport";
 import type { DiagRunReport } from "../types";
 import { fmtTime } from "../utils";
 import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
@@ -20,6 +22,7 @@ type LastResponse = Partial<DiagRunReport> & { never?: boolean };
 
 const POLL_MS = 1000; // how often a foreign run re-checks GET /api/diag/last for the finished report
 const GIVE_UP_MS = 60_000;// well past the runner's ~20 s global cap: if no new report shows up, stop polling (lost run)
+const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // the kit LogManagement's download-stamp shape
 
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const { d, api, toast } = useClient();
@@ -85,6 +88,28 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     }
   }, [api, d, toast, applyReport]);
 
+  // "download report" (spec #99): the SAME report state the checklist renders, as pretty-printed JSON. Bridge first —
+  // the Android WebView drops blob: anchor clicks — with the object-URL anchor for browsers, exactly the kit
+  // LogManagement's download shape; a broken bridge toasts once, since the anchor would die in the WebView anyway.
+  const downloadReport = useCallback(async () => {
+    if (!report) return;
+    const fileName = `idnet-diagnostics-${stamp()}.json`;
+    const blob = new Blob([JSON.stringify(report, null, 2)], { type: "application/json" });
+    try {
+      if (await downloadBlob(fileName, "application/json", blob)) return; // native shell took the bytes — no anchor
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast(`download failed: ${(e as Error).message}`, true);
+    }
+  }, [report, toast]);
+
   // The hero's "Run diagnostics" navigated here (plan 72-state-to-action task 01): consume the one-shot flag on becoming
   // visible and start the existing run — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked.
   useEffect(() => {
@@ -99,10 +124,17 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
         <SectionHead
           title="Diagnostics"
           actions={
-            <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
-              {running && <Spinner />}
-              {running ? "running…" : "Run diagnostics"}
-            </Button>
+            <>
+              {report && (
+                <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
+                  download report
+                </Button>
+              )}
+              <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
+                {running && <Spinner />}
+                {running ? "running…" : "Run diagnostics"}
+              </Button>
+            </>
           }
         />
         {!report && running && Object.keys(live).length > 0 && (

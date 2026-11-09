@@ -7,6 +7,7 @@ import { ApplyBadge, Badge, Button, EmptyState, Hint, Input, Section, SectionHea
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
+import { downloadBlob, isNativeMode } from "../../transport";
 import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 
@@ -88,18 +89,28 @@ export default function CaptureTable() {
 
   // The export of the CURRENT filter of the captured list (plan #74 approach 7): one line per member
   // `domain<TAB>count<TAB>suggestedPattern` with a `# family<TAB>family pattern` header line — drop the # lines and the rest
-  // is clean TSV. Object URL + anchor click, exactly the kit LogManagement's downloads do. Purely local and writes nothing,
-  // so it is NOT gated by `inert` — only by having nothing to export (nothing captured, or the filter shows nothing).
+  // is clean TSV. The bridge seam (spec #99) goes first: in the native shell downloadBlob streams those bytes to the shell —
+  // that WebView silently drops blob: anchor clicks — while a browser (isNativeMode() false, exactly what downloadBlob
+  // answers false to) runs the anchor dance below synchronously, exactly as it always did (object URL + click + revoke,
+  // like the kit LogManagement's downloads). A bridge FAILURE only toasts once: the seam already aborted the half-saved
+  // session, and an anchor retry must never add a second save. Purely local and writes nothing, so it is NOT gated by
+  // `inert` — only by having nothing to export (nothing captured, or the filter shows nothing).
   const exportCaptured = (): void => {
     const lines: string[] = [];
     for (const { fam, shown } of fams) {
       lines.push(`# ${fam.key}\t${fam.pattern}`);
       for (const dd of shown) lines.push(`${dd.domain}\t${String(dd.count)}\t${dd.suggestedPattern}`);
     }
-    const url = URL.createObjectURL(new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" }));
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "text/plain;charset=utf-8" });
+    const fileName = `idnet-captured-${stamp()}.txt`;
+    if (isNativeMode()) {
+      void downloadBlob(fileName, "text/plain;charset=utf-8", blob).catch((e) => toast(`download failed: ${(e as Error).message}`, true));
+      return; // the bridge owns the save from here — the anchor dance below is browser-only
+    }
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `idnet-captured-${stamp()}.txt`;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     a.remove();

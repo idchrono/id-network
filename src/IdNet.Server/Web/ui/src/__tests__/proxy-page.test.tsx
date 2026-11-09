@@ -284,6 +284,24 @@ describe("proxy page", () => {
         expect(puts(fetchMock)).toEqual([{ port: null }]); // NaN still crosses as null (the silent keep-old-port) — the warning is what surfaces it before the click
     });
 
+    // Plan #103 (issue #103): one sentence, one owner — the intro says what the proxies are and how to point at them.
+    // The shared-credentials Basic-auth fact reads once on its own line under the connection strings (#220), the
+    // mesh-only fact once on #proxy-overlay-note (plan #84); the intro no longer repeats either.
+    it("the intro carries neither the Basic-auth nor the mesh-IP fragment — each fact sits once on its dedicated line", async () => {
+        await renderAuthed(seed);
+        await openTab("Proxy");
+
+        const intro = text("#proxy-intro");
+        expect(intro).toContain("A SOCKS5 and an HTTP proxy"); // it still says what the proxies are
+        expect(intro).toContain("Use socks5h:// so names resolve on the server"); // the usage guidance survives
+        expect(intro).not.toContain("Basic auth");
+        expect(intro).not.toMatch(/mesh IP/i); // the sentence #84 moved to #proxy-overlay-note left no copy here
+
+        const body = document.body.textContent!;
+        expect(body.match(/Basic auth/g)!.length).toBe(1); // exactly the line under the HTTP env-var hints
+        expect(body.match(/available only inside the mesh/g)!.length).toBe(1); // exactly #proxy-overlay-note
+    });
+
     it("generatePassword yields 20 url-safe characters that differ between calls", () => {
         const a = generatePassword();
         expect(a).toMatch(/^[A-Za-z0-9_-]{20}$/);

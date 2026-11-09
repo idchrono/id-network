@@ -70,7 +70,7 @@ src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client
                                  LocalTcpFlow.cs BpfDevice.cs BpfFraming.cs   # termination TCP core (two sequence spaces) + /dev/bpf WAN egress (routing-table bypass) + Ethernet frame builders/parsers + next-hop resolution
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points
-src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception, AndroidPlatform, APK update flow) — see its README.md
+src/IdNet.Client.Droid/                 # .NET for Android client — WebView shell + thin VpnService over the shared Client.Core stack (AppHost, ApiDispatcher/EventBridge interception + the Android-free DownloadBridge.cs /__idnet/dl-* blob-save store, AndroidPlatform, APK update flow) — see its README.md
 tests/IdNet.Tests/               # xUnit: unit, contract, golden-vector and in-process end-to-end tests (one *Tests.cs per area)
 scripts/
   build.sh ui-build.sh deploy-server.sh install-service-linux.sh install-service-macos.sh   # ui-build.sh: one root npm ci (workspaces) + npm run build --workspace per UI

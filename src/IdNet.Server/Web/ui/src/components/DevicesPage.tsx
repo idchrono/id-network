@@ -1,5 +1,6 @@
 // The devices tab content, extracted from App.tsx for parity with the other tabs. Holds the SectionHead (h2 + add-device
-// button), ClientsTable and — plan #84 task 07 — the per-device traffic table below it (moved off the Dashboard, so the
+// button — hidden at zero devices since plan #103, where ClientsTable's empty state carries the one CTA), ClientsTable and
+// — plan #84 task 07 — the per-device traffic table below it (moved off the Dashboard, so the
 // rows read next to the device list); the MeshAccessCard it used to end with moved to the Dashboard. AddDeviceFlow
 // opens as the kit Modal via store.openModal (plan #66 P5).
 // Traffic data comes from the same store dashboard slice DashboardPage polls every 5 s; the traffic rows themselves are
@@ -33,6 +34,9 @@ export default function DevicesPage() {
 
     const data = dash.last;
     const traffic = data?.traffic ?? { currentMonth: "", previousMonth: "", rows: [] }; // defensive: partial payloads never blank the page
+    // Plan #103: at zero devices ClientsTable's zero-device empty state carries the "+ add device" CTA (#82 item 2) —
+    // the head offers its button only while that empty state cannot, so the tab shows the CTA exactly once per state.
+    const zeroDevices = !a.store.clients.some((c) => !c.revoked);
     return (
         <section>
             {/* the server hosts exactly one network — the per-network sidebar/head (vanilla's networks list,
@@ -40,13 +44,15 @@ export default function DevicesPage() {
             <SectionHead
                 title="devices"
                 actions={
-                    <Button
-                        id="add-device"
-                        variant="primary"
-                        onClick={() => a.openModal("add-device", <AddDeviceCard />)}
-                    >
-                        + add device
-                    </Button>
+                    zeroDevices ? undefined : (
+                        <Button
+                            id="add-device"
+                            variant="primary"
+                            onClick={() => a.openModal("add-device", <AddDeviceCard />)}
+                        >
+                            + add device
+                        </Button>
+                    )
                 }
             />
             <ClientsTable />

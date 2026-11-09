@@ -209,3 +209,21 @@ describe("backups page form", () => {
         expect(writeText).toHaveBeenCalledWith("ab".repeat(32));
     });
 });
+
+// Plan #103 (issue #103): the full credential-dump warning has exactly one owner — the intro paragraph. The two
+// archive actions say only what they do in their tooltips, so the warning words appear once on the rendered page.
+describe("the credential-dump warning is said once (plan #103)", () => {
+    it("the intro holds the full warning while create-now and download tooltips say only the action", async () => {
+        await renderAuthed({ "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [FIRST] } });
+        await openTab("Backups");
+
+        expect(createBtn().getAttribute("title")).toBe("snapshot the data dir now");
+        const link = [...document.querySelectorAll<HTMLAnchorElement>(".row-actions a")].find((a) => a.textContent === "download")!;
+        if (!link) throw new Error("the archive row renders no download link");
+        expect(link.getAttribute("title")).toBe("download the archive");
+
+        const body = document.body.textContent!;
+        expect(body.match(/credential dump/g)!.length).toBe(1); // the intro's sentence — the tooltips no longer echo it
+        expect(body.match(/as a secret/g)!.length).toBe(1);
+    });
+});

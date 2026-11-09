@@ -141,9 +141,10 @@ describe("gatewayStatusLine", () => {
     expect(root.querySelector("#hero-exit")?.textContent).toBe("exit: routing via berlin (10.0.0.9)"); // the hero carries the line
     expect(root.querySelector("#gateway-status")).toBeNull(); // …and the card's #gateway-status renders nothing it would repeat
     expect(root.querySelector("#status-hero #status")?.textContent).toBe("connected"); // the ids moved into the hero
-    // the old glued #summary string is now individual chips: server · transport (configured wording, no live plane) · mode
+    // the old glued #summary string is now individual chips: server (only on a cross-profile session — plan #101 C-7) · transport
+    // (configured wording, no live plane) · mode
     expect(root.querySelector("#summary")).toBeNull();
-    expect(root.querySelector("#status-hero #chip-server")?.textContent).toBe("h:1");
+    expect(root.querySelector("#status-hero #chip-server")).toBeNull(); // this frame carries no session profile label — the table is the single server render
     expect(root.querySelector("#status-hero #hero-transport")?.textContent).toBe("udp 2");
     expect(root.querySelector("#status-hero #chip-mode")?.textContent).toContain("full tunnel");
     expect(root.querySelector("#hero-ip")?.textContent).toBe("10.0.0.5"); // the overlay IP stays on its own line, not in a chip

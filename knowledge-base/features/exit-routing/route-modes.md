@@ -6,6 +6,9 @@ tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
 generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-09T06:10:00+05:00 }
 sources:
+  - id: plan-101-connection-dedupe
+    resource: https://github.com/idchrono/id-network/issues/101
+    title: 'Client web UI: Connection screen renders facts once — the ExitNodeSetting mirror defers to the exported heroExitLine rule, so an explicit target is named by the hero sentence + the bar control only'
   - id: plan-102-ui-copy-dedupe
     resource: https://github.com/idchrono/id-network/issues/102
     title: 'Client web UI: repeated section hints, double card titles and duplicated name columns (dedupe pass)'
@@ -726,7 +729,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     fallback never reads as pending and an unsaved app-group draft never changes it. The reconnect banner reason is
     "routing mode".
   - The **target picker** (`ExitNodeSetting`, `#gateway-select`) sits in the hoisted connect bar next to the toggle ("Exit node",
-    no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card, though since plan #92 the card's `#gateway-status` renders only in the states the hero cannot show (idle, mesh-only, an explicit target) because the hero's `#hero-exit` line already names a live auto-pick — there is no separate Exit Node card, and the
+    no apply badge; plan #74 split the component by a required `part: "picker" | "status"` prop — the picker rides the bar, the status/hint lines stay in the Connection card, though since plans #92 / #101 the card's `#gateway-status` renders only while the hero prints no exit line at all — the hero names ANY live target (auto-picked or explicit) through its exported `heroExitLine` rule (connected, non-mesh-only, non-empty `gatewayStatusLine`), and the mirror imports exactly that rule — there is no separate Exit Node card, and the
     Connection page is a single column at every width, ≥1200px included). It is shown in Full tunnel, connected or not,
     and replaced by the dim mesh-only hint in the bar in Mesh only. Options: "auto (first available)", the exit-nodes (plus an offline stored one), and "this device (direct)"
     where `localTargetOffered` (`platform.localExit === true || platform.apps === true`). A stored `local` the host cannot

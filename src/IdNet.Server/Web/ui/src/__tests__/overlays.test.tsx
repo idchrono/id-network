@@ -30,10 +30,18 @@ const cardFocusables = (): HTMLElement[] =>
     [...document.querySelectorAll<HTMLElement>('#modal-card a[href], #modal-card button:not([disabled]), #modal-card input:not([disabled]):not([type="hidden"]), #modal-card select:not([disabled]), #modal-card textarea:not([disabled])')];
 
 describe("add-device modal on the kit Modal (AC1 in jsdom; dev:demo walkthrough in .tmp/smoke16)", () => {
+    // Plan #103: at zero devices (fakeServer's default table) the Devices tab offers exactly one "+ add device"
+    // CTA — ClientsTable's empty-state button, the head button is hidden — so the tests find their opener there.
+    const deviceCta = (): HTMLButtonElement => {
+        const b = [...document.querySelectorAll<HTMLButtonElement>("button")].find((x) => x.textContent === "+ add device");
+        if (!b) throw new Error("the tab offers no + add device CTA");
+        return b;
+    };
+
     it("role/aria set, focus lands on the device-name input, Tab/Shift+Tab wrap inside the card, Escape closes and returns focus", async () => {
         await renderAuthed();
         await openTab("Devices");
-        const opener = document.querySelector<HTMLButtonElement>("#add-device")!;
+        const opener = deviceCta(); // plan #103: at zero devices the empty state holds the tab's one CTA
         opener.focus();
         fireEvent.click(opener);
 
@@ -60,7 +68,7 @@ describe("add-device modal on the kit Modal (AC1 in jsdom; dev:demo walkthrough 
     it("a click on the backdrop itself closes (a click on the card does not) and focus returns to the button", async () => {
         await renderAuthed();
         await openTab("Devices");
-        const opener = document.querySelector<HTMLButtonElement>("#add-device")!;
+        const opener = deviceCta(); // plan #103: the zero-device empty state's CTA (see above)
         opener.focus();
         fireEvent.click(opener);
         fireEvent.click(document.querySelector<HTMLElement>("#modal-card")!.querySelector("p")!); // inside the card — stays open

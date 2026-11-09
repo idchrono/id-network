@@ -40,6 +40,8 @@ export interface LogManagementProps {
   logFilePrefix: string;
   /** `.gz` download name prefix → `<prefix>-<stamp>.log.gz`. */
   archiveFilePrefix: string;
+  /** Optional native-save hook; true = the host saved the file, skip the anchor click (a throw lands in the usual "download failed:" toast). */
+  saveBlob?: (fileName: string, mimeType: string, data: Blob) => Promise<boolean>;
 }
 
 const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-");
@@ -67,7 +69,7 @@ export function LogManagement(props: LogManagementProps) {
   );
 }
 
-function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefix, archiveFilePrefix }: LogManagementProps) {
+function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefix, archiveFilePrefix, saveBlob }: LogManagementProps) {
   const ask = useConfirm(); // kit Confirm: promise-based, focus starts on cancel, Escape/backdrop resolve false
   const [levelInfo, setLevelInfo] = useState<{ level: string; source: string } | null>(null);
   const [cleaning, setCleaning] = useState(false); // preview→confirm→POST round trip in flight — button disabled meanwhile
@@ -131,7 +133,8 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
   }, [apiJson, ask, toast]);
 
   // fetch → blob → object URL → programmatic click → revoke (a plain <a href> cannot carry the Bearer header); non-ok answers pass the
-  // endpoint's own {error} text through the toast.
+  // endpoint's own {error} text through the toast. A host saveBlob hook runs on the blob first: resolving true means the host took the
+  // bytes (the Android WebView drops blob: anchor clicks), so the anchor path below is skipped entirely.
   const fetchAttachment = useCallback(async (route: string, fileName: string): Promise<void> => {
     const qs = currentFilterParams();
     try {
@@ -144,7 +147,9 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
         } catch { /* non-JSON body — fall through to the status text */ }
         throw new Error(msg || "HTTP " + res.status);
       }
-      const url = URL.createObjectURL(await res.blob());
+      const blob = await res.blob();
+      if (saveBlob && (await saveBlob(fileName, blob.type || "", blob))) return;
+      const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
       a.download = fileName;
@@ -155,7 +160,7 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
     } catch (e) {
       toast(`download failed: ${(e as Error).message}`, true);
     }
-  }, [fetchBlob, toast]);
+  }, [fetchBlob, saveBlob, toast]);
 
   return (
     <div id="logs-management" className="log-mgmt">

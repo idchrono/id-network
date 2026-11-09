@@ -20,6 +20,7 @@ import { EmptyState, Hint, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, localTargetOffered, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
+import { heroExitLine } from "./StatusHero";
 import { MESH_ONLY_HINT } from "./meshOnly";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
@@ -43,10 +44,11 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
   // auto: what the live session actually picked (shared with the status hero's exit line); an explicit target: that target
   const live = target === AUTO_TARGET ? gatewayStatusLine(st) : "";
   const gatewayStatus = live || `unmatched traffic → ${unmatchedTargetLabel(target, gateways)}`;
-  // plan #92 dedupe: the hero prints gatewayStatusLine(st) itself — mirror StatusHero's visibility rule (connected, live session not
-  // mesh-only, non-empty line) and stay silent when it shows the very words this line would repeat. Everything the hero hides
-  // (idle, a mesh-only session, an explicit "unmatched traffic → …" target) keeps its single card copy.
-  const heroShowsLive = live !== "" && up && !st.meshOnly;
+  // plan #92 dedupe, fixed by plan #101 C-5: the hero prints gatewayStatusLine(st) for ANY target, so the mirror defers to the
+  // hero's own exported rule (heroExitLine — connected, live session not mesh-only, non-empty line) instead of the old
+  // auto-target-only guess that left the explicit target printed three times. Everything the hero hides
+  // (idle, a mesh-only session, a connected frame whose line is empty) keeps its single card copy.
+  const heroShowsLive = heroExitLine(st) !== "";
   // a live session that applies the pick right away: Full tunnel, not an exit node
   const liveFull = up && !st.exitNode && st.routeMode === "full";
 
@@ -107,7 +109,7 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
   return (
     <>
       {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines like #route-mode-desc.
-          The live auto-pick words ride the hero's #hero-exit when it shows them — no second copy here (plan #92 dedupe). */}
+          The hero's #hero-exit carries the exit line whenever heroExitLine shows it (any target) — no second copy here (plan #101). */}
       {!heroShowsLive && (
         <p id="gateway-status" className="dim hint mono">
           {gatewayStatus}

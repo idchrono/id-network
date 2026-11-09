@@ -3,7 +3,7 @@
 // and the page shows its empty prompt. Clicking Run disables the button for the whole in-flight POST while "diag-progress" SSE
 // frames flip per-check statuses live; and a run started ELSEWHERE (the CLI) still drives the same disabled+spinner state from
 // its progress frames alone, resolving once a poll of GET /api/diag/last sees the finished report's new runId.
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
@@ -115,5 +115,70 @@ describe("diagnostics page", () => {
     await act(async () => void (await new Promise((r) => setTimeout(r, 1400)))); // past the page's 1 s completion poll
     expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
     expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+// The "download report" action (spec #99): the report as shown, saved as JSON — bridge first, and this jsdom run is a
+// browser (no __IDNET_NATIVE__), so downloadBlob resolves false and the anchor path must produce
+// idnet-diagnostics-<stamp>.json carrying exactly the rendered report. Captured the way the capture-export tests
+// capture theirs: anchor-click spy + createObjectURL stub (jsdom ships no object URLs; the Blob reads back via FileReader).
+describe("diagnostics report download (spec #99)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks(); // the anchor-click spy
+    delete (URL as unknown as Record<string, unknown>).createObjectURL; // …and the object-URL stubs
+    delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
+  });
+
+  function stubDownload() {
+    let downloadName = "";
+    let saved: Blob | null = null;
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      downloadName = this.download;
+    });
+    (URL as unknown as Record<string, unknown>).createObjectURL = vi.fn((b: Blob) => {
+      saved = b;
+      return "blob:captured";
+    });
+    (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
+    return {
+      name: () => downloadName,
+      text: () =>
+        new Promise<string>((resolve, reject) => {
+          const fr = new FileReader();
+          fr.onload = () => resolve(String(fr.result));
+          fr.onerror = () => reject(fr.error);
+          fr.readAsText(saved!);
+        }),
+    };
+  }
+
+  it("download report anchors idnet-diagnostics-<stamp>.json whose bytes parse back to the rendered report", async () => {
+    stubServer({ "/api/diag/last": REPORT }); // the finished-report fixture the checklist test already seeds
+    const { view } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+    const dl = stubDownload();
+    fireEvent.click(root.querySelector("#diag-download")!);
+    await settle(); // the handler awaits downloadBlob's false before the anchor click fires
+
+    expect(dl.name()).toMatch(/^idnet-diagnostics-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.json$/); // the kit LogManagement's stamp shape
+    expect(JSON.parse(await dl.text())).toEqual(REPORT); // the bytes ARE the report the checklist shows
+    expect((URL as unknown as { revokeObjectURL: ReturnType<typeof vi.fn> }).revokeObjectURL).toHaveBeenCalledWith("blob:captured"); // no object URL leaks
+  });
+
+  it("no download button before any report; present once the report renders", async () => {
+    const dyn = stubDiag({ last: { never: true } });
+    const { view } = await renderAuthed();
+    await openDiagnostics(view);
+    const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
+    expect(root.querySelector("#diag-empty")).not.toBeNull();
+    expect(root.querySelector("#diag-download")).toBeNull(); // nothing to save yet — the action is simply absent
+
+    act(() => (root.querySelector("#diag-run") as HTMLButtonElement).click());
+    await dyn.releaseRun(); // POST answers REPORT2 → the checklist renders
+    await settle();
+    const btn = root.querySelector("#diag-download") as HTMLButtonElement;
+    expect(btn).not.toBeNull(); // a report now stands → download appears, armed
+    expect(btn.disabled).toBe(false);
   });
 });

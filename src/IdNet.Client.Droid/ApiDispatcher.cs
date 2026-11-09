@@ -11,6 +11,9 @@
 //     service instance can Establish()/Protect(), and connect first walks the system tunnel-consent dialog via the shell.
 //   • JSON request bodies mirror into X-Idnet-Body-B64 from the injected fetch patch because WebResourceRequest
 //     .getBody() is not reachable via JNI on this WebView build (task-04 gotcha 3); getBody stays the primary channel.
+//   • Blob downloads arrive as chunked intercepted GETs (/__idnet/dl-open|dl-chunk|dl-commit|dl-abort, issue #99): the
+//     SPA's `blob:` <a download> clicks are dropped by the WebView, so the transport pushes bytes query-base64 per chunk —
+//     the same X-Idnet-Body-B64 trick — and DownloadBridge + the task-06 save dialog turn them back into a saved file.
 //   • Every request is copied into a plain-managed snapshot inside Handle's try at entry (plan #2 V3): the Java handles behind
 //     IWebResourceRequest die when the native interception callback returns — or mid-call under rapid recreation — so
 //     nothing downstream may touch them and no individual read may throw out of the callback.
@@ -40,6 +43,10 @@ internal static class ApiDispatcher
     private static Func<Task<bool>> _ensureVpnConsent = null!;
     private static byte[]? _spaHtml;                     // bundle + injected document-start script, cached per injection set
     private static string? _startupToast;                // one-shot message handed to JoinActivity's import flow
+
+    // The download bridge is the Android-free DownloadBridge.cs (host-testable, #99); it logs through this seam because a
+    // pure file cannot call Logcat. Handle only ever runs after this type's static init, so every bridge line has a sink.
+    static ApiDispatcher() => DownloadBridge.Logger = Log;
 
     /// <summary>Wires the dispatcher once per process (the shell activity calls this before loading the page).</summary>
     public static void Init(DesktopApp app, global::Android.Content.Context context, Func<Task<bool>> ensureVpnConsent)
@@ -98,6 +105,11 @@ internal static class ApiDispatcher
             {
                 EventBridge.Close(owner, ParseId(req.Query.GetValueOrDefault("id"))); // dispose the subscription — the disconnect contract
                 return Json(ApiStatus.Ok, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
+            }
+
+            if (req.Path.StartsWith("/__idnet/dl-", StringComparison.Ordinal))
+            {
+                return Download(req); // chunked blob-download sessions — the #99 bridge contract
             }
 
             return Spa();
@@ -182,6 +194,69 @@ internal static class ApiDispatcher
 
     private static bool IsGet(string m) => string.Equals(m, "GET", StringComparison.OrdinalIgnoreCase);
     private static bool IsPost(string m) => string.Equals(m, "POST", StringComparison.OrdinalIgnoreCase);
+
+    // ---- download bridge: /__idnet/dl-* chunked sessions (issue #99) ---------------------------------------------
+
+    /// <summary>The native half of the blob-download contract (canonical text in the #99 task file — task 01's transport
+    /// ships against the same wording): open/chunk/commit/abort, bytes riding the query string base64 per chunk because
+    /// intercepted request bodies are unreliable on this WebView build (task-04 gotcha 3). All state lives in the pure,
+    /// host-tested <see cref="DownloadBridge"/>; this half only reads query params off the managed snapshot — never a
+    /// live Java handle — decodes chunks inside Handle's try (a corrupt one aborts its session so the sequence can't
+    /// half-apply) and answers through the ordinary Json path, so nothing new may throw out of the interceptor.</summary>
+    private static WebResourceResponse Download(RequestSnapshot req)
+    {
+        if (!int.TryParse(req.Query.GetValueOrDefault("id"), out var id))
+        {
+            return DlError("id must be an integer");
+        }
+
+        switch (req.Path)
+        {
+            case "/__idnet/dl-open":
+                {
+                    var error = DownloadBridge.Open(id, req.Query.GetValueOrDefault("name"), req.Query.GetValueOrDefault("mime"));
+                    return error is null ? DlOk() : DlError(error);
+                }
+            case "/__idnet/dl-chunk":
+                {
+                    if (!int.TryParse(req.Query.GetValueOrDefault("seq"), out var seq))
+                    {
+                        return DlError("seq must be an integer");
+                    }
+                    byte[] chunk;
+                    try
+                    {
+                        chunk = Convert.FromBase64String(req.Query.GetValueOrDefault("b64") ?? "");
+                    }
+                    catch (FormatException)
+                    {
+                        DownloadBridge.Abort(id); // the sequence can't continue from an unknown state — start over
+                        return DlError("b64 is not valid base64");
+                    }
+                    var error = DownloadBridge.Append(id, seq, chunk);
+                    return error is null ? DlOk() : DlError(error);
+                }
+            case "/__idnet/dl-commit":
+                {
+                    if (!int.TryParse(req.Query.GetValueOrDefault("seq"), out var seq))
+                    {
+                        return DlError("seq must be an integer");
+                    }
+                    return DownloadBridge.Commit(id, seq)
+                        ? DlOk()
+                        : DlError($"session {id} is not open or received a different number of chunks than seq");
+                }
+            case "/__idnet/dl-abort":
+                DownloadBridge.Abort(id); // idempotent: discarding what is already gone is not an error
+                return DlOk();
+            default:
+                return Json(ApiStatus.NotFound, JsonSerializer.SerializeToUtf8Bytes(new { error = $"no route GET {req.Path}" }, ApiJson.Options));
+        }
+    }
+
+    private static WebResourceResponse DlOk() => Json(ApiStatus.Ok, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
+
+    private static WebResourceResponse DlError(string error) => Json(ApiStatus.BadRequest, JsonSerializer.SerializeToUtf8Bytes(new { error }, ApiJson.Options));
 
     // ---- tunnel lifecycle: consent + service handoff ----------------------------------------------------------
 

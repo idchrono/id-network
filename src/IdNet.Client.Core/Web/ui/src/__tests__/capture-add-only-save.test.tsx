@@ -4,15 +4,30 @@
 // lost, and the added row becomes a SAVED rule (its server-minted id known, so the later full save re-writes it instead
 // of re-minting it). Both states of the criterion: a dirty draft (the trap) and a clean draft (add persists, selection
 // clears). Driven through the real App against a stateful /api/routing that mints rule ids the way RoutingApi does.
-// A second describe covers the Capture section's "export" button (plan #74): the client-side .txt of the CURRENT FILTER.
+// A second describe covers the Capture section's "export" button (plan #74): the client-side .txt of the CURRENT FILTER,
+// over the anchor path in browsers and — spec #99 — over the /__idnet/dl-* bridge in the native shell.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
+
+// jsdom's Blob has no arrayBuffer() — downloadBlob reads the export's bytes through it, so give it the FileReader
+// stand-in download-bridge.test.tsx uses (every real browser and WebView has the real method).
+if (typeof Blob.prototype.arrayBuffer !== "function") {
+  Blob.prototype.arrayBuffer = function (this: Blob): Promise<ArrayBuffer> {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(r.result as ArrayBuffer);
+      r.onerror = () => reject(r.error);
+      r.readAsArrayBuffer(this);
+    });
+  };
+}
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.restoreAllMocks(); // the export tests' anchor-click spy
+  delete (window as unknown as Record<string, unknown>).__IDNET_NATIVE__; // …and the export test's native-shell flag
   delete (URL as unknown as Record<string, unknown>).createObjectURL; // …and their object-URL stubs (jsdom ships none)
   delete (URL as unknown as Record<string, unknown>).revokeObjectURL;
   document.body.innerHTML = ""; // toasts / modals rendered outside the container go too
@@ -206,6 +221,8 @@ describe("Capture → export of the captured list (plan #74)", () => {
     (URL as unknown as Record<string, unknown>).revokeObjectURL = vi.fn();
     return {
       name: () => downloadName,
+      bytes: () =>
+        saved!.arrayBuffer().then((a) => new Uint8Array(a)), // the exact bytes the anchor path saved (native-case comparison)
       text: () =>
         new Promise<string>((resolve, reject) => {
           const fr = new FileReader();
@@ -237,6 +254,36 @@ describe("Capture → export of the captured list (plan #74)", () => {
     const text = await dl.text();
     expect(text).toContain("x.example.com\t3\t");
     expect(text).not.toContain("other.io");
+  });
+
+  // The same export inside the native shell (spec #99): that WebView silently drops blob: anchor clicks, so the bytes
+  // must reach the shell over the /__idnet/dl-* bridge instead — while the anchor dance (createObjectURL included) is
+  // skipped whole. Run against the browser step so the comparison is literal: same click, same table, byte-for-byte.
+  it("native mode: export streams idnet-captured-<stamp>.txt over the dl-* bridge — byte-identical to the anchor file, zero object URLs", async () => {
+    const c = await openCapture(CAPTURED);
+    const dl = stubDownload();
+    fireEvent.click(c.querySelector("#capture-export")!); // browser step first: its anchor file is the byte reference
+    const browserBytes = await dl.bytes();
+    const fetchMock = vi.mocked(fetch);
+    expect(fetchMock.mock.calls.filter(([p]) => String(p).startsWith("/__idnet/"))).toEqual([]); // …and it touched no bridge
+
+    (window as unknown as Record<string, unknown>).__IDNET_NATIVE__ = true; // the shell's document-start flag, as native-mode.test.tsx sets it
+    fireEvent.click(c.querySelector("#capture-export")!);
+    await settle(); // let the arrayBuffer → open → chunk → commit chain land through the stubbed fetch (stubServer answers /__idnet/* like stubNativeHost does)
+
+    const bridge = fetchMock.mock.calls.map(([p]) => String(p)).filter((p) => p.startsWith("/__idnet/"));
+    const pathOf = (u: string) => u.split("?")[0];
+    const q = (u: string, k: string) => new URL(u, "http://native").searchParams.get(k)!;
+    expect(bridge.map(pathOf)).toEqual(["/__idnet/dl-open", "/__idnet/dl-chunk", "/__idnet/dl-commit"]); // this TSV is one chunk — and no dl-abort
+    expect(q(bridge[0], "name")).toMatch(/^idnet-captured-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z\.txt$/);
+    expect(q(bridge[0], "mime")).toBe("text/plain;charset=utf-8");
+    expect(q(bridge[1], "seq")).toBe("0");
+    expect(Uint8Array.from(atob(q(bridge[1], "b64")), (ch) => ch.charCodeAt(0))).toEqual(browserBytes); // the same TSV bytes the browser path saved
+    expect(q(bridge[2], "seq")).toBe("1"); // commit carries the chunk count
+
+    // …and the anchor path never ran for the native click: one anchor click, one createObjectURL — both from the browser step.
+    expect(vi.mocked(HTMLAnchorElement.prototype.click)).toHaveBeenCalledTimes(1);
+    expect((URL as unknown as { createObjectURL: ReturnType<typeof vi.fn> }).createObjectURL).toHaveBeenCalledTimes(1);
   });
 
   it("nothing captured → export is disabled", async () => {
