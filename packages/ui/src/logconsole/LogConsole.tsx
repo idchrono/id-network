@@ -41,6 +41,13 @@ const tsMsOf = (ts?: string | null): number => {
   const t = Date.parse(String(ts ?? ""));
   return Number.isNaN(t) ? NaN : t;
 };
+/** Compact row timestamp for phone-class widths (#106): `MM-DD HH:MM:SS` sliced from the canonical UTC wire string
+ *  without Date parsing (the wire is already UTC). Unparseable stamps render verbatim — a row never loses its time.
+ *  The full ISO stays in the row's title and in the detail pane; which span is visible is a CSS media switch. */
+const compactTs = (ts?: string | null): string => {
+  const m = /^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/.exec(String(ts ?? ""));
+  return m ? `${m[1]}-${m[2]} ${m[3]}` : String(ts ?? "");
+};
 const errTextOf = (e: unknown): string => String((e as Error)?.message ?? e);
 
 /** Append older-page entries at the tail of a newest-first list, dropping anything already loaded on the shared key. */
@@ -405,7 +412,10 @@ export function LogConsole(props: LogConsoleProps) {
           const i = start + k;
           return (
             <div key={`${i}|${entryKey(e)}`} className={rowClass(e)} style={{ height: LOG_ROW_HEIGHT }} data-row={i} onClick={() => onRowClick(e)}>
-              <span className="lr-ts">{e.tsUtc ?? ""}</span>
+              <span className="lr-ts" title={e.tsUtc ?? ""}>
+                <span className="lr-ts-full">{e.tsUtc ?? ""}</span>
+                <span className="lr-ts-compact">{compactTs(e.tsUtc)}</span>
+              </span>
               {e.level && e.level !== "info" ? <span className="lr-lvl">[{e.level}]</span> : null}
               <span className="lr-msg">{renderMsg(e.message, matchInfo.globalsByRow.get(i))}</span>
             </div>

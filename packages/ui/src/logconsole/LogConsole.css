@@ -40,8 +40,16 @@
 .log-console-row.lr-error { color: var(--err); }
 .log-console-row.lr-debug { color: var(--dim); } /* diagnostic detail reads dimmed in both hosts */
 .log-console-row .lr-ts { flex: none; color: var(--dim); }
+.log-console-row .lr-ts-compact { display: none; } /* phone widths swap the two ts spans below — CSS-only, windowing math untouched */
 .log-console-row .lr-lvl { flex: none; }
 .log-console-row mark.lc-hit { background: var(--accent-dim); color: inherit; border-radius: 2px; }
+
+/* compact zone (the 599.98px line of responsive.css): rows lead with `MM-DD HH:MM:SS` (#106) — the full ISO lives in the row's
+   title tooltip and the detail pane, and re-pasting stays possible through .lr-ts-full which stays in the DOM */
+@media (max-width: 599.98px) {
+  .log-console-row .lr-ts-full { display: none; }
+  .log-console-row .lr-ts-compact { display: inline; }
+}
 
 /* the cycled-to match flashes once (animation restarts because React moves the class to a freshly-classed <mark>) */
 .log-console-row mark.lc-hit-current { background: var(--accent); color: var(--on-accent); animation: lc-flash 0.6s ease-out 1; }

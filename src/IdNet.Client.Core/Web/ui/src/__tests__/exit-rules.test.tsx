@@ -343,3 +343,19 @@ describe("capture target picker", () => {
     expect(view.container.querySelectorAll("#exit-rules tbody tr")).toHaveLength(0); // …and the rule editor is still empty
   });
 });
+
+// #106 — phone-class widths wrap the group band and the bare "→" used to be left floating at the end of the name line
+// (audit: routing-rules at 360 px). The separator and the gateway picker are ONE unit now, so they wrap together and
+// the arrow leads the picker line; this is the structural proof of that unit.
+describe("group band arrow + picker unit (#106)", () => {
+  it("the → sits with the gateway picker in one wrapper that is a direct child of the band", async () => {
+    const { view } = await openRouting();
+    const band = view.container.querySelector("#exit-rules tr.er-group .er-group-cell");
+    if (!band) throw new Error("no group header band rendered");
+    const wrap = band.querySelector(":scope > .er-ggateway");
+    if (!wrap) throw new Error("the band renders no arrow+picker wrapper");
+    expect(wrap.querySelector(".dim")?.textContent).toBe("→"); // the separator lives inside the unit…
+    expect(wrap.querySelector("select.er-ggw")).not.toBeNull(); // …together with the group's gateway picker
+    expect([...band.querySelectorAll(":scope > .dim")]).toHaveLength(0); // no free-floating separator is left in the band
+  });
+});

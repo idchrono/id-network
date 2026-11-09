@@ -8,6 +8,8 @@
 // /api/* from demo/fixtures.ts; /api/events opens a stream (the SPA's "● live") kept alive by comment frames.
 // Auth: any non-empty bearer / ?token= passes (use "demo"); none → 401 like the real gate. Mutations change an in-memory
 // copy that resets on restart. Not emulated: real artifact uploads/backup archives (both answer stub payloads).
+// #106 audit fixtures: /api/security/* walks the Security tab through its 2FA states, and the PUBLIC /join/{token} (+
+// /status) routes serve the join page over seeded tokens — /join/demo-link-live, /join/demo-link-expired, unknown.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, hex, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
@@ -89,7 +91,7 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "logs/download"]);
+const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "logs/download", "security/status", "security/totp"]);
 
 function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     const seg = url.pathname.split("/").slice(2).map(decodeURIComponent); // after "/api/"
@@ -103,7 +105,11 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             const client = { clientId: "c" + (s.clients.length + 1).toString().padStart(3, "0"), name, nodeIdHex: hex(16), online: false, overlayIp: `10.77.0.${s.clients.length + 2}`, createdAtUtc: new Date().toISOString(), clientVersion: null };
             s.clients.push(client);
             const exp = new Date(Date.now() + 15 * 60_000).toISOString();
-            return [200, { client, joinLink: `https://${s.address.host}/join#t=${hex(24)}&n=${encodeURIComponent(name)}`, joinExpiresAtUtc: exp }];
+            // #106: the real path format (ClientsEndpoints.cs CreatedLink) — /join/{token}, 201, and the token is a
+            // live entry in the join store so the fixture page + status answer for it.
+            const token = hex(24);
+            s.joinLinks.set(token, null);
+            return [201, { client, joinLink: `https://${s.address.host}/join/${token}`, joinExpiresAtUtc: exp }];
         }
         case "DELETE clients/:id":
             s.clients = s.clients.map((c) => (c.clientId === a ? { ...c, revoked: true, online: false, transport: null } : c));
@@ -154,6 +160,28 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             s.proxy = { ...s.proxy, ...rest, hasPassword: s.proxy.hasPassword || !!password };
             return [200, s.proxy];
         }
+        // #106: the Security tab's fixtures — the real shapes of AuthEndpoints.cs:208-222 / api.ts, walked in order:
+        // setup mints a fake secret (pending), confirm flips 2FA on, disable flips it back off. Codes are not checked.
+        case "GET security/status":
+            return [200, s.security];
+        case "POST security/totp": {
+            const step = seg[2];
+            if (step === "setup") {
+                if (s.security.enabled) return [409, { error: "two-factor is already enabled — disable it before enrolling a new secret" }];
+                s.security = { ...s.security, hasPendingSetup: true };
+                const secret = "DEMOBASE32SECRETDEMOBASE32SECRET22"; // fixed — the QR and manual key render it, no real TOTP math
+                return [200, { secretBase32: secret, otpauthUri: `otpauth://totp/idnet-server:admin?secret=${secret}&issuer=idnet-server&period=30` }];
+            }
+            if (step === "confirm") {
+                s.security = { enabled: true, hasPendingSetup: false };
+                return [200, { enabled: true }];
+            }
+            if (step === "disable") {
+                s.security = { enabled: false, hasPendingSetup: false };
+                return [200, { enabled: false }];
+            }
+            return [404, { error: `demo: no fixture for POST security/totp/${String(step)}` }];
+        }
         default:
             return [404, { error: `demo: no fixture for ${method} ${url.pathname}` }];
     }
@@ -164,6 +192,21 @@ export default function demoPlugin(): Plugin {
 
     const handler: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://demo");
+        // #106: the join endpoints are public and NOT under /api/ on the real server (ClientsEndpoints.cs) — same here,
+        // answered before the token gate. /status reads the join store; the page URL itself is answered by letting
+        // Vite serve join.html (rewriting req.url only — the browser keeps /join/<token>, which is where join.tsx
+        // reads the token from and builds its `<path>/status` probe and deep link).
+        const join = /^\/join\/([^/]+?)(\/status)?\/?$/.exec(url.pathname);
+        if (join) {
+            const token = decodeURIComponent(join[1] ?? "");
+            if (join[2]) {
+                // the real status body: { live, reason } — reason null while live, else the JoinLinks.cs word
+                const dead = s.joinLinks.has(token) ? s.joinLinks.get(token) : "unknown";
+                return send(res, [200, { live: dead === null, reason: dead === null ? null : dead }]);
+            }
+            req.url = "/join.html";
+            return next();
+        }
         if (!url.pathname.startsWith("/api/")) return next();
         if (!hasToken(req, url)) return send(res, [401, { error: "unauthorized" }]);
 

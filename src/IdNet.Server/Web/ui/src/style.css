@@ -25,6 +25,8 @@ tr.revoked td.name { text-decoration: line-through; }
    full-width line under their device row (the compact zone already makes the spanning cell its own card line). */
 #clients tr.client-detail td { white-space: normal; padding-top: 0; }
 #clients tr.client-detail .detail-field { margin-right: 20px; }
+/* #106: the page-size line under the clients table — count + "show more", centred below the cards/table */
+#clients-page { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 13px; margin: 4px 0 0; }
 
 /* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ----
    Plan #66 P4: the .mesh-card chrome retired with the markup — the panel is the kit Section (page/inset) and its
@@ -87,6 +89,14 @@ canvas.qr {
   /* downloads rows 2..n of a release: the rowSpan version cell is gone (each row is its own card), so show the
      version line — flex-basis makes it a line of its own inside the wrapping-flex row the cell becomes */
   .dl-row-version { display: block; flex-basis: 100%; }
+}
+
+/* #106: the phone Devices audit (360 px: cards of identical height with 3+1/2+2 wrapping action rows) — device cards get a
+   fixed 3-column action grid so the buttons land in the same slots and every card with the same action set matches height.
+   The card conversion itself is the kit's (.wide mirror, responsive.css) and starts below 840, so this grid moves with it;
+   minmax(0, 1fr) lets a long label ("regenerate join link") wrap inside its cell instead of stretching the card. */
+@media (max-width: 839.98px) {
+  #clients td.row-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
 /* Touch sizing (plan mobile-responsive-web-ui) had its server half in the deleted `#logs-level` block — that id rule's

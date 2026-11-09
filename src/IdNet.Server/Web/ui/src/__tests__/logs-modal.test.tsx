@@ -84,7 +84,7 @@ describe("logs page (shared LogConsole host)", () => {
         expect(rendered[1].className).toContain("lr-warn"); // …warn and error colour through .lr-* on the --warn/--err tokens
         expect(rendered[0].className).toContain("lr-error");
 
-        const stamps = rendered.map((r) => r.querySelector(".lr-ts")!.textContent); // canonical UTC shown verbatim — re-pasteable as from=/to=
+        const stamps = rendered.map((r) => r.querySelector(".lr-ts .lr-ts-full")!.textContent); // canonical UTC shown verbatim on the desktop span — re-pasteable as from=/to= (compact span is the CSS swap at phone widths, #106)
         expect(stamps).toEqual(["2026-10-19T12:00:02.123Z", "2026-10-19T12:00:01.123Z", "2026-10-19T12:00:00.123Z"]);
         expect(rendered[1].querySelector(".lr-lvl")!.textContent).toBe("[warn]"); // level marker only off info…
         expect(rendered[2].querySelectorAll(".lr-lvl")).toHaveLength(0); // …which shows bare

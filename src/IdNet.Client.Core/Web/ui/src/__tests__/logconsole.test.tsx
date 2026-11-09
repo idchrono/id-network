@@ -49,6 +49,16 @@ describe("LogConsole mount + commit semantics", () => {
     expect(shown.map((t) => /line-\d+/.exec(t)?.[0])).toEqual(["line-3", "line-2", "line-1"]); // display order == wire order, no reversal
   });
 
+  it("row stamps: full ISO verbatim in .lr-ts-full + title, compact MM-DD HH:MM:SS in .lr-ts-compact (#106)", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(3)]));
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-ts" />);
+    await screen.findByText("line-3");
+    const ts = container.querySelector(".log-console-row .lr-ts") as HTMLElement;
+    expect(ts.getAttribute("title")).toBe(T(3)); // the tooltip carries the full ISO at every width
+    expect((ts.querySelector(".lr-ts-full") as HTMLElement).textContent).toBe(T(3)); // canonical UTC verbatim — still re-pasteable as from=/to=
+    expect((ts.querySelector(".lr-ts-compact") as HTMLElement).textContent).toBe("10-19 12:00:03"); // phone widths swap to this span via CSS
+  });
+
   it("restores draft from initialHashState and still loads once on mount", async () => {
     const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([]));
     const { container } = render(<LogConsole fetchPage={fetchPage} initialHashState="#/logs?q=boot&preset=15m&exclude=noise" storageKeyPrefix="lc-hash" />);
