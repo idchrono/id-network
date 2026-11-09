@@ -290,7 +290,17 @@ export function stubServer(
     history.replaceState(null, "", "/"); // no #/logs?… hash left over from a previous test — LogConsole restores from it at mount
     // The dashboard row is defaulted since plan sqlite-storage-and-server-dashboard task 10 made DashboardPage the
     // landing tab — every renderAuthed mounts and polls it; overrides replace it wholesale like every other entry.
-    const table: Record<string, unknown> = { "/api/clients": { clients: [] }, "/api/dashboard": DASHBOARD_EMPTY, ...overrides };
+    // Plan #120 merged the tabs (Overview = dashboard + devices, Access = security + proxy, Maintenance = downloads +
+    // backups), so a tab now mounts its sibling page too: the backups/proxy rows are the real contract's empty shape
+    // (mirroring the dashboard/clients defaults above) so an unseeded sibling renders its empty state instead of
+    // throwing on a bare {}. Any test that seeds these overrides them wholesale.
+    const table: Record<string, unknown> = {
+        "/api/clients": { clients: [] },
+        "/api/dashboard": DASHBOARD_EMPTY,
+        "/api/backups": { config: { enabled: false, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [] },
+        "/api/proxy": { enabled: false, port: 1080, httpEnabled: false, httpPort: 3128, username: "", hasPassword: false, allowMode: "all", allowedDevices: [], status: { state: "disabled", listeners: [] } },
+        ...overrides,
+    };
     const seed = (table[LOG_SEED_KEY] ?? []) as SeedEntry[];
     // Live TOTP state for /api/security/* — seeded from the override row and mutated across POSTs like SecurityService.
     const secSeed = (table["/api/security/status"] ?? {}) as { enabled?: boolean; hasPendingSetup?: boolean };

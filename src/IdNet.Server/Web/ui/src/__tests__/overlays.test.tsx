@@ -40,7 +40,7 @@ describe("add-device modal on the kit Modal (AC1 in jsdom; dev:demo walkthrough 
 
     it("role/aria set, focus lands on the device-name input, Tab/Shift+Tab wrap inside the card, Escape closes and returns focus", async () => {
         await renderAuthed();
-        await openTab("Devices");
+        await openTab("Overview");
         const opener = deviceCta(); // plan #103: at zero devices the empty state holds the tab's one CTA
         opener.focus();
         fireEvent.click(opener);
@@ -67,7 +67,7 @@ describe("add-device modal on the kit Modal (AC1 in jsdom; dev:demo walkthrough 
 
     it("a click on the backdrop itself closes (a click on the card does not) and focus returns to the button", async () => {
         await renderAuthed();
-        await openTab("Devices");
+        await openTab("Overview");
         const opener = deviceCta(); // plan #103: the zero-device empty state's CTA (see above)
         opener.focus();
         fireEvent.click(opener);
@@ -145,7 +145,7 @@ describe("destructive flows ask through the kit Confirm — never window.confirm
         const confirmSpy = vi.fn(() => true);
         vi.stubGlobal("confirm", confirmSpy); // a stray native confirm() would delete unasked — it must never be called
         const { fetchMock } = await renderAuthed({ "/api/backups": BACKUPS });
-        await openTab("Backups");
+        await openTab("Maintenance");
 
         fireEvent.click(document.querySelector<HTMLButtonElement>(".row-actions button.danger")!);
         const message = document.querySelector("#confirm-message")!;
@@ -168,7 +168,7 @@ describe("destructive flows ask through the kit Confirm — never window.confirm
     it("revoke: the former ActionCard opens the kit Confirm (danger), cancel never issues DELETE", async () => {
         const phone: ClientRow = { clientId: "c001", name: "phone", overlayIp: "10.77.0.2", online: false };
         const { fetchMock } = await renderAuthed({ "/api/clients": { clients: [phone] } });
-        await openTab("Devices");
+        await openTab("Overview");
 
         fireEvent.click(document.querySelector<HTMLButtonElement>(".row-actions button.danger")!);
         expect(document.querySelector("#confirm-message")!.textContent).toContain("stops working immediately");

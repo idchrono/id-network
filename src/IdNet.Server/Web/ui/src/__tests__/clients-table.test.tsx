@@ -52,8 +52,8 @@ async function bootDevices(overrides: Record<string, unknown> = {}, intercept?: 
     vi.stubGlobal("fetch", fetchMock);
     const view = render(createElement(AdminProvider, null, createElement(App)));
     await settle(); // bootstrap: the loadClients GET lands and the gate flips away
-    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Overview");
+    if (!tab) throw new Error("the Overview tab is missing from the tab bar");
     fireEvent.click(tab); // wrapped in act() by testing-library — ClientsTable mounts on this discrete event
     await settle();
     return { fetchMock, view };
@@ -317,11 +317,11 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         await bootDevices({ "/api/clients": { clients: [JOINED] }, "/api/dashboard": dash }); // JOINED.nodeIdHex === "aa01"
         const traffic = rowButton(rowFor("laptop"), "traffic");
         if (!traffic) throw new Error("the device row renders no traffic action");
-        expect(document.querySelector(".dashboard")).toBeNull(); // still on the Devices tab
+        expect(document.querySelector(".dashboard")).not.toBeNull(); // the Overview tab renders the dashboard and the tables together (plan #120 merged them)
         expect(document.querySelector("#traffic")).not.toBeNull(); // …and the traffic table sits right here, below the client rows
         fireEvent.click(traffic);
         await settle(); // the scroll + 2 s outline idiom runs in place — no re-render, no tab switch
-        expect(document.querySelector(".tab-bar .tab.active")?.textContent).toBe("Devices"); // the jump never left the tab
+        expect(document.querySelector(".tab-bar .tab.active")?.textContent).toBe("Overview"); // the jump never left the tab
         const landed = document.querySelector('#traffic td[title="aa01"]')?.closest("tr") as HTMLTableRowElement | undefined;
         if (!landed) throw new Error("the device's traffic row (td title=aa01) is missing");
         expect(landed.style.outline).not.toBe(""); // that row is highlighted

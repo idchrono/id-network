@@ -48,7 +48,7 @@ const text = (sel: string): string => document.querySelector(sel)?.textContent ?
 describe("proxy page", () => {
     it("the Proxy tab renders both status lines, the connection strings and a checklist without revoked devices or exit-node", async () => {
         await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active");
         expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // enabled=false and unbound → the protocol's own line says so
@@ -84,7 +84,7 @@ describe("proxy page", () => {
                 status: { state: "listening", listeners: [...proxy.status.listeners, { protocol: "http" as const, endpoint: "100.64.0.1:3128", activeConnections: 5 }] },
             },
         });
-        await openTab("Proxy");
+        await openTab("Access");
 
         expect(text("#proxy-status-http")).toBe("HTTP: listening on 100.64.0.1:3128 · 5 active");
         expect(text("#proxy-conn")).toContain("@100.64.0.1:1080"); // each protocol points at its own endpoint…
@@ -93,7 +93,7 @@ describe("proxy page", () => {
 
     it("an unavailable listener shows the shared reason on both enabled protocols", async () => {
         await renderAuthed({ ...seed, "/api/proxy": { ...proxy, status: { state: "unavailable", reason: "port 1080 is taken", listeners: [] } } });
-        await openTab("Proxy");
+        await openTab("Access");
 
         expect(text("#proxy-status-socks5")).toBe("SOCKS5: unavailable — port 1080 is taken"); // enabled but unbound → the reason rides on its line…
         expect(text("#proxy-status-http")).toBe("HTTP: stopped"); // …while a disabled protocol still just says "stopped"
@@ -121,7 +121,7 @@ describe("proxy page", () => {
 
     it("refresh re-fetches GET /api/proxy and re-renders the status lines from the new payload", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
         const setStatus = wireProxyStatus(fetchMock);
         expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active");
         const before = gets(fetchMock);
@@ -138,7 +138,7 @@ describe("proxy page", () => {
 
     it("refresh keeps an edited field and still updates the status lines", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
         const setStatus = wireProxyStatus(fetchMock);
 
         fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "1081" } }); // dirty the form
@@ -152,7 +152,7 @@ describe("proxy page", () => {
 
     it("a failing refresh says so in the error line and keeps the page usable", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
         let fail = false;
         const real = fetchMock.getMockImplementation()!;
         fetchMock.mockImplementation(async (path: string | URL, init?: RequestInit) => {
@@ -164,19 +164,19 @@ describe("proxy page", () => {
         fireEvent.click(document.querySelector("#proxy-refresh")!);
         await settle();
 
-        expect(document.querySelector(".btns .error")?.textContent).toBe("proxy status fetch boom"); // errText line — no silent no-op
+        expect(document.querySelector("#proxy-save")?.closest(".btns")?.querySelector(".error")?.textContent).toBe("proxy status fetch boom"); // errText line — no silent no-op (scoped to the proxy card: Access stacks Security above Proxy)
         expect(text("#proxy-status-socks5")).toBe("SOCKS5: listening on 100.64.0.1:1080 · 2 active"); // last known status kept…
         expect((document.querySelector("#proxy-port") as HTMLInputElement).value).toBe("1080"); // …and the form intact
 
         fail = false;
         fireEvent.click(document.querySelector("#proxy-refresh")!);
         await settle();
-        expect(document.querySelector(".btns .error")?.textContent).toBe(""); // a good refresh clears the line
+        expect(document.querySelector("#proxy-save")?.closest(".btns")?.querySelector(".error")?.textContent).toBe(""); // a good refresh clears the line
     });
 
     it("save sends a partial PUT with only the changed fields", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "1081" } });
         const phone = [...document.querySelectorAll("#proxy-devices label")][1].querySelector("input")!;
@@ -190,7 +190,7 @@ describe("proxy page", () => {
 
     it("the HTTP toggle and port save as their own partial fields", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         fireEvent.click(document.querySelector("#proxy-http-enabled")!); // seed: off → on…
         fireEvent.change(document.querySelector("#proxy-http-port")!, { target: { value: "8080" } }); // …and a new port
@@ -202,7 +202,7 @@ describe("proxy page", () => {
 
     it("a saved new password is shown once as socks5h://user:pass@ip:port, then never again", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         fireEvent.click(document.querySelector("#proxy-generate")!);
         const pw = (document.querySelector("#proxy-password") as HTMLInputElement).value;
@@ -215,14 +215,13 @@ describe("proxy page", () => {
         expect(document.body.textContent).not.toContain(`${pw}@<server-mesh-ip>:3128`); // …the HTTP hint never carries a password
         expect((document.querySelector("#proxy-password") as HTMLInputElement).value).toBe(""); // the field does not keep it
 
-        await openTab("Devices");
-        await openTab("Proxy"); // leaving the tab drops it — it was never in the store
+        await openTab("Overview"); // navigating to another tab drops the draft — it was never in the store
         expect(document.querySelector("#proxy-once")).toBeNull();
     });
 
     it("the next save clears the one-time string", async () => {
         await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
         fireEvent.change(document.querySelector("#proxy-password")!, { target: { value: "a-long-enough-pass" } });
         fireEvent.click(document.querySelector("#proxy-save")!);
         await settle();
@@ -238,7 +237,7 @@ describe("proxy page", () => {
     // sentence: #proxy-pw-hint stays the page's single render of it — the #proxy-once panel keeps only the hash fact.
     it("the reset sentence renders once on screen — the one-time reveal keeps only the hash sentence", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         expect(text("#proxy-pw-hint")).toContain("never asks for the previous password");
 
@@ -252,7 +251,7 @@ describe("proxy page", () => {
 
     it("enabling a protocol without credentials warns inline under the checkbox, and saving still reaches the server", async () => {
         const { fetchMock } = await renderAuthed({ ...seed, "/api/proxy": { ...proxy, enabled: false, httpEnabled: false, username: "", hasPassword: false } });
-        await openTab("Proxy");
+        await openTab("Access");
         expect(document.querySelector("#proxy-credentials-warning")).toBeNull(); // nothing enabled → nothing to warn about
 
         fireEvent.click(document.querySelector("#proxy-enabled")!); // SOCKS5 on: no username, no password set or typed
@@ -268,7 +267,7 @@ describe("proxy page", () => {
 
     it("clearing the enabled SOCKS5 port warns inline instead of silently dropping out of the diff", async () => {
         const { fetchMock } = await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
         expect(document.querySelector("#proxy-port-warning")).toBeNull(); // the seeded 1080 is fine
 
         fireEvent.change(document.querySelector("#proxy-port")!, { target: { value: "" } }); // blank → parseInt NaN
@@ -289,7 +288,7 @@ describe("proxy page", () => {
     // mesh-only fact once on #proxy-overlay-note (plan #84); the intro no longer repeats either.
     it("the intro carries neither the Basic-auth nor the mesh-IP fragment — each fact sits once on its dedicated line", async () => {
         await renderAuthed(seed);
-        await openTab("Proxy");
+        await openTab("Access");
 
         const intro = text("#proxy-intro");
         expect(intro).toContain("A SOCKS5 and an HTTP proxy"); // it still says what the proxies are
