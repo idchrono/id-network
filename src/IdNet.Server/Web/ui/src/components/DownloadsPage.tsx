@@ -14,7 +14,9 @@ const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.t
 // Plan #38 — the downloads root this server announces to clients as their update source (GET/PUT /api/downloads/source).
 // Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
 // seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-downloads-url pins
-// the source the field shows the pin read-only and the server would 409 any write, so the buttons are off too.
+// the source the server would 409 any write, so the buttons are off. Plan #114 (decision 3 of #104): the effective URL is
+// copyable in exactly one place per screen — the page's #dl-public-link row, fed upward by onEffectiveUrl — so this
+// section renders only controls and hints: no "clients get" line, and while pinned the field echoes nothing either.
 function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string | null) => void }) {
     const { api, toast } = useAdmin();
     const [data, setData] = useState<DownloadsSource | null>(null);
@@ -56,7 +58,7 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
 
     const pinned = data?.pinned === true;
     const effective = data?.effectiveBaseUrl || "";
-    const shown = pinned ? effective : url; // the pin is what clients get — the stored value is ignored meanwhile
+    const shown = pinned ? "" : url; // plan #114 — while pinned the field echoes nothing (not even the stored value): the pin hint + disabled controls carry the state
     const off = !data || pinned || saving;
     // Plan #84 finding 3 — one hint per meaning. While nothing is set and the mesh default itself is cleartext, the mesh
     // caveat and the plain-http warning say one thing together in the single .warn below; the dim hint covers only a
@@ -66,18 +68,6 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
 
     return (
         <div id="dl-source">
-            {/* plan #84 finding 6 — the section opens with the effective URL; the explanation follows below */}
-            <p>
-                {"clients get: "}
-                <span className="mono" id="dl-source-effective">{effective || "— (exit node not up yet)"}</span>
-                {effective !== "" && (
-                    // plan #82 t06 — the line becomes copyable too: the root clients get is what the admin pastes elsewhere
-                    <>
-                        {" "}
-                        <CopyButton id="dl-source-effective-copy" title="copy the effective downloads root" text={effective} />
-                    </>
-                )}
-            </p>
             <p>
                 Clients read this root's manifest.json for new releases. Behind a reverse proxy use its public https
                 address (e.g. https://vpn.example.com/downloads/); clear the field to fall back to this server's own mesh address.

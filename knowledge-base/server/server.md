@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T10:34:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T12:32:00+05:00 }
 sources:
+  - id: plan-114-one-copyable-downloads-row
+    resource: https://github.com/idchrono/id-network/issues/114
+    title: 'Server Downloads: one copyable URL row per screen (public downloads link row alone; pinned field echoes nothing) + dev:demo GET /api/downloads/source fixture with announced and pinned variants'
   - id: plan-106-phone-polish
     resource: https://github.com/idchrono/id-network/issues/106
     title: 'Phone-class polish: Devices list pages at 20 with show more + fixed action grid; dev:demo gains the Security-tab and join-page fixtures (both 2FA states, /join/{token}[/status], real joinLink format)'
@@ -296,8 +299,8 @@ forgotten password is simply replaced — saving a new one, the server never ask
 Security tab's open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
 status GET offers **Retry**. The enabled Downloads tab leads with the copyable **public downloads link** (the pinned
-or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`), and the *clients get*
-effective-root line is copyable too. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
+or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`) — since #114 (decision 3 of
+#104) the tab's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
 restored — the one override of the dashboard landing (see [Dashboard](#dashboard-traffic--host-metrics)).
 
 **Device tools and mesh tiles (plan [#83](https://github.com/idchrono/id-network/issues/83)).** The dashboard now
@@ -419,7 +422,9 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 `npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (deps install once at the repo
 root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, token
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
-artifact uploads and backup archives answer stub payloads). #106 added the two fixtures that kept the Security tab and
+artifact uploads and backup archives answer stub payloads). #114 added the missing `GET /api/downloads/source` fixture
+— the announced mesh root, or the pinned variant (`publicUrl` ≠ the pin) under `IDNET_UI_DEMO_PINNED=1` — so the
+Downloads tab's update-source section renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the Security tab and
 the join page un-auditable: `/api/security/*` answers the real `SecurityStatus` + TOTP setup/confirm/disable shapes
 (the tab walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
 409), and the PUBLIC `GET /join/{token}` (serves the dev join bundle in place of the token URL — the browser keeps
