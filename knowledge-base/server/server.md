@@ -1,11 +1,14 @@
 ---
 type: Component
 title: Coordination server (CoordinationServer)
-description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
+description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T12:32:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:30:00+05:00 }
 sources:
+  - id: issue-120-four-tabs
+    resource: https://github.com/idchrono/id-network/issues/120
+    title: 'Server web UI: collapse 7 admin tabs into 4 (Overview · Logs · Access · Maintenance) + copy diet — TABS / NavBar / default tab / App switch / SSE guards move to four pages; container pages OverviewPage (Dashboard + Devices), AccessPage (2FA then proxies), MaintenancePage (downloads then backups) compose the existing page bodies; one page title per merged page (inner titles demoted to h3), trimmed intros, proxy status auto re-read on tab focus'
   - id: plan-114-one-copyable-downloads-row
     resource: https://github.com/idchrono/id-network/issues/114
     title: 'Server Downloads: one copyable URL row per screen (public downloads link row alone; pinned field echoes nothing) + dev:demo GET /api/downloads/source fixture with announced and pinned variants'
@@ -268,7 +271,7 @@ filters and shows a dim "tail paused — retrying…" line after two consecutive
 session (2FA) reads "session expired — sign in again", with a bare token "token rejected — enter a valid admin
 token", a failed `GET /api/auth/status` re-probes on token sign-in and re-renders the gate with the code field, and
 the gate hint names the real credential homes (`--web-token` / `IDNET_WEB_TOKEN` or the `web-token` file in the data
-dir). Destructive/losing actions warn first: the Security tab says disabling 2FA signs out every session including
+dir). Destructive/losing actions warn first: the Access page's 2FA section says disabling 2FA signs out every session including
 this one, and closing the "device added" card before the device joined asks — the link is the device's only copy.
 Inputs survive refreshes: the Backups form re-seeds only while pristine (a dirty form keeps edits until save or an
 explicit **discard**), publishing unlocks the upload section again on success, deleting a release disables its
@@ -282,7 +285,7 @@ wording stays honest and never claims the one-time join link still works. The ze
 the **+ add device** button itself (the same `AddDeviceCard` modal as the head button — and since plan
 [#103](https://github.com/idchrono/id-network/issues/103) the tab's only one, the head button hiding while the empty state
 offers it), and #82 had made the traffic
-table's zero-device empty state a "**+ add your first device**" CTA onto the Devices tab — once plan
+table's zero-device empty state a "**+ add your first device**" CTA onto the device list (Overview) — once plan
 [#84](https://github.com/idchrono/id-network/issues/84) moved that table onto Devices itself the CTA became redundant
 (it would have pointed at the list right above it), so there the state reads the plain sentence again. The add-device
 card is a real `<form>` — **Enter** submits
@@ -292,19 +295,19 @@ action and replaces the card with the fresh link (keyed on the new token so the 
 validates interval / keep / directory **inline before the PATCH** (same bounds, operator words — the number inputs'
 min/max don't fire outside a `<form>`), a 409 "a backup is already running" from **Create now** keeps the button
 disabled (a backup *is* running) until a `running:false` payload lands, and the page intro now **names the restore
-command** (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz`). The Proxy tab warns before saving, not
+command** (`./scripts/deploy-server.sh <host> --restore <archive>.tar.gz`). The proxies section (on the Access page) warns before saving, not
 after: either protocol enabled without a complete username + password pair, or a port outside an integer
 1024..65535, gets an inline line beside the control ("saving now will not start the proxy"), and a dim hint says a
 forgotten password is simply replaced — saving a new one, the server never asks for the previous password. The
-Security tab's open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
+2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
-status GET offers **Retry**. The enabled Downloads tab leads with the copyable **public downloads link** (the pinned
+status GET offers **Retry**. The enabled downloads section (Maintenance page) leads with the copyable **public downloads link** (the pinned
 or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`) — since #114 (decision 3 of
-#104) the tab's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
-restored — the one override of the dashboard landing (see [Dashboard](#dashboard-traffic--host-metrics)).
+#104) the downloads section's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
+restored — the one override of the Overview landing (see [Dashboard](#dashboard-traffic--host-metrics)).
 
 **Device tools and mesh tiles (plan [#83](https://github.com/idchrono/id-network/issues/83)).** The dashboard now
-answers the landing-page question without tab switches: a **mesh-summary strip** above the host grid — three stacked
+answers the landing-page question without page switches: a **mesh-summary strip** above the host grid — three stacked
 kit `StatTile`s — `#dash-devices` (`N online / M total`, from the SSE-fed client store,
 revoked excluded exactly like the Devices filter), `#dash-exit` (the embedded node's state word `up` / `joining` /
 `disabled`, the `reason` while disabled — since plan [#84](https://github.com/idchrono/id-network/issues/84) no
@@ -354,9 +357,9 @@ went past tense (**revoked <name>**). **The per-device traffic table moved off t
 device list, where the rows read next to the devices they belong to): the tab renders the same store `dashboard` slice,
 fires exactly one full `GET /api/dashboard` load per mount while the slice is empty (a `#/logs?…` boot never mounts the
 dashboard; a load failure stays silent there — the Dashboard names its poll failures in its own stale line) and hands
-the 5 s polling cadence back to the Dashboard whenever that tab mounts; its zero-traffic state is the plain sentence
+the 5 s polling cadence back to the Dashboard whenever the Overview page mounts; its zero-traffic state is the plain sentence
 (the old CTA would point at the list right above). The **MeshAccessCard moved the other way, onto the Dashboard**, so
-the landing tab answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
+the Overview landing answers "where am I in the mesh" with the full card (its admin URL + copy button), while the
 `#dash-exit` tile keeps only the state word and the disabled reason — the overlay address is stated exactly once, and
 the card's own reminder and exit-role lines merged into one sentence that no longer repeats it. Tab order is now
 frequency-of-use: **Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups** (`TABS`, both forms). The
@@ -391,7 +394,7 @@ one-time `#proxy-once` panel keeps only "The server keeps only a hash — this s
 concept: **`ui/src/glossary.ts`** pins `ADMIN_TOKEN_TERM` — the gate subtitle + placeholder, the 401 gate copy and the
 Security page all name the credential the **admin token**; the file's exception list keeps the server's own masked
 `admin code` log/banner wording deliberately out of the sweep ([web-admin-public-exposure](../guides/web-admin-public-exposure.md)),
-and the Security tab's 2FA state word renders on the kit `Badge` (the ProxyPage password-state idiom). The
+and the Access page's 2FA state word renders on the kit `Badge` (the ProxyPage password-state idiom). The
 "device added" card dropped its "Its private key is no longer shown in this ui" sentence — the card never shows one.
 
 **Phones and tablets.** The admin SPA imports the shared responsive layer `@idnet/ui/responsive.css` in `index.tsx` right
@@ -401,7 +404,7 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 - **compact (<600 px)**: the `.tab-bar` strip (since #60 one kit `NavBar` renders both forms — `components/NavBar.tsx`
   is a thin wrapper that still exports `TABS`), `<h1>` and the token
   button give way to the same `NavBar`'s compact ☰ form (`menu` + `menuInto` portal into the `<header>`, items = the
-  exported `TABS`: Dashboard, Devices, Logs, Proxy, Security, Downloads, Backups (frequency-of-use order since plan #84); footer = **change token**) in a sticky header; every table
+  exported `TABS`: **Overview, Logs, Access, Maintenance** (plan [#120](https://github.com/idchrono/id-network/issues/120) folded the seven destinations into four task-oriented pages — Overview = Dashboard + Devices, Access = two-factor then the proxies, Maintenance = downloads then backups, Logs unchanged — so every capability stays one click away; the old frequency-of-use order within a page is kept); footer = **change token**) in a sticky header; every table
   (clients, backups, downloads artifacts) renders as cards — `table.rt` + ARIA roles + `td[data-label]`, emitted by the
   kit `Table`/`Td` family (#66 P4, no app file writes those attributes), icon buttons with
   a `.btn-label`, pinned by `src/__tests__/responsive-conventions.test.tsx` (rowSpan-aware for the Downloads version cell);
@@ -424,9 +427,9 @@ root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, t
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
 artifact uploads and backup archives answer stub payloads). #114 added the missing `GET /api/downloads/source` fixture
 — the announced mesh root, or the pinned variant (`publicUrl` ≠ the pin) under `IDNET_UI_DEMO_PINNED=1` — so the
-Downloads tab's update-source section renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the Security tab and
+downloads update-source section (Maintenance page) renders for layout work and its pinned state is demoable. #106 added the two fixtures that kept the 2FA section (Access page) and
 the join page un-auditable: `/api/security/*` answers the real `SecurityStatus` + TOTP setup/confirm/disable shapes
-(the tab walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
+(the 2FA section walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
 409), and the PUBLIC `GET /join/{token}` (serves the dev join bundle in place of the token URL — the browser keeps
 the URL, `join.tsx` reads the token from it and probes `<path>/status`) + `GET /join/{token}/status`
 (`{live, reason}` from an in-memory store) work end to end: seeded **`/join/demo-link-live`** (live shell) and
@@ -451,7 +454,7 @@ level switch procedure: [deploy-run](../guides/deploy-run.md#log-level).
 
 ## Dashboard (traffic + host metrics)
 
-Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** tab — the **first and default landing
+Plan sqlite-storage-and-server-dashboard added the admin SPA's **Dashboard** — the host-metrics + mesh-summary + device-traffic slice that plan [#120](https://github.com/idchrono/id-network/issues/120) folds, together with the device list, onto the **Overview** page — which is the **first and default landing
 tab** (`TABS[0]`, not persisted; a reload lands here — the one boot-time override is a shared `#/logs?…` link, which
 boots the SPA straight on the **Logs** tab with the shared filters restored, plan
 [#82](https://github.com/idchrono/id-network/issues/82)) — fed by one endpoint, `GET /api/dashboard`
@@ -520,8 +523,9 @@ MeshAccessCard:
   `history[].swapUsedBytes` labelled `swap used over the last … — peak …`; **0** → a muted `no swap configured` line
   and no sparkline (stating why there is no number, layout stays stable); **null / omitted** (unknown) → `— / —` like
   the other null gauges, also without a sparkline.
-* **Traffic table total row (SPA).** The per-device traffic table (`#traffic`) sits on the **Devices** tab below the
-  device list (plan [#84](https://github.com/idchrono/id-network/issues/84) moved it off the Dashboard; the ClientsTable
+* **Traffic table total row (SPA).** The per-device traffic table (`#traffic`) sits on the **Overview** page below the
+  device list (plan [#84](https://github.com/idchrono/id-network/issues/84) moved it off the Dashboard, plan
+  [#120](https://github.com/idchrono/id-network/issues/120) keeps it and the list together on Overview; the ClientsTable
   **traffic** action now scrolls to it in-page). With **2+ device rows** it gets a
   `<tfoot>` row labelled **`total`** (`tr.dash-total`: bold, heavier top rule; on compact cards the footer is shown as
   one more card with the rule on its top edge). It is summed **client-side** in `DevicesPage.tsx` — exact byte sums
@@ -656,7 +660,7 @@ restoring it keeps every issued config working), `networks.json`, `clients.json`
 manifest — **minus the backup directory itself** (so a snapshot never nests its predecessors), **minus the
 root-level `security.json`**: the base32 TOTP secret must not ride in downloadable archives (plan
 admin-public-exposure-hardening task 02), so restoring any archive brings the web admin up with **2FA OFF** —
-re-enroll via the Security tab or clear state with `--web-totp-reset` — and **minus the live SQLite store
+re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` — and **minus the live SQLite store
 `idnet.db`, `idnet.db-wal`, `idnet.db-shm`** (plan sqlite-storage-and-server-dashboard): a hot WAL database cannot be
 archived consistently, and logs/traffic-metrics are not credential material, so restoring comes up with **empty logs
 and empty traffic/host history** (the current month's counters restart accumulating from zero). It is a **full credential
