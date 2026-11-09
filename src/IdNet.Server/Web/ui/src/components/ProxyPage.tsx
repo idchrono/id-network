@@ -108,10 +108,23 @@ export default function ProxyPage() {
         );
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // Plan #120 control diet: the proxies carry no SSE event, so re-read their status when the tab regains focus /
+    // visibility (the operator just switched back). The hook sits above the loading guard below so the hook count stays
+    // stable, and calls the latest `refresh` through a ref. The manual "refresh" control stays for an immediate pull
+    // while the tab is already open — this complements it, it does not hide the capability.
+    const refreshRef = useRef<() => void>(() => {});
+    useEffect(() => {
+        const onVisible = () => {
+            if (document.visibilityState === "visible") refreshRef.current();
+        };
+        document.addEventListener("visibilitychange", onVisible);
+        return () => document.removeEventListener("visibilitychange", onVisible);
+    }, []);
+
     if (!data || !form) {
         return (
             <Card page>
-                <h2>proxy</h2>
+                <h3>proxy</h3>
                 {errText ? <p className="error">{errText}</p> : <p className="dim">loading…</p>}
             </Card>
         );
@@ -162,6 +175,7 @@ export default function ProxyPage() {
             (e: Error) => setErr(e.message), // a failing refresh says so — never a silent no-op
         ).finally(() => setRefreshing(false));
     };
+    refreshRef.current = refresh; // keep the visibility effect above pointed at the latest closure (refresh is defined below the loading guard)
 
     const save = () => {
         setErr("");
@@ -191,13 +205,13 @@ export default function ProxyPage() {
 
     return (
         <Card page>
-            <h2>proxy</h2>
+            <h3>proxy</h3>
             {/* plan #103: the intro says what the proxies are and how to point at them; the Basic-auth fact reads once on
                 its own line under the connection strings, the mesh-only fact once on #proxy-overlay-note below. */}
             <p id="proxy-intro">
-                A SOCKS5 and an HTTP proxy: mesh devices reach the public internet through the
-                server without switching their exit node. Both admit only the devices allowed below. Use <code>socks5h://</code> so names
-                resolve on the server; for HTTP set <code>http_proxy</code>/<code>https_proxy</code>.
+                A SOCKS5 and an HTTP proxy: mesh devices reach the public internet through the server
+                without switching their exit node. Use <code>socks5h://</code> so names resolve on the server; for HTTP set{" "}
+                <code>http_proxy</code>/<code>https_proxy</code>.
             </p>
             <div id="proxy-status" className={st.state === "unavailable" ? "warn" : "dim"}>
                 <p id="proxy-overlay-note">The proxies are available only inside the mesh (overlay address).</p>
