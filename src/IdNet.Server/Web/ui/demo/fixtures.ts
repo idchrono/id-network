@@ -3,13 +3,14 @@
 // every clients-table column (long names, exit/tcp badges, multi-exit traffic, revoked rows), a dozen backups with a long
 // directory, four releases × five platforms, a selected-mode proxy and ~400 log lines with warn/error. Timestamps are
 // offsets from the plugin's start, so relative times read the same each run.
-import type { BackupsResponse, ClientRow, DownloadsResponse, LogEntryRow, MeshStatus, ProxySettings, ServerAddress } from "../src/types";
+import type { BackupsResponse, ClientRow, DownloadsResponse, DownloadsSource, LogEntryRow, MeshStatus, ProxySettings, ServerAddress } from "../src/types";
 import type { SecurityStatus } from "../src/api";
 
 export interface DemoState {
     clients: ClientRow[];
     backups: BackupsResponse;
     downloads: DownloadsResponse;
+    downloadsSource: DownloadsSource; // GET /api/downloads/source — the pinned variant under IDNET_UI_DEMO_PINNED=1 (see demo/plugin.ts)
     proxy: ProxySettings;
     mesh: MeshStatus;
     address: ServerAddress;
@@ -119,7 +120,18 @@ function makeLogs(): LogEntryRow[] {
 
 const PLATFORMS = ["windows-x64", "linux-x64", "linux-arm64", "osx-arm64", "android-arm64"];
 
-export function createDemoState(): DemoState {
+// Plan #114 — the two GET /api/downloads/source answers the demo can serve. The announced one is the mesh default the real
+// server falls back to (http://{overlayIp}:{web}/downloads/, publicUrl omitted while nothing is stored); the pinned one is
+// what --public-downloads-url produces, deliberately with a DIFFERENT stored value the pin overrides so the precedence and
+// the pin hint are visible. Tests import both variants; the demo picks the pinned one via createDemoState(true).
+export const downloadsSourceDemo: DownloadsSource = { effectiveBaseUrl: "http://10.77.0.1:8787/downloads/", pinned: false };
+export const downloadsSourcePinnedDemo: DownloadsSource = {
+    publicUrl: "https://vpn.example.com/downloads/",
+    effectiveBaseUrl: "https://downloads.example.com/downloads/",
+    pinned: true,
+};
+
+export function createDemoState(pinnedSource = false): DemoState {
     const clients = makeClients();
     const versions = ["2026.10.26-9f8e7d", "2026.10.20-1a2b3c", "2026.09.30-7c1d2e", "2026.09.01-0b9a88"];
     return {
@@ -148,6 +160,7 @@ export function createDemoState(): DemoState {
                 })),
             })),
         },
+        downloadsSource: pinnedSource ? downloadsSourcePinnedDemo : downloadsSourceDemo,
         proxy: {
             enabled: true,
             port: 1080,

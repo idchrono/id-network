@@ -10,6 +10,8 @@
 // copy that resets on restart. Not emulated: real artifact uploads/backup archives (both answer stub payloads).
 // #106 audit fixtures: /api/security/* walks the Security tab through its 2FA states, and the PUBLIC /join/{token} (+
 // /status) routes serve the join page over seeded tokens — /join/demo-link-live, /join/demo-link-expired, unknown.
+// #114 (plan #104 decision 3): GET /api/downloads/source answers the announced mesh default; IDNET_UI_DEMO_PINNED=1 makes
+// it answer the pinned variant (--public-downloads-url) so the Downloads tab's pinned state is demoable end-to-end.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, hex, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
@@ -91,7 +93,7 @@ function pagedLogs(q: URLSearchParams, logs: LogEntryRow[]): Reply {
 }
 
 // Fixed sub-paths; any other second segment is an id (client id, backup file name, release version).
-const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "logs/download", "security/status", "security/totp"]);
+const NAMED = new Set(["server/address", "server/mesh", "backups/config", "downloads/publish", "downloads/artifact", "downloads/source", "logs/download", "security/status", "security/totp"]);
 
 function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     const seg = url.pathname.split("/").slice(2).map(decodeURIComponent); // after "/api/"
@@ -135,6 +137,8 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             return [200, {}];
         case "GET downloads":
             return [200, s.downloads];
+        case "GET downloads/source": // #114 — the announced mesh default, or the pinned variant under IDNET_UI_DEMO_PINNED=1
+            return [200, s.downloadsSource];
         case "PUT downloads/artifact": // /api/downloads/artifact/{version}/{name}, raw bytes
             return [200, { version: seg[2], name: seg[3], sha256: hex(32), size: 0 }];
         case "POST downloads/publish": {
@@ -188,7 +192,7 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
 }
 
 export default function demoPlugin(): Plugin {
-    const s = createDemoState();
+    const s = createDemoState(process.env.IDNET_UI_DEMO_PINNED === "1");
 
     const handler: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://demo");
