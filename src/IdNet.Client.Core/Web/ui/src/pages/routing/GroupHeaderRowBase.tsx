@@ -138,17 +138,21 @@ export default function GroupHeaderRowBase({
             }}
           />
           {g.enabled === false && <Badge className="group-off">off</Badge>}
-          <span className="dim">→</span>
-          <Select
-            className={"er-gateway er-ggw" + (needsGateway ? " needs-gateway" : "")}
-            aria-label={`exit node for ${noun} ${g.name}`}
-            aria-invalid={needsGateway ? true : undefined}
-            value={g.gateway}
-            disabled={inert}
-            onChange={(e) => onGateway(e.target.value)}
-          >
-            {gatewayOptions}
-          </Select>
+          {/* #106: the separator and the picker are one unit — when the line wraps at phone widths the "→" travels with
+              the gateway select to its own line instead of floating at the end of the name line */}
+          <span className="er-ggateway">
+            <span className="dim">→</span>
+            <Select
+              className={"er-gateway er-ggw" + (needsGateway ? " needs-gateway" : "")}
+              aria-label={`exit node for ${noun} ${g.name}`}
+              aria-invalid={needsGateway ? true : undefined}
+              value={g.gateway}
+              disabled={inert}
+              onChange={(e) => onGateway(e.target.value)}
+            >
+              {gatewayOptions}
+            </Select>
+          </span>
           {children}
           <Button variant="danger" className="ghost" title={deleteTitle} disabled={inert} onClick={() => void deleteGroup()}>
             delete group

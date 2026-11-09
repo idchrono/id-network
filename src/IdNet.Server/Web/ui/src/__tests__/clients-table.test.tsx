@@ -512,3 +512,44 @@ describe("devices columns and expandable row detail (plan #84 task 01)", () => {
         expect(document.querySelector("#toasts")?.textContent).not.toContain("revoke laptop"); // past tense, not the command word
     });
 });
+
+// #106 — phone card density: the online list is one ~8 500 px column at 360 px, so it pages client-side: first page of
+// PAGE_SIZE (20) + explicit "show more" + an honest count; a search that narrows below the page while paged must still
+// show its match (the slice runs after filter + sort), and a list that fits renders no paging line at all.
+describe("devices page size (#106)", () => {
+    const many = (n: number): ClientRow[] =>
+        Array.from({ length: n }, (_, i) => ({
+            clientId: `c-${i}`, name: `dev-${String(i).padStart(2, "0")}`, nodeIdHex: `n${i}`,
+            online: true, overlayIp: `100.64.1.${i}`, lastSeenUtc: "2026-01-15T11:00:00.000Z",
+        }));
+    const rowCount = (): number => document.querySelectorAll("#clients tbody tr").length;
+    const pageLine = (): HTMLElement | null => document.getElementById("clients-page");
+    const names = (): string[] => [...document.querySelectorAll("#clients tbody tr td.name")].map((td) => td.textContent ?? "");
+    const moreButton = (): HTMLButtonElement | undefined =>
+        [...(pageLine()?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((b) => b.textContent === "show more");
+
+    it("pages 25 clients to a first page of 20 with count and show more; the click shows every one", async () => {
+        await bootDevices({ "/api/clients": { clients: many(25) } });
+        expect(rowCount()).toBe(20); // first page only — the phone scroll stops at ~20 cards
+        expect(pageLine()?.textContent).toContain("showing 20 of 25"); // the honest count beside the control
+        const more = moreButton();
+        if (!more) throw new Error("the page line renders no show more button");
+        fireEvent.click(more);
+        expect(rowCount()).toBe(25); // the next page joined the list…
+        expect(pageLine()?.textContent).toContain("showing 25 of 25"); // …and the line reads the whole truth…
+        expect(moreButton()).toBeUndefined(); // …with no control left once nothing is hidden
+    });
+
+    it("renders no paging line when the list fits the page", async () => {
+        await bootDevices({ "/api/clients": { clients: many(20) } });
+        expect(rowCount()).toBe(20);
+        expect(pageLine()).toBeNull(); // exactly PAGE_SIZE is not "more" — no control, no count
+    });
+
+    it("a search narrowing below the page while paged still shows its match", async () => {
+        await bootDevices({ "/api/clients": { clients: many(25) } }); // the 25th sits beyond the page boundary
+        fireEvent.change(document.getElementById("clients-search") as HTMLInputElement, { target: { value: "dev-24" } });
+        expect(names()).toEqual(["dev-24"]); // slice-after-filter: the tail device is findable on page one
+        expect(pageLine()).toBeNull(); // one match — no paging line
+    });
+});

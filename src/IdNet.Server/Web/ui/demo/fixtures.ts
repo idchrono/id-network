@@ -4,6 +4,7 @@
 // directory, four releases × five platforms, a selected-mode proxy and ~400 log lines with warn/error. Timestamps are
 // offsets from the plugin's start, so relative times read the same each run.
 import type { BackupsResponse, ClientRow, DownloadsResponse, LogEntryRow, MeshStatus, ProxySettings, ServerAddress } from "../src/types";
+import type { SecurityStatus } from "../src/api";
 
 export interface DemoState {
     clients: ClientRow[];
@@ -13,6 +14,8 @@ export interface DemoState {
     mesh: MeshStatus;
     address: ServerAddress;
     logs: LogEntryRow[];
+    security: SecurityStatus; // the Security tab's whole state — the TOTP fixture routes below mutate it
+    joinLinks: Map<string, string | null>; // token → dead reason (JoinLinks.cs words) or null = live; POST clients mints more
 }
 
 const T0 = Date.now();
@@ -165,5 +168,14 @@ export function createDemoState(): DemoState {
         mesh: { state: "up", overlayIp: "10.77.0.1", port: 51821 },
         address: { host: "mesh-control.example-company-infrastructure.net", source: "auto" },
         logs: makeLogs(),
+        // #106: the two audit surfaces the demo could not render. Security starts off (the tab's 2FA-off state);
+        // setup/confirm flip it through the other states. Join links: the seeded ones read from their URLs —
+        // /join/demo-link-live (live shell) and /join/demo-link-expired (dead-link card); any other token is
+        // "unknown" without a seed, mirroring JoinLinks.Status. POST /api/clients mints fresh live tokens.
+        security: { enabled: false, hasPendingSetup: false },
+        joinLinks: new Map<string, string | null>([
+            ["demo-link-live", null],
+            ["demo-link-expired", "expired"],
+        ]),
     };
 }

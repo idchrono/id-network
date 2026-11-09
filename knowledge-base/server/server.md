@@ -4,8 +4,11 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T04:46:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T10:34:00+05:00 }
 sources:
+  - id: plan-106-phone-polish
+    resource: https://github.com/idchrono/id-network/issues/106
+    title: 'Phone-class polish: Devices list pages at 20 with show more + fixed action grid; dev:demo gains the Security-tab and join-page fixtures (both 2FA states, /join/{token}[/status], real joinLink format)'
   - id: plan-103-dedupe-server-ui-copy
     resource: https://github.com/idchrono/id-network/issues/103
     title: "Server web UI dedupe: Backups tooltips say only the action, proxy intro without the moved facts, one devices-tab CTA per state, downloads dir once"
@@ -41,7 +44,7 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
@@ -125,7 +128,7 @@ sources:
     title: shared responsive layer (kit @idnet/ui/responsive.css since plan #66 P0) imported after ui.css by both SPAs — compact/medium zones, touch sizing, sticky compact header, sheets, card tables, the .rt.wide action-table sub-zone (cards < 840 px, actions column pinned + edge shadow 840–1199.98, plan #100); page-menu + compact nav-hiding CSS lives in ui.css (#57)
   - id: admin-ui-demo
     resource: src/IdNet.Server/Web/ui/demo/plugin.ts
-    title: dev-only fixture backend for `npm run dev:demo`
+    title: dev-only fixture backend for `npm run dev:demo` — #106 added /api/security/* (both 2FA states) + public /join/{token}[/status] page fixtures with seeded live/expired tokens and the real joinLink path format (201 on POST clients)
   - id: embedded-exit-node
     resource: src/IdNet.Server/EmbeddedExitNode.cs
     title: EmbeddedExitNode — the server's one embedded mesh member
@@ -324,7 +327,12 @@ plan; [contract](web-api-contract.md#patch-apiclientsclientid--rename-iclientadm
 closes the card, toasts and refreshes the table from the refetched truth, a 4xx surfaces the server's wording in the
 sticky toast and keeps the card open. Revoked devices, kept by the API for audit, no longer vanish without a trace:
 a collapsed **`revoked (N)`** `<details>` below the table lists name + revoked badge + last-seen (or added) date,
-absent entirely when there are none. The **public pages** help the visitor too: the `/downloads/` index leads with the
+absent entirely when there are none. The list **pages client-side** (#106 — on a phone it was one ~8 500 px column of
+cards): the first page is 20 rows, under the table `#clients-page` reads **showing 20 of N** with a **show more**
+button that grows it by another page, and the line disappears once nothing is hidden; the slice runs AFTER filter +
+sort, so a search narrowing below the page always shows its match. On card widths (`< 840`, the kit's `.wide`
+conversion) each card's action buttons sit in a fixed 3-column grid (`#clients td.row-actions`), so every card with
+the same action set gets the same height and the buttons keep their slots. The **public pages** help the visitor too: the `/downloads/` index leads with the
 **latest** release — older ones sit behind a closed **older versions (N)** toggle (plan #84) — marks the
 artifact row matching the visitor's platform with a "your device" chip (client-side `navigator` detection; anything
 it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
@@ -411,7 +419,14 @@ after `ui.css` (the same kit sheet the client uses, kit since #66 P0; full descr
 `npm run dev:demo` in `Web/ui` serves the admin SPA from fixtures for layout work (deps install once at the repo
 root — `npm ci`, the app is an npm workspace; open `http://localhost:5173/`, token
 `demo`; `demo/plugin.ts`, loaded only when `demo/dev.mjs` sets `IDNET_UI_DEMO=1`, so builds and tests never include it;
-artifact uploads and backup archives answer stub payloads).
+artifact uploads and backup archives answer stub payloads). #106 added the two fixtures that kept the Security tab and
+the join page un-auditable: `/api/security/*` answers the real `SecurityStatus` + TOTP setup/confirm/disable shapes
+(the tab walks disabled → pending → enabled → disabled; codes are not checked, setup while enabled mirrors the real
+409), and the PUBLIC `GET /join/{token}` (serves the dev join bundle in place of the token URL — the browser keeps
+the URL, `join.tsx` reads the token from it and probes `<path>/status`) + `GET /join/{token}/status`
+(`{live, reason}` from an in-memory store) work end to end: seeded **`/join/demo-link-live`** (live shell) and
+**`/join/demo-link-expired`** (dead-link card), any other token answers `unknown`, and `POST /api/clients` now
+returns **201** with the real `…/join/{token}` joinLink format minting a fresh live token.
 
 ## Logging
 

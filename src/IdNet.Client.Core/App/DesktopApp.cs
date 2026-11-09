@@ -486,9 +486,15 @@ public sealed class DesktopApp
     /// (the link IS the credential — the server burns it on this fetch) and imports it with the same
     /// re-import-updates-in-place semantics as <see cref="ImportConfig"/>. Throws with a human-readable reason on
     /// fetch failure (expired/used/unknown link, unreachable server) — the web API maps it to a 400.</summary>
-    public async Task<Profile> ImportFromUrlAsync(string url)
+    public async Task<Profile> ImportFromUrlAsync(string url) => await ImportFromUrlAsync(url, CancellationToken.None).ConfigureAwait(false);
+
+    /// <summary>Cancellable overload (#106, the Android join deep-link): <paramref name="ct"/> passes straight through to
+    /// <see cref="ClientConfig.FetchAsync(string, TimeSpan?, CancellationToken)"/>. The one-time token is burned ONLY by a
+    /// successful <c>/config</c> response, so cancelling mid-fetch leaves the link unconsumed — "tap the link again" is
+    /// always the honest retry. Callers that cannot cancel keep the single-argument form.</summary>
+    public async Task<Profile> ImportFromUrlAsync(string url, CancellationToken ct)
     {
-        var cfg = await ClientConfig.FetchAsync(url);
+        var cfg = await ClientConfig.FetchAsync(url, ct: ct).ConfigureAwait(false);
         return ImportConfig(cfg.ToJson());
     }
 

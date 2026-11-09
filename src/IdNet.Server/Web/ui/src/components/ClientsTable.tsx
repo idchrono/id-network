@@ -22,6 +22,7 @@ import { useAdmin } from "../store";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
+const PAGE_SIZE = 20; // #106: the online list on a phone was one ~8 500 px column of cards — the list pages by 20, "show more" grows it
 
 export default function ClientsTable() {
     const { store, loadClients, openModal } = useAdmin();
@@ -66,6 +67,9 @@ export default function ClientsTable() {
         : visible;
     const stateRank = (c: ClientRow): number => (c.online ? 0 : c.lastSeenUtc == null ? 1 : 2); // online / waiting (never joined) / offline
     const rows = onlineFirst ? [...matched].sort((a, b) => stateRank(a) - stateRank(b)) : matched;
+    // #106: the slice happens AFTER filter + sort, so a search narrowing below the page size always shows its match.
+    const [shown, setShown] = useState(PAGE_SIZE);
+    const page = rows.length > shown ? rows.slice(0, shown) : rows;
 
     return (
         // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
@@ -89,9 +93,18 @@ export default function ClientsTable() {
                 {/* .wide (plan #100): the audit measured LAST SEEN clipped and details/traffic/rename/revoke off-screen at 768 px —
                     responsive.css turns the table into cards below 840 and pins the actions column above it */}
                 <Table id="clients" className="wide" columns={["name", "status", "overlay ip", "last seen", "version", ""]}>
-                    {rows.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
+                    {page.map((c) => <ClientRowView key={c.clientId} c={c} stale={stale} />)}
                 </Table>
             </TableWrap>
+            {/* #106: first page + explicit "show more" + honest count — client-side only, the API stays one dashboard call. */}
+            {rows.length > PAGE_SIZE && (
+                <p id="clients-page" className="dim">
+                    {`showing ${Math.min(shown, rows.length)} of ${rows.length}`}
+                    {rows.length > shown && (
+                        <Button variant="ghost" onClick={() => setShown((n) => n + PAGE_SIZE)}>show more</Button>
+                    )}
+                </p>
+            )}
             {/* plan #82 item 2: the textual pointer at the head button became the button itself — clicking runs the
                 exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated).
                 plan #83 item 3: with a search that matches nothing the sentence changes — the devices exist, the

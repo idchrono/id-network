@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T03:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T10:32:00+05:00 }
 sources:
+  - id: plan-106-compact-ts
+    resource: https://github.com/idchrono/id-network/issues/106
+    title: 'Phone-class polish: LogConsole rows lead with a compact MM-DD HH:MM:SS stamp under the kit compact zone; full ISO stays in the tooltip + detail pane (vitest case in the client kit suite)'
   - id: plan-dl-bridge
     resource: https://github.com/idchrono/id-network/issues/99
     title: 'Android: log download and export do nothing — WebView has no download/blob bridge — kit LogManagement gains the optional saveBlob host hook (true = host took the bytes, skip the anchor click; a throw lands in the usual download failed toast); the client LogsPage wires it to transport.ts downloadBlob so .log/.gz actually land on disk on Android via the dl-* bridge + SAF chooser'
@@ -404,6 +407,13 @@ hosts — the DOM is byte-identical whenever rows render (the server admin Logs 
 `sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
 hash or stored search is ignored; committed queries persist to localStorage per
 host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
+Row stamps (#106): `.lr-ts` carries the full UTC string (`<span class="lr-ts-full">`, canonical — re-pasteable as
+`from=`/`to=`) **and** a `MM-DD HH:MM:SS` slice (`<span class="lr-ts-compact">`) built from the wire string without
+Date parsing (unparseable stamps render verbatim — a row never loses its time); the kit compact zone (`max-width
+599.98px`, `LogConsole.css`) swaps which span shows, so phone rows lead with 19 characters instead of the 24-char ISO
+prefix that ate ~60% of a 360 px screen. The row's `title` and the pinned detail pane keep the full ISO at every
+width, long lines still x-scroll as before, and the swap is CSS-only — no `matchMedia` in the virtualized path, the
+fixed-row-height windowing math is untouched.
 
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
 unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains
