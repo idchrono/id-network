@@ -96,7 +96,7 @@ export default function SecurityPage() {
     if (!status) {
         return (
             <Card page>
-                <h2>security</h2>
+                <h3>security</h3>
                 {errText ? (
                     // plan #82: a failed GET /api/security/status used to be a dead end — Retry re-runs the mount load.
                     <>
@@ -118,15 +118,12 @@ export default function SecurityPage() {
 
     return (
         <Card page>
-            <h2>security</h2>
+            <h3>security</h3>
             <p id="security-status" className={status.enabled ? undefined : "warn"}>
                 {"Two-factor authentication: "}
                 <Badge tone={status.enabled ? undefined : "err"}>{status.enabled ? "enabled" : "disabled"}</Badge>
             </p>
-            <p className="dim">
-                With two-factor authentication on, every login needs the admin token <em>and</em> a 6-digit code from this
-                authenticator app; API calls then run on the session that login returns.
-            </p>
+            <p className="dim">With two-factor authentication on, every login needs the admin token and a 6-digit code; API calls then run on the session that login returns.</p>
 
             {status.enabled && !setup && (
                 // The row task 07 left raw: kit Field gained `id` (task 08) — the anchor id rides on the .field div,

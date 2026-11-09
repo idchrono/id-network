@@ -2,7 +2,8 @@
 // .hidden exactly like vanilla's classList.add/remove — same ids/classes so the styles apply unchanged; while it shows, a 2FA
 // server reveals the gate's TOTP code slot (plan server-web-2fa-totp: authStatus decides, login exchanges for a session token).
 // Tabbed UI: the kit AppHeader keeps only title + connection indicator + logout; a NavBar below it switches between
-// Dashboard / Devices / Backups / Downloads / Proxy / Logs pages rendered inline in <main>. Open modals render where ModalHost
+// Overview / Logs / Access / Maintenance pages rendered inline in <main> (plan #120 collapsed the 7 tabs into these 4 —
+// each page is one click and composes the former pages). Open modals render where ModalHost
 // sat (the kit Modal, unmounted while closed — plan #66 P5); ConfirmProvider sits at the app root so useConfirm dialogs (revoke,
 // backup/release delete) can open anywhere; the kit Toasts stack shows store.toasts.
 import { useEffect, useRef, useState } from "react";
@@ -12,13 +13,10 @@ import { TOKEN_KEY, TOKEN_REJECTED_COPY, useAdmin } from "./store";
 import { ADMIN_TOKEN_TERM } from "./glossary";
 import { authStatus, login } from "./api";
 import NavBar from "./components/NavBar";
-import DashboardPage from "./components/DashboardPage";
-import DevicesPage from "./components/DevicesPage";
-import BackupsPage from "./components/BackupsPage";
-import DownloadsPage from "./components/DownloadsPage";
 import LogsPage from "./components/LogsPage";
-import ProxyPage from "./components/ProxyPage";
-import SecurityPage from "./components/SecurityPage";
+import OverviewPage from "./components/OverviewPage";
+import AccessPage from "./components/AccessPage";
+import MaintenancePage from "./components/MaintenancePage";
 
 export default function App() {
     const a = useAdmin();
@@ -141,13 +139,10 @@ export default function App() {
                 <NavBar menuInto={headerEl} />
 
                 <main>
-                    {store.activeTab === "dashboard" && <DashboardPage />}
-                    {store.activeTab === "devices" && <DevicesPage />}
-                    {store.activeTab === "backups" && <BackupsPage />}
-                    {store.activeTab === "downloads" && <DownloadsPage />}
-                    {store.activeTab === "proxy" && <ProxyPage />}
+                    {store.activeTab === "overview" && <OverviewPage />}
                     {store.activeTab === "logs" && <LogsPage />}
-                    {store.activeTab === "security" && <SecurityPage />}
+                    {store.activeTab === "access" && <AccessPage />}
+                    {store.activeTab === "maintenance" && <MaintenancePage />}
                 </main>
 
                 <Toasts toasts={a.toasts} onDismiss={a.dismissToast} />

@@ -64,8 +64,8 @@ async function openAddDeviceCard(
     };
     render(createElement(AdminProvider, null, createElement(App)));
     await settle();
-    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Devices");
-    if (!tab) throw new Error("the Devices tab is missing from the tab bar");
+    const tab = [...document.querySelectorAll<HTMLElement>(".tab-bar .tab")].find((b) => b.textContent === "Overview");
+    if (!tab) throw new Error("the Overview tab is missing from the tab bar");
     fireEvent.click(tab);
     // Plan #103: with the default zero-device table the tab's one "+ add device" CTA is the empty state's;
     // the head button appears only once the network has a device.

@@ -196,7 +196,7 @@ dropped by server restart and by disabling 2FA — all deliberate.
 
 #### POST /api/security/totp/setup — mint a pending secret
 
-`200 { "secretBase32": "…", "otpauthUri": "otpauth://totp/…" }` — render the URI as a QR in the Security tab. Nothing
+`200 { "secretBase32": "…", "otpauthUri": "otpauth://totp/…" }` — render the URI as a QR in the 2FA section (Access page). Nothing
 is enabled or persisted yet; walking away costs nothing (a re-setup replaces an unconfirmed pending secret; a restart
 discards it). Already-enabled → `409` ("disable it before enrolling a new secret" — never a silent swap). Since plan
 #82 the Security tab's **open** setup panel carries its own **Generate new QR** button: re-minting is exactly this

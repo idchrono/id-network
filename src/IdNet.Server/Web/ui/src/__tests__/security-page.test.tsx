@@ -20,8 +20,8 @@ const securityStatus = (enabled: boolean, hasPendingSetup = false) => ({ "/api/s
 
 async function openSecurity(overrides: Record<string, unknown>) {
     const r = await renderAuthed(overrides);
-    const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Security");
-    if (!btn) throw new Error("the Security tab is missing from the tab bar");
+    const btn = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Access");
+    if (!btn) throw new Error("the Access tab is missing from the tab bar");
     fireEvent.click(btn);
     await settle(); // the page's mount-time GET /api/security/status lands before assertions run
     return r;
@@ -207,8 +207,8 @@ describe("security page", () => {
         );
         vi.stubGlobal("fetch", failing);
 
-        const tab = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Security");
-        if (!tab) throw new Error("the Security tab is missing from the tab bar");
+        const tab = [...document.querySelectorAll<HTMLButtonElement>(".tab-bar .tab")].find((b) => b.textContent === "Access");
+        if (!tab) throw new Error("the Access tab is missing from the tab bar");
         fireEvent.click(tab);
         await settle();
 

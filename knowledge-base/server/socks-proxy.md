@@ -4,8 +4,11 @@ title: Proxy on the mesh IP (SOCKS5 + HTTP)
 description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-only]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T04:46:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:35:00+05:00 }
 sources:
+  - id: issue-120-proxy-under-access
+    resource: https://github.com/idchrono/id-network/issues/120
+    title: 'Server web UI 4-tab collapse — the proxies move onto the Access page (2FA first, then the proxy section); #proxy-intro drops its redundant allowed-devices clause; proxy status now auto re-reads on tab focus (manual refresh kept)'
   - id: plan-103-dedupe-server-ui-copy
     resource: https://github.com/idchrono/id-network/issues/103
     title: "Server web UI dedupe: the Proxy intro drops the stale mesh-IP fragment and the Basic-auth half-sentence — each fact now renders once, on #proxy-overlay-note and under the connection strings"
@@ -43,7 +46,7 @@ sources:
 
 # Proxy on the mesh IP (SOCKS5 + HTTP)
 
-The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable toggle; they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Proxy** tab (`GET/PUT /api/proxy`).
+The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable toggle; they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Access** page (the proxy section; `GET/PUT /api/proxy`).
 
 ## Purpose and scope
 
@@ -158,5 +161,5 @@ Credentials are never logged.
 | Connection closed before auth | Non-overlay source, revoked device, or lockout | Connect from within the mesh; check device revocation; wait out lockout |
 | `not allowed` reply | Destination is non-public or is the server itself | The proxy reaches only the public internet |
 | Auth fails repeatedly / endless 407 popup | Wrong credentials or lockout active on that listener | Verify username/password; wait out the 5-minute lockout (the other protocol stays usable) |
-| HTTP client says "proxy refused" but SOCKS works | `httpEnabled` off, wrong port, or env var missing scheme prefix | Enable the HTTP proxy in the Proxy tab; use `HTTP_PROXY=http://user@<overlay-ip>:3128` |
+| HTTP client says "proxy refused" but SOCKS works | `httpEnabled` off, wrong port, or env var missing scheme prefix | Enable the HTTP proxy on the **Access** page; use `HTTP_PROXY=http://user@<overlay-ip>:3128` |
 | Existing relays survive credential change | By design | Disconnect and reconnect to use new credentials |
