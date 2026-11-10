@@ -50,7 +50,7 @@ sources:
     title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default, no visible Field label since plan #102 — the subtitle states the choice once), provider box shown for direct-doh only; under mesh-only it stays visible with an in-card warning instead of hiding
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
-    title: dnsModeLineView — the Connection card's dns line: the DoH warning only (null without errors; plan #102 dropped the mode/provider words and the 60 s highlight)
+    title: 'dnsModeLineView — the Connection card''s dns line: the DoH warning only (null without errors; plan #102 dropped the mode/provider words and the 60 s highlight)'
   - id: tunresponder
     resource: src/IdNet.Core/Dns/TunDnsResponder.cs
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, protected DoH, no UDP fallback)

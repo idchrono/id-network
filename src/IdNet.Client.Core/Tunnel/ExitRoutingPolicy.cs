@@ -12,27 +12,15 @@ public static class Gateway
     public const string Local = "local";
 }
 
-/// <summary>The named group a routing rule belongs to (plan exit-node-rule-groups): one label + ONE gateway for the whole
-/// group — every member pattern leaves through that gateway. Purely organizational: matching still walks the flat file-order
-/// list, so a group's position in the file is its priority relative to other groups. <see cref="Enabled"/> (plan
-/// traffic-rules-switches) is the group's on/off switch: null = on (the only form an enabled group is stored in, so an all-enabled
-/// file keeps its exact shape), <c>false</c> = off — the group and its rules stay stored and editable, but none of its rules is
-/// compiled into the live policy. Optional and last so every positional construction keeps compiling.</summary>
-public sealed record ExitNodeGroup(string Name, string Gateway,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null)
-{
-    /// <summary>Whether the group applies (plan traffic-rules-switches): everything but an explicit <c>false</c>. Never serialized.</summary>
-    [JsonIgnore]
-    public bool IsEnabled => Enabled != false;
-}
-
-/// <summary>A named group of apps with ONE gateway for all its members (plan traffic-rules-app-groups) — the app counterpart of
-/// <see cref="ExitNodeGroup"/>. <see cref="Gateway"/> is a node id (the members' internet traffic leaves through that node),
-/// <c>local</c> (<see cref="IdNet.Client.Tunnel.Gateway.Local"/>: this device — the members stay outside the tunnel) or <c>""</c> =
-/// not chosen (the members use the tunnel and follow the Connection page target, like a pre-feature app list). <see cref="Apps"/>
-/// holds Android package names / Linux desktop ids; an app belongs to at most one group. Order carries no priority.
-/// <see cref="Enabled"/> (plan traffic-rules-switches): null = on, <c>false</c> = off — the members stay in the group (still "in at
-/// most one group") but route as if they were in none. Optional and last so every positional construction keeps compiling.</summary>
+/// <summary>The per-gateway view of the app assignments (plan static-exit-node-groups): ONE gateway for every member
+/// app — a node id (the members' internet traffic leaves through that node), <c>local</c>
+/// (<see cref="IdNet.Client.Tunnel.Gateway.Local"/>: this device — the members stay outside the tunnel) or <c>""</c> =
+/// follow the Connection page target (a gateway no node names; only hosts that cannot pick a node per app store it).
+/// <see cref="Apps"/> holds Android package names / Linux desktop ids; an app belongs to at most one gateway. Not stored
+/// as such: the store persists flat <c>Apps: [{App, Gateway}]</c> entries plus an <c>AppGroupsOff</c> gateway list and
+/// synthesizes this view (in gateway first-seen order, <see cref="Enabled"/> reflecting the off list). Order carries no
+/// priority. <see cref="Enabled"/>: null = on, <c>false</c> = off — the members stay assigned but route as if they had
+/// no gateway at all (plan traffic-rules-switches, now keyed by gateway).</summary>
 public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string> Apps,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Enabled = null)
 {
@@ -44,9 +32,9 @@ public sealed record AppGroup(string Name, string Gateway, IReadOnlyList<string>
 /// <summary>One per-domain exit-node routing rule (plan exit-node-domain-rules): traffic whose destination domain
 /// matches <see cref="Pattern"/> leaves through the gateway <see cref="Gateway"/>. Rules are evaluated in file
 /// order — for one IP mapped from several domains, the FIRST matching rule by file order wins across all its names.
-/// <see cref="Group"/> (plan exit-node-rule-groups) is the membership label resolved against the store's group list —
-/// required by the store (a rule without it is rejected on write and not read on load). The engine never reads it — only pattern + gateway compile into the policy.</summary>
-public sealed record ExitNodeRule(string Id, string Pattern, string Gateway, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Group = null);
+/// Since plan static-exit-node-groups there is no group entity: a rule names its gateway directly, and the static
+/// per-exit-node sections the UI renders are just these rules grouped by gateway.</summary>
+public sealed record ExitNodeRule(string Id, string Pattern, string Gateway);
 
 /// <summary>The compiled exit-node routing policy shared with every live session (plan exit-node-domain-rules):
 /// precompiled regexes in file order plus the persisted default gateway. Hosts swap in a new snapshot when the

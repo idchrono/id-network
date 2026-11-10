@@ -866,84 +866,82 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, (await UnauthAsync(HttpMethod.Get, "/api/port-forwards")).StatusCode);
     }
 
-    // ---- /api/routing: exit-node rules + groups (plan exit-node-rule-groups) -------------------
+    // ---- /api/routing: exit-node rules — static per-gateway sections (plan static-exit-node-groups) -------------------
 
     [Fact]
-    public async Task Routing_Rules_And_Groups_Roundtrip_Over_Http()
+    public async Task Routing_Rules_Roundtrip_Over_Http()
     {
-        // the full UI-shaped save: default pick + two groups with a member rule each (wire format — `default` is a C# keyword)
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":"gw-def","groups":[{"name":"Youtube Video","gateway":"gw-ru"},{"name":"Mail","gateway":"gw-x"}],"rules":[{"pattern":"(?:^|.)youtube\\.com$","gateway":"gw-ru","group":"Youtube Video"},{"pattern":"mail\\.","gateway":"gw-x","group":"Mail"}]}}""");
+        // the full UI-shaped save: default pick + two rules naming their gateways directly (wire format — `default` is a C# keyword)
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":"gw-def","rules":[{"pattern":"(?:^|.)youtube\\.com$","gateway":"gw-ru"},{"pattern":"mail\\.","gateway":"gw-x"}]}}""");
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
 
         using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
         var en = doc.RootElement.GetProperty("exitNodes");
         Assert.Equal("gw-def", en.GetProperty("default").GetString()); // camelCase over the wire…
-        var groups = en.GetProperty("groups").EnumerateArray().ToList();
-        Assert.Equal(2, groups.Count);
-        Assert.Equal("Youtube Video", groups[0].GetProperty("name").GetString());
-        Assert.Equal("gw-ru", groups[0].GetProperty("gateway").GetString());
         var rules = en.GetProperty("rules").EnumerateArray().ToList();
         Assert.Equal(2, rules.Count);
-        Assert.Equal("Youtube Video", rules[0].GetProperty("group").GetString()); // …the membership refs survive…
-        Assert.Equal("Mail", rules[1].GetProperty("group").GetString());          // …on every rule — ungrouped rows are no longer writable through this path
+        Assert.Equal("gw-ru", rules[0].GetProperty("gateway").GetString()); // each rule names its gateway — the static section it belongs to
+        Assert.False(rules[0].TryGetProperty("group", out _));              // no membership key survives on the wire
+        Assert.Equal(0, en.GetProperty("domainOff").GetArrayLength());      // the off-lists and apps always serialize (even empty)
+        Assert.Equal(0, en.GetProperty("appOff").GetArrayLength());
+        Assert.Equal(0, en.GetProperty("apps").GetArrayLength());
 
-        // a rule without a group is REJECTED on save (400, nothing persisted):
-        var noGroup = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"news[.]","gateway":"gw-n"}]}}""");
-        Assert.Equal(HttpStatusCode.BadRequest, noGroup.StatusCode);
-        Assert.Contains("the group is required", await noGroup.Content.ReadAsStringAsync());
+        // a rule without a gateway is REJECTED on save (400, nothing persisted):
+        var noGateway = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"news[.]","gateway":"  "}]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, noGateway.StatusCode);
+        Assert.Contains("the gateway must be a non-empty node id", await noGateway.Content.ReadAsStringAsync());
 
-        // a rules-only PUT — no default, no groups keys — must keep BOTH stored values: absent = keep, per slot (its ref resolves against the kept groups)
-        var put2 = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"news[.]","gateway":"gw-n","group":"Mail"}]}}""");
+        // a rules-only PUT — no default key — must keep the stored pick: absent = keep, per slot
+        var put2 = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"news[.]","gateway":"gw-n"}]}}""");
         Assert.Equal(HttpStatusCode.OK, put2.StatusCode);
         using var doc2 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
         var en2 = doc2.RootElement.GetProperty("exitNodes");
         Assert.Equal("gw-def", en2.GetProperty("default").GetString()); // the absent default key did not clear the pick…
-        Assert.Equal(2, en2.GetProperty("groups").EnumerateArray().Count()); // …nor wipe the groups (absent = no change)
+        Assert.Single(en2.GetProperty("rules").EnumerateArray());       // …and the rules replaced wholesale
 
-        // explicit values DO change things: null clears the pick, [] clears both lists — the tri-state is deliberate
-        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":null,"groups":[],"rules":[]}}""");
+        // explicit values DO change things: null clears the pick, [] clears the rules — the tri-state is deliberate
+        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"default":null,"rules":[]}}""");
         Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
         using var doc3 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
         var en3 = doc3.RootElement.GetProperty("exitNodes");
         Assert.False(en3.TryGetProperty("default", out _)); // a null pick omits the key…
-        Assert.Equal(0, en3.GetProperty("groups").GetArrayLength()); // …and explicit empties clear both lists
+        Assert.Equal(0, en3.GetProperty("rules").GetArrayLength()); // …and an explicit empty list clears the rules
     }
 
     [Fact]
-    public async Task Routing_Bad_Groups_Are_400_And_Nothing_Is_Half_Saved()
+    public async Task Routing_Bad_Rules_And_Off_Lists_Are_400_And_Nothing_Is_Half_Saved()
     {
-        // a dangling membership ref is rejected with the store's message…
-        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"Youtube Video","gateway":"gw-ru"}],"rules":[{"pattern":"x\\.","gateway":"gw-x","group":"Nope"}]}}""");
+        // a bad regex is rejected with the store's message…
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw-x"},{"pattern":"(","gateway":"gw-y"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
-        Assert.Contains("unknown group 'Nope'", await bad.Content.ReadAsStringAsync());
+        Assert.Contains("rule #2: bad regex", await bad.Content.ReadAsStringAsync());
 
-        // duplicate group names are a 400 too — case-insensitively; this body carries NO rules key at all (a groups-only save)
-        var dup = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"},{"name":"yt","gateway":"gw-2"}]}}""");
-        Assert.Equal(HttpStatusCode.BadRequest, dup.StatusCode);
+        // an off-list that is not an array of gateway id strings is a 400 too — the shape is checked before any write
+        var notArray = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"domainOff":"gw-1"}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, notArray.StatusCode);
+        Assert.Equal("exitNodes.domainOff must be an array of gateway ids", await ErrorAsync(notArray));
 
-        // a group with an empty gateway is a 400 as well (same rule as every other exit-node id) — also groups-only
-        var nogw = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":""}]}}""");
-        Assert.Equal(HttpStatusCode.BadRequest, nogw.StatusCode);
+        var badElement = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appOff":["gw-1",5]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badElement.StatusCode);
+        Assert.Equal("exitNodes.appOff[1] must be a gateway id string", await ErrorAsync(badElement));
 
         // and none of the rejected PUTs persisted anything (validation runs on the merged result before any write)
         using var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
-        Assert.Equal(0, doc.RootElement.GetProperty("exitNodes").GetProperty("groups").GetArrayLength());
+        var en = doc.RootElement.GetProperty("exitNodes");
+        Assert.Equal(0, en.GetProperty("rules").GetArrayLength());
+        Assert.Equal(0, en.GetProperty("domainOff").GetArrayLength());
+        Assert.Equal(0, en.GetProperty("appOff").GetArrayLength());
 
-        // a valid groups-only save DOES apply — the partial path is not just for rejections: it lands and keeps what was stored (nothing here)
-        var ok = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"}]}}""");
+        // a domainOff-only save DOES apply — the partial path is not just for rejections: it lands and keeps what was stored
+        var ok = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw-x"}],"domainOff":["gw-1",""]}}""");
         Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
         using var doc2 = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync());
-        Assert.Single(doc2.RootElement.GetProperty("exitNodes").GetProperty("groups").EnumerateArray().ToList());
-
-        // …and clearing the groups while a stored rule still references one is a 400 — callers must demote members first (the UI does)
-        var seed = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"YT","gateway":"gw-1"}],"rules":[{"pattern":"x\\.","gateway":"gw-x","group":"YT"}]}}""");
-        Assert.Equal(HttpStatusCode.OK, seed.StatusCode);
-        var orphan = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[]}}""");
-        Assert.Equal(HttpStatusCode.BadRequest, orphan.StatusCode);
-        Assert.Contains("unknown group 'YT'", await orphan.Content.ReadAsStringAsync());
+        var en2 = doc2.RootElement.GetProperty("exitNodes");
+        Assert.Equal(new[] { "gw-1", "" }, en2.GetProperty("domainOff").EnumerateArray().Select(e => e.GetString())); // "" (follow-target) round-trips
+        Assert.Single(en2.GetProperty("rules").EnumerateArray()); // …sent alongside, in the same write
     }
 
-    // ---- /api/routing: app groups (plan traffic-rules-app-groups) -------------------------------
+    // ---- /api/routing: app assignments (plan static-exit-node-groups) -------------------------------
 
     private async Task<JsonElement> GetJsonAsync(string path)
     {
@@ -951,9 +949,9 @@ public class DesktopWebApiTests : IAsyncLifetime
         return doc.RootElement.Clone();
     }
 
-    /// <summary>GET /api/routing's <c>exitNodes.appGroups</c> as "name@gateway:app,app | …".</summary>
-    private static string AppGroupsText(JsonElement routing) => string.Join(" | ", routing.GetProperty("exitNodes").GetProperty("appGroups").EnumerateArray()
-        .Select(g => $"{g.GetProperty("name").GetString()}@{g.GetProperty("gateway").GetString()}:{string.Join(",", g.GetProperty("apps").EnumerateArray().Select(a => a.GetString()))}"));
+    /// <summary>GET /api/routing's <c>exitNodes.apps</c> as the flat wire list, "app@gateway | app@gateway | …".</summary>
+    private static string AppsText(JsonElement routing) => string.Join(" | ", routing.GetProperty("exitNodes").GetProperty("apps").EnumerateArray()
+        .Select(a => $"{a.GetProperty("app").GetString()}@{a.GetProperty("gateway").GetString()}"));
 
     private static async Task<string?> ErrorAsync(HttpResponseMessage res)
     {
@@ -961,48 +959,47 @@ public class DesktopWebApiTests : IAsyncLifetime
         return doc.RootElement.GetProperty("error").GetString();
     }
 
-    private const string KeptAppGroup = """{"exitNodes":{"appGroups":[{"name":"Kept","gateway":"local","apps":["com.kept"]}]}}""";
+    private const string KeptApps = """{"exitNodes":{"apps":[{"app":"com.kept","gateway":"local"}]}}""";
 
     [Fact]
-    public async Task Routing_App_Groups_Replace_On_Present_Keep_On_Absent_And_Clear_On_Empty()
+    public async Task Routing_App_Assignments_Replace_On_Present_Keep_On_Absent_And_Clear_On_Empty()
     {
         var fresh = await GetJsonAsync("/api/routing");
-        Assert.Equal(0, fresh.GetProperty("exitNodes").GetProperty("appGroups").GetArrayLength()); // [] when none
+        Assert.Equal(0, fresh.GetProperty("exitNodes").GetProperty("apps").GetArrayLength()); // [] when none
 
-        // A present array replaces — stored trimmed, empty ids dropped, a repeat inside one group kept once.
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[{"name":" Work ","gateway":"node-a","apps":[" firefox ","firefox",""]},{"name":"Direct","gateway":"local","apps":["steam"]},{"name":"Later","gateway":"","apps":["chromium"]}]}}""");
+        // A present array replaces — stored trimmed, empty ids dropped, a repeat kept once.
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"apps":[{"app":" firefox ","gateway":"node-a"},{"app":"firefox","gateway":"node-a"},{"app":"","gateway":"node-a"},{"app":"steam","gateway":"local"},{"app":"chromium","gateway":""}]}}""");
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
         var routing = await GetJsonAsync("/api/routing");
-        Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
-        Assert.False(routing.TryGetProperty("allowedApps", out _)); // the old flat list is gone from the contract: exitNodes.appGroups is the only app slot
+        Assert.Equal("firefox@node-a | steam@local | chromium@", AppsText(routing));
+        Assert.False(routing.TryGetProperty("allowedApps", out _)); // the old flat list is gone from the contract: exitNodes.apps is the only app slot
 
-        // Absent or null keeps: a domain-rules save, an explicit null and an unrelated slot leave the app groups alone — and so does
-        // an unknown key such as the old flat list, which is simply not part of the contract any more.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":null}}""")).StatusCode);
+        // Absent or null keeps: a domain-rules save, an explicit null and an unrelated slot leave the assignments alone — and so do
+        // the retired keys (groups/appGroups) and the old flat list, none of which is part of the contract any more.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw"}]}}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"apps":null}}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"Ghost","gateway":"gw"}],"appGroups":[{"name":"Ghost","gateway":"gw","apps":["ghost"]}]}}""")).StatusCode); // retired keys: ignored, nothing written
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp"}""")).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"allowedApps":["other"]}""")).StatusCode);
         routing = await GetJsonAsync("/api/routing");
-        Assert.Equal("Work@node-a:firefox | Direct@local:steam | Later@:chromium", AppGroupsText(routing));
+        Assert.Equal("firefox@node-a | steam@local | chromium@", AppsText(routing));
         Assert.Single(routing.GetProperty("exitNodes").GetProperty("rules").EnumerateArray());
 
         // Another present array replaces the whole list.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
-        Assert.Equal("Kept@local:com.kept", AppGroupsText(await GetJsonAsync("/api/routing")));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptApps)).StatusCode);
+        Assert.Equal("com.kept@local", AppsText(await GetJsonAsync("/api/routing")));
 
         // [] clears.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"appGroups":[]}}""")).StatusCode);
-        Assert.Equal("", AppGroupsText(await GetJsonAsync("/api/routing")));
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"apps":[]}}""")).StatusCode);
+        Assert.Equal("", AppsText(await GetJsonAsync("/api/routing")));
     }
 
     [Theory]
-    [InlineData("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"local","apps":[]},{"name":" WORK ","gateway":"node-a","apps":[]}]}}""", "an app group named “WORK” already exists")]
-    [InlineData("""{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":["firefox"]},{"name":"B","gateway":"local","apps":[" firefox "]}]}}""", "app “firefox” is in two groups: “A” and “B”")]
-    [InlineData("""{"exitNodes":{"appGroups":[{"name":"G1","gateway":"n1","apps":[]},{"name":"G2","gateway":"n2","apps":[]},{"name":"G3","gateway":"n3","apps":[]},{"name":"G4","gateway":"n4","apps":[]},{"name":"G5","gateway":"n5","apps":[]},{"name":"G6","gateway":"n6","apps":[]},{"name":"G7","gateway":"n7","apps":[]},{"name":"G8","gateway":"n8","apps":[]},{"name":"G9","gateway":"n9","apps":[]}]}}""", "app groups can use at most 8 different exit nodes (found 9)")]
-    [InlineData("""{"exitNodes":{"appGroups":[{"gateway":"local","apps":["firefox"]}]}}""", "app group #1: the name must not be empty")]
-    public async Task Routing_Invalid_App_Groups_Are_400_And_Save_Nothing(string body, string message)
+    [InlineData("""{"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":" firefox ","gateway":"local"}]}}""", "app “firefox” is assigned to two gateways: “node-a” and “local”")]
+    [InlineData("""{"exitNodes":{"apps":[{"app":"a1","gateway":"n1"},{"app":"a2","gateway":"n2"},{"app":"a3","gateway":"n3"},{"app":"a4","gateway":"n4"},{"app":"a5","gateway":"n5"},{"app":"a6","gateway":"n6"},{"app":"a7","gateway":"n7"},{"app":"a8","gateway":"n8"},{"app":"a9","gateway":"n9"}]}}""", "app assignments can use at most 8 different exit nodes (found 9)")]
+    public async Task Routing_Invalid_App_Assignments_Are_400_And_Save_Nothing(string body, string message)
     {
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptApps)).StatusCode);
         var before = (await GetJsonAsync("/api/routing")).GetRawText();
         var fileBefore = File.ReadAllText(_routingPath);
 
@@ -1015,30 +1012,27 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Routing_A_Bad_Rule_Pattern_Leaves_The_Stored_App_Groups_Unchanged()
+    public async Task Routing_A_Bad_Rule_Pattern_Leaves_The_Stored_App_Assignments_Unchanged()
     {
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptAppGroup)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: KeptApps)).StatusCode);
 
-        // Valid app groups next to a rule whose pattern does not compile: ONE merge validates both, so the 400 writes neither.
-        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"(","gateway":"gw","group":"G"}],"appGroups":[{"name":"New","gateway":"node-a","apps":["firefox"]}]}}""");
+        // Valid app assignments next to a rule whose pattern does not compile: ONE merge validates both, so the 400 writes neither.
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"(","gateway":"gw"}],"apps":[{"app":"firefox","gateway":"node-a"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         Assert.StartsWith("rule #1: bad regex '('", await ErrorAsync(bad));
 
         var routing = await GetJsonAsync("/api/routing");
-        Assert.Equal("Kept@local:com.kept", AppGroupsText(routing));
-        Assert.Equal(0, routing.GetProperty("exitNodes").GetProperty("groups").GetArrayLength());
+        Assert.Equal("com.kept@local", AppsText(routing));
         Assert.Equal(0, routing.GetProperty("exitNodes").GetProperty("rules").GetArrayLength());
         using var reloaded = new RoutingSettings(_routingPath); // and on disk
-        Assert.Equal("Kept", Assert.Single(reloaded.AppGroups).Name);
+        Assert.Equal("local", Assert.Single(reloaded.AppGroups).Name);
     }
 
-    // ---- /api/routing: section + group switches (plan traffic-rules-switches) ---------------------
+    // ---- /api/routing: section switches + per-gateway off lists (plan traffic-rules-switches + static-exit-node-groups) ---------------------
 
-    /// <summary>GET /api/routing's groups of one kind as "name=on|off, …" — every entry must carry a boolean <c>enabled</c>.</summary>
-    private static string SwitchesText(JsonElement routing, string kind) => string.Join(", ", routing.GetProperty("exitNodes").GetProperty(kind).EnumerateArray()
-        .Select(g => $"{g.GetProperty("name").GetString()}={(g.GetProperty("enabled").GetBoolean() ? "on" : "off")}"));
+    private static string OffText(JsonElement routing, string kind) => string.Join(",", routing.GetProperty("exitNodes").GetProperty(kind).EnumerateArray().Select(g => g.GetString()));
 
-    private const string SwitchedBody = """{"domainRulesEnabled":false,"appRulesEnabled":true,"exitNodes":{"groups":[{"name":"On","gateway":"gw-1"},{"name":"Off","gateway":"gw-2","enabled":false},{"name":"Yes","gateway":"gw-3","enabled":true}],"rules":[{"pattern":"a[.]","gateway":"gw-2","group":"Off"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":false},{"name":"Play","gateway":"node-b","apps":["steam"]}]}}""";
+    private const string SwitchedBody = """{"domainRulesEnabled":false,"appRulesEnabled":true,"exitNodes":{"rules":[{"pattern":"a[.]","gateway":"gw-2"}],"domainOff":["gw-2"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}""";
 
     [Fact]
     public async Task Routing_Switches_Read_On_By_Default_Roundtrip_And_Keep_On_Absent_Keys()
@@ -1051,22 +1045,24 @@ public class DesktopWebApiTests : IAsyncLifetime
         var routing = await GetJsonAsync("/api/routing");
         Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
         Assert.True(routing.GetProperty("appRulesEnabled").GetBoolean());
-        Assert.Equal("On=on, Off=off, Yes=on", SwitchesText(routing, "groups"));     // absent enabled = on; false round-trips
-        Assert.Equal("Work=off, Play=on", SwitchesText(routing, "appGroups"));
-        using (var stored = new RoutingSettings(_routingPath))                         // and on disk, through the store
+        Assert.Equal("gw-2", OffText(routing, "domainOff")); // the per-gateway switches round-trip…
+        Assert.Equal("node-a", OffText(routing, "appOff"));  // …as plain gateway-id lists
+        using (var stored = new RoutingSettings(_routingPath)) // and on disk, through the store
         {
             Assert.False(stored.DomainRulesEnabled);
-            Assert.False(stored.ExitGroups.Single(g => g.Name == "Off").IsEnabled);
-            Assert.False(stored.AppGroups.Single(g => g.Name == "Work").IsEnabled);
-            Assert.Equal(["Play"], stored.ActiveAppGroups.Select(g => g.Name).ToArray());
+            Assert.Equal(["gw-2"], stored.DomainGroupsOff);
+            Assert.Equal(["node-a"], stored.AppGroupsOff);
+            Assert.Empty(stored.ActiveAppGroups);                                        // the only assignment sits behind a switched-off gateway…
+            Assert.Equal("node-a", Assert.Single(stored.AppGroups).Name);                // …while the stored view keeps it (Name = the gateway)
+            Assert.Equal(["firefox"], Assert.Single(stored.AppGroups).Apps);
         }
 
         // Absent section keys keep the stored values — an unrelated slot and an exit-block save without them change nothing.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":"tcp","domainRulesEnabled":null}""")).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"b[.]","gateway":"gw-2","group":"Off"}]}}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"b[.]","gateway":"gw-2"}]}}""")).StatusCode);
         routing = await GetJsonAsync("/api/routing");
         Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
-        Assert.Equal("On=on, Off=off, Yes=on", SwitchesText(routing, "groups")); // a rules-only save keeps the stored group switches too
+        Assert.Equal("gw-2", OffText(routing, "domainOff")); // a rules-only save keeps the stored off-lists too
 
         // A switches-only save (no exitNodes at all) lands on its own and keeps the other switch.
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"appRulesEnabled":false}""")).StatusCode);
@@ -1074,24 +1070,25 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(routing.GetProperty("appRulesEnabled").GetBoolean());
         Assert.False(routing.GetProperty("domainRulesEnabled").GetBoolean());
 
-        // A present groups array is the whole truth: a group sent without `enabled` is on again; both sections back on.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"appRulesEnabled":true,"domainRulesEnabled":true,"exitNodes":{"groups":[{"name":"Off","gateway":"gw-2"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":null}]}}""")).StatusCode);
+        // A present off-list is the whole truth: [] switches every section back on; a present apps array replaces. Both sections on.
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"appRulesEnabled":true,"domainRulesEnabled":true,"exitNodes":{"domainOff":[],"apps":[{"app":"steam","gateway":"node-b"}],"appOff":[]}}""")).StatusCode);
         routing = await GetJsonAsync("/api/routing");
         Assert.True(routing.GetProperty("appRulesEnabled").GetBoolean());
         Assert.True(routing.GetProperty("domainRulesEnabled").GetBoolean());
-        Assert.Equal("Off=on", SwitchesText(routing, "groups"));
-        Assert.Equal("Work=on", SwitchesText(routing, "appGroups"));
+        Assert.Equal("", OffText(routing, "domainOff"));
+        Assert.Equal("", OffText(routing, "appOff"));
+        Assert.Equal("steam@node-b", AppsText(routing));
         var file = File.ReadAllText(_routingPath);
         Assert.DoesNotContain("AppRulesEnabled", file);    // all on → neither section key is written…
         Assert.DoesNotContain("DomainRulesEnabled", file);
-        Assert.DoesNotContain("\"Enabled\"", file);                                       // …nor any group field
+        Assert.DoesNotContain("GroupsOff", file);          // …nor an off-list key while every section is on
     }
 
     [Theory]
     [InlineData("""{"appRulesEnabled":"false"}""", "appRulesEnabled must be true or false")]
     [InlineData("""{"localSubnets":["10.9.0.0/16"],"domainRulesEnabled":0}""", "domainRulesEnabled must be true or false")]
-    [InlineData("""{"transport":"tcp","exitNodes":{"groups":[{"name":"G","gateway":"gw","enabled":"no"}]}}""", "exitNodes.groups[0].enabled must be true or false")]
-    [InlineData("""{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":[]},{"name":"B","gateway":"node-b","apps":["x"],"enabled":1}]}}""", "exitNodes.appGroups[1].enabled must be true or false")]
+    [InlineData("""{"transport":"tcp","exitNodes":{"domainOff":"gw"}}""", "exitNodes.domainOff must be an array of gateway ids")]
+    [InlineData("""{"exitNodes":{"appOff":{"a":1}}}""", "exitNodes.appOff must be an array of gateway ids")]
     public async Task Routing_A_Non_Boolean_Switch_Is_400_And_Saves_Nothing(string body, string message)
     {
         Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: SwitchedBody)).StatusCode);
@@ -1122,34 +1119,34 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.False(platform.GetProperty("appExitNodes").GetBoolean());
         Assert.Equal("choosing an exit node per app is not available on this platform", platform.GetProperty("appExitNodesReason").GetString());
 
-        // Android 8–9 shape: apps work, nodes per app do not — and a group without a gateway is still accepted there.
+        // Android 8–9 shape: apps work, nodes per app do not — and an assignment without a gateway (follow the target) is still accepted there.
         await using (var older = new PlatformWeb(new AppNodesPlatform("choosing an exit node per app needs Android 10 or newer")))
         {
             platform = (await older.GetJsonAsync("/api/state")).GetProperty("platform");
             Assert.True(platform.GetProperty("apps").GetBoolean());
             Assert.False(platform.GetProperty("appExitNodes").GetBoolean());
             Assert.Equal("choosing an exit node per app needs Android 10 or newer", platform.GetProperty("appExitNodesReason").GetString());
-            Assert.Equal(HttpStatusCode.OK, (await older.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Later","gateway":"","apps":["firefox"]}]}}""")).StatusCode);
+            Assert.Equal(HttpStatusCode.OK, (await older.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"firefox","gateway":""}]}}""")).StatusCode);
         }
 
-        // A capable host (Linux cgroup v2, Android 10+): per-app nodes on, no reason — and every app group must name a gateway.
+        // A capable host (Linux cgroup v2, Android 10+): per-app nodes on, no reason — and every app assignment must name a gateway.
         await using var capable = new PlatformWeb(new AppNodesPlatform(null));
         platform = (await capable.GetJsonAsync("/api/state")).GetProperty("platform");
         Assert.True(platform.GetProperty("appExitNodes").GetBoolean());
         Assert.False(platform.TryGetProperty("appExitNodesReason", out _));
 
-        var noGateway = await capable.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"]},{"name":"Later","gateway":" ","apps":["chromium"]}]}}""");
+        var noGateway = await capable.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":"chromium","gateway":" "}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, noGateway.StatusCode);
-        Assert.Equal("app group “Later” needs an exit node or this device", await ErrorAsync(noGateway));
+        Assert.Equal("app “chromium” needs an exit node or this device — this host picks a node per app, so there is no follow-the-target section", await ErrorAsync(noGateway));
         Assert.Empty(capable.App.Routing.AppGroups); // nothing saved
 
-        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"]},{"name":"Direct","gateway":"local","apps":["steam"]}]}}""")).StatusCode);
-        Assert.Equal("Work@node-a:firefox | Direct@local:steam", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
+        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":"steam","gateway":"local"}]}}""")).StatusCode);
+        Assert.Equal("firefox@node-a | steam@local", AppsText(await capable.GetJsonAsync("/api/routing")));
 
-        // A stored group without a gateway (e.g. a hand edit) never blocks a domain-rules save that does not carry app groups.
-        Assert.Null(capable.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("Apps", "", ["firefox"])]));
-        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}]}}""")).StatusCode);
-        Assert.Equal("Apps@:firefox", AppGroupsText(await capable.GetJsonAsync("/api/routing")));
+        // A stored assignment without a gateway (e.g. a hand edit) never blocks a domain-rules save that does not carry app assignments.
+        Assert.Null(capable.App.Routing.MergeExitBlock(false, null, null, null, [new AppGroup("", "", ["firefox"])]));
+        Assert.Equal(HttpStatusCode.OK, (await capable.PutRoutingAsync("""{"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw"}]}}""")).StatusCode);
+        Assert.Equal("firefox@", AppsText(await capable.GetJsonAsync("/api/routing")));
     }
 
     private const string MacLocalReason = "this device for app groups on macOS needs the reflection path";
@@ -1180,29 +1177,26 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Routing_App_Group_On_This_Device_Is_Refused_When_The_Host_Cannot_And_Nothing_Is_Written()
+    public async Task Routing_App_On_This_Device_Is_Refused_When_The_Host_Cannot_And_Nothing_Is_Written()
     {
-        // Plan macos-app-groups: the refusal runs before the first slot is written — the advertised subnets and domain rules of the
+        // Plan macos-app-groups + static-exit-node-groups: the refusal runs before the first slot is written — the advertised subnets and domain rules of the
         // same body are not saved either.
         await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
-        var res = await mac.PutRoutingAsync("""
-            {"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"groups":[{"name":"G","gateway":"gw"}],"rules":[{"pattern":"x[.]","gateway":"gw","group":"G"}],
-             "appGroups":[{"name":"Work","gateway":"node-a","apps":["com.example.work"]},{"name":" Direct ","gateway":" local ","apps":["com.example.steam"]}]}}
-            """);
+        var res = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw"}],"apps":[{"app":"com.example.work","gateway":"node-a"},{"app":" com.example.steam ","gateway":" local "}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-        Assert.Equal($"app group “Direct”: this device is not available on app-nodes — {MacLocalReason}", await ErrorAsync(res));
+        Assert.Equal($"“this device” is not available on app-nodes for app rules — {MacLocalReason}", await ErrorAsync(res));
         Assert.Empty(mac.App.Routing.AppGroups);
         Assert.Empty(mac.App.Routing.AdvertisedSubnets);
         Assert.Empty(mac.App.Routing.ExitRules);
 
-        // A node or "not chosen" is fine there.
-        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Work","gateway":"node-a","apps":["com.example.work"]}]}}""")).StatusCode);
-        Assert.Equal("Work@node-a:com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+        // A node or "follow the target" is fine there.
+        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"com.example.work","gateway":"node-a"}]}}""")).StatusCode);
+        Assert.Equal("com.example.work@node-a", AppsText(await mac.GetJsonAsync("/api/routing")));
 
         // The interface default (Linux / Android) keeps "this device".
         await using var linux = new PlatformWeb(new AppNodesPlatform(null));
-        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Direct","gateway":"local","apps":["steam"]}]}}""")).StatusCode);
-        Assert.Equal("Direct@local:steam", AppGroupsText(await linux.GetJsonAsync("/api/routing")));
+        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"steam","gateway":"local"}]}}""")).StatusCode);
+        Assert.Equal("steam@local", AppsText(await linux.GetJsonAsync("/api/routing")));
     }
 
     [Fact]
@@ -1210,18 +1204,18 @@ public class DesktopWebApiTests : IAsyncLifetime
     {
         // Plan macos-app-groups: the interface default (Linux / Android) has no path ids.
         await using var linux = new PlatformWeb(new AppNodesPlatform(null));
-        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync(KeptAppGroup)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync(KeptApps)).StatusCode);
 
-        var res = await linux.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":["firefox"," /usr/bin/curl "]}]}}""");
+        var res = await linux.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":" /usr/bin/curl ","gateway":"node-a"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         Assert.Equal("app “/usr/bin/curl”: paths are not supported on this platform", await ErrorAsync(res));
-        Assert.Equal("Kept@local:com.kept", AppGroupsText(await linux.GetJsonAsync("/api/routing"))); // the stored groups stay
+        Assert.Equal("com.kept@local", AppsText(await linux.GetJsonAsync("/api/routing"))); // the stored assignments stay
         Assert.Empty(linux.App.Routing.AdvertisedSubnets);
 
         // A host with path ids takes it.
         await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
-        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":["/usr/bin/curl"]}]}}""")).StatusCode);
-        Assert.Equal("Tools@node-a:/usr/bin/curl", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+        Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"/usr/bin/curl","gateway":"node-a"}]}}""")).StatusCode);
+        Assert.Equal("/usr/bin/curl@node-a", AppsText(await mac.GetJsonAsync("/api/routing")));
     }
 
     [Fact]
@@ -1237,24 +1231,24 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true, Realpath));
         Assert.Equal(HttpStatusCode.OK, (await mac.PutRoutingAsync(
-            """{"exitNodes":{"appGroups":[{"name":"Tools","gateway":"node-a","apps":[" /usr/local/bin/tool ","com.example.work"]}]}}""")).StatusCode);
-        Assert.Equal("Tools@node-a:/opt/tool/bin/tool,com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing")));
+            """{"exitNodes":{"apps":[{"app":" /usr/local/bin/tool ","gateway":"node-a"},{"app":"com.example.work","gateway":"node-a"}]}}""")).StatusCode);
+        Assert.Equal("/opt/tool/bin/tool@node-a | com.example.work@node-a", AppsText(await mac.GetJsonAsync("/api/routing")));
         using (var reloaded = new RoutingSettings(mac.RoutingPath))
         {
-            Assert.Equal(new[] { "/opt/tool/bin/tool", "com.example.work" }, Assert.Single(reloaded.AppGroups).Apps); // and on disk
+            Assert.Equal(["/opt/tool/bin/tool", "com.example.work"], Assert.Single(reloaded.AppGroups).Apps); // and on disk
         }
 
-        var missing = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"appGroups":[{"name":"Other","gateway":"node-b","apps":["/missing"]}]}}""");
+        var missing = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"apps":[{"app":"/missing","gateway":"node-b"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
         Assert.Equal("app “/missing” does not exist", await ErrorAsync(missing));
-        Assert.Equal("Tools@node-a:/opt/tool/bin/tool,com.example.work", AppGroupsText(await mac.GetJsonAsync("/api/routing"))); // nothing written
+        Assert.Equal("/opt/tool/bin/tool@node-a | com.example.work@node-a", AppsText(await mac.GetJsonAsync("/api/routing"))); // nothing written
         Assert.Empty(mac.App.Routing.AdvertisedSubnets);
 
-        // The link and its target are one app: listing both in two groups is a duplicate.
+        // The link and its target are one app: assigning it to two gateways is a duplicate.
         var twice = await mac.PutRoutingAsync(
-            """{"exitNodes":{"appGroups":[{"name":"A","gateway":"node-a","apps":["/usr/local/bin/tool"]},{"name":"B","gateway":"node-b","apps":["/opt/tool/bin/tool"]}]}}""");
+            """{"exitNodes":{"apps":[{"app":"/usr/local/bin/tool","gateway":"node-a"},{"app":"/opt/tool/bin/tool","gateway":"node-b"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, twice.StatusCode);
-        Assert.Equal("app “/opt/tool/bin/tool” is in two groups: “A” and “B”", await ErrorAsync(twice));
+        Assert.Equal("app “/opt/tool/bin/tool” is assigned to two gateways: “node-a” and “node-b”", await ErrorAsync(twice));
     }
 
     /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
@@ -1384,8 +1378,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(2, errors[1].GetProperty("index").GetInt32()); // whitespace-only is rejected like the save path does
         Assert.Equal("the pattern must not be empty", errors[1].GetProperty("message").GetString());
 
-        // …and the save path reports the same text, prefixed with the 1-based rule number (every rule carries a group ref — that check runs per-rule after its pattern's)
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"groups":[{"name":"G","gateway":"gw-0"}],"rules":[{"pattern":"ok[.]","gateway":"gw-1","group":"G"},{"pattern":"(","gateway":"gw-2","group":"G"}]}}""");
+        // …and the save path reports the same text, prefixed with the 1-based rule number
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"exitNodes":{"rules":[{"pattern":"ok[.]","gateway":"gw-1"},{"pattern":"(","gateway":"gw-2"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
         Assert.Contains("rule #2: " + RoutingSettings.ValidatePattern("("), await put.Content.ReadAsStringAsync());
     }
@@ -1424,26 +1418,26 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Routing_Check_Skips_Rules_Of_Switched_Off_Groups() // plan traffic-rules-switches
+    public async Task Routing_Check_Skips_Rules_Of_Switched_Off_Gateways() // plan traffic-rules-switches + static-exit-node-groups
     {
-        // Rule #0 (group Off, matched case-insensitively) would win, but its group is switched off: rule #1 wins, and Off's gateway
-        // is not a candidate either. A group listed without `enabled`, or not listed at all, is on.
-        var root = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-off","group":"Off"},{"pattern":"youtube","gateway":"gw-on","group":"On"},{"pattern":"tube","gateway":"gw-free","group":"Unlisted"}],"groups":[{"name":"off","enabled":false},{"name":"On"}],"default":"gw-def","domain":"www.youtube.com"}""");
+        // Rule #0 (gateway gw-off, named in domainOff) would win, but its static section is switched off: rule #1 wins, and gw-off
+        // is not a candidate either. A gateway not listed in domainOff is on.
+        var root = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-off"},{"pattern":"youtube","gateway":"gw-on"},{"pattern":"tube","gateway":"gw-free"}],"domainOff":["gw-off"],"default":"gw-def","domain":"www.youtube.com"}""");
         var match = root.GetProperty("match");
         Assert.Equal(1, match.GetProperty("ruleIndex").GetInt32());
         Assert.Equal("gw-on", match.GetProperty("gateway").GetString());
         Assert.Equal(new string?[] { "gw-on", "gw-free", "gw-def" }, match.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()).ToArray());
         Assert.False(root.TryGetProperty("rulesOff", out _)); // no section key → omitted
 
-        // A switched-off group's rules are still validated: errors report on every index.
-        var errs = await CheckAsync("""{"rules":[{"pattern":"(","group":"Off"}],"groups":[{"name":"Off","enabled":false}]}""");
+        // A switched-off gateway's rules are still validated: errors report on every index.
+        var errs = await CheckAsync("""{"rules":[{"pattern":"(","gateway":"gw-off"}],"domainOff":["gw-off"]}""");
         Assert.Equal(0, Assert.Single(errs.GetProperty("errors").EnumerateArray()).GetProperty("index").GetInt32());
     }
 
     [Fact]
     public async Task Routing_Check_Reports_Rules_Off_Only_When_The_Draft_Section_Is_Off() // plan traffic-rules-switches
     {
-        var off = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-1","group":"G"}],"domainRulesEnabled":false,"domain":"youtube.com"}""");
+        var off = await CheckAsync("""{"rules":[{"pattern":"youtube","gateway":"gw-1"}],"domainRulesEnabled":false,"domain":"youtube.com"}""");
         Assert.True(off.GetProperty("rulesOff").GetBoolean());
         Assert.Equal(0, off.GetProperty("match").GetProperty("ruleIndex").GetInt32()); // the match is still shown — the UI adds the "off" suffix
         Assert.True((await CheckAsync("""{"rules":[],"domainRulesEnabled":false}""")).GetProperty("rulesOff").GetBoolean()); // without a domain too
@@ -1453,7 +1447,7 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         // A non-boolean switch in the dry run is a 400 like any other wrong type.
         Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[],"domainRulesEnabled":"no"}""")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[],"groups":[{"name":"G","enabled":"no"}]}""")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await SendAsync(HttpMethod.Post, "/api/routing/check", rawBody: """{"rules":[],"domainOff":"gw"}""")).StatusCode); // an off-list of the wrong shape is a 400 too
     }
 
     [Fact]
@@ -1593,14 +1587,14 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     [Theory]
-    // Plan traffic-rules-app-groups: the selected apps ride exitNodes.appGroups — they must not land either.
-    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "unknown route mode 'split' — use full or mesh")]
-    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
-    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
-    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "routeMode must be a string — use full or mesh")]
+    // Plan traffic-rules-app-groups + static-exit-node-groups: the selected apps ride exitNodes.apps — they must not land either.
+    [InlineData("""{"routeMode":"split","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"apps":[{"app":"firefox","gateway":"local"}]}}""", "unknown route mode 'split' — use full or mesh")]
+    [InlineData("""{"routeMode":1,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"apps":[{"app":"firefox","gateway":"local"}]}}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":true,"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"apps":[{"app":"firefox","gateway":"local"}]}}""", "routeMode must be a string — use full or mesh")]
+    [InlineData("""{"routeMode":["apps"],"transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"apps":[{"app":"firefox","gateway":"local"}]}}""", "routeMode must be a string — use full or mesh")]
     [InlineData("""{"routeMode":"","exitNodes":{"default":"node-a"},"advertisedSubnets":["10.8.0.0/24"]}""", "unknown route mode '' — use full or mesh")]
     [InlineData("""{"routeMode":"domains","transport":"tcp","localSubnets":["10.9.0.0/16"],"exitNodes":{"default":"local"}}""", "unknown route mode 'domains' — use full or mesh")]
-    [InlineData("""{"routeMode":" Apps ","transport":"tcp","exitNodes":{"appGroups":[{"name":"A","gateway":"local","apps":["firefox"]}]}}""", "unknown route mode 'Apps' — use full or mesh")]
+    [InlineData("""{"routeMode":" Apps ","transport":"tcp","exitNodes":{"apps":[{"app":"firefox","gateway":"local"}]}}""", "unknown route mode 'Apps' — use full or mesh")]
     public async Task Routing_Route_Mode_Unknown_Or_Non_String_Is_400_And_Saves_Nothing(string body, string message)
     {
         string before;

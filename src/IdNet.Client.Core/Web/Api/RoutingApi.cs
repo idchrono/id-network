@@ -13,27 +13,24 @@ namespace IdNet.Client.Web.Api;
 /// (<see cref="RoutingSettings"/>), hot-reloaded into the live session (the DNS choice excepted: it applies at connect).</summary>
 internal static class RoutingApi
 {
-    private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway, string? Group);
+    private sealed record ExitRuleDto(string? Id, string? Pattern, string? Gateway);
 
-    /// <summary>A named rule group (plan exit-node-rule-groups): one label + ONE gateway for every member pattern. <c>enabled</c>
-    /// (plan traffic-rules-switches): absent/null = on, <c>false</c> keeps the group stored but its rules never match.</summary>
-    private sealed record ExitGroupDto(string? Name, string? Gateway, bool? Enabled = null);
-
-    /// <summary>An app group (plan traffic-rules-app-groups): one label + ONE gateway (a node id, <c>local</c> or <c>""</c> = not
-    /// chosen) for every member app. <c>enabled</c> (plan traffic-rules-switches): absent/null = on, <c>false</c> keeps the group
-    /// stored but its apps are treated as in no group.</summary>
-    private sealed record AppGroupDto(string? Name, string? Gateway, List<string?>? Apps, bool? Enabled = null);
+    /// <summary>One app assignment as the web UI sends/receives it (plan static-exit-node-groups): the app id and the ONE gateway
+    /// its traffic leaves through (a node id, <c>local</c> or <c>""</c> = follow the Connection page target on hosts that cannot pick
+    /// a node per app).</summary>
+    private sealed record WireAppDto(string? App, string? Gateway);
 
     /// <summary>The dry-run body of <c>POST /api/routing/check</c>: an unsaved working set of rules, an optional default
-    /// gateway and an optional test domain. Nothing in it is persisted. Plan traffic-rules-switches: the draft's <c>groups</c>
-    /// (only name + <c>enabled</c> are read) drop the rules of switched-off groups from the match, and a draft
+    /// gateway and an optional test domain. Nothing in it is persisted. Plan static-exit-node-groups: the draft's
+    /// <c>domainOff</c> gateway list drops the rules of switched-off static sections from the match, and a draft
     /// <c>domainRulesEnabled: false</c> answers <c>rulesOff: true</c>.</summary>
-    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain, List<ExitGroupDto?>? Groups = null, bool? DomainRulesEnabled = null);
+    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain, List<string>? DomainOff = null, bool? DomainRulesEnabled = null);
 
     /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
-    /// <c>default</c>/rules/<c>groups</c>/<c>appGroups</c> keys each keep their stored value when absent (the UI's traffic-rules save
-    /// sends <c>appGroups</c> only when the app groups changed, and never <c>default</c>), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
-    /// collapses an absent key and an explicit null alike — so the body is parsed as one here rather than into a DTO.</summary>
+    /// <c>default</c>/rules/<c>apps</c>/<c>domainOff</c>/<c>appOff</c> keys each keep their stored value when absent (the UI's traffic-rules save
+    /// sends <c>apps</c> only when the app assignments changed, and never <c>default</c>), and replace/clear it when present. Key PRESENCE only survives in the raw JSON tree — POCO binding
+    /// collapses an absent key and an explicit null alike — so the body is parsed as one here rather than into a DTO.
+    /// The retired <c>groups</c>/<c>appGroups</c> keys (plan exit-node-rule-groups / traffic-rules-app-groups) are unknown keys — ignored, nothing written.</summary>
 
     /// <summary>This area's routes in their original registration order.</summary>
     public static IReadOnlyList<ApiClientRoute> Routes { get; } =
@@ -52,9 +49,10 @@ internal static class RoutingApi
             exitNodes = new
             {
                 @default = app.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
-                groups = app.Routing.ExitGroups.Select(g => new { name = g.Name, gateway = g.Gateway, enabled = g.IsEnabled }), // plan exit-node-rule-groups; [] when none — enabled always a boolean (plan traffic-rules-switches)
-                rules = app.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway, group = r.Group }),
-                appGroups = app.Routing.AppGroups.Select(g => new { name = g.Name, gateway = g.Gateway, apps = g.Apps, enabled = g.IsEnabled }), // plan traffic-rules-app-groups; [] when none — gateway "" = not chosen; the STORED groups, switched-off ones included
+                rules = app.Routing.ExitRules.Select(r => new { r.Id, pattern = r.Pattern, gateway = r.Gateway }), // plan static-exit-node-groups: a rule names its gateway directly; [] when none
+                apps = app.Routing.AppGroups.SelectMany(g => g.Apps.Select(a => new { app = a, gateway = g.Gateway })), // flat assignments in gateway order (plan static-exit-node-groups); the STORED view, switched-off gateways included; [] when none
+                domainOff = app.Routing.DomainGroupsOff, // gateways whose domain rules are switched off (plan static-exit-node-groups); [] when none
+                appOff = app.Routing.AppGroupsOff,       // gateways whose app assignments are switched off; may name "" — the follow-the-target bucket; [] when none
             },
         }))),
 
@@ -108,45 +106,50 @@ internal static class RoutingApi
                 }
 
                 // The exit block: per-key tri-state. `default` present-string sets it, present-null/"" clears it, ABSENT keeps the stored pick;
-                // `rules`/`groups`/`appGroups` a present array replaces ([] = clear), absent/null keeps — so a domain-rules save
-                // without the app part keeps the app groups (plan traffic-rules-app-groups).
-                var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<ExitGroupDto>? groupDtos = null; List<AppGroupDto?>? appGroupDtos = null;
+                // `rules`/`apps`/`domainOff`/`appOff` a present array replaces ([] = clear), absent/null keeps — so a domain-rules save
+                // without the app part keeps the app assignments (plan static-exit-node-groups).
+                var defPresent = false; string? defValue = null; List<ExitNodeRule>? rules = null; List<string>? domainOff = null; List<WireAppDto?>? appDtos = null; List<string>? appOff = null;
                 if (body.TryGetPropertyValue("exitNodes", out var en) && en is JsonObject eno) // absent or explicit-null → no change to the block at all
                 {
                     if (eno.TryGetPropertyValue("default", out var dn)) { defPresent = true; defValue = dn?.GetValueKind() == JsonValueKind.String ? dn.GetValue<string>() : null; }
-                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no group key is rejected by the store's validation (every rule needs a group)
+                    if (eno.TryGetPropertyValue("rules", out var rn) && rn is not null) // an element with no gateway is rejected by the store's validation (every rule names its gateway)
                     {
-                        rules = rn.Deserialize<List<ExitRuleDto>>(ApiJson.Options)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "", r.Group)).ToList();
+                        rules = rn.Deserialize<List<ExitRuleDto>>(ApiJson.Options)?.Select(r => new ExitNodeRule(r.Id ?? "", r.Pattern ?? "", r.Gateway ?? "")).ToList();
                     }
 
-                    if (eno.TryGetPropertyValue("groups", out var gn) && gn is not null) // present array replaces ([] clears); absent/null keeps stored
+                    if (eno.TryGetPropertyValue("domainOff", out var don) && don?.GetValueKind() is not (null or JsonValueKind.Null)) // present array replaces ([] clears); absent/null keeps stored
                     {
-                        if (GroupFlagsError(gn, "exitNodes.groups") is { } gfErr) // plan traffic-rules-switches: a non-boolean `enabled` is a 400 before any write
+                        if (OffListError(don!, "exitNodes.domainOff") is { } doErr)
                         {
-                            return ApiResponse.Err(gfErr, ApiStatus.BadRequest);
+                            return ApiResponse.Err(doErr, ApiStatus.BadRequest);
                         }
 
-                        groupDtos = gn.Deserialize<List<ExitGroupDto>>(ApiJson.Options)?.ToList();
+                        domainOff = OffList(don!);
                     }
 
-                    if (eno.TryGetPropertyValue("appGroups", out var agn) && agn is not null) // plan traffic-rules-app-groups: present array replaces ([] clears); absent/null keeps stored
+                    if (eno.TryGetPropertyValue("apps", out var an) && an?.GetValueKind() is not (null or JsonValueKind.Null)) // present array replaces ([] clears); absent/null keeps stored
                     {
-                        if (GroupFlagsError(agn, "exitNodes.appGroups") is { } agfErr)
+                        appDtos = an!.Deserialize<List<WireAppDto?>>(ApiJson.Options);
+                    }
+
+                    if (eno.TryGetPropertyValue("appOff", out var aoffn) && aoffn?.GetValueKind() is not (null or JsonValueKind.Null))
+                    {
+                        if (OffListError(aoffn!, "exitNodes.appOff") is { } aoErr)
                         {
-                            return ApiResponse.Err(agfErr, ApiStatus.BadRequest);
+                            return ApiResponse.Err(aoErr, ApiStatus.BadRequest);
                         }
 
-                        appGroupDtos = agn.Deserialize<List<AppGroupDto?>>(ApiJson.Options);
+                        appOff = OffList(aoffn!);
                     }
                 }
 
-                // Plan macos-app-groups: the host's app-group capabilities ("this device", path ids) and its canonical app ids are checked
+                // Plan macos-app-groups: the host's app capabilities ("this device", path ids) and its canonical app ids are checked
                 // here, before the first slot below is written, so such a 400 writes nothing; the normalized ids are what MergeExitBlock
                 // stores and validates (duplicates included).
                 List<AppGroup>? appGroups = null;
-                if (appGroupDtos is not null)
+                if (appDtos is not null)
                 {
-                    if (HostAppGroups(appGroupDtos, app.Engine.Platform, out appGroups) is { } hostErr)
+                    if (HostApps(appDtos, app.Engine.Platform, out appGroups) is { } hostErr)
                     {
                         return ApiResponse.Err(hostErr, ApiStatus.BadRequest);
                     }
@@ -161,15 +164,15 @@ internal static class RoutingApi
                     }
                 }
 
-                // The exit block: it can fail validation too (group names/refs, regexes, app groups), and a 400 must never leave a partial save —
-                // the app groups are validated inside the SAME merge (plan traffic-rules-app-groups), so a bad rule writes no app group either.
-                // A host that can pick a node per app requires every app group to name a gateway (a node or this device).
-                // Plan traffic-rules-switches: the group switches ride on the groups (absent = on) and the section switches on the same
+                // The exit block: it can fail validation too (rule patterns/gateways, app assignments), and a 400 must never leave a partial save —
+                // the app assignments are validated inside the SAME merge (plan static-exit-node-groups), so a bad rule writes no app either.
+                // A host that can pick a node per app requires every app assignment to name a gateway (a node or this device).
+                // Plan traffic-rules-switches: the per-gateway switches ride on the off-lists and the section switches on the same
                 // merge, so a rejected block changes neither; a switches-only body goes through the section setters, which never fail.
-                if (defPresent || rules is not null || groupDtos is not null || appGroupDtos is not null)
+                if (defPresent || rules is not null || domainOff is not null || appDtos is not null || appOff is not null)
                 {
-                    if (app.Routing.MergeExitBlock(defPresent, defValue, rules, groupDtos?.Select(g => new ExitNodeGroup(g.Name ?? "", g.Gateway ?? "", g.Enabled)).ToList(),
-                            appGroups, requireAppGateway: app.Engine.Platform.AppExitNodesUnsupported is null, appRulesEnabled, domainRulesEnabled) is { } err)
+                    if (app.Routing.MergeExitBlock(defPresent, defValue, rules, domainOff,
+                            appGroups, appOff, requireAppGateway: app.Engine.Platform.AppExitNodesUnsupported is null, appRulesEnabled, domainRulesEnabled) is { } err)
                     {
                         return ApiResponse.Err(err, ApiStatus.BadRequest);
                     }
@@ -241,9 +244,9 @@ internal static class RoutingApi
             catch (Exception e) { return ApiResponse.Err(e.Message, ApiStatus.BadRequest); } // garbage JSON / wrong types — same 400 contract as every other endpoint
 
             var rules = body.Rules ?? [];
-            // Plan traffic-rules-switches: the draft's switched-off groups (case-insensitive, like the store's refs) — their rules are
-            // still validated below but never match; a group not listed, or listed without `enabled`, is on.
-            var offGroups = new HashSet<string>((body.Groups ?? []).Where(g => g?.Enabled == false).Select(g => (g!.Name ?? "").Trim()), StringComparer.OrdinalIgnoreCase);
+            // Plan static-exit-node-groups: the draft's switched-off gateways (ordinal, like the store's off-lists) — their rules are
+            // still validated below but never match; a gateway not listed is on.
+            var offGateways = new HashSet<string>(body.DomainOff ?? [], StringComparer.Ordinal);
             bool? rulesOff = body.DomainRulesEnabled == false ? true : null; // omitted unless the draft's Domain rules switch is off
             var errors = new List<object>();
             var valid = new List<(int Index, ExitNodeRule Rule)>(); // the rules WITHOUT errors, keeping their request index for reporting
@@ -254,7 +257,7 @@ internal static class RoutingApi
                 {
                     errors.Add(new { index = i, message = err });
                 }
-                else if (!offGroups.Contains((rules[i]?.Group ?? "").Trim()))
+                else if (!offGateways.Contains((rules[i]?.Gateway ?? "").Trim()))
                 {
                     valid.Add((i, new ExitNodeRule("", pattern.Trim(), (rules[i]?.Gateway ?? "").Trim())));
                 }
@@ -293,50 +296,52 @@ internal static class RoutingApi
         { ConsumesJson = true },
     ];
 
-    /// <summary>The incoming <c>exitNodes.appGroups</c> checked against what THIS host can do and turned into the list
-    /// <see cref="RoutingSettings.MergeExitBlock"/> stores (plan macos-app-groups): a group whose gateway is <c>local</c> on a host with
+    /// <summary>The incoming <c>exitNodes.apps</c> flat entries checked against what THIS host can do and turned into the list
+    /// <see cref="RoutingSettings.MergeExitBlock"/> stores (plan static-exit-node-groups), COLLECTED PER GATEWAY in first-seen order: an
+    /// entry whose gateway is <c>local</c> on a host with
     /// <see cref="IClientPlatform.AppLocalUnsupported"/> is refused; an app id starting with <c>/</c> on a host without
     /// <see cref="IClientPlatform.AppPaths"/> is refused; every other (trimmed, non-empty) app id passes through
     /// <see cref="IClientPlatform.NormalizeAppId"/> and its canonical form is what <paramref name="groups"/> carries — so duplicate
-    /// detection in the store runs on normalized ids. Names, gateways and the store's own rules (names, duplicates, node limit) are left
+    /// detection in the store runs on normalized ids. The store's own rules (duplicates, gateway required, node limit) are left
     /// to <c>MergeExitBlock</c>. Returns the first error (the PUT's 400 message, nothing written), or null.</summary>
-    private static string? HostAppGroups(IReadOnlyList<AppGroupDto?> dtos, IClientPlatform platform, out List<AppGroup> groups)
+    private static string? HostApps(IReadOnlyList<WireAppDto?> dtos, IClientPlatform platform, out List<AppGroup> groups)
     {
-        groups = new List<AppGroup>(dtos.Count);
+        groups = [];
+        var at = new Dictionary<string, int>(StringComparer.Ordinal); // gateway → index in groups (first-seen order)
         var localUnsupported = platform.AppLocalUnsupported; // read once, like DesktopApp.GetState
         foreach (var dto in dtos)
         {
-            var name = dto?.Name ?? "";
-            var gateway = dto?.Gateway ?? "";
-            if (localUnsupported is not null && gateway.Trim() == Gateway.Local)
+            var gateway = (dto?.Gateway ?? "").Trim();
+            if (localUnsupported is not null && gateway == Gateway.Local)
             {
-                return $"app group “{name.Trim()}”: this device is not available on {platform.Name} — {localUnsupported}";
+                return $"“this device” is not available on {platform.Name} for app rules — {localUnsupported}";
             }
 
-            var apps = new List<string>();
-            foreach (var raw in dto?.Apps ?? [])
+            var id = (dto?.App ?? "").Trim();
+            if (id.Length == 0)
             {
-                var id = (raw ?? "").Trim();
-                if (id.Length == 0)
-                {
-                    continue; // the store drops empty ids anyway
-                }
-
-                if (id.StartsWith('/') && !platform.AppPaths)
-                {
-                    return $"app “{id}”: paths are not supported on this platform";
-                }
-
-                var (normalized, error) = platform.NormalizeAppId(id);
-                if (error is not null)
-                {
-                    return error;
-                }
-
-                apps.Add(normalized ?? id); // no canonical form offered: the id as given
+                continue; // the store drops empty ids anyway
             }
 
-            groups.Add(new AppGroup(name, gateway, apps, dto?.Enabled)); // plan traffic-rules-switches: the switch is carried, absent = on
+            if (id.StartsWith('/') && !platform.AppPaths)
+            {
+                return $"app “{id}”: paths are not supported on this platform";
+            }
+
+            var (normalized, error) = platform.NormalizeAppId(id);
+            if (error is not null)
+            {
+                return error;
+            }
+
+            var app = normalized ?? id; // no canonical form offered: the id as given
+            if (!at.TryGetValue(gateway, out var i))
+            {
+                at[gateway] = i = groups.Count;
+                groups.Add(new AppGroup(gateway, gateway, []));
+            }
+
+            groups[i] = groups[i] with { Apps = [.. groups[i].Apps, app] };
         }
 
         return null;
@@ -365,24 +370,31 @@ internal static class RoutingApi
         }
     }
 
-    /// <summary>Checks the <c>enabled</c> key of every element of a present group array (plan traffic-rules-switches) before it is
-    /// bound: absent or null (= on) and booleans pass; any other type returns "<paramref name="path"/>[i].enabled must be true or
-    /// false". Non-object elements are left to the binder and the store, as before.</summary>
-    private static string? GroupFlagsError(JsonNode groups, string path)
+    /// <summary>Shape check of a present <c>domainOff</c>/<c>appOff</c> node (plan static-exit-node-groups): an array of strings passes;
+    /// any other shape (non-array, null element, non-string element) returns the 400 message naming the path.</summary>
+    private static string? OffListError(JsonNode node, string path)
     {
-        if (groups is not JsonArray array)
+        if (node is not JsonArray array)
         {
-            return null;
+            return $"{path} must be an array of gateway ids";
         }
 
         for (var i = 0; i < array.Count; i++)
         {
-            if (array[i] is JsonObject group && OptionalFlag(group, "enabled", out _) is not null)
+            if (array[i] is null || array[i]!.GetValueKind() != JsonValueKind.String)
             {
-                return $"{path}[{i}].enabled must be true or false";
+                return $"{path}[{i}] must be a gateway id string";
             }
         }
 
         return null;
+    }
+
+    /// <summary>A validated off-list node as strings: entries trimmed, deduped ordinally, order kept; <c>""</c> (the follow-the-target
+    /// bucket) is a legitimate member of <c>appOff</c>.</summary>
+    private static List<string> OffList(JsonNode node)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return [.. ((JsonArray)node).Select(n => n!.GetValue<string>().Trim()).Where(seen.Add)];
     }
 }

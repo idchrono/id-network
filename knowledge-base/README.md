@@ -64,9 +64,9 @@ src/IdNet.Client.Core/           # everything the desktop clients share
   Updates/       UpdateService.cs SelfUpdateSupport.cs   # self-update state machine (offers only from the update source's manifest, plans #38/#53) + verified download, atomic replace/restart helpers
   Web/           ClientWebServer.cs AspNetApiAdapter.cs Api/ (ClientApiRegistry + per-area *Api.cs handlers, OS-neutral) EventsEndpoint.cs EmbeddedUi.cs ApiResults.cs static/ (generated SPA index.html) ui/ (npm workspace @idnet/client-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
 src/IdNet.Client.Linux/          Program.cs LinuxPlatform.cs   # -> idnet-client-linux: TUN, ip routing, iptables
-                                 LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app group (cgroup v2)
+                                 LinuxRoutingOps.cs LinuxAppScopeWatcher.cs AppScopeName.cs AppGatewaySlots.cs LinuxDesktopAppInventory.cs RunCommand.cs   # per-app routing by app assignment (cgroup v2)
 src/IdNet.Client.Mac/            Program.cs MacPlatform.cs     # -> idnet-client-mac: utun, ifconfig/route, pf
-                                 MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # app groups: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" userspace termination relay
+                                 MacSocketOwner.cs MacAppInventory.cs BinaryPlist.cs MacLocalRelay.cs   # per-app routing: PCB-list owner lookup (pid → bundle id / path), .app inventory, bplist reader, "this device" userspace termination relay
                                  LocalTcpFlow.cs BpfDevice.cs BpfFraming.cs   # termination TCP core (two sequence spaces) + /dev/bpf WAN egress (routing-table bypass) + Ethernet frame builders/parsers + next-hop resolution
 src/IdNet.Client.Windows/        Program.cs WinPlatform.cs     # -> idnet-client-win.exe: Wintun, IP Helper; plain net10.0, cross-builds anywhere
                                  ServiceRuntime.cs DesktopLogStorage.cs   # service entry + shared SqliteLogStore opener (<config dir>/idnet.db) used by both entry points

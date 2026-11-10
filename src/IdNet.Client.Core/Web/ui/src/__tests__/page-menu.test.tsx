@@ -221,7 +221,7 @@ describe("NavBar in the client App", () => {
     stubServer({
       "/api/routing": {
         localSubnets: [],
-        exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
+        exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
       },
     });
     const { view } = await renderAuthed();
@@ -229,7 +229,7 @@ describe("NavBar in the client App", () => {
     const t = root.querySelector("header .page-menu-toggle") as HTMLButtonElement;
     act(() => (root.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    act(() => (root.querySelector("#exit-rules tr.er-group button[aria-expanded]") as HTMLButtonElement).click());
+    act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     fireEvent.change(root.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "x\\.com" } });
     expect(root.querySelector('[data-page="routing"] .dirty-dot')).not.toBeNull(); // the real navbar's dot, untouched
     expect(t.querySelector(".page-menu-dot")).toBeNull(); // on Routing itself the toggle stays clean

@@ -1,9 +1,11 @@
-// The Traffic rules sub-tab's on/off switches (plan traffic-rules-switches) against the real App wiring. Pinned here:
-// - the section switches #app-rules-enabled (App rules head) and #domain-rules-enabled (Domain rules head) and one checkbox per group
-//   header row ("enable group <name>"), checked by default, are DRAFTS: flipping one marks the sub-tab dirty (save + nav dot), discard
-//   reverts it, save sends it in the ONE PUT (a section flag only when it changed, a group's enabled:false through the wire builders),
-//   and a reload shows the saved state;
-// - an off section shows its dim note (#app-rules-off / #domain-rules-off) and stays editable; an off group's header row and its member
+// The Traffic rules sub-tab's on/off switches (plan traffic-rules-switches; per-gateway SECTION switches since plan
+// static-exit-node-groups — the named groups are gone, a section IS a gateway) against the real App wiring. Pinned here:
+// - the section switches #app-rules-enabled (App rules head) and #domain-rules-enabled (Domain rules head) and one checkbox per
+//   static section header row ("enable section <label>", ids #app-section-enabled-<gateway> / #domain-section-enabled-<gateway>),
+//   checked by default, are DRAFTS: flipping one marks the sub-tab dirty (save + nav dot), discard reverts it, save sends the OFF LISTS
+//   (exitNodes.appOff / exitNodes.domainOff — only when that set changed) plus the top-level flag when it changed, and a reload shows
+//   the saved state;
+// - an off section shows its dim note (#app-rules-off / #domain-rules-off) and stays editable; an off section's header row and its member
 //   rows get the `off` class (dimmed) and the header an "off" tag — still editable;
 // - disabled together with the section in Mesh only; the Domain rules switches also where domain rules are inert (Android-like:
 //   localExit false); no App rules switches without platform.apps;
@@ -35,9 +37,10 @@ const routing = (extra: Record<string, unknown> = {}, exitNodes: Record<string, 
   routeMode: "full",
   exitNodes: {
     default: "",
-    groups: [{ name: "G", gateway: "gw1" }],
-    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
-    appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }],
+    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
+    apps: [{ app: "firefox.desktop", gateway: "gw1" }],
+    domainOff: [],
+    appOff: [],
     ...exitNodes,
   },
   ...extra,
@@ -60,9 +63,10 @@ const puts = (fm: FetchMock) => fm.mock.calls.filter(([p, init]) => p === "/api/
 const checks = (fm: FetchMock) => fm.mock.calls.filter(([p]) => p === "/api/routing/check").map(([, init]) => JSON.parse(String(init!.body)));
 const appSwitch = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#app-rules-enabled");
 const domainSwitch = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#domain-rules-enabled");
-const domainRow = (c: HTMLElement, name = "G") => [...c.querySelectorAll<HTMLTableRowElement>("#exit-rules tr.er-group")].find((tr) => tr.querySelector<HTMLInputElement>(".er-gname")!.value === name)!;
-const appRow = (c: HTMLElement, name = "Browsers") => c.querySelector<HTMLTableRowElement>(`#app-groups tr[data-app-group="${name}"]`)!;
-const groupSwitch = (row: HTMLElement) => row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+// the static section header row of one gateway, per table (the section id IS the gateway)
+const domainRow = (c: HTMLElement, gateway = "gw1") => c.querySelector<HTMLTableRowElement>(`#exit-rules #domain-section-${gateway}`)!;
+const appRow = (c: HTMLElement, gateway = "gw1") => c.querySelector<HTMLTableRowElement>(`#app-groups #app-section-${gateway}`)!;
+const sectionSwitch = (c: HTMLElement, noun: "app" | "domain", gateway: string) => c.querySelector<HTMLInputElement>(`#${noun}-section-enabled-${gateway}`)!;
 const saveBtn = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
 const dot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const toastText = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | ");
@@ -97,17 +101,19 @@ describe("section switches", () => {
     expect(dot(c)).not.toBeNull();
     expect(c.querySelector("#domain-rules-off")!.textContent).toBe(OFF_NOTE);
     expect(c.querySelector("#domain-rules-off")!.classList.contains("dim")).toBe(true);
-    // editable while off: the head buttons, the group header and its members
-    expect(c.querySelector<HTMLButtonElement>("#new-group")!.disabled).toBe(false);
-    expect(c.querySelector<HTMLButtonElement>("#add-rule")!.disabled).toBe(false);
-    expect(domainRow(c).querySelector<HTMLInputElement>(".er-gname")!.disabled).toBe(false);
+    // editable while off: the section headers keep their "+ add rule" and their own switches
+    expect(c.querySelector<HTMLButtonElement>("#add-rule-gw1")!.disabled).toBe(false);
+    expect(c.querySelector<HTMLButtonElement>("#add-rule-gw2")!.disabled).toBe(false);
+    expect(sectionSwitch(c, "domain", "gw1").disabled).toBe(false);
 
     await save(c);
     const body = puts(fetchMock).at(-1)!;
     expect(body.domainRulesEnabled).toBe(false);
     expect("appRulesEnabled" in body).toBe(false); // unchanged → not sent (absent keeps)
-    expect(body.exitNodes.appGroups).toBeUndefined(); // the app part was not touched
-    expect(body.exitNodes.groups).toEqual([{ name: "G", gateway: "gw1" }]);
+    expect(body.exitNodes.apps).toBeUndefined(); // the app part was not touched
+    expect(body.exitNodes.appOff).toBeUndefined();
+    expect(body.exitNodes.domainOff).toBeUndefined(); // no gateway is off — only the section moved
+    expect(body.exitNodes.rules).toEqual([{ id: "r1", pattern: "a\\.com", gateway: "gw1" }]);
     expect(stored().domainRulesEnabled).toBe(false);
     expect(domainSwitch(c)!.checked).toBe(false); // the re-fetch is the new snapshot…
     expect(saveBtn(c).disabled).toBe(true); // …so nothing is dirty any more
@@ -122,19 +128,21 @@ describe("section switches", () => {
     expect(again.c.querySelector("#domain-rules-off")!.textContent).toBe(OFF_NOTE);
   });
 
-  it("App rules off: the dim note, the app part sends the flag (not the untouched groups), the toast speaks of the effective view", async () => {
+  it("App rules off: the dim note, the app part sends the flag (not the assignments), the toast speaks of the effective view", async () => {
     const { c, fetchMock, stored } = await openTraffic(LINUX);
     act(() => appSwitch(c)!.click());
     expect(c.querySelector("#app-rules-off")!.textContent).toBe(OFF_NOTE);
-    expect(c.querySelector<HTMLButtonElement>("#new-app-group")!.disabled).toBe(false); // still editable
-    expect(c.querySelector<HTMLButtonElement>("#add-app")!.disabled).toBe(false);
+    expect(c.querySelector("#app-rules-off")!.classList.contains("dim")).toBe(true);
+    expect(c.querySelector<HTMLButtonElement>("#add-app-gw1")!.disabled).toBe(false); // still editable
+    expect(sectionSwitch(c, "app", "gw1").disabled).toBe(false);
     await save(c);
     const body = puts(fetchMock).at(-1)!;
     expect(body.appRulesEnabled).toBe(false);
     expect("domainRulesEnabled" in body).toBe(false);
-    expect(body.exitNodes.appGroups).toBeUndefined(); // the groups themselves did not change — never re-validated by a switch-only save
+    expect(body.exitNodes.apps).toBeUndefined(); // the assignments themselves did not change — never re-validated by a switch-only save
+    expect(body.exitNodes.appOff).toBeUndefined(); // …nor is the (empty) off-list rewritten
     expect(stored().appRulesEnabled).toBe(false);
-    expect(toastText()).toContain("app rules turn off at the next connect"); // Browsers had an app before; with the section off none is active
+    expect(toastText()).toContain("app rules turn off at the next connect"); // frankfurt carried an app before; with the section off none is active
     expect(appSwitch(c)!.checked).toBe(false);
   });
 
@@ -153,19 +161,18 @@ describe("section switches", () => {
     expect(saveBtn(c).disabled).toBe(true);
   });
 
-  it("the hint carries one sentence on the section and group switches", async () => {
+  it("the hint carries one sentence on the section switches", async () => {
     const { c } = await openTraffic(LINUX);
     expect(c.querySelector("#routing-panel-rules details.hint")!.textContent).toMatch(/switch/i);
   });
 });
 
-describe("group switches", () => {
-  it("a domain group off: header + members dimmed with an 'off' tag, still editable; save sends enabled:false; reload keeps it", async () => {
+describe("per-gateway section switches", () => {
+  it("a domain section off: header + members dimmed with an 'off' tag, still editable; save sends the off-list; reload keeps it", async () => {
     const { c, fetchMock, stored } = await openTraffic(LINUX);
-    const cb = groupSwitch(domainRow(c));
-    expect(cb.getAttribute("aria-label")).toBe("enable group G");
+    const cb = sectionSwitch(c, "domain", "gw1");
+    expect(cb.getAttribute("aria-label")).toBe("enable section frankfurt");
     expect(cb.checked).toBe(true);
-    expect(cb.id).not.toBe("");
     act(() => cb.click());
     act(() => domainRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click()); // unfold the members
     const row = domainRow(c);
@@ -175,52 +182,61 @@ describe("group switches", () => {
     expect(members).toHaveLength(1);
     expect(members[0].classList.contains("off")).toBe(true);
     expect(members[0].querySelector<HTMLInputElement>(".er-pattern")!.disabled).toBe(false); // editable while off
-    expect(row.querySelector<HTMLSelectElement>("select")!.disabled).toBe(false);
+    expect(row.querySelector<HTMLButtonElement>("#add-rule-gw1")!.disabled).toBe(false);
     expect(saveBtn(c).disabled).toBe(false);
 
     await save(c);
     const body = puts(fetchMock).at(-1)!;
-    expect(body.exitNodes.groups).toEqual([{ name: "G", gateway: "gw1", enabled: false }]);
+    expect(body.exitNodes.domainOff).toEqual(["gw1"]);
     expect(body.exitNodes.rules).toHaveLength(1); // its rule is kept
+    expect(body.exitNodes.apps).toBeUndefined();
     expect("domainRulesEnabled" in body).toBe(false);
-    expect(groupSwitch(domainRow(c)).checked).toBe(false);
+    expect(sectionSwitch(c, "domain", "gw1").checked).toBe(false);
     expect(saveBtn(c).disabled).toBe(true);
 
     cleanup();
     vi.unstubAllGlobals();
     const again = await openTraffic(LINUX, stored());
-    expect(groupSwitch(domainRow(again.c)).checked).toBe(false);
+    expect((stored().exitNodes as { domainOff: string[] }).domainOff).toEqual(["gw1"]); // the persisted document, not just the request
+    expect(sectionSwitch(again.c, "domain", "gw1").checked).toBe(false);
     expect(domainRow(again.c).classList.contains("off")).toBe(true);
   });
 
-  it("an app group off: header + members dimmed, editable; save carries appGroups with enabled:false; discard restores it", async () => {
-    const rt = routing({}, { appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }, { name: "Games", gateway: "gw2", apps: ["steam.desktop"] }] });
+  it("an app section off: header + members dimmed, editable; save carries appOff; discard restores it", async () => {
+    const rt = routing({}, { apps: [{ app: "firefox.desktop", gateway: "gw1" }, { app: "steam.desktop", gateway: "gw2" }] });
     const { c, fetchMock } = await openTraffic(LINUX, rt);
-    const cb = groupSwitch(appRow(c));
-    expect(cb.getAttribute("aria-label")).toBe("enable group Browsers");
+    const cb = sectionSwitch(c, "app", "gw1");
+    expect(cb.getAttribute("aria-label")).toBe("enable section frankfurt");
     act(() => cb.click());
     act(() => appRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     expect(appRow(c).classList.contains("off")).toBe(true);
     expect(appRow(c).querySelector(".group-off")!.textContent).toBe("off");
-    expect(c.querySelector('#app-groups tr[data-app="firefox.desktop"]')!.classList.contains("off")).toBe(true);
-    expect(c.querySelector<HTMLButtonElement>('#app-groups tr[data-app="firefox.desktop"] button')!.disabled).toBe(false);
-    expect(appRow(c, "Games").classList.contains("off")).toBe(false);
+    const member = c.querySelector<HTMLElement>('#app-groups tr[data-app="firefox.desktop"]')!;
+    expect(member.classList.contains("off")).toBe(true);
+    expect(member.querySelector<HTMLButtonElement>("button")!.disabled).toBe(false);
+    expect(appRow(c, "gw2").classList.contains("off")).toBe(false);
 
     await save(c);
-    expect(puts(fetchMock).at(-1)!.exitNodes.appGroups).toEqual([
-      { name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"], enabled: false },
-      { name: "Games", gateway: "gw2", apps: ["steam.desktop"] },
-    ]);
-    expect(toastText()).toContain("app rules: new connections switch within a few seconds"); // Games is still active
+    expect(puts(fetchMock).at(-1)!.exitNodes.appOff).toEqual(["gw1"]);
+    expect(puts(fetchMock).at(-1)!.exitNodes.apps).toBeUndefined(); // the pairs are untouched — only the off-list moved
+    expect(toastText()).toContain("app rules: new connections switch within a few seconds"); // amsterdam is still active
 
-    act(() => groupSwitch(appRow(c, "Games")).click());
+    act(() => sectionSwitch(c, "app", "gw2").click());
     expect(saveBtn(c).disabled).toBe(false);
     await act(async () => c.querySelector<HTMLButtonElement>("#discard-traffic-rules")!.click());
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "discard")!.click());
     await settle();
-    expect(groupSwitch(appRow(c, "Games")).checked).toBe(true);
-    expect(groupSwitch(appRow(c)).checked).toBe(false); // the saved off state
+    expect(sectionSwitch(c, "app", "gw2").checked).toBe(true);
+    expect(sectionSwitch(c, "app", "gw1").checked).toBe(false); // the saved off state
     expect(saveBtn(c).disabled).toBe(true);
+  });
+
+  it("the off-list keeps a gateway's section while its last member is removed, and drops it when the list is switched back on", async () => {
+    const { c } = await openTraffic(LINUX);
+    act(() => sectionSwitch(c, "app", "gw1").click()); // off, nothing saved — the section stays listed
+    expect(appRow(c)).not.toBeNull();
+    act(() => sectionSwitch(c, "app", "gw1").click());
+    expect(saveBtn(c).disabled).toBe(true); // an off→on round trip is the same set: no draft, nothing to save
   });
 });
 
@@ -229,19 +245,19 @@ describe("disabled states", () => {
     const { c } = await openTraffic(LINUX, routing({ routeMode: "mesh" }));
     expect(appSwitch(c)!.disabled).toBe(true);
     expect(domainSwitch(c)!.disabled).toBe(true);
-    expect(groupSwitch(domainRow(c)).disabled).toBe(true);
-    expect(groupSwitch(appRow(c)).disabled).toBe(true);
+    expect(sectionSwitch(c, "domain", "gw1").disabled).toBe(true);
+    expect(sectionSwitch(c, "app", "gw1").disabled).toBe(true);
   });
 
   it("Android-like (domain rules inert): the Domain rules switches are disabled, the App rules ones are not", async () => {
     const { c } = await openTraffic(ANDROID10);
     expect(domainSwitch(c)!.disabled).toBe(true);
-    expect(groupSwitch(domainRow(c)).disabled).toBe(true);
+    expect(sectionSwitch(c, "domain", "gw1").disabled).toBe(true);
     // plan #74: the host's own reason sits in the single page-level banner, not in the section
     expect(c.querySelector("#exit-rules-inert")).toBeNull();
     expect(c.querySelector("#routing-inert")!.textContent).toContain("domain rules are not available on Android");
     expect(appSwitch(c)!.disabled).toBe(false);
-    expect(groupSwitch(appRow(c)).disabled).toBe(false);
+    expect(sectionSwitch(c, "app", "gw1").disabled).toBe(false);
   });
 
   it("no platform.apps: the App rules section shows its unavailable line and no switches; Domain rules keeps its own", async () => {
@@ -254,18 +270,18 @@ describe("disabled states", () => {
 });
 
 describe("the effective view", () => {
-  it("Android + this device target: the 'only the mesh' warning follows the draft's section and group switches", async () => {
+  it("Android + this device target: the 'only the mesh' warning follows the draft's section and gateway switches", async () => {
     const { c } = await openTraffic(ANDROID10, routing({}, { default: "local" }));
-    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // Browsers (gw1) carries an app into the tunnel
+    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // frankfurt (gw1) carries an app into the tunnel
     act(() => appSwitch(c)!.click());
     expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull(); // section off: no tunnel app
     act(() => appSwitch(c)!.click());
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
-    act(() => groupSwitch(appRow(c)).click());
-    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull(); // the only tunnel group is off
+    act(() => sectionSwitch(c, "app", "gw1").click());
+    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — only the mesh is reachable, internet goes direct"); // the only tunnel section is off
   });
 
-  it("the next-connect banner counts only SAVED active app groups (Android, this device)", async () => {
+  it("the next-connect banner counts only SAVED active sections (Android, this device)", async () => {
     // saved: App rules off — the next connect has no tunnel app, so it runs mesh while the live session is full → the mode reason shows
     const { c } = await openTraffic(ANDROID10, routing({ appRulesEnabled: false }, { default: "local" }));
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
@@ -285,15 +301,17 @@ describe("the effective view", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await wait(400);
-    expect(checks(fetchMock).at(-1)).toMatchObject({ domainRulesEnabled: false, domain: "www.a.com", rules: [{ pattern: "a\\.com", gateway: "gw1", group: "G" }] });
-    expect(c.querySelector("#exit-test-result")!.textContent).toBe("rule #1 (group G) → frankfurt (domain rules are off — not applied)");
+    expect(checks(fetchMock).at(-1)).toMatchObject({ domainRulesEnabled: false, domain: "www.a.com", rules: [{ pattern: "a\\.com", gateway: "gw1" }] });
+    expect(c.querySelector("#exit-test-result")!.textContent).toBe("rule #1 → frankfurt (domain rules are off — not applied)");
   });
 
-  it("the test field: an off group is listed in the check body", async () => {
+  it("the test field: an off gateway section is listed in the check body", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing(), { "/api/routing/check": { errors: [], match: { ruleIndex: null, gateway: null, candidates: [] } } });
-    act(() => groupSwitch(domainRow(c)).click());
+    act(() => sectionSwitch(c, "domain", "gw1").click());
     await wait(400);
-    expect(checks(fetchMock).at(-1)!.groups).toEqual([{ name: "G", enabled: false }]);
+    const body = checks(fetchMock).at(-1)!;
+    expect(body.domainOff).toEqual(["gw1"]); // the server validates its rules but never matches them
+    expect("domainRulesEnabled" in body).toBe(false); // the section switch is on → the old body shape
   });
 
   it("DNS observation counts only the effectively applied SAVED rules", async () => {
@@ -306,7 +324,7 @@ describe("the effective view", () => {
     cleanup();
     vi.unstubAllGlobals();
 
-    for (const rt of [routing({ domainRulesEnabled: false }), routing({}, { groups: [{ name: "G", gateway: "gw1", enabled: false }] })]) {
+    for (const rt of [routing({ domainRulesEnabled: false }), routing({}, { domainOff: ["gw1"] })]) {
       const off = await openTraffic(LINUX, rt);
       act(() => off.es.emit("stats", dnsFrame));
       expect(off.c.querySelector("#dns-obs-head")!.textContent).toBe("not observing — no active rules (DoH resolver :53)");

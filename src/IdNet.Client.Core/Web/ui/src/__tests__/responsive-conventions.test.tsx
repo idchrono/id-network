@@ -25,16 +25,17 @@ const SEED = {
     status: "connected",
     appVersion: "1.0",
     peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true, lanSubnets: ["192.168.1.0/24"] }],
-    platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // plan traffic-rules-app-groups: the app groups table renders only with an app list
+    platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // the App rules table renders only with an app list
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
   "/api/routing": {
     localSubnets: [],
     exitNodes: {
       default: "",
-      groups: [{ name: "G", gateway: "gw1" }],
-      rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
-      appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], // plan traffic-rules-app-groups: one group with a member row
+      rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
+      apps: [{ app: "firefox.desktop", gateway: "gw1" }], // plan static-exit-node-groups: one member per static section table
+      domainOff: [],
+      appOff: [],
     },
   },
   "/api/access-rules": { rules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }] },
@@ -119,8 +120,8 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
     click(root, `[data-page="${page}"]`);
     await settle();
     if (page === "routing") {
-      click(root, "#exit-rules tr.er-group button[aria-expanded]"); // unfold the group so its member rows (and their actions) render
-      click(root, "#app-groups tr.er-group button[aria-expanded]"); // …and the app group (plan traffic-rules-app-groups)
+      click(root, "#domain-section-gw1 button[aria-expanded]"); // unfold the gw1 sections so their member rows (and their actions) render
+      click(root, "#app-section-gw1 button[aria-expanded]"); // …and the app section (plan static-exit-node-groups)
     }
     const subs = page === "routing" ? ["rules", "dns", "capture"] : [];
     for (const sub of subs) {

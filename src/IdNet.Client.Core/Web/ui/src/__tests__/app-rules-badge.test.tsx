@@ -1,10 +1,11 @@
 // Plan #74 AC 3 — the App rules header carries ONE apply badge per host, not the old contradictory
 // next-connect + live pair: a Linux / macOS host with apps gets a single live badge whose tooltip AND
 // accessible name cover the nuance (edits reach new connections within seconds while the section is
-// on; switching the section on/off applies at the next connect), while an Android / empty-group-list
+// on; switching the section on/off applies at the next connect), while an Android / empty-assignment
 // host keeps the single default next-connect badge. A host with no app list at all renders the
 // inactive section — no badge, nothing there applies. Driven through the real AppGroupsEditor, on the
-// same platform fixtures the app-groups suite uses.
+// same platform fixtures the app-groups suite uses (static per-exit-node sections since plan
+// static-exit-node-groups — the assignments are flat {app,gateway} pairs, so an empty draft is `apps: []`).
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -13,22 +14,22 @@ const GATEWAYS = [
   { nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" },
   { nodeId: "gw2", name: "amsterdam", overlayIp: "10.0.0.12" },
 ];
-const LINUX = { name: "Linux", apps: true, localExit: true, appExitNodes: true }; // cgroup v2: apps + a node per app group
+const LINUX = { name: "Linux", apps: true, localExit: true, appExitNodes: true }; // cgroup v2: apps + a node per app
 const ANDROID10 = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect", appExitNodes: true };
-const MACOS = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: "this device for app groups on macOS is awaiting verification on macOS 26", appPaths: true };
+const MACOS = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: "this device for app rules on macOS is awaiting verification on macOS 26", appPaths: true };
 const WINDOWS_LIKE = { name: "Windows", localExit: true }; // no app flag: the section is inactive
 const INVENTORY = [
   { label: "Firefox", package: "firefox.desktop" },
   { label: "Chromium", package: "chromium.desktop" },
 ];
-const APP_GROUPS = [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }];
-const DOMAIN = { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] };
+const APPS = [{ app: "firefox.desktop", gateway: "gw1" }];
+const DOMAIN = { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], domainOff: [] };
 
-// Signs in on `platform` with `appGroups` saved and opens Routing (its default sub-tab: Traffic rules).
-async function openAppRules(platform: unknown, appGroups: unknown[] = APP_GROUPS) {
+// Signs in on `platform` with `apps` saved and opens Routing (its default sub-tab: Traffic rules).
+async function openAppRules(platform: unknown, apps: unknown[] = APPS) {
   stubServer({
     "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, routeMode: "full" },
-    "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { ...DOMAIN, appGroups } },
+    "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { ...DOMAIN, apps, appOff: [] } },
     "/api/apps": { apps: INVENTORY },
   });
   const { view } = await renderAuthed();
@@ -74,7 +75,7 @@ describe("App rules header — one apply badge per host (plan #74)", () => {
     expect(bs[0].getAttribute("aria-label")).toBe("applies: next connect");
   });
 
-  it("Android with no app groups yet: still exactly one next-connect badge", async () => {
+  it("Android with no assignments yet: still exactly one next-connect badge", async () => {
     const c = await openAppRules(ANDROID10, []);
     expect(c.querySelector("#app-groups-empty")).not.toBeNull(); // the empty list — the badge rule does not change with it
     const bs = badgesIn(c);

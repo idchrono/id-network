@@ -6,7 +6,7 @@ namespace IdNet.Client.Web.Api;
 /// user could route through (or around) the tunnel — answered ONLY while the host registered an <see cref="IAppInventory"/> on the
 /// DesktopApp. Android does (PackageManager launchable activities); desktop registers none and the route answers a plain 404, which
 /// is also what keeps every desktop golden byte untouched: no desktop scenario ever had a reason to call this path. The SELECTION
-/// itself persists through the routing.json slot (<c>RoutingSettings.AppGroups</c>, exposed via GET/PUT /api/routing as <c>exitNodes.appGroups</c>), not here —
+/// itself persists through the routing.json slot (<c>RoutingSettings.AppGroups</c>, exposed via GET/PUT /api/routing as <c>exitNodes.apps</c>), not here —
 /// this endpoint only enumerates candidates.</summary>
 internal static class AppsApi
 {

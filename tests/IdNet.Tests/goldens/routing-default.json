@@ -16,9 +16,10 @@
     "dnsMode": "system",
     "dohProvider": "cloudflare",
     "exitNodes": {
-      "groups": [],
       "rules": [],
-      "appGroups": []
+      "apps": [],
+      "domainOff": [],
+      "appOff": []
     }
   }
 }

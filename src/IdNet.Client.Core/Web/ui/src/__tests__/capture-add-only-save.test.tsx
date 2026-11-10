@@ -1,6 +1,6 @@
 // Routing → Capture's "add selected to rules" persists ONLY the added rules (plan 71-silent-state-traps): the PUT
-// /api/routing it sends is built from the SAVED snapshot plus the new patterns — no `appGroups`, no section switches,
-// those keys stay absent and RoutingApi keeps them — while an unsaved Traffic-rules draft neither rides along nor gets
+// /api/routing it sends is built from the SAVED snapshot plus the new patterns — no `apps`, no off-lists, no section
+// switches, those keys stay absent and RoutingApi keeps them — while an unsaved draft neither rides along nor gets
 // lost, and the added row becomes a SAVED rule (its server-minted id known, so the later full save re-writes it instead
 // of re-minting it). Both states of the criterion: a dirty draft (the trap) and a clean draft (add persists, selection
 // clears). Driven through the real App against a stateful /api/routing that mints rule ids the way RoutingApi does.
@@ -46,9 +46,10 @@ const routing = () => ({
   domainRulesEnabled: true,
   exitNodes: {
     default: "",
-    groups: [{ name: "G", gateway: "gw1", enabled: true }],
-    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
-    appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"], enabled: true }],
+    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
+    apps: [{ app: "firefox.desktop", gateway: "gw1" }],
+    domainOff: [],
+    appOff: [],
   },
 });
 const DOMAINS = {
@@ -58,7 +59,7 @@ const DOMAINS = {
 };
 
 // A stateful /api/routing mirroring RoutingApi (like persistRoutingPuts, plus what that fake leaves out): PUT merges
-// PER KEY (an absent key keeps — the add-only body relies on exactly that for appGroups), and a rule carried with an
+// PER KEY (an absent key keeps — the add-only body relies on exactly that for the app / off-list slots), and a rule carried with an
 // empty id gets a server-minted id on save, which the next GET reads back. Install it AFTER stubServer.
 function serveRouting(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>) {
   const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T; // trailing comma: <T> alone parses as JSX in a .tsx file
@@ -79,7 +80,7 @@ function serveRouting(fetchMock: ReturnType<typeof stubServer>, initial: Record<
   });
 }
 
-// Signs in on Routing (Traffic rules sub-tab, where the app-group rows live) with one capturable family waiting.
+// Signs in on Routing (Traffic rules sub-tab, where the app rows live) with one capturable family waiting.
 async function openRouting() {
   const fetchMock = stubServer({
     "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: LINUX, gateways: GATEWAYS, routeMode: "full" },
@@ -95,10 +96,10 @@ async function openRouting() {
 
 const puts = (fm: ReturnType<typeof stubServer>) =>
   fm.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
-const appGwSelect = (c: HTMLElement) => c.querySelector<HTMLSelectElement>('#app-groups tr[data-app-group="Browsers"] select')!;
 const saveBtn = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
 const dot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const sub = (c: HTMLElement, name: string) => c.querySelector<HTMLButtonElement>(`[data-routing-sub="${name}"]`)!;
+const captureTarget = (c: HTMLElement) => c.querySelector<HTMLSelectElement>("#capture-target")!;
 
 async function addFamilyToRules(c: HTMLElement) {
   act(() => sub(c, "capture").click());
@@ -109,27 +110,32 @@ async function addFamilyToRules(c: HTMLElement) {
 }
 
 describe("Capture → add selected to rules: add-only persistence (plan 71-silent-state-traps)", () => {
-  it("with unsaved app-rules in the draft: the PUT carries snapshot + added rule only, the draft survives uncommitted", async () => {
+  it("with an unsaved draft rule: the PUT carries snapshot + added rule only, the draft survives uncommitted", async () => {
     const { c, fetchMock } = await openRouting();
-    fireEvent.change(appGwSelect(c), { target: { value: "local" } }); // an unsaved App rules edit — the trap's payload
+    // The edit must VISIBLELY dirty the page — the hidden app panel is another sub-tab's DOM, so drive the edit on the visible rules side instead: a draft row.
+    act(() => c.querySelector<HTMLButtonElement>("#add-rule-gw1")!.click());
+    const rows = () => c.querySelectorAll<HTMLInputElement>("#exit-rules .er-pattern");
+    fireEvent.change(rows()[rows().length - 1], { target: { value: "draft\\.example" } }); // the NEW empty row, not the saved rule above it
     await addFamilyToRules(c);
 
     const bodies = puts(fetchMock);
     expect(bodies).toHaveLength(1); // ONE request for the add…
     const body = bodies[0];
-    expect(Object.prototype.hasOwnProperty.call(body.exitNodes, "appGroups")).toBe(false); // …built without the draft's app groups — RoutingApi keeps them
+    expect(Object.prototype.hasOwnProperty.call(body.exitNodes, "apps")).toBe(false); // …built without the draft's app edits — RoutingApi keeps the stored assignments
+    expect(Object.prototype.hasOwnProperty.call(body.exitNodes, "appOff")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(body.exitNodes, "domainOff")).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(body, "appRulesEnabled")).toBe(false);
     expect(Object.prototype.hasOwnProperty.call(body, "domainRulesEnabled")).toBe(false);
-    expect(body.exitNodes.groups).toEqual([{ name: "G", gateway: "gw1" }]); // the SAVED snapshot…
     expect(body.exitNodes.rules).toEqual([
-      { id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" },
-      { id: "", pattern: ADDED, gateway: "gw1", group: "G" }, // …plus ONLY the added rule (a fresh row — the server mints its id)
+      { id: "r1", pattern: "a\\.com", gateway: "gw1" },
+      { id: "", pattern: ADDED, gateway: "gw1" }, // …saved snapshot + ONLY the added rule, into the section the picker names (its exit-node routes it)
     ]);
 
     // The draft survives the add: back on Traffic rules the app edit is still there, still unsaved.
     act(() => sub(c, "rules").click());
     await settle();
-    expect(appGwSelect(c).value).toBe("local");
+    const rows2 = c.querySelectorAll<HTMLInputElement>("#exit-rules .er-pattern"); // the added row joined the editor (add-rules), between…
+    expect(Array.from(rows2, (i) => i.value)).toEqual(["a\\.com", "draft\\.example", ADDED]); // …the saved row and the draft one — both survive the add…
     expect(saveBtn(c).classList.contains("dirty")).toBe(true);
     expect(dot(c)).not.toBeNull();
 
@@ -138,10 +144,11 @@ describe("Capture → add selected to rules: add-only persistence (plan 71-silen
     await act(async () => saveBtn(c).click());
     await settle();
     const saved = puts(fetchMock)[1];
-    expect(saved.exitNodes.appGroups).toEqual([{ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] }]);
+    expect(Object.prototype.hasOwnProperty.call(saved.exitNodes, "apps")).toBe(false); // the app part is untouched — the explicit save leaves it where it is
     expect(saved.exitNodes.rules).toEqual([
-      { id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" },
-      { id: "srv1", pattern: ADDED, gateway: "gw1", group: "G" },
+      { id: "r1", pattern: "a\\.com", gateway: "gw1" },
+      { id: "", pattern: "draft\\.example", gateway: "gw1" }, // the draft row finally goes out under a fresh id…
+      { id: "srv1", pattern: ADDED, gateway: "gw1" }, // …while the added rule re-keyed to its server-minted id — written as itself, never re-minted
     ]);
     expect(dot(c)).toBeNull(); // everything the user asked for is now saved — nothing dangles
   });
@@ -153,7 +160,7 @@ describe("Capture → add selected to rules: add-only persistence (plan 71-silen
     const bodies = puts(fetchMock);
     expect(bodies).toHaveLength(1);
     expect(bodies[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", ADDED]);
-    expect(Object.prototype.hasOwnProperty.call(bodies[0].exitNodes, "appGroups")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(bodies[0].exitNodes, "apps")).toBe(false);
 
     // the selection cleared as before, and the family now reads as ruled…
     expect((c.querySelector(".cap-gcheck") as HTMLInputElement).checked).toBe(false);
@@ -163,22 +170,35 @@ describe("Capture → add selected to rules: add-only persistence (plan 71-silen
     expect(saveBtn(c).classList.contains("dirty")).toBe(false);
   });
 
-  it("a group that exists only in the draft is refused with a pointer at the Save bar — its rules never silently fall off the add", async () => {
+  it("the picker names the target section — its gateway is written into every new rule (plan static-exit-node-groups)", async () => {
     const { c, fetchMock } = await openRouting();
-    act(() => c.querySelector<HTMLButtonElement>("#new-group")!.click()); // a fresh domain group — draft-only, like the app edit above
-    const dlg = document.querySelector('[role="dialog"]')!;
-    fireEvent.change(dlg.querySelector<HTMLInputElement>("#ng-name")!, { target: { value: "Fresh" } });
-    act(() => (dlg.querySelector<HTMLButtonElement>("#ng-save") as HTMLButtonElement).click());
     act(() => sub(c, "capture").click());
     await settle();
-    fireEvent.change(c.querySelector("#capture-group")!, { target: { value: "Fresh" } }); // the picker offers draft groups too
+    expect(Array.from(captureTarget(c).options).map((o) => o.textContent)).toEqual(["frankfurt", "amsterdam", "this device (direct)"]); // the static sections, advertisement order
+    expect(c.querySelector("#capture-target-note")!.textContent).toBe("→ frankfurt");
+    fireEvent.change(captureTarget(c), { target: { value: "gw2" } });
+    expect(c.querySelector("#capture-target-note")!.textContent).toBe("→ amsterdam");
     act(() => c.querySelector<HTMLInputElement>(".cap-gcheck")!.click());
     await act(async () => c.querySelector<HTMLButtonElement>("#capture-add")!.click());
     await settle();
+    const bodies = puts(fetchMock);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].exitNodes.rules.map((r: { gateway: string }) => r.gateway)).toEqual(["gw1", "gw2"]); // the added row leaves through the picked node
+  });
 
-    expect(puts(fetchMock)).toEqual([]); // the snapshot has no block for “Fresh” — nothing is written behind the user's back…
-    expect(document.body.textContent).toContain("“Fresh” is not saved yet — press Save on Traffic rules first");
-    expect((c.querySelector(".cap-gcheck") as HTMLInputElement).checked).toBe(true); // …and the selection stays for the retry after a save
+  it("an unsaved DRAFT rule never rides along on the add — the PUT is built from the snapshot only", async () => {
+    const { c, fetchMock } = await openRouting();
+    act(() => c.querySelector<HTMLButtonElement>("#add-rule-gw2")!.click()); // a draft rule on the amsterdam section (the block unfolds, the empty row lands)…
+    const rows = c.querySelectorAll<HTMLInputElement>("#exit-rules tr[data-section=\"gw2\"] ~ tr .er-pattern");
+    fireEvent.change(rows[rows.length - 1], { target: { value: "draft\\.example" } });
+    await addFamilyToRules(c);
+
+    const bodies = puts(fetchMock);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", ADDED]); // the draft's draft.example stayed out
+    act(() => sub(c, "rules").click());
+    await settle();
+    expect(saveBtn(c).classList.contains("dirty")).toBe(true); // …and the draft survived the add untouched
   });
 });
 

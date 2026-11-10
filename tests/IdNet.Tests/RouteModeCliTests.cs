@@ -166,23 +166,22 @@ public class RouteModeCliTests : IDisposable
     }
 
     [Fact]
-    public void ExitRules_List_Shows_The_Section_State_And_Marks_Switched_Off_Groups()
+    public void ExitRules_List_Shows_The_Section_State_And_Marks_Switched_Off_Sections()
     {
         using (var store = new RoutingSettings(_path))
         {
             Assert.Null(store.MergeExitBlock(false, null,
-                [new ExitNodeRule("", "a[.]", "gw-1", "Live"), new ExitNodeRule("", "b[.]", "gw-2", "Paused")],
-                [new ExitNodeGroup("Live", "gw-1"), new ExitNodeGroup("Paused", "gw-2", Enabled: false), new ExitNodeGroup("Empty", "gw-3", Enabled: false)]));
+                [new ExitNodeRule("", "a[.]", "gw-1"), new ExitNodeRule("", "b[.]", "gw-2")], ["gw-2", "gw-3"]));
         }
 
         var (onOut, onErr, onCode) = ExitRulesCli("list");
         Assert.Equal(0, onCode);
         Assert.Equal("", onErr);
         Assert.Contains("domain rules: on", onOut);
-        Assert.DoesNotContain("Live (off)", onOut);
-        Assert.Contains("Paused (off)", onOut); // in the groups table and on its member rule
-        Assert.Contains("Empty (off)", onOut);  // a switched-off group without rules is listed too
-        Assert.Equal(2, onOut.Split("Paused (off)").Length - 1);
+        Assert.Contains("gw-1", onOut);
+        Assert.DoesNotContain("gw-1 (off)", onOut);
+        Assert.Contains("gw-2 (off)", onOut); // the rule of a switched-off static section is marked on its row
+        Assert.Contains("sections off: gw-3", onOut); // a switched-off section without rules is listed too
 
         Assert.Equal(0, ExitRulesCli("off").Code);
         var (offOut, _, _) = ExitRulesCli("list");
@@ -191,25 +190,25 @@ public class RouteModeCliTests : IDisposable
     }
 
     [Fact]
-    public void ExitRules_Add_Into_A_Switched_Off_Group_Works_And_Says_The_Group_Is_Off()
+    public void ExitRules_Add_Into_A_Switched_Off_Section_Works_And_Says_The_Section_Is_Off()
     {
         using (var store = new RoutingSettings(_path))
         {
-            Assert.Null(store.MergeExitBlock(false, null, null, [new ExitNodeGroup("Paused", "gw-2", Enabled: false), new ExitNodeGroup("Live", "gw-1")]));
+            Assert.Null(store.MergeExitBlock(false, null, null, ["gw-2"])); // gw-2's static section starts off
         }
 
-        var (output, error, code) = ExitRulesCli("add", "gw-2", "--pattern", "x[.]", "--group", "paused");
+        var (output, error, code) = ExitRulesCli("add", "gw-2", "--pattern", "x[.]"); // no --group — the positional nodeId joins the section (plan static-exit-node-groups)
         Assert.Equal(0, code);
         Assert.Equal("", error);
         Assert.Contains("added rule for 'x[.]'", output);
-        Assert.Contains("note: group 'Paused' is off — the rule is kept but not applied until the group is switched on", output);
+        Assert.Contains("note: the rules of gateway 'gw-2' are switched off — the rule is kept but not applied until that section is switched on", output);
         using (var reloaded = new RoutingSettings(_path))
         {
             Assert.Equal("x[.]", Assert.Single(reloaded.ExitRules).Pattern);
         }
 
-        var (live, _, _) = ExitRulesCli("add", "gw-1", "--pattern", "y[.]", "--group", "Live");
-        Assert.DoesNotContain("note:", live); // an enabled group gets no note
+        var (live, _, _) = ExitRulesCli("add", "gw-1", "--pattern", "y[.]");
+        Assert.DoesNotContain("note:", live); // an on section gets no note
     }
 
     [Fact]

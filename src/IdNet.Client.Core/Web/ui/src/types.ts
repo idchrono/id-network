@@ -188,44 +188,31 @@ export interface AccessRule {
 }
 
 // One exit rule as the server stores it (GET/PUT /api/routing). New rows carry id "" and get their ids minted server-side.
+// Plan static-exit-node-groups: the gateway IS the rule's static section — the group entities are gone, so a rule carries no group ref.
 export interface WireExitRule {
   id: string;
   pattern: string;
   gateway: string; // node id hex, or the "local" sentinel (plan local-exit-node)
-  group?: string | null; // group NAME ref (matched case-insensitively by the store); canonical layout = each group's block in group order
 }
 
-// Working-set rows of the exit-rules editor. Nothing is persisted until save. uid is client-side only (like ExitGroup's):
+// Working-set rows of the exit-rules editor. Nothing is persisted until save. uid is client-side only:
 // the stable React key + reducer address of a row, minted with nextUid() wherever a row is created, never sent on save.
 export interface ExitRule extends WireExitRule {
   uid: string;
 }
 
-// A named rule group: one label + ONE gateway for a set of patterns (plan exit-node-rule-groups). uid is client-side only.
-// enabled (plan traffic-rules-switches): the group's own on/off switch — false keeps the group and its rules (stored, editable) but none
-// of them match; absent (a group just added in the editor) reads as on, a load sets it explicitly.
-export interface ExitGroup {
-  uid: string;
-  name: string;
+// One app assignment as the server stores it (GET/PUT /api/routing exitNodes.apps, plan static-exit-node-groups): a flat pair —
+// the app id (Android package, Linux .desktop id, macOS bundle/path) and the gateway its traffic leaves through: a node id, the
+// "local" sentinel (this device: direct, outside the tunnel) or "" (follow the Connection page target — only on hosts that cannot
+// pick a node per app). The gateway names the app's static section; an app lives in at most one section.
+export interface WireAppAssignment {
+  app: string;
   gateway: string;
-  enabled?: boolean;
 }
 
-// One app group as the server stores it (GET/PUT /api/routing exitNodes.appGroups, plan traffic-rules-app-groups): a name, ONE gateway
-// for every member app — a node id, the "local" sentinel (this device: direct, outside the tunnel) or "" (not chosen: the group
-// follows the Connection page target) — and the member app ids (Android packages, Linux .desktop ids).
-// enabled (plan traffic-rules-switches): the group's on/off switch — false keeps its apps as members (one group per app still holds)
-// but they behave as if in no group; absent = on (GET always sends a boolean, PUT sends only `false`).
-export interface WireAppGroup {
-  name: string;
-  gateway: string;
-  apps: string[];
-  enabled?: boolean;
-}
-
-// Working-set row of the app-groups editor (Routing → Traffic rules). Nothing is persisted until save; uid is client-side only (like
-// ExitGroup's) — minted with nextUid(), never sent. An app lives in at most ONE group (the store refuses a second membership).
-export interface AppGroupDraft extends WireAppGroup {
+// Working-set row of the app rules editor (Routing → Traffic rules). Nothing is persisted until save; uid is client-side only —
+// minted with nextUid(), never sent. An app lives in at most ONE section (the store refuses a second assignment).
+export interface AppAssignment extends WireAppAssignment {
   uid: string;
 }
 
@@ -243,9 +230,10 @@ export interface RoutingResponse {
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   exitNodes?: {
     default?: string | null;
-    groups?: { name: string; gateway: string; enabled?: boolean | null }[] | null; // [] when none; enabled: plan traffic-rules-switches (missing = on)
-    rules?: WireExitRule[] | null;
-    appGroups?: WireAppGroup[] | null; // plan traffic-rules-app-groups: [] when none
+    rules?: WireExitRule[] | null; // [] when none; each rule names its gateway — the static section it belongs to (plan static-exit-node-groups)
+    apps?: WireAppAssignment[] | null; // flat app assignments, [] when none
+    domainOff?: string[] | null; // plan static-exit-node-groups: the gateway ids whose Domain rules section is switched off (kept, not applied)
+    appOff?: string[] | null; // …and the same for App rules; may name "" (the follow-the-target bucket)
   } | null;
 }
 

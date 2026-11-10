@@ -1,61 +1,50 @@
-// The per-domain exit-node rule editor (plan exit-node-rule-groups): the section head with its actions and the rules table with its
-// group header rows. Plan traffic-rules-switches: the readonly unmatched-traffic mirror (#exit-default) moved out of this section to the
-// top of the sub-tab (TrafficRulesPanel's UnmatchedTargetLine) — it is the fallback of App rules too; the target still feeds the test
-// field's dry-run check here. Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection
-// page's Routing mode) and are disabled in Mesh only or on a host without per-destination routing (plan #74: the reason is the
-// page-level #routing-inert banner, no per-section copy). Plan
-// traffic-rules-switches: the on/off is a DRAFT like everything else here: the head's #domain-rules-enabled ("on", applies live once saved; disabled while inert) switches the
-// whole section, and every group header row has its own switch (GroupHeaderRow). Off keeps the groups and rules stored, visible and
-// editable — #domain-rules-off says so, an off group's member rows are dimmed (tr.off) — but none of them matches once saved (the
-// dry-run check skips off groups and, with the section off, the test result says "domain rules are off — not applied").
-// Plan traffic-rules-app-groups: this is the "Domain rules" section of the Traffic rules sub-tab,
-// under App rules (the app groups) — save / discard moved to that sub-tab's ONE bar (TrafficRulesPanel), which covers app groups, domain
-// groups and rules together (isTrafficDirty); the nav dot + beforeunload guard live in UnsavedDot. The DNS-observation panel and the capture section
-// are other sub-tabs (RoutingPage), so a 1 Hz stats frame or a capture poll never re-renders this table.
-// Group blocks are FOLDED by default: member rows appear only while their header's chevron says open, and that state is
-// local React (nothing persisted) keyed on group NAME because uids are re-minted on every refetch/discard — a save or a
-// discard must not silently fold the table. Every rule belongs to a group: "+ add rule" opens AddRuleModal (existing
-// group + pattern), so what you see IS the match priority. ↑/↓ reorder within a block (rules) or by whole
-// blocks (groups); a debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
-// the "test domain" field.
+// The per-domain exit-node rule editor (plan exit-node-rule-groups, static sections since plan static-exit-node-groups): the
+// section head with its switch and the rules table with one STATIC header row per exit node. The groups are gone: the section list is
+// derived (domainSectionIds — the advertised gateways in advertisement order, then "this device", then any gateway stored rules or the
+// off-list still name, dimmed), every rule row lives in the block of the gateway it names, and "+ add rule" on a header writes a row
+// with that gateway. Section order and the rows within it ARE the match priority a save writes back. A gateway's own switch (its header
+// checkbox, domainSectionIds order) moves the gateway between domainOff / the on set — its rules stay stored, visible and editable, just
+// never matched once saved (its rows dim, tr.off). Sections fold by default; the fold state is local React keyed on the GATEWAY ID —
+// stable across refetches, so a save or a discard never silently folds the table. Plan traffic-rules-switches: the readonly
+// unmatched-traffic mirror (#exit-default) lives at the top of the sub-tab (TrafficRulesPanel) — it is the fallback of App rules too;
+// the target still feeds the test field's dry-run check here; #domain-rules-enabled switches the WHOLE section.
+// Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection page's Routing mode) and are disabled in Mesh only
+// or on a host without per-destination routing (plan #74: the reason is the page-level #routing-inert banner, no per-section copy).
+// This is the "Domain rules" section of the Traffic rules sub-tab, under App rules — save / discard live on that sub-tab's ONE bar
+// (TrafficRulesPanel), which covers app assignments, rules and both off-lists together (isTrafficDirty); the nav dot + beforeunload
+// guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
+// the "test domain" field — off-section rules ride along for validation but the server never matches them.
 import { useMemo, useState, type ReactNode } from "react";
-import { gatewayOptions } from "../../components/GatewayOptions";
-import { ApplyBadge, Button, ChevronDownIcon, ChevronUpIcon, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
-import type { ExitGroup } from "../../types";
-import { SECTION_OFF_NOTE, checkResultLine, gatewayLabel, unmatchedTarget } from "../../utils";
+import { LOCAL_EXIT, SECTION_OFF_NOTE, checkResultLine, domainSectionIds, gatewayLabel, unmatchedTarget } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
-import AddRuleModal from "./AddRuleModal";
-import GroupHeaderRow from "./GroupHeaderRow";
-import NewGroupModal from "./NewGroupModal";
+import SectionHeaderRow from "./SectionHeaderRow";
 
 export default function ExitRulesEditor() {
-  const { d, getState } = useClient();
+  const { d } = useClient();
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
       target: unmatchedTarget(x.exitDefault), // the unmatched-traffic target picked on the Connection page ("" = auto, "local", a node id) — the dry-run check's default
       routeMode: x.routeMode,
       platform: x.st.platform,
-      exitDefault: x.exitDefault,
-      exitGroups: x.exitGroups,
       exitRules: x.exitRules,
+      domainOff: x.domainOff, // plan static-exit-node-groups: the draft's off-listed gateways (per-section switches)
       domainOn: x.domainRulesEnabled, // plan traffic-rules-switches: the section switch (draft)
     }),
     shallowEqual,
   );
-  const [showNewGroup, setShowNewGroup] = useState(false);
-  const [showAddRule, setShowAddRule] = useState(false);
-  // Which group blocks are unfolded (see the file header for why NAME-keyed): default empty = everything folded. A reload
-  // or leaving the page unmounts this component and starts all-collapsed again — deliberately nothing is persisted.
+  // Which section blocks are unfolded — keyed on the GATEWAY ID (see the file header for why it survives refetches): default empty =
+  // everything folded. A reload or leaving the page unmounts this component and starts all-collapsed again; nothing is persisted.
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const toggleGroup = (name: string) => {
+  const toggleSection = (id: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
@@ -67,93 +56,97 @@ export default function ExitRulesEditor() {
   const inert = routingInertHint(s.routeMode, s.platform) !== null;
 
   const gateways = s.gateways;
-  const gwOpts = useMemo(() => gatewayOptions(gateways, s.exitRules, s.exitDefault), [gateways, s.exitRules, s.exitDefault]);
   const defaultId = s.target;
-  const check = useRoutingCheck(s.exitRules, s.exitGroups, defaultId, testDomain, s.domainOn);
+  const check = useRoutingCheck(s.exitRules, s.domainOff, defaultId, testDomain, s.domainOn);
   const errors = check.errors;
 
-  // One walk over the canonical order (group blocks in file order): each header row is immediately followed by its members'
-  // rows — so what you see top-to-bottom IS the match priority a save writes back. i indexes s.exitRules; header rows are
-  // not rules and never advance it. Rows key on the rule's client uid, so deleting a middle row leaves the other rows' DOM
-  // (focus, caret) where it was. Members of a FOLDED group are skipped entirely — their block renders as its header alone.
-  const { exitRules, exitGroups } = s;
+  // One walk over the static sections (domainSectionIds order): each header row is immediately followed by its members' rows —
+  // so what you see top-to-bottom IS the match priority a save writes back. The rows arrive in that canonical layout already
+  // (reducer + load-time canonicalize); filter keeps the editor honest even mid-hand-edit. Rows key on the rule's client uid.
+  // Members of a FOLDED section are skipped entirely — its block renders as its header alone.
+  const { exitRules, domainOff } = s;
+  const offSet = useMemo(() => new Set(domainOff), [domainOff]);
   const ruleRows = useMemo(() => {
+    const sections = domainSectionIds(gateways, exitRules, domainOff);
+    const advertised = new Set((gateways || []).map((g) => g.nodeId));
     const rows: ReactNode[] = [];
-    let i = 0;
-    // first/last: the row's place inside its OWN block — ↑/↓ never cross a block edge (the reducer no-ops there too)
-    const ruleRow = (idx: number, g: ExitGroup, first: boolean, last: boolean): ReactNode => {
-      const r = exitRules[idx];
-      const err = errors[r.uid];
-      return (
-        // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — kept, editable, not applied
-        <Tr key={r.uid} className={g.enabled === false ? "off" : undefined}>
-          <Td label="pattern (regex, case-insensitive)">
-            <Input
-              className={"er-pattern mono" + (err ? " input-error" : "")}
-              aria-label="rule pattern (regex)"
-              aria-invalid={err ? true : undefined}
-              title={err}
-              value={r.pattern}
-              placeholder="example\.ru|mail\."
-              spellCheck="false"
-              disabled={inert}
-              onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
-            />
-            {err && <div className="er-error">{err}</div>}
-          </Td>
-          {/* a member's gateway is its group's pick — the row's own field is stale by design (wireExitNodes re-derives it), so this cell only mirrors */}
-          <Td label="exit node" className="dim er-gw-mirror">via {gatewayLabel(g.gateway, gateways)}</Td>
-          <Td className="row-actions">
-            {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
-            <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || first} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
-              <ChevronUpIcon />
-              <span className="btn-label">move rule up</span>
-            </IconButton>
-            <IconButton className="ghost" label="move rule down" title="move rule down" disabled={inert || last} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
-              <ChevronDownIcon />
-              <span className="btn-label">move rule down</span>
-            </IconButton>
-            <IconButton className="danger" label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
-              <TrashIcon />
-              <span className="btn-label">delete</span>
-            </IconButton>
-          </Td>
-        </Tr>
-      );
-    };
-    exitGroups.forEach((g, gi) => {
+    for (const id of sections) {
+      const members = exitRules.filter((r) => r.gateway === id); // contiguous by construction — the canonical layout keeps one block per section
+      const off = offSet.has(id);
+      const label = gatewayLabel(id, gateways);
+      const collapsed = !expanded.has(id);
       rows.push(
-        <GroupHeaderRow key={g.uid} g={g} gwOpts={gwOpts} first={gi === 0} last={gi === exitGroups.length - 1} collapsed={!expanded.has(g.name)} onToggle={() => toggleGroup(g.name)} />,
+        <SectionHeaderRow
+          key={id}
+          gateway={id}
+          label={label}
+          colSpan={3}
+          memberNoun="rules"
+          memberCount={members.length}
+          off={off}
+          offline={id !== LOCAL_EXIT && !advertised.has(id)} // stored rules of a node offline right now — kept, dimmed, switchable back on
+          inert={inert}
+          collapsed={collapsed}
+          onToggle={() => toggleSection(id)}
+          onSwitch={(on) => d({ type: "set-domain-off", gateway: id, on })}
+          onAdd={() => {
+            d({ type: "add-rule", gateway: id, pattern: "" }); // the row inherits this section's gateway…
+            setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id))); // …and lands visible — unfold the block in the same click
+          }}
+          addId={`add-rule-${id}`}
+          addLabel="+ add rule"
+        />,
       );
-      const start = i;
-      while (i < exitRules.length && String(exitRules[i].group || "").toLowerCase() === g.name.toLowerCase()) i++;
-      if (!expanded.has(g.name)) return; // folded: the block is its header alone — members stay in order for when it unfolds
-      for (let k = start; k < i; k++) rows.push(ruleRow(k, g, k === start, k === i - 1)); // this block's members, contiguous by construction
-    });
+      if (collapsed) continue; // folded: the block is its header alone — members stay in order for when it unfolds
+      members.forEach((r, k) => {
+        const err = errors[r.uid];
+        rows.push(
+          // a member of a switched-off section is dimmed with its header (plan traffic-rules-switches) — kept, editable, not applied
+          <Tr key={r.uid} className={off ? "off" : undefined}>
+            <Td label="pattern (regex, case-insensitive)">
+              <Input
+                className={"er-pattern mono" + (err ? " input-error" : "")}
+                aria-label="rule pattern (regex)"
+                aria-invalid={err ? true : undefined}
+                title={err}
+                value={r.pattern}
+                placeholder="example\.ru|mail\."
+                spellCheck="false"
+                disabled={inert}
+                onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
+              />
+              {err && <div className="er-error">{err}</div>}
+            </Td>
+            {/* the exit node is the section's own — the cell mirrors it, so a narrow (card) layout still names where a row sends */}
+            <Td label="exit node" className="dim er-gw-mirror">via {label}</Td>
+            <Td className="row-actions">
+              {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
+              <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || k === 0} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
+                <ChevronUpIcon />
+                <span className="btn-label">move rule up</span>
+              </IconButton>
+              <IconButton className="ghost" label="move rule down" title="move rule down" disabled={inert || k === members.length - 1} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
+                <ChevronDownIcon />
+                <span className="btn-label">move rule down</span>
+              </IconButton>
+              <IconButton className="danger" label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
+                <TrashIcon />
+                <span className="btn-label">delete</span>
+              </IconButton>
+            </Td>
+          </Tr>,
+        );
+      });
+    }
     return rows;
-  }, [d, errors, exitRules, exitGroups, expanded, gateways, gwOpts, inert]);
+  }, [d, errors, exitRules, expanded, gateways, domainOff, offSet, inert]);
 
   const test = check.test;
 
   return (
     <>
       {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
-      <SectionHead
-        className="sub"
-        level={3}
-        title="Domain rules"
-        actions={
-          <>
-            <Button id="new-group" variant="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
-              + new group
-            </Button>
-            {/* rules can only be born inside an existing group now — with none yet there is nowhere to put one, so the button waits for a group */}
-            <Button id="add-rule" variant="ghost" disabled={inert || exitGroups.length === 0} title={!exitGroups.length ? "create a group first" : undefined} onClick={() => setShowAddRule(true)}>
-              + add rule
-            </Button>
-          </>
-        }
-      >
+      <SectionHead className="sub" level={3} title="Domain rules">
         {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved */}
         <SettingLine className="section-switch">
           <Input
@@ -165,7 +158,7 @@ export default function ExitRulesEditor() {
           />{" "}
           on <ApplyBadge kind="live" />
         </SettingLine>
-        <span className="dim">Per-domain exit-node routing — regex rules (first matching rule wins)</span>
+        <span className="dim">Per-domain exit-node routing — regex rules (first matching rule wins), grouped by the static exit-node sections below</span>
       </SectionHead>
 
       {!s.domainOn && (
@@ -181,7 +174,7 @@ export default function ExitRulesEditor() {
       </TableWrap>
       {exitRules.length === 0 && (
         <EmptyState id="exit-rules-empty">
-          no rules — all traffic goes to the unmatched-traffic target.
+          no rules — all traffic goes to the unmatched-traffic target. “+ add rule” on an exit node above writes its first one.
         </EmptyState>
       )}
 
@@ -197,7 +190,7 @@ export default function ExitRulesEditor() {
         />
         {test && testDomain.trim() && (
           <span id="exit-test-result" className="mono">
-            {checkResultLine(test.match, test.rules, test.def, gateways)}
+            {checkResultLine(test.match, test.def, gateways)}
             {test.rulesOff && " (domain rules are off — not applied)"}
           </span>
         )}
@@ -207,19 +200,6 @@ export default function ExitRulesEditor() {
           </span>
         )}
       </div>
-
-      {showNewGroup && <NewGroupModal onClose={() => setShowNewGroup(false)} />}
-      {/* onAdded: the modal already dispatched add-rule-in-group — unfold that block (by NAME, see `expanded`) so the fresh row is visible */}
-      {showAddRule && (
-        <AddRuleModal
-          onClose={() => setShowAddRule(false)}
-          onAdded={(uid) => {
-            const g = getState().exitGroups.find((x) => x.uid === uid);
-            if (g) setExpanded((prev) => new Set(prev).add(g.name));
-            setShowAddRule(false);
-          }}
-        />
-      )}
     </>
   );
 }

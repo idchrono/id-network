@@ -5,10 +5,9 @@
 import { createContext, useContext, useRef, useSyncExternalStore } from "react";
 import type {
   AccessRule,
-  AppGroupDraft,
+  AppAssignment,
   CapturedDomain,
   DiagStatus,
-  ExitGroup,
   ExitRule,
   PageName,
   PeerInfo,
@@ -18,7 +17,7 @@ import type {
   StateFrame,
   StatsFrame,
 } from "./types";
-import { appendRulesToGroups, canonicalizeExitRules, exitRuleKey, nextUid, pushRateSample, type RateSample } from "./utils";
+import { appendAppsBySection, appendRulesBySection, appSectionIds, domainSectionIds, exitRuleKey, nextUid, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
 
 // Why a reconnect is due: a next-connect setting saved while connected — DNS egress, local subnets, or the route mode
@@ -62,11 +61,12 @@ export interface Store {
   routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
-  exitGroups: ExitGroup[]; // {uid,name,gateway} in file order — one label + ONE gateway per group
-  exitRules: ExitRule[]; // {uid,id,pattern,gateway,group} — canonical layout: each group's block in group order
-  appGroups: AppGroupDraft[]; // plan traffic-rules-app-groups: {uid,name,gateway,apps} in file order — the Traffic rules sub-tab's app part (a draft until save, like the rules)
-  // Plan traffic-rules-switches: the two section switches of the Traffic rules sub-tab — drafts like the groups (and like each group's own
-  // `enabled`): off keeps every group / app / rule stored and editable, but none of them applies once saved. Default on.
+  exitRules: ExitRule[]; // {uid,id,pattern,gateway} — canonical layout (plan static-exit-node-groups): each gateway's static section block in section order
+  apps: AppAssignment[]; // {uid,app,gateway} flat assignments — the Traffic rules sub-tab's app part (a draft until save, like the rules); gateway "" = follow the target
+  domainOff: string[]; // plan static-exit-node-groups: the gateways whose Domain rules section is switched off (draft) — rules kept, not applied
+  appOff: string[]; // …and for App rules; may hold "" (the follow-target bucket)
+  // Plan traffic-rules-switches: the two section switches of the Traffic rules sub-tab — drafts like the lists above: off keeps
+  // everything stored and editable, but none of it applies once saved. Default on.
   appRulesEnabled: boolean;
   domainRulesEnabled: boolean;
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
@@ -75,11 +75,11 @@ export interface Store {
   // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
   draftDirty: Record<DraftDirtyKey, boolean>;
-  // The last server truth of the Traffic rules sub-tab (domain groups + rules + app groups + the section switches) — isTrafficDirty compares
-  // against it, discard restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner) or reads
-  // what is APPLIED (the DNS-observation rule count) uses it, never the draft. The two switches are optional only so a snapshot built by
-  // hand (tests) may leave them out — absent reads as on; the reducer always sets them.
-  exitSaved: { groups: ExitGroup[]; rules: ExitRule[]; appGroups: AppGroupDraft[]; appRulesEnabled?: boolean; domainRulesEnabled?: boolean };
+  // The last server truth of the Traffic rules sub-tab (rules + app assignments + both off-lists + the section switches) — isTrafficDirty
+  // compares against it, discard restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner)
+  // or reads what is APPLIED (the DNS-observation rule count) uses it, never the draft. The two switches are optional only so a snapshot
+  // built by hand (tests) may leave them out — absent reads as on; the reducer always sets them.
+  exitSaved: { rules: ExitRule[]; apps: AppAssignment[]; domainOff: string[]; appOff: string[]; appRulesEnabled?: boolean; domainRulesEnabled?: boolean };
   pendingReconnect: ReconnectReason[]; // next-connect settings saved during the live session; cleared when a session connects
 
   capturedDomains: CapturedDomain[]; // live session's capture registry, newest first
@@ -182,14 +182,15 @@ export function initStore(): Store {
     routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
-    exitGroups: [],
     exitRules: [],
-    appGroups: [], // no app groups until routing.json carries some
+    apps: [], // no app assignments until routing.json carries some
+    domainOff: [], // every gateway section on until routing.json says otherwise (plan static-exit-node-groups)
+    appOff: [],
     appRulesEnabled: true, // plan traffic-rules-switches: both sections on until /api/routing says otherwise
     domainRulesEnabled: true,
     routingRev: 0,
     draftDirty: { localSubnets: false, advertisedLans: false, dns: false },
-    exitSaved: { groups: [], rules: [], appGroups: [], appRulesEnabled: true, domainRulesEnabled: true },
+    exitSaved: { rules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true },
     pendingReconnect: [],
     capturedDomains: [],
     captureSelected: {},
@@ -208,7 +209,7 @@ export function initStore(): Store {
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
 // capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitGroups" | "exitRules" | "appGroups" | "appRulesEnabled" | "domainRulesEnabled">;
+export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
 
 export type Action =
   // auth / shell
@@ -230,33 +231,24 @@ export type Action =
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
   | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault">> }
-  // exit-rules editor (working set — nothing persists until save)
-  | { type: "add-rule-in-group"; groupUid: string; pattern: string } // the ONLY way a rule row is minted in this UI now: inside an EXISTING group, gateway inherited from it
+  // exit-rules editor (working set — nothing persists until save; plan static-exit-node-groups: sections are static, a rule IS its gateway)
+  | { type: "add-rule"; gateway: string; pattern: string } // "+ add rule" opened from a section: the row inherits its gateway and lands at the end of that block
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position
   | { type: "delete-exit-rule"; uid: string }
-  | { type: "add-group"; uid: string; name: string; gateway: string }
-  | { type: "rename-group"; uid: string; to: string } // members follow the rename (refs are names, matched case-insensitively)
-  | { type: "set-group-gateway"; uid: string; gateway: string }
-  | { type: "delete-group"; uid: string } // removes the group AND all of its member rows — every rule belongs to a group
-  | { type: "add-rules"; rules: ExitRule[] } // group-header "+ pattern" and the capture section's "add selected to rules" (callers mint each uid)
+  | { type: "add-rules"; rules: ExitRule[] } // the capture section's "add selected to rules" — the caller names each row's gateway (the target section) and mints its uid
   // The capture add-only save (plan 71-silent-state-traps) persisted: the snapshot becomes the fresh server truth while the
   // draft keeps every pending edit — its still-idless rows that the server now has take their minted ids.
   | { type: "add-rules-saved"; exitSaved: Store["exitSaved"] }
-  | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME block only; a no-op at block edges
-  | { type: "move-group"; uid: string; dir: -1 | 1 } // the group moves together with its whole member block
-  | { type: "set-group-enabled"; uid: string; on: boolean } // plan traffic-rules-switches: one domain group's switch (its rules stay, editable)
-  // app-groups editor (plan traffic-rules-app-groups; the same working set — nothing persists until the Traffic rules save). No reorder:
-  // group order carries no meaning for the user, so there is no ↑/↓ and no move action.
-  | { type: "add-app-group"; uid: string; name: string; gateway: string } // empty for now — apps land in it through "+ add app"
-  | { type: "rename-app-group"; uid: string; to: string }
-  | { type: "set-app-group-gateway"; uid: string; gateway: string } // a node id, "local" or "" (not chosen)
-  | { type: "delete-app-group"; uid: string } // the member apps go with it — they simply leave every group
-  | { type: "add-app"; groupUid: string; app: string } // a no-op when the app is already in ANY group (one membership per app) or the group is gone
-  | { type: "remove-app"; groupUid: string; app: string }
-  | { type: "set-app-group-enabled"; uid: string; on: boolean } // plan traffic-rules-switches: one app group's switch (its apps stay members)
+  | { type: "move-exit-rule"; uid: string; dir: -1 | 1 } // swap with the neighbour in the SAME section only; a no-op at section edges
+  | { type: "set-domain-off"; gateway: string; on: boolean } // plan static-exit-node-groups: switch one gateway's Domain rules section (its rules stay, editable)
+  // app rules editor (the same working set — nothing persists until the Traffic rules save). No reorder: app order carries no
+  // meaning for the user, so there is no ↑/↓ and no move action; moving an app between sections is a remove here plus an add there.
+  | { type: "add-app"; gateway: string; app: string } // a no-op when the app is already in ANY section (one assignment per app)
+  | { type: "remove-app"; gateway: string; app: string }
+  | { type: "set-app-off"; gateway: string; on: boolean } // switch one gateway's App rules section (its assignments stay members)
   | { type: "set-app-rules-enabled"; on: boolean } // plan traffic-rules-switches: the App rules section switch (a draft)
   | { type: "set-domain-rules-enabled"; on: boolean } // plan traffic-rules-switches: the Domain rules section switch (a draft)
-  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved: domain groups, rules, app groups AND both section switches) — the other routing drafts are untouched
+  | { type: "discard-exit-edits" } // back to the last saved snapshot (exitSaved: rules, app assignments, both off-lists AND both section switches) — the other routing drafts are untouched
   // Plan #74: one card-local draft's "differs from the stored truth" flag — dispatched by its card on every edit,
   // re-sync and save; the identical answer is silent (no listener wakes). The drafts themselves never move here.
   | { type: "draft-dirty"; key: DraftDirtyKey; dirty: boolean }
@@ -344,7 +336,7 @@ export function reducer(s: Store, a: Action): Store {
         ...s,
         ...a.settings,
         // working set + snapshot share the arrays until the first edit replaces one; the section switches are copied by value
-        exitSaved: { groups: a.settings.exitGroups, rules: a.settings.exitRules, appGroups: a.settings.appGroups, appRulesEnabled: a.settings.appRulesEnabled, domainRulesEnabled: a.settings.domainRulesEnabled },
+        exitSaved: { rules: a.settings.exitRules, apps: a.settings.apps, domainOff: a.settings.domainOff, appOff: a.settings.appOff, appRulesEnabled: a.settings.appRulesEnabled, domainRulesEnabled: a.settings.domainRulesEnabled },
         routingRev: s.routingRev + 1,
       };
     case "add-rules-saved": {
@@ -364,12 +356,13 @@ export function reducer(s: Store, a: Action): Store {
     case "routing-patch":
       return { ...s, ...a.patch };
 
-    case "add-rule-in-group": {
-      // "+ add rule" (the editor's modal dispatches this): the row inherits its group's gateway and lands at the end of that
-      // block. An unknown/absent uid is a no-op — every rule belongs to a group.
-      const g = s.exitGroups.find((x) => x.uid === a.groupUid);
-      if (!g) return s;
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, [{ uid: nextUid(), id: "", pattern: a.pattern.trim(), gateway: g.gateway, group: g.name }]) };
+    case "add-rule": {
+      // "+ add rule" opened from a section (the editor's header dispatches this): the row inherits that section's gateway and lands
+      // at its block's end. An empty gateway is a no-op — rules never follow the target (that bucket is apps-only).
+      const gateway = a.gateway.trim();
+      if (!gateway) return s;
+      const sections = domainSectionIds(s.st.gateways, s.exitRules, s.domainOff);
+      return { ...s, exitRules: appendRulesBySection(s.exitRules, sections, [{ uid: nextUid(), id: "", pattern: a.pattern.trim(), gateway }]) };
     }
     case "update-exit-rule": {
       const exitRules = s.exitRules.map((r) => (r.uid === a.uid ? { ...r, ...a.patch } : r));
@@ -378,79 +371,44 @@ export function reducer(s: Store, a: Action): Store {
     case "delete-exit-rule":
       return { ...s, exitRules: s.exitRules.filter((r) => r.uid !== a.uid) }; // unsaved edit — no confirm, nothing persisted yet
 
-    case "add-group":
-      // empty for now — its block renders with no rows until patterns land in it
-      return { ...s, exitGroups: [...s.exitGroups, { uid: a.uid, name: a.name, gateway: a.gateway }] };
-    case "rename-group": {
-      const g = s.exitGroups.find((x) => x.uid === a.uid);
-      if (!g) return s;
-      const from = g.name.toLowerCase();
-      return {
-        ...s,
-        exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, name: a.to } : x)),
-        exitRules: s.exitRules.map((r) => ((r.group || "").toLowerCase() === from ? { ...r, group: a.to } : r)), // the rename carries its members along
-      };
+    case "add-rules": {
+      // the capture section's "add selected to rules": rows arrive with their target gateway already named; the static layout stays canonical
+      const sections = domainSectionIds(s.st.gateways, s.exitRules, s.domainOff);
+      return { ...s, exitRules: appendRulesBySection(s.exitRules, sections, a.rules) };
     }
-    case "set-group-gateway":
-      return { ...s, exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, gateway: a.gateway } : x)) };
-    case "set-group-enabled": // members are untouched — an off group's rules are kept (and saved), just never applied
-      if (!s.exitGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, exitGroups: s.exitGroups.map((x) => (x.uid === a.uid ? { ...x, enabled: a.on } : x)) };
-    case "delete-group": {
-      const g = s.exitGroups.find((x) => x.uid === a.uid);
-      if (!g) return s;
-      // The members go with the group — every rule belongs to a group, so there is nothing to demote them into. No
-      // re-canonicalization: dropping one contiguous block from an already-canonical layout leaves the rest in order (refs are matched case-insensitively, like rename-group).
-      const name = g.name.toLowerCase();
-      return { ...s, exitGroups: s.exitGroups.filter((x) => x.uid !== a.uid), exitRules: s.exitRules.filter((r) => String(r.group || "").toLowerCase() !== name) };
-    }
-    case "add-rules":
-      return { ...s, exitRules: appendRulesToGroups(s.exitRules, s.exitGroups, a.rules) };
     case "move-exit-rule": {
-      // the layout is canonical, so a block is a contiguous run of equal group refs — the neighbour must share it
+      // the layout is canonical, so a section is a contiguous run of equal gateways — the neighbour must share it
       const i = s.exitRules.findIndex((r) => r.uid === a.uid);
       const j = i + a.dir;
       if (i < 0 || j < 0 || j >= s.exitRules.length) return s;
-      const block = (r: ExitRule) => String(r.group || "").toLowerCase();
-      if (block(s.exitRules[i]) !== block(s.exitRules[j])) return s; // the block edge: never hop into another group
+      if (s.exitRules[i].gateway !== s.exitRules[j].gateway) return s; // the section edge: never hop into another section
       const exitRules = [...s.exitRules];
       [exitRules[i], exitRules[j]] = [exitRules[j], exitRules[i]];
       return { ...s, exitRules };
     }
-    case "move-group": {
-      const i = s.exitGroups.findIndex((g) => g.uid === a.uid);
-      const j = i + a.dir;
-      if (i < 0 || j < 0 || j >= s.exitGroups.length) return s;
-      const groups = [...s.exitGroups];
-      [groups[i], groups[j]] = [groups[j], groups[i]];
-      const canon = canonicalizeExitRules(s.exitRules, groups); // members follow their header — display order == match priority == saved order
-      return { ...s, exitGroups: canon.groups, exitRules: canon.rules };
+    case "set-domain-off": {
+      // the gateway's Domain rules section switches (plan static-exit-node-groups): its rules stay stored and editable, they just never match
+      const has = s.domainOff.includes(a.gateway);
+      if (has === !a.on) return s;
+      return { ...s, domainOff: a.on ? s.domainOff.filter((g) => g !== a.gateway) : [...s.domainOff, a.gateway] };
     }
-    case "add-app-group":
-      return { ...s, appGroups: [...s.appGroups, { uid: a.uid, name: a.name, gateway: a.gateway, apps: [] }] };
-    case "rename-app-group":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, name: a.to } : g)) };
-    case "set-app-group-gateway":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, gateway: a.gateway } : g)) };
-    case "delete-app-group":
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.filter((g) => g.uid !== a.uid) }; // its apps go with it: they are in no group any more
+    case "set-app-off": {
+      const has = s.appOff.includes(a.gateway);
+      if (has === !a.on) return s;
+      return { ...s, appOff: a.on ? s.appOff.filter((g) => g !== a.gateway) : [...s.appOff, a.gateway] };
+    }
     case "add-app": {
-      // ONE membership per app — the server rejects an app listed by two groups ("app “x” is in two groups"), so the draft never builds one
+      // ONE assignment per app — the server rejects an app naming two gateways ("app “x” is assigned to two gateways"), so the draft never builds one
       const app = a.app.trim();
-      if (!app || !s.appGroups.some((g) => g.uid === a.groupUid) || s.appGroups.some((g) => g.apps.includes(app))) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.groupUid ? { ...g, apps: [...g.apps, app] } : g)) };
+      if (!app || s.apps.some((x) => x.app === app)) return s;
+      const sections = appSectionIds(s.st.gateways, s.apps, s.appOff, s.st.platform?.appExitNodes !== true);
+      return { ...s, apps: appendAppsBySection(s.apps, sections, [{ uid: nextUid(), app, gateway: a.gateway }]) };
     }
     case "remove-app": {
-      const g = s.appGroups.find((x) => x.uid === a.groupUid);
-      if (!g || !g.apps.includes(a.app)) return s;
-      return { ...s, appGroups: s.appGroups.map((x) => (x.uid === a.groupUid ? { ...x, apps: x.apps.filter((p) => p !== a.app) } : x)) };
+      const i = s.apps.findIndex((x) => x.gateway === a.gateway && x.app === a.app);
+      if (i < 0) return s;
+      return { ...s, apps: s.apps.filter((_, k) => k !== i) };
     }
-    case "set-app-group-enabled": // its apps stay members (one group per app still holds) — they just act as if in no group once saved
-      if (!s.appGroups.some((g) => g.uid === a.uid)) return s;
-      return { ...s, appGroups: s.appGroups.map((g) => (g.uid === a.uid ? { ...g, enabled: a.on } : g)) };
     case "set-app-rules-enabled":
       return { ...s, appRulesEnabled: a.on };
     case "set-domain-rules-enabled":
@@ -460,10 +418,11 @@ export function reducer(s: Store, a: Action): Store {
       // fresh uids so no row of the dropped working set keeps its DOM; routingRev stays — the other cards' drafts are not reset
       return {
         ...s,
-        exitGroups: s.exitSaved.groups.map((g) => ({ ...g, uid: nextUid() })),
         exitRules: s.exitSaved.rules.map((r) => ({ ...r, uid: nextUid() })),
-        appGroups: s.exitSaved.appGroups.map((g) => ({ ...g, uid: nextUid(), apps: [...g.apps] })),
-        appRulesEnabled: s.exitSaved.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches go back too
+        apps: s.exitSaved.apps.map((x) => ({ ...x, uid: nextUid() })),
+        domainOff: [...s.exitSaved.domainOff], // plan static-exit-node-groups: the off-lists go back too…
+        appOff: [...s.exitSaved.appOff],
+        appRulesEnabled: s.exitSaved.appRulesEnabled !== false, // …like the section switches
         domainRulesEnabled: s.exitSaved.domainRulesEnabled !== false,
       };
 

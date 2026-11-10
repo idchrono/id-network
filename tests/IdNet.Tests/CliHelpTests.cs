@@ -159,7 +159,8 @@ public class CliHelpTests : IDisposable
 
         Assert.Equal(0, code);
         Assert.Contains($"usage: {Binary} exit-rules list | add <nodeId>", output);
-        Assert.Contains("add-from-capture <nodeId> --group <name> [--all|--domain a,b]", output); // every subverb is named
+        Assert.Contains("add-from-capture <nodeId> [--all|--domain a,b]", output); // every subverb is named — no --group anymore (plan static-exit-node-groups)
+        Assert.DoesNotContain("--group", output);
         Assert.DoesNotContain("domain rules:", output); // a bare list prints state — none did
         Assert.Equal("", error);
         Assert.False(File.Exists(path));
@@ -199,16 +200,12 @@ public class CliHelpTests : IDisposable
             ]);
 
             var routing = TempPath("routing-add-from-capture.json");
-            using (var seed = new RoutingSettings(routing))
-            {
-                Assert.Null(seed.SetExitNodes(null, [], [new ExitNodeGroup("Batch", "gw-1")])); // the group the adds join
-            }
-
-            var (firstOut, _, firstCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--group", "Batch", "--all"], Binary, routing));
+            var (firstOut, _, firstCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--all"], Binary, routing)); // the positional nodeId IS the static section (plan static-exit-node-groups)
             Assert.Equal(0, firstCode);
             Assert.Contains("+2 rule(s)", firstOut); // both captured domains became rules
+            Assert.Contains("for gateway gw-1", firstOut);
 
-            var (secondOut, _, secondCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--group", "Batch", "--all"], Binary, routing));
+            var (secondOut, _, secondCode) = RunCli(() => ExitRulesCommand.Run(["exit-rules", "add-from-capture", "gw-1", "--all"], Binary, routing));
             Assert.Equal(0, secondCode); // an idempotent no-op re-run is still success
             var line = Assert.Single(secondOut.Split('\n'), l => l.StartsWith("nothing to add", StringComparison.Ordinal));
             Assert.Contains("all 2 selected domain(s)", line); // the count reads as a count…

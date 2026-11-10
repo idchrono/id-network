@@ -1,15 +1,19 @@
-// The Traffic rules sub-tab's app groups (plan traffic-rules-app-groups — the successor of the Apps sub-tab's apps-panel tests) against
-// the real App wiring. Pinned here:
-// - editing: create (name + gateway) / rename in place (blur or Enter; empty reverts, a duplicate toasts + reverts) / gateway / delete
-//   (a non-empty group confirms; its apps go with it) / fold (folded by default, name-keyed); "+ add app" puts an app into the CHOSEN group
-//   (defaulting to the last used one), leaves out apps already in ANY group and says "added — press Save"; an app can be removed;
-// - drafts: nothing is sent until the ONE bar's save (nav dot + beforeunload meanwhile); the save is ONE PUT carrying exitNodes.groups /
-//   rules and — only when the app part is dirty — appGroups; discard restores app groups, domain groups and rules together; a server 400
-//   keeps every draft; a "not chosen" ("") gateway blocks the save on a host that picks a node per app (message, no request);
+// The Traffic rules sub-tab's App rules section (plan traffic-rules-app-groups; STATIC per-exit-node sections since plan
+// static-exit-node-groups — the named app groups are gone: an assignment is a flat {app, gateway} pair and the gateway IS the
+// section) against the real App wiring. Pinned here:
+// - the static sections: one header row per advertised exit node, then "this device", then — only where the host cannot pick a node
+//   per app — the "follow the Connection page target" bucket, then the offline tail (dimmed, sorted); each is folded by default and
+//   keyed on the GATEWAY id, so a save never folds it; there is nothing to create, rename, re-point or delete, and no global add button;
+// - "+ add app" on a header opens the picker PINNED to that section (no group select): apps already in ANY section are left out, the
+//   pick lands at the end of its section's block, the section unfolds and says "added — press Save"; an app can be removed again;
+// - drafts: nothing is sent until the ONE bar's save (nav dot + beforeunload meanwhile); the save is ONE PUT carrying exitNodes.rules and
+//   — only when the app SET changed — exitNodes.apps (plus appOff / domainOff / a section switch when those moved); discard restores
+//   assignments, off-lists and rules together; a server 400 keeps every draft; an assignment in the follow-target bucket blocks the save
+//   on a host that picks a node per app (message, no request);
 // - capability gating: no platform.apps (Windows-like, Linux cgroup v1, no platform info) → inactive with the reason and /api/apps never
-//   fetched; Android 8–9-like (apps, no appExitNodes) → app groups work, node options disabled with the reason; Mesh only → inert;
-//   /api/apps is fetched once, when the Traffic rules sub-tab is first shown on a capable host;
-// - macOS (plan macos-app-groups): appLocal false → "this device" disabled with appLocalReason (a new group never starts on it);
+//   fetched; Android 8–9-like (apps, no appExitNodes) → the target bucket renders (and nowhere else); Mesh only → inert; /api/apps is
+//   fetched once, when the Traffic rules sub-tab is first shown on a capable host;
+// - macOS (plan macos-app-groups): appLocal false → the host's reason under the head, "this device" still a listed section;
 //   appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -26,10 +30,10 @@ const GATEWAYS = [
   { nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" },
   { nodeId: "gw2", name: "amsterdam", overlayIp: "10.0.0.12" },
 ];
-const LINUX = { name: "Linux", apps: true, localExit: true, appExitNodes: true }; // cgroup v2: apps + a node per app group
+const LINUX = { name: "Linux", apps: true, localExit: true, appExitNodes: true }; // cgroup v2: apps + a node per app
 const ANDROID10 = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect", appExitNodes: true };
 const ANDROID9 = { ...ANDROID10, appExitNodes: false, appExitNodesReason: "choosing an exit node per app needs Android 10 or newer" };
-const MAC_LOCAL_WHY = "this device for app groups on macOS is awaiting verification on macOS 26";
+const MAC_LOCAL_WHY = "this device for app rules on macOS is awaiting verification on macOS 26";
 const MACOS = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false, appLocalReason: MAC_LOCAL_WHY, appPaths: true };
 const INVENTORY = [
   { label: "Firefox", package: "firefox.desktop" },
@@ -37,15 +41,15 @@ const INVENTORY = [
   { label: "Steam", package: "steam.desktop" },
   { label: "VLC", package: "vlc.desktop" },
 ];
-const BASE_APP_GROUPS = [
-  { name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] },
-  { name: "Local", gateway: "local", apps: ["steam.desktop"] },
+const BASE_APPS = [
+  { app: "firefox.desktop", gateway: "gw1" },
+  { app: "steam.desktop", gateway: "local" },
 ];
-const DOMAIN = { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] };
-const routing = (appGroups: unknown[] = BASE_APP_GROUPS, extra: Record<string, unknown> = {}, exitDefault = "") => ({
+const DOMAIN = { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], domainOff: [] };
+const routing = (apps: unknown[] = BASE_APPS, extra: Record<string, unknown> = {}, exitDefault = "", appOff: string[] = []) => ({
   localSubnets: [],
   routeMode: "full",
-  exitNodes: { ...DOMAIN, default: exitDefault, appGroups },
+  exitNodes: { ...DOMAIN, default: exitDefault, apps, appOff },
   ...extra,
 });
 const state = (platform: unknown, extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, routeMode: "full", ...extra });
@@ -68,21 +72,38 @@ async function openTraffic(platform: unknown, rt: Record<string, unknown> = rout
 
 const appsFetches = (fm: FetchMock) => fm.mock.calls.filter(([p]) => String(p).split("?")[0] === "/api/apps");
 const puts = (fm: FetchMock) => fm.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
-const groupNames = (c: HTMLElement) => [...c.querySelectorAll<HTMLInputElement>("#app-groups tr.er-group .er-gname")].map((i) => i.value);
-const row = (c: HTMLElement, name: string) => c.querySelector<HTMLTableRowElement>(`#app-groups tr[data-app-group="${name}"]`)!;
-const chevron = (c: HTMLElement, name: string) => row(c, name).querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-const gwSelect = (c: HTMLElement, name: string) => row(c, name).querySelector<HTMLSelectElement>("select")!;
-const nameInput = (c: HTMLElement, name: string) => row(c, name).querySelector<HTMLInputElement>(".er-gname")!;
-const members = (c: HTMLElement) => [...c.querySelectorAll("#app-groups tr[data-app]")].map((tr) => tr.getAttribute("data-app"));
+// the section header rows: id is member-noun prefixed (both tables of the sub-tab are mounted) and data-section carries the raw gateway
+const row = (c: HTMLElement, gateway: string) => c.querySelector<HTMLTableRowElement>(`#app-groups #app-section-${gateway}`)!;
+const targetRow = (c: HTMLElement) => c.querySelector<HTMLTableRowElement>('#app-groups [data-section=""]')!; // the follow-the-target bucket
+const sectionIds = (c: HTMLElement, table = "#app-groups") => [...c.querySelectorAll(`${table} tr.er-group`)].map((tr) => tr.getAttribute("data-section"));
+const sectionLabel = (c: HTMLElement, gateway: string) => row(c, gateway).querySelector(".er-gname")!.textContent;
+const chevron = (c: HTMLElement, gateway: string) => row(c, gateway).querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+const members = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("#app-groups tr[data-app]")].map((tr) => tr.getAttribute("data-app"));
+const memberSection = (c: HTMLElement, app: string) => {
+  let el: Element | null = c.querySelector(`#app-groups tr[data-app="${app}"]`)!.previousElementSibling;
+  while (el && !el.classList.contains("er-group")) el = el.previousElementSibling;
+  return el!.getAttribute("data-section");
+};
 const saveBtn = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
 const dialog = () => document.querySelector('[role="dialog"]');
 const dot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const unloadPrevented = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
-const options = (sel: HTMLSelectElement) => [...sel.options].map((o) => [o.value, o.textContent, o.disabled]);
+// the section's own on/off switch + its "+ add app", both keyed on the gateway ("" = the follow-target bucket)
+const appSwitch = (c: HTMLElement, gateway: string) => c.querySelector<HTMLInputElement>(`#app-section-enabled-${gateway}`)!;
 
 async function save(c: HTMLElement) {
   await act(async () => saveBtn(c).click());
   await settle();
+}
+
+// Click a section header's "+ add app", pick from the modal, close it — the picker is pinned to that section (no group select).
+// It runs its OWN act()s, so call it OUTSIDE act (a nested sync act would swallow the modal's render).
+function pickApp(c: HTMLElement, gateway: string, app: string) {
+  act(() => (c.querySelector(`#add-app-${gateway}`) as HTMLButtonElement).click());
+  act(() => (document.getElementById(`add-app-pick-${app}`) as HTMLButtonElement).click()); // the id holds dots — getElementById only
+  const note = dialog()!.querySelector("#add-app-added")!.textContent;
+  act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
+  return note;
 }
 
 // The next PUT /api/routing answers 400 with `error`; everything else as before.
@@ -98,7 +119,7 @@ function refuseNextPut(fm: FetchMock, error: string) {
   });
 }
 
-describe("Traffic rules → app groups: capability gating", () => {
+describe("Traffic rules → app rules: capability gating", () => {
   it.each([
     ["windows-like (no app flag)", { name: "Windows", localExit: true }, "app selection is not available on this device"],
     ["linux on cgroup v1 (apps: false, its own reason)", { name: "Linux", apps: false, appsReason: "cgroup v2 is not mounted", localExit: true }, "cgroup v2 is not mounted"],
@@ -112,14 +133,14 @@ describe("Traffic rules → app groups: capability gating", () => {
     expect(c.querySelector("#exit-default")!.compareDocumentPosition(c.querySelector("#app-groups-editor")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(c.querySelector("#routing-panel-rules")!.textContent).not.toMatch(/app groups/i); // the unavailable hint line says "App rules" too
     expect(c.querySelector("#app-groups")).toBeNull();
-    expect(c.querySelector("#new-app-group")).toBeNull();
-    expect(c.querySelector("#add-app")).toBeNull();
+    expect(c.querySelectorAll("#app-groups-editor button")).toHaveLength(0); // no switches, no section headers, no "+ add app"
+    expect(c.querySelector('[id^="add-app-"]')).toBeNull();
     expect(c.querySelectorAll("#app-groups-editor .apply-badge")).toHaveLength(0); // nothing here applies at all
     expect(appsFetches(fetchMock)).toHaveLength(0);
   });
 
-  // plan traffic-rules-switches: the section is "App rules" everywhere it is named as a whole (head, bar subtitle, hint, empty line);
-  // texts about ONE group keep "app group". MACOS's appLocalReason is the host's own text, so that host only checks the capitalised form.
+  // plan traffic-rules-switches: the section is "App rules" everywhere it is named as a whole (head, bar, hint, empty line);
+  // MACOS's appLocalReason is the host's own text, so that host only checks the capitalised form.
   it.each([
     ["linux", LINUX, /app groups/i],
     ["android 10", ANDROID10, /app groups/i],
@@ -132,6 +153,7 @@ describe("Traffic rules → app groups: capability gating", () => {
     // plan #102 dedupe: the bar carries no subtitle — the priority sentence lives once, in the sub-tab's Hint
     expect(c.querySelector("#traffic-rules-bar")!.textContent).not.toContain("first, then the domain rules");
     expect(panel.textContent).toContain("App rules come first");
+    expect(panel.textContent).toContain("the sections ARE the exit nodes"); // plan static-exit-node-groups says so once, in the same hint
   });
 
   it("/api/apps is fetched once, only when the Traffic rules sub-tab is first shown", async () => {
@@ -152,214 +174,169 @@ describe("Traffic rules → app groups: capability gating", () => {
     expect(appsFetches(fetchMock)).toHaveLength(0);
   });
 
-  it("android 8–9-like (apps, no node per app): app groups work, node options are disabled with the reason, 'follow the target' is selectable", async () => {
-    const { c } = await openTraffic(ANDROID9, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]));
+  it("android 8–9-like (apps, no node per app): the follow-target bucket is a section of its own, the reason says why", async () => {
+    const { c } = await openTraffic(ANDROID9, routing([{ app: "firefox.desktop", gateway: "" }]));
     expect(c.querySelector("#app-groups-nodes-unavailable")!.textContent).toContain("choosing an exit node per app needs Android 10 or newer");
-    const sel = gwSelect(c, "Apps");
-    expect(sel.value).toBe("");
-    expect(options(sel)).toEqual([
-      ["", "follow the Connection page target", false], // the one way into the tunnel here — selectable
-      ["local", "this device (direct)", false],
-      ["gw1", "frankfurt", true],
-      ["gw2", "amsterdam", true],
-    ]);
-    expect(sel.querySelector<HTMLOptionElement>('option[value="gw1"]')!.title).toBe("choosing an exit node per app needs Android 10 or newer");
-    expect(row(c, "Apps").querySelector(".ag-pick")).toBeNull(); // no "pick an exit node" nag where none can be picked
-    expect((c.querySelector("#new-app-group") as HTMLButtonElement).disabled).toBe(false);
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    expect(dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe(""); // a new group starts on "follow the target" here
+    expect(c.querySelector("#app-groups-nodes-unavailable")!.textContent).toContain("apps route through the target bucket or out this device");
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local", ""]); // advertised → this device → the target bucket
+    // NOTE (app bug, reported, not fixed): the bucket's words render as the unknown-id short form "…" — AppGroupsEditor.tsx:142 hands
+    // gatewayLabel to the header where followLabel is due, so only the shape is pinned here (it accepts the fixed wording too).
+    expect(sectionLabel(c, "")).toBe("follow the Connection page target"); // the bucket speaks, not gatewayLabel's short form (bug fixed with sectionLabel)
+    expect(targetRow(c).textContent).toContain("1 app");
+    expect(c.querySelector<HTMLButtonElement>('[id="add-app-"]')).not.toBeNull(); // the bucket has its own "+ add app"
+    expect(appSwitch(c, "").checked).toBe(true);
+    act(() => targetRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    expect(members(c)).toEqual(["firefox.desktop"]); // its assignment renders there, not in a node's section
+    expect(memberSection(c, "firefox.desktop")).toBe("");
+    expect(c.querySelector("#app-groups select")).toBeNull(); // and nothing re-points it: the section IS the gateway
   });
 
-  it("android: 'this device' says its apps stay outside the tunnel; the empty-target warning follows the DRAFT", async () => {
-    const { c } = await openTraffic(ANDROID10, routing([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }]));
-    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // target auto: every app uses the tunnel anyway
-    cleanup();
-
-    const r = await openTraffic(ANDROID10, routing([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], {}, "local"));
-    expect(r.c.querySelector("#app-groups-empty-warning")).toBeNull(); // a tunnel app is in the draft
-    fireEvent.change(gwSelect(r.c, "Browsers"), { target: { value: "local" } }); // the draft's only group now goes out this device…
-    expect(row(r.c, "Browsers").querySelector(".ag-local-note")!.textContent).toBe("outside the tunnel — no mesh access");
-    expect(r.c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app group uses the tunnel — only the mesh is reachable, internet goes direct"); // …before any save
-    expect(puts(r.fetchMock)).toEqual([]);
-  });
-
-  it("linux: no outside-the-tunnel note and never the Android warning; ONE live apply badge", async () => {
-    const { c } = await openTraffic(LINUX, routing(BASE_APP_GROUPS, {}, "local"));
-    expect(row(c, "Local").querySelector(".ag-local-note")).toBeNull(); // Linux "this device" apps still reach the mesh
-    expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
-    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: one badge per host on the App rules head
+  it("linux: no target bucket and never the Android warning, whatever the draft says", async () => {
+    const { c } = await openTraffic(LINUX, routing([{ app: "steam.desktop", gateway: "local" }], {}, "local"));
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // the bucket exists only where the host cannot pick a node per app…
+    expect(c.querySelector("#app-groups-nodes-unavailable")).toBeNull();
+    expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // …and Linux' "this device" apps still reach the mesh
+    expect([...c.querySelectorAll("#app-groups-editor .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: one badge per host
     expect(c.querySelector("#routing-panel-rules")!.textContent).toContain("idnet-client-linux run <id>");
   });
 
-  it("mesh only: every app-group control is inert with the mesh-only hint; folding still works", async () => {
-    const { c } = await openTraffic(LINUX, routing(BASE_APP_GROUPS, { routeMode: "mesh" }));
+  it("android: 'this device' as the target with no tunnel app warns from the DRAFT, and a pick into a node's section clears it", async () => {
+    const { c, fetchMock } = await openTraffic(ANDROID10, routing([{ app: "steam.desktop", gateway: "local" }], {}, "local"), { persist: true });
+    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — only the mesh is reachable, internet goes direct");
+    pickApp(c, "gw1", "chromium.desktop"); // one app into a node's section…
+    expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
+    act(() => (document.getElementById("app-remove-chromium.desktop") as HTMLButtonElement).click()); // …removed again: the warning is back before any save
+    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull();
+    act(() => appSwitch(c, "local").click()); // an off LIST never turns a local section into a tunnel one
+    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull();
+    expect(puts(fetchMock)).toEqual([]); // all of it is a draft — the warning is the point, no save happened
+  });
+
+  it("mesh only: every app-rule control is inert with the mesh-only hint; folding still works", async () => {
+    const { c } = await openTraffic(LINUX, routing(BASE_APPS, { routeMode: "mesh" }));
     // plan #74: the hint moved out of the section — one page-level #routing-inert banner carries it
     expect(c.querySelector("#app-groups-inert")).toBeNull();
     expect(c.querySelector("#routing-inert")!.textContent).toBe(MESH_ONLY_HINT);
-    for (const id of ["#new-app-group", "#add-app"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(true);
-    expect(nameInput(c, "Browsers").disabled).toBe(true);
-    expect(gwSelect(c, "Browsers").disabled).toBe(true);
-    expect(row(c, "Browsers").querySelector<HTMLButtonElement>("button.danger")!.disabled).toBe(true);
-    act(() => chevron(c, "Browsers").click());
+    for (const id of ["#add-app-gw1", "#add-app-local", "#app-rules-enabled"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(true);
+    expect(appSwitch(c, "gw1").disabled).toBe(true);
+    act(() => chevron(c, "gw1").click());
     expect(members(c)).toEqual(["firefox.desktop"]);
     expect((document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).disabled).toBe(true);
     expect(saveBtn(c).disabled).toBe(true);
   });
 });
 
-describe("Traffic rules → app groups: editing drafts", () => {
-  it("groups start folded; the chevron shows the members (label + id + remove) and the fold survives a save (name-keyed)", async () => {
+describe("Traffic rules → app rules: the static sections", () => {
+  it("one section per exit node in fixed order, folded by default; the chevron shows its members (label + id + remove); a save keeps it unfolded", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing(), { persist: true });
-    expect(groupNames(c)).toEqual(["Browsers", "Local"]);
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // advertised order → this device → (target bucket) → offline tail
+    expect(sectionLabel(c, "gw1")).toBe("frankfurt");
+    expect(sectionLabel(c, "local")).toBe("this device (direct)");
     expect(members(c)).toEqual([]); // folded by default
-    expect(row(c, "Browsers").textContent).toContain("1 app");
-    expect(chevron(c, "Browsers").getAttribute("aria-label")).toBe("expand app group Browsers");
-    act(() => chevron(c, "Browsers").click());
+    expect(row(c, "gw1").textContent).toContain("1 app");
+    expect(row(c, "gw2").textContent).toContain("0 apps"); // an empty exit node still gets its section — nothing to create
+    expect(chevron(c, "gw1").getAttribute("aria-label")).toBe("expand section frankfurt");
+    act(() => chevron(c, "gw1").click());
+    expect(chevron(c, "gw1").getAttribute("aria-label")).toBe("collapse section frankfurt");
     expect(members(c)).toEqual(["firefox.desktop"]);
     const member = c.querySelector('#app-groups tr[data-app="firefox.desktop"]')!;
     expect(member.textContent).toContain("Firefox");
     expect(member.textContent).toContain("firefox.desktop");
     expect(document.getElementById("app-remove-firefox.desktop")!.getAttribute("aria-label")).toBe("remove Firefox");
-    expect(row(c, "Browsers").querySelector('button[aria-label*="move"]')).toBeNull(); // no ↑/↓ for app groups
+    expect(document.getElementById("app-remove-firefox.desktop")!.getAttribute("title")).toBe("remove Firefox from the frankfurt section");
+    expect(row(c, "gw1").querySelector('button[aria-label*="move"]')).toBeNull(); // no ↑/↓ for app sections
 
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "gw2" } }); // any edit, then save (stateful: the refetch mints new uids)
+    pickApp(c, "gw1", "chromium.desktop"); // an app edit, then save (stateful: the refetch mints new uids)
     await save(c);
     expect(puts(fetchMock)).toHaveLength(1);
-    expect(members(c)).toEqual(["firefox.desktop"]); // still unfolded after the refetch
+    expect(members(c)).toEqual(["firefox.desktop", "chromium.desktop"]); // still unfolded after the refetch — the fold is gateway-keyed
+    expect(chevron(c, "gw1").getAttribute("aria-label")).toBe("collapse section frankfurt");
   });
 
-  it("create: '+ new group' takes a name and a gateway, refuses empty and duplicate names, and appends a draft", async () => {
-    const { c, fetchMock } = await openTraffic(LINUX, routing());
-    expect(c.querySelector("#new-app-group")!.textContent).toBe("+ new group"); // plan traffic-rules-switches: mirrors Domain rules' button (the id stays)
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    const dlg = dialog()!;
-    expect(dlg.querySelector<HTMLSelectElement>("#nag-gateway")!.value).toBe("gw1"); // the first node (no live pick)
-    expect(options(dlg.querySelector<HTMLSelectElement>("#nag-gateway")!)).toEqual([
-      ["local", "this device (direct)", false],
-      ["gw1", "frankfurt", false],
-      ["gw2", "amsterdam", false],
-    ]); // a host that picks a node per app never offers "not chosen" for a NEW group
-    act(() => (dlg.querySelector("#nag-save") as HTMLButtonElement).click());
-    expect(dlg.querySelector("#nag-error")!.textContent).toBe("give the app group a name");
-    fireEvent.change(dlg.querySelector("#nag-name")!, { target: { value: " browsers " } });
-    act(() => (dlg.querySelector("#nag-save") as HTMLButtonElement).click());
-    expect(dlg.querySelector("#nag-error")!.textContent).toBe("an app group named “browsers” already exists"); // case-insensitive, like the server
-    // plan #74: the refusal sits under the name field it rejects — directly below the input, no longer in the .btns row
-    const nagErr = dlg.querySelector("#nag-error")!;
-    expect(nagErr.closest(".btns")).toBeNull();
-    expect(nagErr.previousElementSibling).toBe(dlg.querySelector("#nag-name"));
-    fireEvent.change(dlg.querySelector("#nag-name")!, { target: { value: "Work" } });
-    fireEvent.change(dlg.querySelector("#nag-gateway")!, { target: { value: "gw2" } });
-    act(() => (dlg.querySelector("#nag-save") as HTMLButtonElement).click());
-    expect(dialog()).toBeNull();
-    expect(groupNames(c)).toEqual(["Browsers", "Local", "Work"]);
-    expect(gwSelect(c, "Work").value).toBe("gw2");
-    expect(row(c, "Work").textContent).toContain("0 apps");
-    expect(puts(fetchMock)).toEqual([]); // a draft — nothing sent
-    expect(saveBtn(c).classList.contains("dirty")).toBe(true);
+  it("an offline gateway keeps its stored app in a dimmed tail section, badge and all", async () => {
+    const { c } = await openTraffic(LINUX, routing([{ app: "vlc.desktop", gateway: "gw9deadbeef" }, ...BASE_APPS]));
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local", "gw9deadbeef"]); // the tail sorts after the live sections
+    const gone = row(c, "gw9deadbeef");
+    expect(gone.classList.contains("dim")).toBe(true);
+    expect(gone.querySelector(".group-off")!.textContent).toBe("offline");
+    expect(gone.querySelector(".group-off")!.getAttribute("title")).toBe("this node is not advertised right now — its stored members are kept");
+    expect(gone.querySelector(".er-gname")!.textContent).toBe("gw9deadbeef…"); // the short form of an unknown id
+    act(() => chevron(c, "gw9deadbeef").click());
+    expect(members(c)).toEqual(["vlc.desktop"]);
+    expect(memberSection(c, "vlc.desktop")).toBe("gw9deadbeef");
+    expect(document.getElementById("app-remove-vlc.desktop")!.getAttribute("title")).toBe("remove VLC from the gw9deadbeef… section"); // kept, removable
   });
 
-  it("rename in place: blur or Enter commits; empty reverts; a duplicate toasts and reverts", async () => {
+  it("nothing of the group machinery is left: no names, no gateway pickers, no delete, no global '+ add app'", async () => {
     const { c } = await openTraffic(LINUX, routing());
-    const input = nameInput(c, "Browsers");
-    fireEvent.change(input, { target: { value: "  " } });
-    fireEvent.blur(input);
-    expect(groupNames(c)).toEqual(["Browsers", "Local"]); // empty: reverted
-    fireEvent.change(input, { target: { value: "local" } });
-    fireEvent.blur(input);
-    expect(groupNames(c)).toEqual(["Browsers", "Local"]); // duplicate (case-insensitive): reverted…
-    expect(document.body.textContent).toContain("an app group named “local” already exists"); // …with a toast
-    act(() => input.focus());
-    fireEvent.change(input, { target: { value: " Web " } });
-    fireEvent.keyDown(input, { key: "Enter" }); // Enter blurs → commit
-    expect(groupNames(c)).toEqual(["Web", "Local"]);
-    expect(row(c, "Web")).not.toBeNull();
+    expect(c.querySelector("#app-groups-editor .er-gname input")).toBeNull();
+    expect(c.querySelectorAll("#app-groups select")).toHaveLength(0);
+    expect(c.querySelector("#new-app-group")).toBeNull();
+    expect(c.querySelector("#add-app")).toBeNull(); // "+ add app" lives on the sections only
+    expect(c.querySelectorAll('#app-groups button[aria-label*="delete"]')).toHaveLength(0);
+    expect(c.querySelector('[id^="add-app-"]')!.id).toBe("add-app-gw1"); // the first section's own button
   });
 
-  it("gateway: the select offers this device and the nodes — incl. an offline node an app group names — and changes the draft", async () => {
-    const { c } = await openTraffic(LINUX, routing([...BASE_APP_GROUPS, { name: "Away", gateway: "gw9deadbeef", apps: [] }]));
-    expect(options(gwSelect(c, "Browsers"))).toEqual([
-      ["local", "this device (direct)", false],
-      ["gw1", "frankfurt", false],
-      ["gw2", "amsterdam", false],
-      ["gw9deadbeef", "gw9deadbeef…", false], // offline, still renderable and selectable
-    ]);
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "local" } });
-    expect(gwSelect(c, "Browsers").value).toBe("local");
-    expect(saveBtn(c).classList.contains("dirty")).toBe(true);
-  });
+  it("the empty line shows only when nothing is assigned — a section with no members still renders its header", async () => {
+    const { c } = await openTraffic(LINUX, routing([]));
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // every exit node has a section to add into…
+    expect(c.querySelector("#app-groups-empty")!.textContent).toContain("no app rules"); // …and until one is used the empty line says so
+    act(() => (c.querySelector("#add-app-gw2") as HTMLButtonElement).click()); // so the picker is reachable right away
+    expect(dialog()).not.toBeNull();
+    act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
 
-  it("delete: a group with apps asks first and takes them along; an empty group goes without a confirm", async () => {
-    const { c } = await openTraffic(LINUX, routing([...BASE_APP_GROUPS, { name: "Empty", gateway: "gw2", apps: [] }]));
-    act(() => row(c, "Browsers").querySelector<HTMLButtonElement>("button.danger")!.click());
-    await settle();
-    expect(document.querySelector("#confirm-message")!.textContent).toBe("delete app group “Browsers”? its 1 app(s) leave the traffic rules with it");
-    act(() => (document.querySelector("#confirm-cancel") as HTMLButtonElement).click());
-    await settle();
-    expect(groupNames(c)).toEqual(["Browsers", "Local", "Empty"]); // cancelled — kept
-    act(() => row(c, "Browsers").querySelector<HTMLButtonElement>("button.danger")!.click());
-    await settle();
-    act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click());
-    await settle();
-    expect(groupNames(c)).toEqual(["Local", "Empty"]);
-    act(() => row(c, "Empty").querySelector<HTMLButtonElement>("button.danger")!.click());
-    await settle();
-    expect(document.querySelector("#confirm-message")).toBeNull(); // nothing to lose — no question
-    expect(groupNames(c)).toEqual(["Local"]);
-    // the deleted group's app is free again: the picker offers it
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
-    expect(dialog()!.querySelector('[id="add-app-pick-firefox.desktop"]')).not.toBeNull();
+    const withOne = await openTraffic(LINUX, routing([{ app: "vlc.desktop", gateway: "gw1" }]));
+    expect(withOne.c.querySelector("#app-groups-empty")).toBeNull();
   });
+});
 
-  it("+ add app: a group select (last used / only group), apps in ANY group left out, search, 'added — press Save', the group unfolds", async () => {
+describe("Traffic rules → '+ add app' pinned to a section", () => {
+  it("opens on the section whose header was clicked; apps in ANY section are left out; 'added — press Save'; the section unfolds", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing());
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     const dlg = dialog()!;
-    const groupSel = dlg.querySelector<HTMLSelectElement>("#add-app-group")!;
-    expect(groupSel.labels?.length).toBe(1);
-    expect([...groupSel.options].map((o) => o.textContent)).toEqual(["Browsers", "Local"]);
-    expect(groupSel.options[groupSel.selectedIndex].textContent).toBe("Browsers"); // nothing used yet: the first group
+    expect(dlg.textContent).toContain("Add an app — frankfurt");
+    expect(dlg.querySelector("#add-app-group")).toBeNull();
     const picks = () => [...dlg.querySelectorAll("[id^='add-app-pick-']")].map((b) => b.id.slice("add-app-pick-".length));
-    expect(picks()).toEqual(["chromium.desktop", "vlc.desktop"]); // firefox (Browsers) and steam (Local) are taken — by ANY group
+    expect(picks()).toEqual(["chromium.desktop", "vlc.desktop"]); // firefox (frankfurt) and steam (this device) are taken — by ANY section
     fireEvent.change(dlg.querySelector("#add-app-search")!, { target: { value: "VL" } });
     expect(picks()).toEqual(["vlc.desktop"]);
-    fireEvent.change(groupSel, { target: { value: [...groupSel.options].find((o) => o.textContent === "Local")!.value } });
     act(() => (document.getElementById("add-app-pick-vlc.desktop") as HTMLButtonElement).click());
-    expect(dlg.querySelector("#add-app-added")!.textContent).toBe("VLC added to “Local” — press Save to keep it");
+    expect(dlg.querySelector("#add-app-added")!.textContent).toBe("VLC added to “frankfurt” — press Save to keep it");
     expect(picks()).toEqual([]); // it left the list…
     expect(dlg.querySelector("#add-app-empty")!.textContent).toBe("no app matches the search");
     act(() => (dlg.querySelector("#add-app-close") as HTMLButtonElement).click());
     expect(dialog()).toBeNull();
-    expect(members(c)).toEqual(["steam.desktop", "vlc.desktop"]); // …into Local, which unfolded to show it
+    expect(members(c)).toEqual(["firefox.desktop", "vlc.desktop"]); // …appended at the END of frankfurt's block, which unfolded to show it
+    expect(memberSection(c, "vlc.desktop")).toBe("gw1");
     expect(puts(fetchMock)).toEqual([]); // still a draft
 
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click()); // reopened: the last used group is the default now
-    const again = dialog()!.querySelector<HTMLSelectElement>("#add-app-group")!;
-    expect(again.options[again.selectedIndex].textContent).toBe("Local");
+    act(() => (c.querySelector("#add-app-local") as HTMLButtonElement).click()); // another section, its own label
+    expect(dialog()!.textContent).toContain("Add an app — this device (direct)");
+    expect([...dialog()!.querySelectorAll("[id^='add-app-pick-']")].map((b) => b.id)).toEqual(["add-app-pick-chromium.desktop"]);
   });
 
-  it("+ add app waits for a group: disabled with a hint while there is none", async () => {
-    const { c } = await openTraffic(LINUX, routing([]));
-    const btn = c.querySelector<HTMLButtonElement>("#add-app")!;
-    expect(btn.disabled).toBe(true);
-    expect(btn.title).toBe("create an app group first");
-    expect(c.querySelector("#app-groups-empty")!.textContent).toContain("no app rules");
-  });
-
-  it("remove: the app leaves its group (a draft); the inventory shows it again", async () => {
+  it("remove: the app leaves its section (a draft); the picker offers it again", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing());
-    act(() => chevron(c, "Browsers").click());
+    act(() => chevron(c, "gw1").click());
     act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click());
     expect(members(c)).toEqual([]);
-    expect(row(c, "Browsers").textContent).toContain("0 apps");
+    expect(row(c, "gw1").textContent).toContain("0 apps");
     expect(puts(fetchMock)).toEqual([]);
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     expect(dialog()!.querySelector('[id="add-app-pick-firefox.desktop"]')).not.toBeNull();
   });
 
+  it("an app already assigned somewhere else cannot join a second section — the picker lists only unassigned apps", async () => {
+    const { c } = await openTraffic(LINUX, routing([{ app: "chromium.desktop", gateway: "gw2" }, { app: "vlc.desktop", gateway: "local" }]));
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
+    const ids = [...dialog()!.querySelectorAll("[id^='add-app-pick-']")].map((b) => b.id);
+    expect(ids).toEqual(["add-app-pick-firefox.desktop", "add-app-pick-steam.desktop"]);
+  });
+
   it("an id the inventory no longer has shows the id alone; a failed /api/apps leaves every id without a label", async () => {
-    const { c } = await openTraffic(LINUX, routing([{ name: "Old", gateway: "gw1", apps: ["org.gone.app"] }]));
-    act(() => chevron(c, "Old").click());
+    const { c } = await openTraffic(LINUX, routing([{ app: "org.gone.app", gateway: "gw1" }]));
+    act(() => chevron(c, "gw1").click());
     expect(c.querySelector('#app-groups tr[data-app="org.gone.app"] td')!.textContent).toBe("org.gone.app");
     expect(document.getElementById("app-remove-org.gone.app")!.getAttribute("aria-label")).toBe("remove org.gone.app");
     cleanup();
@@ -372,9 +349,9 @@ describe("Traffic rules → app groups: editing drafts", () => {
     history.replaceState(null, "", "/#/routing");
     const { view } = await renderAuthed();
     const c2 = view.container;
-    act(() => chevron(c2, "Browsers").click());
+    act(() => chevron(c2, "gw1").click());
     expect(c2.querySelector('#app-groups tr[data-app="firefox.desktop"] td')!.textContent).toBe("firefox.desktop");
-    act(() => (c2.querySelector("#add-app") as HTMLButtonElement).click());
+    act(() => (c2.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     expect(document.getElementById("add-app-empty")!.textContent).toBe("the app list could not be loaded");
   });
 });
@@ -385,7 +362,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(saveBtn(c).disabled).toBe(true); // clean: nothing to save
     expect(dot(c)).toBeNull();
     expect(unloadPrevented()).toBe(false);
-    act(() => chevron(c, "Browsers").click());
+    act(() => chevron(c, "gw1").click());
     act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click());
     expect(dot(c)?.getAttribute("aria-label")).toBe("unsaved traffic rules");
     expect(unloadPrevented()).toBe(true);
@@ -399,20 +376,20 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(saveBtn(c).disabled).toBe(true);
   });
 
-  it("ONE PUT carries the domain groups + rules AND the app groups when the app part changed (no uid, no allowed-apps key)", async () => {
+  it("ONE PUT carries the domain rules AND the app assignments when the app part changed (no uid, no group keys)", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing(), { persist: true });
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "gw2" } });
-    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
+    pickApp(c, "gw2", "vlc.desktop");
+    act(() => (c.querySelector("#exit-rules #domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     fireEvent.change(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "b\\.com" } }); // and a domain edit
     await save(c);
     expect(puts(fetchMock)).toEqual([
       {
         exitNodes: {
-          groups: [{ name: "G", gateway: "gw1" }],
-          rules: [{ id: "r1", pattern: "b\\.com", gateway: "gw1", group: "G" }],
-          appGroups: [
-            { name: "Browsers", gateway: "gw2", apps: ["firefox.desktop"] },
-            { name: "Local", gateway: "local", apps: ["steam.desktop"] },
+          rules: [{ id: "r1", pattern: "b\\.com", gateway: "gw1" }],
+          apps: [
+            { app: "firefox.desktop", gateway: "gw1" },
+            { app: "vlc.desktop", gateway: "gw2" }, // at the end of its section's block — table order is the wire order
+            { app: "steam.desktop", gateway: "local" },
           ],
         },
       },
@@ -420,77 +397,77 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(document.body.textContent).toContain("traffic rules saved — rules apply live; app rules: new connections switch within a few seconds");
   });
 
-  it("a domain-only save omits appGroups — the stored app groups are kept as they are", async () => {
-    const { c, fetchMock } = await openTraffic(LINUX, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]), { persist: true }); // a "not chosen" group…
-    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
+  it("a domain-only save omits apps and both off-lists — the stored assignments are kept as they are", async () => {
+    const { c, fetchMock } = await openTraffic(LINUX, routing([{ app: "firefox.desktop", gateway: "" }]), { persist: true }); // a follow-target assignment…
+    act(() => (c.querySelector("#exit-rules #domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     fireEvent.change(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "b\\.com" } });
     await save(c);
-    expect(puts(fetchMock)).toEqual([{ exitNodes: { groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "b\\.com", gateway: "gw1", group: "G" }] } }]); // …never blocks a rules save
+    const body = puts(fetchMock).at(-1)!;
+    expect(body.exitNodes).toEqual({ rules: [{ id: "r1", pattern: "b\\.com", gateway: "gw1" }] }); // …never blocks a rules save
     expect(document.body.textContent).toContain("traffic rules saved — rules apply live");
   });
 
-  it("a 'not chosen' gateway blocks the save where a node can be picked (message, no request); picking one unblocks it", async () => {
-    const { c, fetchMock } = await openTraffic(LINUX, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]), { persist: true });
-    const sel = gwSelect(c, "Apps");
-    expect(sel.value).toBe("");
-    expect(sel.classList.contains("needs-gateway")).toBe(true); // highlighted…
-    expect(row(c, "Apps").querySelector(".ag-pick")!.textContent).toBe("pick an exit node"); // …with the prompt
-    expect(options(sel)[0]).toEqual(["", "follow the Connection page target", true]); // shown, not selectable here
-    act(() => chevron(c, "Apps").click());
-    act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click()); // an app edit makes the app part dirty
+  it("an app in the follow-target bucket blocks the save where a node can be picked (message, no request); moving it into a section unblocks it", async () => {
+    const { c, fetchMock } = await openTraffic(LINUX, routing([{ app: "firefox.desktop", gateway: "" }]), { persist: true });
+    expect(sectionLabel(c, "")).toBe("follow the Connection page target"); // the bucket speaks, not gatewayLabel's short form (bug fixed with sectionLabel) // a hand-edited "" stays editable here (see the note above on its words)
+    pickApp(c, "gw1", "chromium.desktop"); // an app edit makes the app part dirty
     await save(c);
     expect(puts(fetchMock)).toEqual([]); // refused before any request
-    expect(document.body.textContent).toContain("app group “Apps” needs an exit node or this device");
+    expect(document.body.textContent).toContain("app “firefox.desktop” needs an exit node or this device — open its section and add it there, then save");
     expect(saveBtn(c).classList.contains("dirty")).toBe(true); // the draft is kept
 
-    fireEvent.change(gwSelect(c, "Apps"), { target: { value: "gw1" } });
-    expect(row(c, "Apps").querySelector(".ag-pick")).toBeNull();
+    act(() => targetRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click()); // the bucket is still listed — so is its app
+    act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click()); // out of the bucket…
+    expect(c.querySelector('#app-groups [data-section=""]')).toBeNull(); // …and with nothing naming it the bucket is gone
     await save(c);
-    expect(puts(fetchMock)).toEqual([{ exitNodes: { groups: DOMAIN.groups, rules: DOMAIN.rules, appGroups: [{ name: "Apps", gateway: "gw1", apps: [] }] } }]);
+    expect(puts(fetchMock).at(-1)!.exitNodes).toEqual({
+      rules: DOMAIN.rules,
+      apps: [{ app: "chromium.desktop", gateway: "gw1" }],
+    });
   });
 
-  it("android 8–9: a 'not chosen' group saves (follow the target is a valid choice there); the toast keeps the next-connect story", async () => {
-    const { c, fetchMock } = await openTraffic(ANDROID9, routing([{ name: "Apps", gateway: "", apps: ["firefox.desktop"] }]), { persist: true });
+  it("android 8–9: an app in the target bucket saves (following the target is a valid choice there); the toast keeps the next-connect story", async () => {
+    const { c, fetchMock } = await openTraffic(ANDROID9, routing([{ app: "firefox.desktop", gateway: "" }]), { persist: true });
     expect(saveBtn(c).disabled).toBe(true); // clean
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
-    act(() => (document.getElementById("add-app-pick-chromium.desktop") as HTMLButtonElement).click());
-    act(() => (document.querySelector("#add-app-close") as HTMLButtonElement).click());
+    pickApp(c, "", "chromium.desktop");
     expect(saveBtn(c).disabled).toBe(false); // app edits enable save although the domain rules are inert on this host
     await save(c);
-    expect(puts(fetchMock)).toEqual([{ exitNodes: { groups: DOMAIN.groups, rules: DOMAIN.rules, appGroups: [{ name: "Apps", gateway: "", apps: ["firefox.desktop", "chromium.desktop"] }] } }]);
+    expect(puts(fetchMock).at(-1)!.exitNodes).toEqual({
+      rules: DOMAIN.rules,
+      apps: [
+        { app: "firefox.desktop", gateway: "" },
+        { app: "chromium.desktop", gateway: "" },
+      ],
+    });
     expect(document.body.textContent).toContain("traffic rules saved; app rules apply at the next connect");
+    expect(document.body.textContent).not.toContain("exit-node switch changes new connections live"); // no per-app node here
   });
 
   it("android: emptying the tunnel with 'this device' as the target toasts the mesh-only next connect", async () => {
-    const { c } = await openTraffic(ANDROID10, routing([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }], {}, "local"), { persist: true });
-    act(() => chevron(c, "Browsers").click());
+    const { c } = await openTraffic(ANDROID10, routing([{ app: "firefox.desktop", gateway: "gw1" }], {}, "local"), { persist: true });
+    act(() => chevron(c, "gw1").click());
     act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click());
     await save(c);
-    expect(document.body.textContent).toContain("no app group uses the tunnel — the next connect reaches only the mesh, internet goes direct");
+    expect(document.body.textContent).toContain("no app uses the tunnel — the next connect reaches only the mesh, internet goes direct");
   });
 
-  it("discard (confirmed) restores app groups, domain groups and rules together", async () => {
+  it("discard (confirmed) restores app assignments, the off-lists and the rules together", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing());
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    fireEvent.change(dialog()!.querySelector("#nag-name")!, { target: { value: "Work" } });
-    act(() => (dialog()!.querySelector("#nag-save") as HTMLButtonElement).click());
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "local" } });
-    const gname = c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!;
-    fireEvent.change(gname, { target: { value: "H" } });
-    fireEvent.blur(gname); // domain group renamed
-    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
-    fireEvent.change(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "z\\.com" } }); // and a rule
-    expect(groupNames(c)).toEqual(["Browsers", "Local", "Work"]);
+    act(() => chevron(c, "gw1").click());
+    act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click()); // an app gone…
+    act(() => appSwitch(c, "gw2").click()); // …a section switched off…
+    act(() => (c.querySelector("#exit-rules #domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
+    fireEvent.change(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!, { target: { value: "z\\.com" } }); // …and a rule rewritten
+    expect(members(c)).toEqual([]);
 
     act(() => (c.querySelector("#discard-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(document.querySelector("#confirm-message")!.textContent).toBe("The app rules and the domain rules — every on/off switch, group, app and rule — go back to the last saved state; nothing else on this page changes.");
+    expect(document.querySelector("#confirm-message")!.textContent).toBe("The app rules and the domain rules — every on/off switch, app and rule — go back to the last saved state; nothing else on this page changes.");
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click());
     await settle();
-    expect(groupNames(c)).toEqual(["Browsers", "Local"]);
-    expect(gwSelect(c, "Browsers").value).toBe("gw1");
-    expect(c.querySelector<HTMLInputElement>("#exit-rules .er-gname")!.value).toBe("G");
-    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // the renamed key folded it; "G" opens again
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]);
+    expect(appSwitch(c, "gw2").checked).toBe(true);
+    expect(members(c)).toEqual(["firefox.desktop"]); // the stored app is back, and the gateway-keyed fold survived the discard
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!.value).toBe("a\\.com");
     expect(c.querySelector("#discard-traffic-rules")).toBeNull();
     expect(dot(c)).toBeNull();
@@ -499,12 +476,12 @@ describe("Traffic rules → one Save / Discard bar", () => {
 
   it("a server 400 writes nothing and keeps every draft", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing());
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "gw2" } });
-    refuseNextPut(fetchMock, "app groups can use at most 8 different exit nodes (found 9)");
+    pickApp(c, "gw1", "chromium.desktop");
+    refuseNextPut(fetchMock, 'app “chromium.desktop” is assigned to two gateways');
     await save(c);
     expect(puts(fetchMock)).toHaveLength(1);
-    expect(document.body.textContent).toContain("app groups can use at most 8 different exit nodes (found 9)");
-    expect(gwSelect(c, "Browsers").value).toBe("gw2"); // the draft stays…
+    expect(document.body.textContent).toContain('app “chromium.desktop” is assigned to two gateways');
+    expect(memberSection(c, "chromium.desktop")).toBe("gw1"); // the draft stays…
     expect(saveBtn(c).classList.contains("dirty")).toBe(true); // …unsaved
     expect(dot(c)).not.toBeNull();
   });
@@ -520,7 +497,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     history.replaceState(null, "", "/#/routing");
     const { view } = await renderAuthed();
     const c = view.container;
-    fireEvent.change(gwSelect(c, "Browsers"), { target: { value: "local" } }); // a pending app edit…
+    pickApp(c, "gw1", "chromium.desktop"); // a pending app edit…
     act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
     await settle();
     act(() => c.querySelector<HTMLInputElement>(".cap-gcheck")!.click());
@@ -529,57 +506,40 @@ describe("Traffic rules → one Save / Discard bar", () => {
     const body = puts(fetchMock);
     expect(body).toHaveLength(1); // ONE request for the add…
     expect(body[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", "(?:^|\\.)example\\.com$"]); // the SAVED rules + the added one…
-    expect(body[0].exitNodes.appGroups).toBeUndefined(); // …and no appGroups key — absent = kept server-side, so the app edit neither rides along nor is lost (plan 71-silent-state-traps)
+    expect(body[0].exitNodes.apps).toBeUndefined(); // …and no apps key — absent = kept server-side, so the app edit neither rides along nor is lost (plan 71-silent-state-traps)
+    expect(body[0].exitNodes.appOff).toBeUndefined();
     act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click()); // back on Traffic rules: the pending app edit survived…
     await settle();
-    expect(gwSelect(c, "Browsers").value).toBe("local"); // …still shows the unsaved pick — the app-rules draft was NOT committed…
-    expect(saveBtn(c).classList.contains("dirty")).toBe(true);
-    expect(dot(c)).not.toBeNull(); // …and still shows as unsaved
+    expect(row(c, "gw1").textContent).toContain("2 app"); // …frankfurt still counts its stored app plus the unsaved one…
+    expect(saveBtn(c).classList.contains("dirty")).toBe(true); // …and the bar still says unsaved
+    expect(dot(c)).not.toBeNull();
   });
 });
 
-describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => {
-  const MAC_GROUPS = [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }];
+describe("Traffic rules → app rules on macOS (plan macos-app-groups)", () => {
+  const MAC_APPS = [{ app: "firefox.desktop", gateway: "gw1" }];
   const pathInput = () => dialog()!.querySelector<HTMLInputElement>("#add-app-path")!;
   const pathAdd = () => dialog()!.querySelector<HTMLButtonElement>("#add-app-path-add")!;
 
-  it("appLocal false: 'this device' is listed but disabled with the host's reason, the reason shows under the head", async () => {
-    const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
-    const sel = gwSelect(c, "Browsers");
-    expect(options(sel)).toEqual([
-      ["local", "this device (direct) — not available here", true],
-      ["gw1", "frankfurt", false],
-      ["gw2", "amsterdam", false],
-    ]);
-    expect(sel.querySelector<HTMLOptionElement>('option[value="local"]')!.title).toBe(MAC_LOCAL_WHY);
+  it("appLocal false: the host's reason sits under the head, per-node sections stay live and 'this device' is still a section", async () => {
+    const { c } = await openTraffic(MACOS, routing(MAC_APPS));
     expect(c.querySelector("#app-groups-local-unavailable")!.textContent).toContain(MAC_LOCAL_WHY);
-    expect(c.querySelector("#app-groups-nodes-unavailable")).toBeNull(); // nodes per group work on macOS
+    expect(c.querySelector("#app-groups-local-unavailable")!.textContent).toContain("apps route through an exit node for now");
+    expect(c.querySelector("#app-groups-nodes-unavailable")).toBeNull(); // nodes per app work on macOS
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // the section is listed — it just cannot carry an app yet
   });
 
-  it("appLocal false: a stored 'this device' group still renders its pick (disabled option), a new group starts on a node", async () => {
-    const { c } = await openTraffic(MACOS, routing([{ name: "Old", gateway: "local", apps: [] }]));
-    expect(gwSelect(c, "Old").value).toBe("local");
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    const gw = dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!;
-    expect(gw.value).toBe("gw1"); // the first node — never the disabled "this device"
-    expect(gw.querySelector<HTMLOptionElement>('option[value="local"]')!.disabled).toBe(true);
+  it("appLocal false: a stored 'this device' assignment still renders its section and its member", async () => {
+    const { c } = await openTraffic(MACOS, routing([{ app: "steam.desktop", gateway: "local" }]));
+    act(() => chevron(c, "local").click());
+    expect(members(c)).toEqual(["steam.desktop"]);
+    expect(memberSection(c, "steam.desktop")).toBe("local");
+    expect(c.querySelector("#app-groups-local-unavailable")).not.toBeNull();
   });
 
-  it("appLocal false with no node online: a new group starts on the (disabled) 'follow the target', not on 'this device'", async () => {
-    const noNodes = routing([], { exitNodes: { default: "", groups: [], rules: [], appGroups: [] } }); // no rule names a node either
-    const { c } = await openTraffic(MACOS, noNodes, { state: { gateways: [] } });
-    act(() => (c.querySelector("#new-app-group") as HTMLButtonElement).click());
-    const gw = dialog()!.querySelector<HTMLSelectElement>("#nag-gateway")!;
-    expect(gw.value).toBe("");
-    expect(options(gw)).toEqual([
-      ["", "follow the Connection page target", true],
-      ["local", "this device (direct) — not available here", true],
-    ]);
-  });
-
-  it("appPaths: 'add by path' (labelled, absolute paths only) adds to the chosen group's draft like a pick; the member row shows the path", async () => {
-    const { c, fetchMock } = await openTraffic(MACOS, routing(MAC_GROUPS), { persist: true });
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+  it("appPaths: 'add by path' (labelled, absolute paths only) adds to the pinned section's draft like a pick; the member row shows the path", async () => {
+    const { c, fetchMock } = await openTraffic(MACOS, routing(MAC_APPS), { persist: true });
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     expect(pathInput().labels?.length).toBe(1);
     expect(pathInput().placeholder).toBe("/usr/local/bin/tool");
     expect(pathAdd().disabled).toBe(true); // empty
@@ -588,43 +548,45 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
     fireEvent.change(pathInput(), { target: { value: " /usr/local/bin/tool " } });
     expect(pathAdd().disabled).toBe(false);
     act(() => pathAdd().click());
-    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/local/bin/tool added to “Browsers” — press Save to keep it");
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/local/bin/tool added to “frankfurt” — press Save to keep it");
     expect(pathInput().value).toBe(""); // cleared for the next one
     fireEvent.change(pathInput(), { target: { value: "/usr/bin/curl" } });
     fireEvent.keyDown(pathInput(), { key: "Enter" }); // Enter adds too
-    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl added to “Browsers” — press Save to keep it");
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl added to “frankfurt” — press Save to keep it");
     act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
-    expect(members(c)).toEqual(["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"]); // the group unfolded to show them
+    expect(members(c)).toEqual(["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"]); // the section unfolded to show them
     expect(c.querySelector('#app-groups tr[data-app="/usr/local/bin/tool"] td')!.textContent).toBe("/usr/local/bin/tool"); // no inventory label — the path alone
     expect(document.getElementById("app-remove-/usr/local/bin/tool")!.getAttribute("aria-label")).toBe("remove /usr/local/bin/tool");
     expect(puts(fetchMock)).toEqual([]); // a draft until save
     await save(c);
-    expect(puts(fetchMock)[0].exitNodes.appGroups).toEqual([{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"] }]);
+    expect(puts(fetchMock)[0].exitNodes.apps).toEqual([
+      { app: "firefox.desktop", gateway: "gw1" },
+      { app: "/usr/local/bin/tool", gateway: "gw1" },
+      { app: "/usr/bin/curl", gateway: "gw1" },
+    ]);
   });
 
-  it("appPaths: a path already in ANY group is refused with that group's name", async () => {
-    const { c } = await openTraffic(MACOS, routing([{ name: "Tools", gateway: "gw2", apps: ["/usr/bin/curl"] }, ...MAC_GROUPS]));
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
-    const groupSel = dialog()!.querySelector<HTMLSelectElement>("#add-app-group")!;
-    fireEvent.change(groupSel, { target: { value: [...groupSel.options].find((o) => o.textContent === "Browsers")!.value } });
+  it("appPaths: a path already in another section is refused with that section's name", async () => {
+    const { c } = await openTraffic(MACOS, routing([{ app: "/usr/bin/curl", gateway: "gw2" }, ...MAC_APPS]));
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     fireEvent.change(pathInput(), { target: { value: "/usr/bin/curl" } });
     act(() => pathAdd().click());
-    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl is already in “Tools”");
+    expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl already routes via amsterdam — remove it there first");
     expect(pathInput().value).toBe("/usr/bin/curl"); // kept, so it can be corrected
     act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
-    expect(row(c, "Browsers").textContent).toContain("1 app");
-    expect(row(c, "Tools").textContent).toContain("1 app");
+    expect(row(c, "gw1").textContent).toContain("1 app");
+    expect(row(c, "gw2").textContent).toContain("1 app");
   });
 
   it("without appPaths (linux) there is no 'add by path' row", async () => {
     const { c } = await openTraffic(LINUX, routing());
-    act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+    act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     expect(dialog()!.querySelector("#add-app-path")).toBeNull();
     expect(dialog()!.querySelector("#add-app-path-add")).toBeNull();
   });
 
-  it("the macOS host hint (new connections, background downloads vs attributed Safari/WebKit, CLI tools by path); next-connect AND live badges", async () => {
-    const { c } = await openTraffic(MACOS, routing(MAC_GROUPS));
+  it("the macOS host hint (new connections, background downloads vs attributed Safari/WebKit, CLI tools by path); ONE live badge", async () => {
+    const { c } = await openTraffic(MACOS, routing(MAC_APPS));
     expect(c.querySelector("#traffic-hint-macos")!.textContent!.replace(/\s+/g, " ").trim()).toBe(
       "App rules apply to new connections; system background downloads may not be attributed to their app (Safari/WebKit are); CLI tools can be added by path.",
     );
@@ -633,22 +595,42 @@ describe("Traffic rules → app groups on macOS (plan macos-app-groups)", () => 
   });
 });
 
-// plan #74 (misc UI): the domain group header's ↑/↓ became the kit chevron IconButtons the member rows already use —
-// the aria-labels are the accessible names and they are UNCHANGED, so the a11y queries below (the same ones the
-// exit-rules suite uses for rule rows) keep finding and using them.
-describe("Domain rules group header reorder (plan #74)", () => {
-  const domainGroups = (c: HTMLElement) => [...c.querySelectorAll<HTMLInputElement>("#exit-rules tr.er-group .er-gname")].map((i) => i.value);
+// plan static-exit-node-groups: the Domain rules table lost its group headers the same way — the sections are the gateways, so there
+// is nothing to reorder; what stays is the per-section block and its ↑/↓ edges (table order IS match priority).
+describe("Domain rules sections are static too (plan static-exit-node-groups)", () => {
+  const domainSections = (c: HTMLElement) => sectionIds(c, "#exit-rules");
+  const patterns = (c: HTMLElement, gateway: string) =>
+    [...c.querySelectorAll<HTMLInputElement>("#exit-rules .er-pattern")].filter((i) => {
+      let el: Element | null = i.closest("tr")!;
+      do el = el!.previousElementSibling; while (el && !el.classList.contains("er-group"));
+      return el!.getAttribute("data-section") === gateway;
+    }).map((i) => i.value);
 
-  it("move up/down are chevron IconButtons with the unchanged accessible names, disabled at the edges; a click moves the whole block", async () => {
-    const two = routing(BASE_APP_GROUPS, { exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }, { name: "H", gateway: "gw2" }], rules: [] } });
+  it("sections in advertisement order with the offline tail after them; ↑/↓ stay inside one section's block", async () => {
+    const two = routing([], {}, "", []);
+    (two.exitNodes as Record<string, unknown>).rules = [
+      { id: "r1", pattern: "p1", gateway: "gw2" },
+      { id: "r2", pattern: "p2", gateway: "gw2" },
+      { id: "r3", pattern: "p3", gateway: "gw1" },
+      { id: "r4", pattern: "p4", gateway: "gw9deadbeef" },
+    ];
     const { c } = await openTraffic(LINUX, two);
-    const gUp = c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G up"]')!;
-    const gDown = c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G down"]')!;
-    expect(gUp.disabled).toBe(true); // first of the list: disabled at the edge, exactly as the ↑ did
-    expect(gUp.querySelector("svg")).not.toBeNull(); // the chevron glyph…
-    expect(gUp.querySelector(".btn-label")!.textContent).toBe("move group G up"); // …with the sr-only label, like the rule rows
-    fireEvent.click(gDown); // G moves below H — whole block, reducer unchanged
-    expect(domainGroups(c)).toEqual(["H", "G"]);
-    expect(c.querySelector<HTMLButtonElement>('#exit-rules button[aria-label="move group G up"]')!.disabled).toBe(false); // now mid-list — both moves live
+    expect(domainSections(c)).toEqual(["gw1", "gw2", "local", "gw9deadbeef"]); // the load canonicalized the file order into section order
+    expect(c.querySelector("#exit-rules #domain-section-gw9deadbeef")!.classList.contains("dim")).toBe(true);
+    act(() => c.querySelector<HTMLButtonElement>("#exit-rules #domain-section-gw2 button[aria-expanded]")!.click());
+    act(() => c.querySelector<HTMLButtonElement>("#exit-rules #domain-section-gw1 button[aria-expanded]")!.click());
+    expect(patterns(c, "gw1")).toEqual(["p3"]);
+    expect(patterns(c, "gw2")).toEqual(["p1", "p2"]);
+
+    const up = [...c.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule up"]')];
+    const down = [...c.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule down"]')];
+    const rows = [...c.querySelectorAll("#exit-rules tbody tr:not(.er-group)")]; // document order: p3 (gw1), p1, p2 (gw2)
+    expect(rows).toHaveLength(3);
+    const [p3, p1] = rows;
+    expect(p3.querySelector<HTMLButtonElement>('button[aria-label="move rule up"]')!.disabled).toBe(true); // first of its section…
+    expect(p3.querySelector<HTMLButtonElement>('button[aria-label="move rule down"]')!.disabled).toBe(true); // …and last of it: no edge is ever crossed
+    expect(p1.querySelector<HTMLButtonElement>('button[aria-label="move rule up"]')!.disabled).toBe(true); // top of gw2's block, though gw1 is above
+    expect(up).toHaveLength(3);
+    expect(down).toHaveLength(3);
   });
 });

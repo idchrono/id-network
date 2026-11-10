@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Linux desktop client (idnet-client-linux)
-description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app group (cgroup v2) and the local DNS resolver.'
+description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-09T12:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:10:00+05:00 }
 sources:
   - id: plan-dl-bridge
     resource: https://github.com/idchrono/id-network/issues/99
@@ -80,7 +80,7 @@ sources:
     title: AppExitNodesUnsupported, AppLocalUnsupported, AppPaths, NormalizeAppId — the app-group capability defaults mirrored to /api/state.platform
   - id: routing-api-host-checks
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: PUT /api/routing exitNodes.appGroups host checks (HostAppGroups — local / path 400s, normalized ids)
+    title: PUT /api/routing exitNodes.apps host checks (HostApps — local / path 400s, normalized ids)
   - id: diag-api
     resource: src/IdNet.Client.Core/Web/Api/DiagApi.cs
     title: POST /api/diag/run + GET /api/diag/last (+ SSE diag-progress frames) — plan diagnostics-doctor-page; see [diagnostics ("doctor")](../features/observability/diagnostics-doctor.md)
@@ -117,9 +117,9 @@ sources:
   - id: web-ui-cidr-list-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/CidrListCard.tsx
     title: CidrListCard — the ONE CIDR-list card behind LocalSubnetsCard / AdvertisedLansCard (plan #92 twin consolidation): draft + re-sync on routingRev, draftDirty[dirtyKey] guard, inline validateCidrList gate, useRoutingPut save, optional canonical re-read + reconnect-pending reason
-  - id: web-ui-group-header-row-base
-    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/GroupHeaderRowBase.tsx
-    title: GroupHeaderRowBase — the ONE group header row behind GroupHeaderRow (domains) and AppGroupHeaderRow (apps) (plan #92 twin consolidation): rename-on-blur/Enter + duplicate check, enable switch, chevron fold, delete-with-confirm, gateway select; nouns/ids/texts/options/slot come from the adapters
+  - id: web-ui-section-header-row
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/SectionHeaderRow.tsx
+    title: SectionHeaderRow — the ONE static per-exit-node section header both Traffic rules tables render (plan #119 successor of the #92 GroupHeaderRowBase twins): read-only label, member count, the gateway's own on/off switch, chevron fold, "+ add rule"/"+ add app"; no rename, no gateway select, no delete
   - id: web-ui-status-hero
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/StatusHero.tsx
     title: 'status hero (chip row #chip-server/#hero-transport/#chip-mode, overlay IP line, exit line #hero-exit — the one place the live auto-pick target is named since plan #92) + hero rates/sparkline and the HeroPing control-link RTT badge (tiny subscribers) + the down/error action row #hero-actions and the decoded refusal line #hero-connect-error (plan #72)'
@@ -128,7 +128,7 @@ sources:
     title: decodeConnectError — only the two stable POST /api/connect refusal texts map to a decoded hero one-liner + the import-config action; anything else → null, raw rendering untouched
   - id: web-ui-connect-bar
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectBar.tsx
-    title: 'hoisted connect bar — #profile-label + #toggle outside the card (since plan #113 the bar LABELS the active profile; the profiles table's rows are the one pick), sticky at ≥1200px, fixed to the viewport bottom below 600px (its height fed into --connect-bar-h by useConnectBarHeight, plan #92)'
+    title: 'hoisted connect bar — #profile-label + #toggle outside the card (since plan #113 the bar LABELS the active profile; the profiles table rows are the one pick), sticky at ≥1200px, fixed to the viewport bottom below 600px (its height fed into --connect-bar-h by useConnectBarHeight, plan #92)'
   - id: web-ui-routing-page
     resource: src/IdNet.Client.Core/Web/ui/src/pages/RoutingPage.tsx
     title: Routing page composition — collapsed subnet <details> sections above Traffic rules | DNS observation | Capture sub-tabs (all panels stay mounted)
@@ -236,10 +236,10 @@ sources:
     title: TrafficRulesPanel — Routing → Traffic rules sub-tab (the former Rules + Apps sub-tabs) with ONE Save / Discard bar, the UnmatchedTargetLine, App rules above Domain rules
   - id: app-groups-editor
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AppGroupsEditor.tsx
-    title: AppGroupsEditor (+ AppGroupHeaderRow, NewAppGroupModal) — the app groups table (successor of AppsPanel), platform.apps / appExitNodes / appLocal gates (#app-groups-local-unavailable), Linux wording + next-connect/live badges (live on Linux and macOS)
+    title: AppGroupsEditor (+ SectionHeaderRow) — the App rules table of static per-exit-node sections (successor of AppsPanel and of the named-group editor), platform.apps / appExitNodes / appLocal gates (#app-groups-local-unavailable), Linux wording + next-connect/live badges (live on Linux and macOS)
   - id: add-app-modal
     resource: src/IdNet.Client.Core/Web/ui/src/pages/routing/AddAppModal.tsx
-    title: AddAppModal — "+ add app" picker with a group select and search over the inventory minus the apps already in a group; with platform.appPaths (macOS) an "add by path" row (#add-app-path)
+    title: AddAppModal — "+ add app" picker PINNED to the section that opened it (plan #119), search over the inventory minus the apps assigned to any section; with platform.appPaths (macOS) an "add by path" row (#add-app-path)
   - id: plan-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/71
     title: 'Client UX 1/4: eliminate silent-state traps (Capture save, import burn, hero profile, deep link, bare start, cleanup-routing, update badge)'
@@ -263,7 +263,7 @@ sources:
     title: 'Client UX 3/4: manage the running client from the terminal'
   - id: cli-usage-table
     resource: src/IdNet.Client.Core/Cli/CliUsage.cs
-    title: generated -h/--help command table beside the dispatch (status vs doctor wording, route-mode [full|mesh], --group/*, port-forwards rows)
+    title: generated -h/--help command table beside the dispatch (status vs doctor wording, route-mode [full|mesh], port-forwards rows)
   - id: one-shot-client
     resource: src/IdNet.Client.Core/Cli/OneShotClient.cs
     title: shared running-instance plumbing for status/connect/disconnect — [--web-port N] [--web-token T], flag > env > token file, exit 0/1/2
@@ -325,8 +325,8 @@ No protocol code lives in this project; `Engine` is a state machine (`Idle → C
 exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for overlay IP (15 s deadline) →
 `ip addr/route` on the TUN → the policy routing of the machine-wide [route mode](../features/exit-routing/route-modes.md) (Connection page "Routing mode" selector):
   - **Full tunnel** (the default) routes internet traffic in one fixed
-    [rule order](../features/exit-routing/route-modes.md#the-rule-order-in-full-tunnel): an app in an app group → its
-    group's gateway — the group's exit node, this device (direct), or the tunnel when the group chose none
+    [rule order](../features/exit-routing/route-modes.md#the-rule-order-in-full-tunnel): an app assigned to a gateway →
+    that gateway — the section's exit node, this device (direct), or the tunnel when it sits in the follow-target bucket
     ([Per-app tunnel](#per-app-tunnel-linux)); otherwise a matching per-domain exit rule (a node, or `local` = direct —
     [exit-node domain routing](../features/exit-routing/exit-node-domain-routing.md),
     [local exit node](../features/exit-routing/local-exit-node.md)); everything else → the target picked on the
@@ -380,7 +380,7 @@ feeds this file: per-profile `LocalSubnets` / `DnsMode` / `DohProvider` keys are
 connect time, so a change applies to the next connection.
 
 A `Profile` is one shared type for every platform plus a stable `Id` the API addresses it by (the per-app choice never
-lived in it — it is `routing.json`'s app groups, `ExitNodes.AppGroups`, shared by Android
+lived in it — they are `routing.json`'s app assignments, `ExitNodes.Apps` (+ the `AppGroupsOff` gateway list), shared by Android
 and the Linux [per-app tunnel](#per-app-tunnel-linux) and edited in the capability-gated App rules section of
 Routing → Traffic rules):
 
@@ -438,7 +438,7 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 
 | endpoint | what it does |
 |---|---|
- | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, `profile` (the **LIVE** session's profile label — `Engine.ProfileLabel`; omitted while idle, like every null — the hero's server chip and the Connect toggle read it, plan #71), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app groups are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app group can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app group may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
+ | `GET /api/state` | `state` (`idle`/`connecting`/`connected`), `status`, `profile` (the **LIVE** session's profile label — `Engine.ProfileLabel`; omitted while idle, like every null — the hero's server chip and the Connect toggle read it, plan #71), `meshOnly` (the LIVE session's mode — [mesh-only mode](../features/exit-routing/mesh-only-mode.md); false while idle), `routeMode` (the LIVE session's EFFECTIVE [route mode](../features/exit-routing/route-modes.md), `full`/`mesh`, after the Android mesh fallback for target "this device" without a tunnel app; omitted while idle — the stored one is `GET /api/routing`'s), `overlayIp`, `subnet`, `serverVersion`, `nodeId`, `appVersion`, `platform` (`name`, the `exitNode` and `localExit` capability booleans + their reason strings, and `apps` — true when `GET /api/apps` answers: Android, Linux on a cgroup v2 host, and macOS — plus `appsReason`, why the app rules are unavailable when the host knows (Linux cgroup v1 text; omitted otherwise), `appExitNodes` — true where an app can name its OWN exit node (Linux cgroup v2, Android 10+, macOS) — and `appExitNodesReason`, why not while `apps` holds (Android 8–9: "choosing an exit node per app needs Android 10 or newer"; null otherwise), `appLocal` — true where an app may take "this device" (`apps` and `IClientPlatform.AppLocalUnsupported` null: Linux cgroup v2, Android; false on macOS until its local relay is verified) — and `appLocalReason`, why not while `apps` holds (macOS: "this device for app groups on macOS is awaiting verification on macOS 26"; null otherwise), and `appPaths` — true where an app id may be an absolute executable path (`apps` and `IClientPlatform.AppPaths`: macOS, for CLI tools); the SPA is shared with `idnet-client-mac`, so it asks the running platform what it can do), `peers[]` (`nodeId`,`name`,`overlayIp`,`gateway`,`version`), `gateways[]` (same shape — the advertised exit-nodes, live from `MeshNode.GetAvailableGateways()`), `activeGateway` (the node id currently routing traffic: preferred if set and alive, else auto-picked; null when none) |
  | `GET /api/stats` | `{txBps, rxBps}` (6 s average), `session?` (live: `profile`,`host`,`network`,`fullTunnel`,`meshOnly` (the session's effective mode — `fullTunnel` means "not an exit node", so a mesh-only session reports both true),`startedUtc`,`uptimeSec`, `txBytes`/`rxBytes`/`txPackets`/`rxPackets` since session start, `udpTxBytes`/`udpRxBytes`, `drops`), `cumulative` (lifetime: same traffic fields + `udpTxBytes`/`udpRxBytes` + `controlDrops`, `sessions`, `drops`), `drops[]` (`atUtc`,`reason`,`detail`,`linkUptimeSec`,`downtimeSec?`,`reconnectAttempt`), `sessions[]` (history, ≤200: `…endReason`,`txBytes…`), plus the live-source status fields (`dns?` the effective DNS mode/observation indicators, `ping?` the control-link heartbeat RTT — see [Live status sources](#traffic-and-link-statistics-statsstore)); null JSON properties are omitted, so an idle client answers none of them |
 | `POST /api/stats/clear` | → 200 `{ok}` — resets the journal: zeroes the lifetime cumulative and empties drop/session history, in memory AND on disk (flushed immediately); a live session keeps its since-session-start counters and only post-clear deltas land in the new baseline. Pushes an immediate stats frame over SSE so the UI zeroes without waiting for the next tick |
   | `POST /api/connect` | `{profileId?}` → 202 when starting (in the machine-wide route mode, as resolved by `DesktopApp.ConnectRouteMode`); **400** `no profile — import a config first` (`DesktopApp.NoProfileError`) when the store has no profile at all; **409** + `error` for every other refusal — unknown profile id, a missing or malformed server key (`profile '<name>': missing or malformed server key — import a fresh config from the server's web ui`), no host, "already connected — disconnect first", or the mesh-only + exit-node refusal (`mesh only conflicts with the exit-node role` — nothing installed) |
@@ -459,9 +459,9 @@ dispatcher resolves intercepted requests against, pinned byte-for-byte by golden
 | `GET /api/logs/level` · `PUT /api/logs/level` | `{level, source}` — effective token + deciding source (`flag` > `env` > `settings` > `default`); PUT `{"level":"debug\|info\|warn\|error"}` applies through the shared level switch immediately (ring + store), persists to `<config dir>/settings.json` when one is wired (not on Android — switch moves for the run only), answers the GET shape with `source:"settings"`; bad/malformed body → 400 `bad 'level' — expected debug\|info\|warn\|error`. A startup flag/env stays the hard override for this boot — the UI warns about it |
 | `POST /api/logs/clean` | deletes stored rows strictly older than **7 days** (no body) → `{olderThanDays:7, deleted[, oldestUtc, newestUtc]}` (bounds of what was removed, null-omitted when nothing matched); no store attached (Android posture) → zero answer, never an error. The Logs page previews first (bounded query + confirm dialog) before POSTing |
 | `GET/POST /api/port-forwards`, `PUT/DELETE /api/port-forwards/{id}` | the [port forwards](../features/port-forwarding/port-forwarding.md) rules: `GET` → `{forwards}`; `POST` `{listenPort,targetIp,targetPort}` (all three required) → 201 `{rule}`, **409** duplicate listen port, **400** shared validation messages; `PUT` tri-state `{listenPort?,targetIp?,targetPort?}` (absent keeps, empty body 400) → 200 `{rule}` / 404 unknown id / 409 collision; `DELETE` → 204 / 404. Persisted to `port-forwards.json`; the `Changed` event reconciles a live relay without reconnect |
- | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `appRulesEnabled` / `domainRulesEnabled` — the Traffic rules section switches, always booleans (a keyless file reads `true`), `observeDns`, `routeMode` — the stored [route mode](../features/exit-routing/route-modes.md) (`full` when the key is absent), `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block — `default`, `groups` (`[{name, gateway, enabled}]`), `rules` and `appGroups` (`[{name, gateway, apps, enabled}]`, `[]` when none; gateway a node id, `local` or `""` = not chosen; `enabled` always a boolean, off groups included)); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `routeMode` and `transport` shape the NEXT connect only; `appRulesEnabled` / `domainRulesEnabled` and each group's `enabled` (plan traffic-rules-switches): a present boolean sets, absent / null keeps (a group without `enabled` is on), any other type is a 400 (`<key> must be true or false`, `exitNodes.groups[i].enabled must be true or false`) with nothing written — they land in the same merge as the exit block, a switches-only body goes through the section setters; Domain rules off empties the applied rule set live (the target stays), App rules off makes every app count as in no group; a `routeMode` that is not one of the strings `full`/`mesh` (`unknown route mode '<x>' — use full or mesh`) and a `transport` other than the string `udp`/`tcp` are a 400; unknown keys are ignored; `exitNodes.appGroups` — present array replaces, `[]` clears, absent keeps — is validated in ONE merge with the domain groups and rules (a duplicate name, an app in two groups, a missing gateway where a node per app can be picked, more than 8 distinct nodes → 400, nothing written; before that the host check refuses a `local` group where `AppLocalUnsupported` is set — `app group “X”: this device is not available on <platform> — <reason>` — and a `/…` id where `AppPaths` is false — `app “/x”: paths are not supported on this platform` —, and stores every id in the platform's canonical form, `IClientPlatform.NormalizeAppId`: macOS resolves a path to its real path and refuses a missing one) and follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
-| `GET /api/apps` | `{apps:[{label,package}]}` — the per-app picker's candidates, answered only while the host registered an app inventory (`platform.apps` true): Linux lists the visible `.desktop` applications (`package` = the desktop-id), Android its launchable packages, macOS the `.app` bundles of the Applications folders (`package` = `CFBundleIdentifier`, [macOS client](macos-client.md#app-groups-app-identity-and-the-local-relay)); everywhere else (Windows, a cgroup v1 Linux host) a **404** `this platform has no app inventory`. Enumerates only — the selection lives in `/api/routing` `exitNodes.appGroups` |
-| `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway,group?,…}], default?, domain?, groups?, domainRulesEnabled?}` (the unsaved working set; `groups:[{name, enabled:false}]` lists the draft's switched-off groups, whose rules are validated but never match) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches); with `domainRulesEnabled: false` the answer adds `rulesOff: true` (the match is still computed — the UI marks it " (domain rules are off — not applied)"). 400 on bad JSON or a non-boolean switch |
+ | `GET/PUT /api/routing` | machine-local routing settings: `GET` returns every routing.json slot (`localSubnets`, `advertisedSubnets`, `appRulesEnabled` / `domainRulesEnabled` — the Traffic rules section switches, always booleans (a keyless file reads `true`), `observeDns`, `routeMode` — the stored [route mode](../features/exit-routing/route-modes.md) (`full` when the key is absent), `transport` (`"udp"`/`"tcp"`), `dnsMode`/`dohProvider`, the `exitNodes` block — `default`, `rules` (`[{id, pattern, gateway}]`), `apps` (`[{app, gateway}]`), `domainOff` / `appOff` (gateway-id lists of the switched-off static sections; plan [#119](https://github.com/idchrono/id-network/issues/119) retired the named groups — the retired `groups` / `appGroups` keys in an old routing.json load silently and never come back); `PUT` merges per key — present slot sets, absent keeps, an invalid value is a 400 with nothing saved — → 200 `{ok}` (`localSubnets` entries trimmed, empties dropped — a bad CIDR is kept and rejected per-entry by the kernel at connect time; `routeMode` and `transport` shape the NEXT connect only; `appRulesEnabled` / `domainRulesEnabled`: a present boolean sets, absent / null keeps, any other type is a 400 (`<key> must be true or false`) — they land in the same merge as the exit block, a switches-only body goes through the section setters; Domain rules off empties the applied rule set live (the target stays), App rules off makes every app count as unassigned; a `routeMode` that is not one of the strings `full`/`mesh` (`unknown route mode '<x>' — use full or mesh`) and a `transport` other than the string `udp`/`tcp` are a 400; unknown keys — including the retired ones — are ignored; `exitNodes.rules` / `apps` / `domainOff` / `appOff` — present array replaces, `[]` clears, absent keeps — are validated in ONE merge (a rule with an empty gateway, an app under two gateways, an empty-gateway app on a pick-per-app host, an off-list entry that is not a string, more than 8 distinct nodes among assignments → 400, nothing written — `local` and `""` do not count towards the 8; before that the host check refuses a `local` app assignment where `AppLocalUnsupported` is set — `“this device” is not available on <platform> for app rules — <reason>` — and a `/…` id where `AppPaths` is false — `app “/x”: paths are not supported on this platform` —, and stores every id in the platform's canonical form, `IClientPlatform.NormalizeAppId`: macOS resolves a path to its real path and refuses a missing one) and follows the [per-app tunnel](#per-app-tunnel-linux) apply rules). Persisted to `routing.json` |
+| `GET /api/apps` | `{apps:[{label,package}]}` — the per-app picker's candidates, answered only while the host registered an app inventory (`platform.apps` true): Linux lists the visible `.desktop` applications (`package` = the desktop-id), Android its launchable packages, macOS the `.app` bundles of the Applications folders (`package` = `CFBundleIdentifier`, [macOS client](macos-client.md#app-groups-app-identity-and-the-local-relay)); everywhere else (Windows, a cgroup v1 Linux host) a **404** `this platform has no app inventory`. Enumerates only — the selection lives in `/api/routing` `exitNodes.apps` |
+| `POST /api/routing/check` | dry run for the exit-rules editor, **nothing persisted**: body `{rules:[{pattern,gateway}], default?, domain?, domainOff?, domainRulesEnabled?}` (the unsaved working set; `domainOff:[<gateway>…]` lists the draft's switched-off sections, whose rules are validated but never match) → 200 `{errors:[{index,message}]}` — per-index pattern errors from the SAME `RoutingSettings.ValidatePattern` the save path runs (the PUT 400 is that message prefixed `rule #N: `); with a non-blank `domain` also `match: {ruleIndex, gateway, candidates[]}` — the first valid rule that matches the domain (request index, explicit `null` when none), its gateway, and the policy's gateway candidates (the `default` alone when nothing matches); with `domainRulesEnabled: false` the answer adds `rulesOff: true` (the match is still computed — the UI marks it " (domain rules are off — not applied)"). 400 on bad JSON or a non-boolean switch |
 | `GET /api/events` | SSE: initial `state` snapshot (plus a `stats` snapshot when a session is live), then `state` on every transition, `presence` (`joined`/`name`/`overlayIp`) on joins/leaves, `log` on each new line (frame is now `{line, level?, tsUtc?}` — the legacy rendering plus the entry's severity token and canonical UTC stamp; an empty buffer still sends just `{ "line": "" }`, plan file-logging-incident-analysis), `stats` on every change worth showing (~1 Hz while a session is live — the frame is the same snapshot `GET /api/stats` serves, live-source fields included: a `ping` key appears once the heartbeat has round-tripped and is omitted otherwise), `update` whenever the self-update service's observable state moves (offer landed / error set-cleared / reset) carrying the current `GET /api/update` snapshot — the Updates card refetches on it instead of waiting for its 10 s poll, which stays as fallback while SSE is down (plan update-push-on-publish); 15 s `: ping` keepalive |
 
 The SPA is a **single generated file** — `Web/static/index.html`, a React 19 + TypeScript + Vite bundle (JS + CSS inlined
@@ -469,7 +469,7 @@ by `vite-plugin-singlefile`) built from sources under `src/IdNet.Client.Core/Web
 `app.js` + `style.css` in 2026-10 (a 1-for-1 behavior port that keeps every element id). It is served from **embedded resources**
 through a flat catch-all route (no traversal) so the single-file publish stays intact; the token rides along as a `?token=`
 query parameter, which the UI consumes on load. The page splits into seven views behind a nav bar — **Connection**, **DNS**, **Routing**, **Firewall**, **Statistics**, **Updates**, **Logs** (`store.ts` `PAGES`; plan web-ui-dns-updates-pages split the DNS and Updates cards out of Connection onto their own tabs) —
-**Connection** (the status hero; below it the hoisted connect bar with the static active-profile label `#profile-label` (plan [#113](https://github.com/idchrono/id-network/issues/113): the profiles table's rows are the ONE profile pick — the bar only labels; one profile selector per screen), the big Connect toggle (`#toggle`) and — since plan [#74](https://github.com/idchrono/id-network/issues/74) — the "Exit node" target picker (`#gateway-select`, hidden while no profile), then the profiles table (first after the bar, plan #74, so the list is above the fold at first paint), then the card carrying the machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from, while the setting lines and the card head's `#import-cfg` wait for the first profile (plan #72; the profiles table's duplicate where-it-comes-from hint is gone with plan #74 — the import entry point is exactly once per state) — inside a collapsed `<details>` summarised "Advanced · applies at the next connect" (plan #74): the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; the "Exit node" line sits in the connect bar — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, while `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` stay dim hint lines in the card with a collapsed "how it works" Hint — a one-liner since plan [#102](https://github.com/idchrono/id-network/issues/102) ("Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole explanation lives on Routing → Traffic rules") plus this pick's own apply sentence (the Traffic rules hint is the single owner of the full order) — with one exception since plans [#92](https://github.com/idchrono/id-network/issues/92) / [#101](https://github.com/idchrono/id-network/issues/101): the exit-node target is named **once per screen**, so while the hero prints its `#hero-exit` line — the exported `heroExitLine` rule: connected, not mesh-only, non-empty `gatewayStatusLine`, any target — the card's `#gateway-status` renders nothing, and it keeps its single copy only for what the hero cannot show: idle frames and connected frames whose exit line is empty; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the picker's place in the bar. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app groups live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app-group/rule/group/switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only (the reason stated once in the page-level banner, plan #74), stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; since plan [#113](https://github.com/idchrono/id-network/issues/113) the card head carries no title (single-title rule) — its apply badge + save ride the actions line; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable; plan [#102](https://github.com/idchrono/id-network/issues/102): the card's subtitle is its ONE explanation ("DNS for foreign names while connected — one machine-wide choice for every profile"), the `#dns-mode` select carries no visible Field label (its accessible name is the `aria-label` "DNS for foreign names") and the DoH provider Field keeps its own label), **Routing** (Traffic rules | DNS observation | Capture sub-tabs above the collapsed local-subnets / advertised-LANs sections — the order flipped by plan #74, which also collapsed the inert-state notice into ONE page-level `#routing-inert` banner — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the peers table names each device ONCE — display name with the dns name's part beyond it as a dim mono suffix, the full dns name instead when it is not an extension of the name, a nameless peer just its dns name or the short hex, and no separate "dns name" column since plan [#102](https://github.com/idchrono/id-network/issues/102) (search still matches dns names at the data level); the rule's node cell names its peer once — the peer **name plus** its dim 8-char id suffix (the disambiguator for same-named peers), and a peer with no name **only** the 12-char short hex + `…`, never the same hex printed twice (plan #92); the add-rule modal's "all nodes"
+**Connection** (the status hero; below it the hoisted connect bar with the static active-profile label `#profile-label` (plan [#113](https://github.com/idchrono/id-network/issues/113): the profiles table's rows are the ONE profile pick — the bar only labels; one profile selector per screen), the big Connect toggle (`#toggle`) and — since plan [#74](https://github.com/idchrono/id-network/issues/74) — the "Exit node" target picker (`#gateway-select`, hidden while no profile), then the profiles table (first after the bar, plan #74, so the list is above the fold at first paint), then the card carrying the machine-wide setting lines — at first run (zero profiles) the card is ONE onboarding block instead: the single "import config" CTA plus where the one-time JSON comes from, while the setting lines and the card head's `#import-cfg` wait for the first profile (plan #72; the profiles table's duplicate where-it-comes-from hint is gone with plan #74 — the import entry point is exactly once per state) — inside a collapsed `<details>` summarised "Advanced · applies at the next connect" (plan #74): the "Routing mode" native select (`#route-mode`: Full tunnel / Mesh only, and a `#route-mode-desc` line describing the stored mode — [route modes](../features/exit-routing/route-modes.md#interface)), applied at the next connect, and the `#transport-select` UDP | TCP selector, also next-connect; the "Exit node" line sits in the connect bar — in Full tunnel (connected or not) the target picker for unmatched traffic: "auto (first available)", the exit-nodes, and "this device (direct)" where the host can route per destination or per app, while `#gateway-status` / `#gateway-local-hint` / `#gateways-empty` stay dim hint lines in the card with a collapsed "how it works" Hint — a one-liner since plan [#102](https://github.com/idchrono/id-network/issues/102) ("Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole explanation lives on Routing → Traffic rules") plus this pick's own apply sentence (the Traffic rules hint is the single owner of the full order) — with one exception since plans [#92](https://github.com/idchrono/id-network/issues/92) / [#101](https://github.com/idchrono/id-network/issues/101): the exit-node target is named **once per screen**, so while the hero prints its `#hero-exit` line — the exported `heroExitLine` rule: connected, not mesh-only, non-empty `gatewayStatusLine`, any target — the card's `#gateway-status` renders nothing, and it keeps its single copy only for what the hero cannot show: idle frames and connected frames whose exit line is empty; a pick persists `ExitNodes.Default` and, while connected, live-selects; in Mesh only the dim `MESH_ONLY_HINT` takes the picker's place in the bar. There is no separate Exit Node card any more (plan exit-node-picker-in-connection-card). The app assignments live in the App rules section of the Routing page's Traffic rules sub-tab, whose first block, under its bar, mirrors this target read-only ("unmatched traffic →", `#exit-default`). The Routing page's app/rule/section-switch/observation/capture controls are enabled in Full tunnel and disabled in Mesh only (the reason stated once in the page-level banner, plan #74), stored values kept), **DNS** (`pages/DnsPage.tsx` → `pages/dns/DnsCard.tsx`, `#page-dns`: the machine-wide DNS egress card on its own tab; since plan [#113](https://github.com/idchrono/id-network/issues/113) the card head carries no title (single-title rule) — its apply badge + save ride the actions line; under mesh-only it stays VISIBLE with an in-card warning — "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections" — instead of hiding, and its controls stay editable; plan [#102](https://github.com/idchrono/id-network/issues/102): the card's subtitle is its ONE explanation ("DNS for foreign names while connected — one machine-wide choice for every profile"), the `#dns-mode` select carries no visible Field label (its accessible name is the `aria-label` "DNS for foreign names") and the DoH provider Field keeps its own label), **Routing** (Traffic rules | DNS observation | Capture sub-tabs above the collapsed local-subnets / advertised-LANs sections — the order flipped by plan #74, which also collapsed the inert-state notice into ONE page-level `#routing-inert` banner — see [SPA architecture](#spa-architecture-webuisrc)), **Firewall** (mesh devices + per-peer or all-nodes access rules; the peers table names each device ONCE — display name with the dns name's part beyond it as a dim mono suffix, the full dns name instead when it is not an extension of the name, a nameless peer just its dns name or the short hex, and no separate "dns name" column since plan [#102](https://github.com/idchrono/id-network/issues/102) (search still matches dns names at the data level); the rule's node cell names its peer once — the peer **name plus** its dim 8-char id suffix (the disambiguator for same-named peers), and a peer with no name **only** the 12-char short hex + `…`, never the same hex printed twice (plan #92); the add-rule modal's "all nodes"
 checkbox sends the `"*"` sentinel and wildcard rows badge as ALL NODES — see [mesh-access](../guides/mesh-access.md);
 plus the **Port forwards** card (`FirewallPage.tsx`): a rules list of one listen port → one `targetIp:port` LAN
 forward each, managed through a `PortForwardModal` with client-side validation mirroring the API's 400 messages —
@@ -495,7 +495,7 @@ width everything is single-column; `style.css` media block). Tablets and phones 
 Canonical UI wordings (plan #74 glossary sweep, pinned by `__tests__/glossary-sweep.test.tsx`): pickers and mirrors read
 **"this device (direct)"** and **"auto (first available)"** (exported once as `utils.ts` `LOCAL_OPTION_LABEL` /
 `AUTO_OPTION_LABEL`), the Routing rules column and every related label say **"exit node"** (never "gateway" as a
-visible word), the group/rule add buttons say **"+ add rule"** (never "+ pattern"), and the token gate's submit reads
+visible word), the section add buttons say **"+ add rule"** / **"+ add app"** (never "+ pattern"), and the token gate's submit reads
 **"Sign in"** (the gate authenticates, it connects nothing — the kit `TokenGate`, so in both SPAs).
 
 ### SPA architecture (`Web/ui/src`)
@@ -606,7 +606,7 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   comma-separated CIDR draft live through `utils.ts` `validateCidrList` — a bad segment is quoted with the server's own LanCidr refusal verbatim
   under the field (`#local-subnets-error` / `#advertised-subnets-error`, the input `input-error` + `aria-invalid`) and the save button stays
   disabled until fixed — clearing stays legal (plan #72);
-  `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` + `AppGroupHeaderRow` + `NewAppGroupModal` + `AddAppModal`, then the Domain rules section `ExitRulesEditor` + `GroupHeaderRow` + `NewGroupModal` — the two header rows are thin adapters over ONE `GroupHeaderRowBase` since plan #92: the rename-on-blur/Enter with its duplicate check, the enable switch, the chevron fold and delete-with-confirm live there once, while each side passes its noun ("group" / "app group"), member noun, `colSpan`, ids, texts and its slot between the gateway select and the delete button (domain: "+ add rule" + ↑/↓; app: the "pick an exit node" / count notes), the store actions staying per-section; each section head has an "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — and every group header row a switch `app-group-enabled-<uid>` / `group-enabled-<uid>` ("enable group <name>"; off → `tr.off` dimmed rows + an "off" badge), all drafts saved by the one bar), `DnsObservationPanel` — without a live `dns` slice in the stats frame (no session) the section is no longer a hidden blank panel but the kit
+  `TrafficRulesPanel` (the Traffic rules sub-tab: its one Save / Discard bar, then `UnmatchedTargetLine` (`div#unmatched-target` with the read-only `#exit-default` mirror of the Connection page target), then the App rules section `AppGroupsEditor` (+ `AddAppModal` pinned per section), then the Domain rules section `ExitRulesEditor` — since plan [#119](https://github.com/idchrono/id-network/issues/119) BOTH tables render static per-exit-node sections through ONE `SectionHeaderRow` (`#domain-section-<gateway>` / `#app-section-<gateway>` — the ids carry the member noun because the two tables share the page): a read-only label ("this device (direct)" for local, "follow the Connection page target" for the bucket kept only where a node per app cannot be picked), the member count, the gateway's own on/off switch (`#domain-section-enabled-<gw>` / `#app-section-enabled-<gw>`, "enable section <label>"; off → `tr.off` dimmed rows + an "off" badge; membership lives in the `domainOff` / `appOff` lists), a chevron fold (all folded by default) and a "+ add rule" / "+ add app" button; no create/rename/delete flows, no gateway selects; each section head keeps its "on" switch — `#app-rules-enabled` / `#domain-rules-enabled`, with `#app-rules-off` / `#domain-rules-off` "off — kept, not applied; switch on and save to apply" while off — all drafts saved by the one bar), `DnsObservationPanel` — without a live `dns` slice in the stats frame (no session) the section is no longer a hidden blank panel but the kit
   `EmptyState` `#dns-obs-empty`, "DNS observation starts with a session — once the tunnel is live, names resolved through the local resolver
   show up here." (plan #72; the populated view is unchanged, its `#dns-obs-inert` hint went with plan #74's single page-level banner), `CaptureTable`). Card heads are unified under one
   `.net-head` pattern (title left, actions right) rendered by the kit `SectionHead` since #66 P4.
@@ -630,39 +630,36 @@ renders, objects compared with `shallowEqual`. A 1 Hz stats frame re-renders the
   exist (≥2 heartbeat samples); the `title` tooltip reads "control-link round trip to the server — measured Ns ago"
   (the sample age). Renders nothing while idle or before the first pong — and since heartbeats fire only after 15 s of
   control silence, a session busy with constant traffic keeps showing the LAST measured value with its age (accepted).
-- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (DNS observation / observe-only capture, auto-update), `next connect` (Routing mode, transport, DNS card, local subnets), `on save` (the Traffic rules working set: app groups, domain groups and rules, and their on/off switches) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
+- **Apply semantics.** Every setting shows WHEN it takes effect as a quiet icon from the kit `ApplyBadge` (`@idnet/ui` since #66 P3; `data-apply` + per-kind classes stay as CSS/test hooks) — one SVG glyph per kind (bolt = live, rotate = next connect, floppy = on save, radio waves = re-registration) whose `title` tooltip explains the timing and whose explicit `aria-label` ("applies: …") keeps the wording for screen readers: `live` (DNS observation / observe-only capture, auto-update), `next connect` (Routing mode, transport, DNS card, local subnets), `on save` (the Traffic rules working set: app assignments, rules, their off-lists and the two section switches) and `next re-registration` (advertised LANs). Saving a next-connect setting while connected
   records a reconnect reason; the `ReconnectBanner` in `App.tsx` — the kit `Banner` strip (`role="status"`) plus the app's reasons and action — then shows "settings changed — reconnect to apply (…)" listing
   the reasons (`DNS`, `local subnets`, `routing mode`, `transport`) under the nav with a **Reconnect** button (`reconnect.ts`: disconnect → wait for idle →
   connect, ~20 s deadline). The `routing mode` reason is derived (`routeModePending`: the live `/api/state.routeMode` vs the
-  mode the next connect would run after the Android fallback for target "this device" without a tunnel app — `nextConnectRouteMode`, which reads the SAVED active app groups — App rules on AND the group on —, so an unsaved draft never raises it), so picking the live mode back clears it; the banner renders only while connected and clears when the next session connects.
+  mode the next connect would run after the Android fallback for target "this device" without a tunnel app — `nextConnectRouteMode`, which reads the SAVED active app sections — App rules on AND the gateway not switched off —, so an unsaved draft never raises it), so picking the live mode back clears it; the banner renders only while connected and clears when the next session connects.
 - **Unsaved traffic rules.** `isTrafficDirty` (memoized) compares the Traffic rules working set with the last loaded/saved
-  snapshot — the domain groups and rules uid-blind (order, patterns, gateways, groups, each group's `enabled`), the app
-  groups by name + gateway + `enabled` in order with their apps as sets, and both section switches; while dirty the Traffic rules bar's `#save-traffic-rules` is highlighted (it is disabled
+  snapshot — the rules uid-blind (content AND order), the app assignments and both off-lists as SETS, and both section switches; while dirty the Traffic rules bar's `#save-traffic-rules` is highlighted (it is disabled
   while nothing is dirty and in Mesh only — in Mesh only the Save reason additionally reads as a visible dim `#save-traffic-rules-reason` line under the bar, plan #74), its **discard** (`#discard-traffic-rules`, confirmed) restores the switches,
-  app groups, domain groups and rules together, `components/UnsavedDot.tsx` puts a `•` ("unsaved traffic rules") on the Routing nav
+  assignments, off-lists and rules together, `components/UnsavedDot.tsx` puts a `•` ("unsaved traffic rules") on the Routing nav
   button and a `beforeunload` guard warns before leaving the page. Since plan #74 the guard covers EVERY routing draft, not just the Traffic rules set: the Local subnets / Advertised LANs / DNS cards register their card-local draft state in the store's `draftDirty` registry (a `draft-dirty` action carrying the "draft differs from stored truth" comparison, kept on every edit / re-sync / save) and `utils.ts` `isAnyRoutingDraftDirty` (= `isTrafficDirty` or any flag) drives the dot and the guard — a DNS-only draft dots the **DNS** nav item instead, and `beforeunload` stays registered in exactly one place (`UnsavedDot`).
   The Save bar's save (`saveTrafficRules`) is the
-  WHOLE-DRAFT `PUT /api/routing { exitNodes: { groups, rules, appGroups? }, appRulesEnabled?,
-  domainRulesEnabled? }`, with `appGroups` only when the groups themselves changed and each section switch only when it
+  WHOLE-DRAFT `PUT /api/routing { exitNodes: { rules, apps?, domainOff?, appOff? }, appRulesEnabled?,
+  domainRulesEnabled? }`, with `apps` / `domainOff` / `appOff` only when those parts changed and each section switch only when it
   differs from the saved value (an App-rules-switch-only save sends `appRulesEnabled` alone) — [route modes](../features/exit-routing/route-modes.md#interface)
   has the toasts and the client-side "needs an exit node or this device" check. The Capture tab's "add selected to rules"
-  has its own **add-only** path since plan #71 — no longer a whole-draft save in disguise: the target group must resolve in
-  the SAVED groups (a draft-only group toasts "is not saved yet — press Save on Traffic rules first"), and the PUT is built
-  from the SAVED snapshot plus the new patterns — no `appGroups`, no section switches (absent = kept server-side) — so a
+  has its own **add-only** path since plan #71 — no longer a whole-draft save in disguise: the picked static section exists
+  by definition (plan [#119](https://github.com/idchrono/id-network/issues/119) — no "group not saved yet" guard any more), and the PUT is built
+  from the SAVED snapshot plus the new patterns — no `apps` / `domainOff` / `appOff`, no section switches (absent = kept server-side) — so a
   pending Traffic-rules draft is neither silently sent nor lost; on success `/api/routing` is re-read and `add-rules-saved`
   dispatched: the snapshot becomes the fresh server truth, the draft keeps every pending edit, and draft rows still without
-  ids take their server-minted ones (matched by pattern + group) so the next full save re-writes them instead of re-minting
+  ids take their server-minted ones (matched by pattern + gateway) so the next full save re-writes them instead of re-minting
   duplicates; a failed PUT keeps the selection for a retry — [domain capture mode](../features/exit-routing/domain-capture-mode.md).
-- **Rules editor.** ↑/↓ reorder rules inside their block and whole groups — the group moves became chevron `IconButton`s with plan #74, accessible names unchanged (the table stays canonical, so top to
-  bottom is still match priority); `hooks/useRoutingCheck.ts` posts the working set to `POST /api/routing/check` 300 ms after
+- **Rules editor.** ↑/↓ reorder rules inside their own section block — chevron `IconButton`s with the plan-#74 look, accessible names unchanged; whole-group moves retired with plan [#119](https://github.com/idchrono/id-network/issues/119) (the swap is a no-op at section edges). The table stays canonical, so top to
+  bottom IS the match priority, across sections too; `hooks/useRoutingCheck.ts` posts the working set (with the draft's
+  `domainOff`) to `POST /api/routing/check` 300 ms after
   the last edit and outlines rows with a server-side pattern error inline (save stays enabled — the PUT remains the
   authority); the "test domain" field (`#exit-test-domain`) shows which rule and gateway would win plus the candidate list.
-  `AddRuleModal` runs the same check on submit, response-gated (plan #72): a pattern equal to an existing draft rule's is refused client-side
-  ("a rule with this pattern already exists"), otherwise the single candidate is dry-run through `POST /api/routing/check` (the picked group
-  rides along, so index 0 IS the candidate) and the first returned `errors[0].message` lands on the `#arr-error` line with the modal open —
-  a clean verdict adds the row exactly as before, while a failing check request (offline, an old server) adds as before too, the PUT staying
-  the authority; `#arr-create` is disabled while the dry run is in flight and the pattern placeholder shows the anchored
-  `(?:^|\.)example\.com$` example.
+  "+ add rule" appends an inline row straight under the section that owns the button (the gateway is inherited — there is
+  no modal to pick it; the debounced check validates the new row like any other, its placeholder shows the anchored
+  `(?:^|\.)example\.com$` example, and an empty pattern reads "enter a pattern").
   The capture table badges families/members already covered by a rule ("ruled") and sorts by last-seen or count.
 - **URL-hash tabs.** The open page is mirrored into `location.hash` as `#/<page>` (`connection`, `dns`, `routing`, `firewall`,
   `statistics`, `updates`, `logs` — `store.ts` `PAGES`/`pageFromHash`/`pageHash`): a reload reopens the same tab, Back/Forward switch
@@ -720,7 +717,7 @@ Since #57 the compact ☰ menu and the compact nav-strip hiding rules are no lon
   hand: the kit table family (`Table`/`Th`/`Tr`/`Td`/`TrSection`) emits `class="rt"`, the roles and the labels itself
   (`ui/Table › Emitted Contract` shows the HTML), and `TrSection` adds the `.rt-section` group band. Each `td` carries `data-label` = its column's header
   text (`""` for header-less action/checkbox columns); compact hides the `thead` visually (kept for assistive tech) and turns
-  each row into a card of "LABEL … value" lines drawn from `data-label`. Group/family header rows (exit-rule groups, capture
+  each row into a card of "LABEL … value" lines drawn from `data-label`. Group/family header rows (exit-node sections, capture
   families) are `tr.rt-section` and render as bold section headings between the cards. Icon-only buttons carry a
   `.btn-label` text twin: screen-reader-only at every width, shown as text in the compact card's `td.row-actions` bar.
   `src/__tests__/responsive-conventions.test.tsx` sweeps every page (and the Routing sub-tabs) with seeded data and
@@ -761,12 +758,13 @@ the sources with Vite. To check a build without touching the tracked bundle, pas
 answers `/api/*` from `demo/fixtures.ts` and streams `/api/events` (one `state` frame, `stats` at 1 Hz, a `log` line every
 5 s). Any non-empty token passes, none gets the real 401 gate; mutations change an in-memory copy that resets on restart.
 `IDNET_UI_DEMO_PLATFORM=linux|android|android9|macos|linux-v1|windows` (default `linux`, `DEMO_PLATFORMS` in `demo/fixtures.ts`)
-picks the host the demo pretends to be, so the Traffic rules sub-tab's capability-gated states can be laid out (the
-fixtures carry one switched-off group of each kind — the "paused" app group and the banking domain group): app groups
-with a node per group (linux, android), without node choice (android9), with bundle ids, CLI tools by path and "this
-device" disabled with its reason (macos: `appLocal: false`, `appPaths: true`), inactive (linux-v1, windows); the demo serves
-`GET /api/apps`, three app groups (one not chosen; on macos a "cli-tools" group with path ids instead of the "this device"
-one) and the server's `exitNodes.appGroups` 400s, plus the host checks (`local` refused where
+picks the host the demo pretends to be, so the Traffic rules sub-tab's capability-gated states can be laid out: apps with a node
+per app (linux, android), apps riding the follow-target bucket (android9), with bundle ids, CLI tools by path and "this
+device" disabled with its reason (macos: `appLocal: false`, `appPaths: true`), inactive (linux-v1, windows). Since plan
+[#119](https://github.com/idchrono/id-network/issues/119) the fixtures seed static sections: rules spread over two online
+gateways, one "local" rule and a block under an OFFLINE gateway kept switched off through `domainOff` / `appOff` (the dimmed
+tail plus one off-section app assignment), a "this device" app assignment (absent on macos); the demo serves
+`GET /api/apps`, and the server's `exitNodes.apps` 400s, plus the host checks (`local` refused where
 `appLocal === false`, path ids refused without `appPaths`).
 Not emulated: the Android native bridge (`/__idnet/*`), self-update, the tunnel itself. `npm run build` and `npm test`
 never load `demo/` (outside `tsc`'s include too), so the bundle carries no demo code.
@@ -818,7 +816,7 @@ server stays a pure relay; the selection is per-client state:
     while a Full session is live, POSTs `/api/gateway/select`.
   - In Mesh only the line is replaced by the dim mesh-only hint.
 - **Routing** — `MeshNode.PickExitPeer()` resolves internet-bound traffic as *preferred* (if set and still alive)
-  → anchored gateway → first available → none. In a Full-tunnel session an app group's node, the matched domain rules and
+  → anchored gateway → first available → none. In a Full-tunnel session an app assignment's gateway, the matched domain rules and
   the advertised LAN subnets come first, per flow and per destination
   ([engine gating](../features/exit-routing/route-modes.md#engine-gating)). `SetPreferredGateway(nodeIdHex?)` changes the preference live, fires
   `GatewaySelectionChanged`, and sends a `SelectGateway` control message to the server — no tunnel teardown.
@@ -833,22 +831,26 @@ server stays a pure relay; the selection is per-client state:
 
 Plan linux-per-app-split-tunnel gave Linux the same app choice Android has; plan full-tunnel-app-domain-rules made it the
 first step of the **Full tunnel** [route mode](../features/exit-routing/route-modes.md#the-rule-order-in-full-tunnel)
-(there is no separate app mode any more); plan traffic-rules-app-groups turned the flat app list into **app groups** — a
-name plus ONE gateway, like the domain groups. The user builds them in the **App rules** section of the Routing page's
-**Traffic rules** sub-tab (`#/routing`: "+ new group", "+ add app" opens a searchable picker over `/api/apps` with a
-group select; one Save together with the domain rules). They are stored in `routing.json` `ExitNodes.AppGroups`
-([routing settings](../features/exit-routing/routing-settings.md)). In
-a Full-tunnel session the **new connections** of a group's apps take the group's way — even to a domain whose rule says
+(there is no separate app mode any more); plan traffic-rules-app-groups turned the flat app list into named groups, and
+plan [#119](https://github.com/idchrono/id-network/issues/119) flattened them again into **static per-exit-node sections** —
+each app simply belongs to one gateway's section (an exit node, "this device", and on hosts that cannot pick a node per app
+also the follow-the-target bucket). The user manages them in the **App rules** section of the Routing page's
+**Traffic rules** sub-tab (`#/routing`: each section header has "+ add app", opening a searchable picker over `/api/apps`
+pinned to that section; one Save together with the domain rules). They are stored in `routing.json` `ExitNodes.Apps`
+(+ `AppGroupsOff`) ([routing settings](../features/exit-routing/routing-settings.md)). In
+a Full-tunnel session the **new connections** of an assigned app take its section's way — even to a domain whose rule says
 otherwise, and whatever the unmatched-traffic target:
-- a group with an **exit node** → through the tunnel to that node (the SNAT port-range slot below tells the engine which);
-  while the node is offline the domain rules › the picked target › auto decide;
-- a **"this device"** group → straight out of the physical interface, while the mesh and the advertised LANs stay reachable;
-- a **not-chosen** group (`""`) → through the tunnel, via the domain rules › the picked target › auto.
+- an app in an **exit node** section → through the tunnel to that node (the SNAT port-range slot below tells the engine
+  which); while the node is offline the domain rules › the picked target › auto decide;
+- an app in the **"this device"** section → straight out of the physical interface, while the mesh and the advertised LANs
+  stay reachable;
+- an app in the **follow-target** bucket (only where a node per app cannot be picked) → through the tunnel, via the domain
+  rules › the picked target › auto.
 
 Every other app follows the domain rules and then the target.
-- With no app in any group no app rule is installed; routing is exactly the domain rules + target.
-- Mesh-only and exit-node sessions keep the groups but ignore them, and the client emits exactly the non-app commands.
-  Nothing moves processes between cgroups. The client tags the connections of the grouped apps' **systemd scopes** with
+- With no app assigned anywhere no app rule is installed; routing is exactly the domain rules + target.
+- Mesh-only and exit-node sessions keep the assignments but ignore them, and the client emits exactly the non-app commands.
+  Nothing moves processes between cgroups. The client tags the connections of the assigned apps' **systemd scopes** with
   iptables' `-m cgroup --path` and routes the marks.
 
 **Capability.** `LinuxPlatform` implements `IAppSplitTunnel` and `IAppFlowGateways` (`HostCapabilities.cs`) next to
@@ -879,7 +881,7 @@ The desktop-id is the stored identity (`/api/apps` `package`).
 **Session mode** (fixed per session). Both bases — `SetupFullTunnel` (TUN, target auto/node) and `SetupLocalExitBase`
 (LOCAL, target "this device") — start with `BeginAppSession`, which reads the app routes fresh through
 `IAppSplitTunnel.AppRoutesProvider`. `ClientHost` wires that provider to `DesktopApp.SessionAppRoutes`, which returns the
-groups' routes — the tunnel apps with their group's node id (or `""`), and the "this device" apps — only while the LIVE
+routes — the tunnel apps with their gateway node id (or `""` for the follow-target bucket), and the "this device" apps — only while the LIVE
 session's effective route mode is Full tunnel (not exit-node), and `AppRoutes.Empty` otherwise. A stored mode switch
 mid-session therefore never flips a live session.
 - **App mode** needs a Full-tunnel session whose routes name at least one app — through the tunnel OR on this device — on a
@@ -887,7 +889,7 @@ mid-session therefore never flips a live session.
   `app groups ON: N apps through the tunnel (ids) · M apps on this device (ids) — only their new connections follow their group`,
   and `ClientHost`'s connect note (logged right after the engine's `connect:` line) counts the apps per gateway:
   `app groups: 2 apps via node <id>, 1 app via the Connection page target (no node chosen) · 1 app on this device`.
-- On an unsupported host the platform ignores the groups with a warning
+- On an unsupported host the platform ignores the app routes with a warning
   (`app groups ignored: <reason> — every app is routed this session`).
 - App mode needs the overlay IP (the SNAT source). Without it the setup throws before installing anything, and the Engine keeps
   the tunnel mesh-only, as it does for any setup failure.
@@ -906,7 +908,7 @@ mid-session therefore never flips a live session.
 - MeshOnly and exit-node sessions never reach these paths. `AnnounceConnect` runs before the session exists, so the
   provider answers from the stored mode. It logs one line,
   `app groups ignored: N apps in app groups, but a mesh-only|exit-node session never routes this host's own internet traffic by app`,
-  when the groups name apps but the session cannot use them.
+  when the assignments name apps but the session cannot use them.
 
 Chains (all from `NetConfig`, created only in app mode; marks next to idnet's own socket mark `0x4944`: tunnel slot k →
 `0x4945 | k << 16`, slot 0 = `Rt.AppMark` `0x4945`; "this device" → `Rt.AppLocalMark` `0x4946`):
@@ -914,14 +916,14 @@ Chains (all from `NetConfig`, created only in app mode; marks next to idnet's ow
 | table / hook | chain | rules |
 |---|---|---|
 | mangle `OUTPUT` (inserted at position 1, check-then-insert) | `IDNETAPP` | `-m mark ! --mark 0 -j RETURN` (idnet's own SO_MARK sockets are never re-marked) → `-p tcp ! --syn -m conntrack --ctstate NEW -j RETURN` (a flow conntrack only picks up mid-stream is never re-tagged and broken) → `-j IDNETAPPS` → ten exact restores `-m connmark --mark V -j MARK --set-mark V`, one per value (the nine slot marks + `0x4946`; every packet of a tagged connection) — never a bare `--restore-mark`, which would clobber `0x4944` |
-| (sub-chain) | `IDNETAPPS` | one rule per running scope an app group routes: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark <its group's mark>` — only NEW connections are tagged |
+| (sub-chain) | `IDNETAPPS` | one rule per running scope an assigned app routes: `-m conntrack --ctstate NEW -m cgroup --path <path> -j CONNMARK --set-mark <its gateway's mark>` — only NEW connections are tagged |
 | nat `POSTROUTING` (inserted at position 1 — an exit node's `-g IDNET` would make an appended jump unreachable) | `IDNETAPPNAT` | static for the session: per slot k `-o <tun> -p tcp -m mark --mark <slot k mark> -j SNAT --to-source <overlay IP>:<range k>` and its `-p udp` twin; `-o <tun> -m mark --mark 0x4945/0xffff -j SNAT --to-source <overlay IP>` (a tunnel app's other protocols — port ranges need tcp / udp); the non-app catch-all `-o <tun> -p tcp` (and `-p udp`) `-m mark --mark 0 ! -d 100.64.0.0/10 -j SNAT --to-source <overlay IP>:1024-8191`; `! -o <tun> -s <overlay IP> ! -d <overlay IP> -m mark --mark 0x4946 -j MASQUERADE` |
 | ip6tables filter `OUTPUT` | `IDNETAPP6` | per TUNNEL-app scope `-p tcp … -j REJECT --reject-with tcp-reset`, then `-j REJECT` for the rest — "this device" scopes are left out (their IPv6 follows the base, like non-app traffic) |
 | sysctl | — | `net.ipv4.conf.<tun>.rp_filter=2` (replies to the SNATed source arrive on the TUN) |
 
 - **Why SNAT.** A socket's first route lookup runs unmarked (the cgroup mark comes later, in mangle OUTPUT), so a rerouted
   tunnel-app socket keeps the physical source and must be rewritten to the overlay IP — into its slot's port range, which
-  is how the group's node reaches the engine. Non-app connections are confined to range 0, or their ephemeral ports would
+  is how the app's node reaches the engine. Non-app connections are confined to range 0, or their ephemeral ports would
   be mistaken for an app slot (mesh traffic keeps its ports). The MASQUERADE is the mirror case: where the unmarked lookup
   said "tunnel" (the TUN base's catch-all, a LOCAL-base into-tunnel /32), a "this device" socket took the overlay IP as
   its source, and the re-route out the physical interface needs that interface's own address (loopback to our own overlay
@@ -951,8 +953,8 @@ the into-tunnel rules. The overlay subnet route stays in `main`, so mesh peers s
 apps included; their advertised-LAN rules follow the directory live (`IClientPlatform.AdvertisedSubnetsChanged`, either
 base — [LAN access](../features/exit-routing/lan-subnet-access.md)).
 
-**Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units an app group
-routes, each with its group's mark".
+**Scope watcher** (`LinuxAppScopeWatcher`). It keeps `IDNETAPPS` / `IDNETAPP6` equal to "running app units an app assignment
+routes, each with its gateway's mark".
 - It scans every `/sys/fs/cgroup/user.slice/user-*.slice/user@*.service/` subtree, descending through slices, so `app.slice`
   and nested slices are covered.
 - `AppScopeName.TryParse` maps a unit name to a desktop-id. It knows the XDG convention
@@ -974,12 +976,14 @@ routes, each with its group's mark".
   - Empty paths are dropped, because `--path ""` would match the root cgroup, i.e. every process. Paths with control characters are dropped too.
 
 **Apply rules.**
-- Turning app groups on or off (any app in any ACTIVE group ↔ none) takes effect at the **next connect**, as on Android and
-  like every route-mode change. Plan traffic-rules-switches: only active groups count — the App rules section on AND the
-  group on (`RoutingSettings.ActiveAppGroups`, read by `SessionAppRoutes`) —, so switching App rules or a group off is
-  the same as removing its apps: live when other active groups remain, next connect when it was the last one.
-- Changing them during a Full-tunnel session with app mode on — an app added or removed, a group's gateway, a group
-  created or deleted — applies **live** to the affected apps' new connections, within ~5 s (the safety rescan; no settings
+- Turning app rules on or off (any app in any ACTIVE section ↔ none) takes effect at the **next connect**, as on Android and
+  like every route-mode change. Plan traffic-rules-switches: only active sections count — the App rules section on AND the
+  gateway not switched off (`RoutingSettings.ActiveAppGroups`, read by `SessionAppRoutes`; the C# name kept through plan
+  [#119](https://github.com/idchrono/id-network/issues/119)) —, so switching App rules or a section off is
+  the same as removing its apps: live when other active sections remain, next connect when it was the last one.
+- Changing them during a Full-tunnel session with app mode on — an app added or removed, an app moved to another gateway
+  (a remove + an add — sections are static and cannot be created or deleted since plan #119) — applies **live** to the
+  affected apps' new connections, within ~5 s (the safety rescan; no settings
   event reaches the platform layer). Removing every app mid-session leaves app mode on with no marked scopes until the next
   connect.
 - Already-open connections are never moved either way: tagging is NEW-only, and a tagged flow keeps its connmark — its old
@@ -1007,7 +1011,7 @@ routes, each with its group's mark".
 - It runs `systemd-run --user --scope --quiet --unit=app-idnet-<escaped id>-<8 hex>.scope -- <cmd>`, so the watcher
   recognises the scope. The id is systemd-escaped (`-` → `\x2d`; `/` → `\x2f` so it round-trips). The app's exit code is passed through.
 - It fails clearly when `XDG_RUNTIME_DIR` is unset, when no user manager is reachable, or when `systemd-run` is missing.
-- A launched app is routed if and only if its id is in an app group.
+- A launched app is routed if and only if its id is assigned to a gateway.
 
 **Limits.**
 - **Race window at app start.** Connections opened between scope creation and rule insertion stay direct. That is usually
@@ -1017,15 +1021,15 @@ routes, each with its group's mark".
 - **cgroup v1 / hybrid** hosts are unsupported.
 - **IPv6** of the tunnel apps is rejected so they fall back to IPv4 at once (the tunnel is IPv4). Other apps' IPv6 —
   "this device" apps included — is untouched.
-- **Only TCP/UDP carries a node.** A node group's ICMP and other protocols enter the tunnel without a slot and follow the
+- **Only TCP/UDP carries a node.** A tunnel-assigned app's ICMP and other protocols enter the tunnel without a slot and follow the
   domain rules › picked target › auto; the fragments of a pinned UDP datagram follow its first fragment.
 - **Ports.** During an app session every new non-app TCP/UDP connection leaving through the TUN gets a source port in
   1024–8191 (7 168 concurrent connections per destination address / port / protocol); a slot reused after more than 8
   nodes in one session re-points its surviving connections.
-- **DNS is not per-app.** The grouped apps' lookups follow the session's [DNS mode](#dns-two-client-modes) like everyone else's.
+- **DNS is not per-app.** The assigned apps' lookups follow the session's [DNS mode](#dns-two-client-modes) like everyone else's.
 - Verified so far in WSL (Ubuntu 24.04, nft and legacy backends) with `systemd-run` scopes for the original single-mark
   design. Still to check on a desktop host at deployment time: real GNOME/KDE/Flatpak/Snap unit names, the exit node
-  accepting the SNATed source, each group's exit IP, "this device" apps (host IP, MASQUERADE, the host's default
+  accepting the SNATed source, each node's exit IP, "this device" apps (host IP, MASQUERADE, the host's default
   `rp_filter`, mesh and advertised LANs reachable), open connections staying on their old node, large UDP datagrams of a
   pinned app, and a clean `ip rule` / iptables state after disconnect and after `kill -9` + `cleanup-routing`.
 

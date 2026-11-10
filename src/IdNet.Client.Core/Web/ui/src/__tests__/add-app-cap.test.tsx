@@ -1,12 +1,15 @@
 // Plan #74 AC 9 — the "+ add app" picker's render cap, driven through the real App with a realistic 500-app inventory
-// (the audit measured ~1500 rendered <Button>s per keystroke on a full host). Pinned here:
+// (the audit measured ~1500 rendered <Button>s per keystroke on a full host). Since plan static-exit-node-groups the picker has no
+// group picker at all: it opens from ONE static section header ("+ add app" = #add-app-<gateway>) and every pick joins that section.
+// Pinned here:
+// - the modal opens pinned to the section that opened it (its label is in the title and in the note);
 // - an empty query renders AT MOST the cap (200) pick buttons plus the dim tail line "…and N more — refine the search";
 // - the cap is on RENDER only: a query that narrows below it renders EVERY match, including apps sitting beyond the cap
 //   in the inventory (the server-of-truth list is filtered whole before slicing);
-// - a pick still adds to the draft ("added — press Save", the member row appears, nothing is PUT), as before.
+// - a pick still adds to the draft ("added — press Save", the member row appears under its section, nothing is PUT), as before.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderAuthed, stubServer } from "./fakeServer";
+import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
   cleanup();
@@ -25,10 +28,11 @@ const ZEBRAS = [
   { label: "Zebra Three", package: "com.animal.zebra3.desktop" },
 ];
 const INVENTORY = [...FILLERS, ...ZEBRAS];
+// Nothing assigned yet, so all 500 apps are candidates — the cap line then names exactly the 300 the query hides.
 const ROUTING = {
   localSubnets: [],
   routeMode: "full",
-  exitNodes: { default: "", groups: [], rules: [], appGroups: [{ name: "Work", gateway: "gw1", apps: [] }] },
+  exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] },
 };
 
 const dialog = () => document.querySelector('[role="dialog"]');
@@ -42,14 +46,22 @@ async function openAddApp() {
   });
   history.replaceState(null, "", "/#/routing");
   const { view } = await renderAuthed();
+  await settle();
   const c = view.container;
-  act(() => (c.querySelector("#add-app") as HTMLButtonElement).click());
+  act(() => (c.querySelector("#add-app-gw1") as HTMLButtonElement).click()); // the frankfurt section's own "+ add app"
   const dlg = dialog()!;
   const picks = () => [...dlg.querySelectorAll("[id^='add-app-pick-']")];
   return { c, dlg, fetchMock, picks };
 }
 
 describe("AddAppModal render cap (plan #74)", () => {
+  it("opens pinned to the section whose header was clicked — its label in the title, no group picker", async () => {
+    const { dlg } = await openAddApp();
+    expect(dlg.textContent).toContain("Add an app — frankfurt");
+    expect(dlg.querySelector("#add-app-group")).toBeNull(); // plan static-exit-node-groups: the picker is gone, the section is already picked
+    expect(dlg.querySelector("#add-app-search")).not.toBeNull();
+  });
+
   it("500 apps, empty query: 200 pick buttons + the '…and 300 more — refine the search' tail line; nothing beyond the cap is rendered", async () => {
     const { dlg, picks } = await openAddApp();
     expect(picks()).toHaveLength(200);
@@ -68,14 +80,19 @@ describe("AddAppModal render cap (plan #74)", () => {
     expect(dlg.querySelector("#add-app-empty")!.textContent).toBe("no app matches the search");
   });
 
-  it("a pick found past the cap by the query still adds to the draft — 'added — press Save', the member lands in the group, nothing is PUT", async () => {
+  it("a pick found past the cap by the query still adds to the draft — 'added — press Save', the member lands in that section, nothing is PUT", async () => {
     const { c, dlg, fetchMock } = await openAddApp();
     fireEvent.change(dlg.querySelector("#add-app-search")!, { target: { value: "zebra" } });
     act(() => (dlg.querySelector('[id="add-app-pick-com.animal.zebra3.desktop"]') as HTMLButtonElement).click());
-    expect(dlg.querySelector("#add-app-added")!.textContent).toBe("Zebra Three added to “Work” — press Save to keep it");
+    expect(dlg.querySelector("#add-app-added")!.textContent).toBe("Zebra Three added to “frankfurt” — press Save to keep it");
     act(() => (dlg.querySelector("#add-app-close") as HTMLButtonElement).click());
     expect(dialog()).toBeNull();
-    expect(c.querySelector("#app-groups tr[data-app='com.animal.zebra3.desktop']")).not.toBeNull(); // the group unfolded to show it
+    const member = c.querySelector("#app-groups tr[data-app='com.animal.zebra3.desktop']")!; // the section unfolded to show it
+    expect(member).not.toBeNull();
+    expect(member.textContent).toContain("Zebra Three"); // label + id, not the bare package
+    // its own header row is the one directly above every member of that section
+    expect(member.previousElementSibling!.id).toBe("app-section-gw1");
+    expect(document.getElementById("app-remove-com.animal.zebra3.desktop")!.getAttribute("title")).toBe("remove Zebra Three from the frankfurt section");
     expect(puts(fetchMock)).toEqual([]); // a draft — nothing sent
   });
 });

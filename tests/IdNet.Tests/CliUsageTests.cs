@@ -8,7 +8,7 @@ namespace IdNet.Tests;
 
 /// <summary>Plan manage-running-client task 01 — the <c>-h</c> command table of <see cref="CliUsage"/> is honest:
 /// every dispatched command is listed with its real subverbs and required flags (<c>port-forwards list|add|remove</c>,
-/// <c>exit-rules add</c> requires <c>--group</c>, access-rules documents the <c>*</c> wildcard and its outranking),
+/// <c>exit-rules add</c> names its static section by positional <c>&lt;nodeId&gt;</c> (no <c>--group</c> — plan static-exit-node-groups), access-rules documents the <c>*</c> wildcard and its outranking),
 /// removed route modes are gone, the new one-shot session commands appear with the status-echo vs doctor-suite
 /// distinction, token acquisition reads flag/env/token-file, and the Linux-only <c>run</c> row is toggled per
 /// platform. The pinned table is then printed for real through <see cref="ClientHost.RunAsync"/> with the
@@ -34,13 +34,14 @@ public class CliUsageTests
     }
 
     [Fact]
-    public void Usage_Shows_The_Required_Group_On_Every_ExitRules_Add()
+    public void Usage_Shows_The_Static_Section_On_Every_ExitRules_Add()
     {
-        // ExitRulesCommand refuses without --group on `add` and on `add-from-capture`; the table must show it, not hide it.
+        // Plan static-exit-node-groups: the positional nodeId IS the section — the table shows no --group anywhere.
         var block = Block("exit-rules");
 
-        Assert.Contains("add <nodeId> --pattern '…' --group <name>", block);
-        Assert.Contains("add-from-capture <nodeId> --group <name>", block);
+        Assert.Contains("add <nodeId> --pattern '…'", block);
+        Assert.Contains("add-from-capture <nodeId> [--all|--domain a,b]", block);
+        Assert.DoesNotContain("--group", block);
     }
 
     [Fact]
@@ -141,7 +142,6 @@ public class CliUsageTests
         Assert.Equal(0, code);
         Assert.Contains(Usage, @out); // the whole table, header to footer
         Assert.Contains("port-forwards", @out);
-        Assert.Contains("--group <name>", @out);
         Assert.Contains("Needs root or CAP_NET_ADMIN", @out); // Options + footer survive the rebuild
     }
 

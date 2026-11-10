@@ -186,7 +186,7 @@ describe("hash routing", () => {
   it("an old #/routing/apps link opens Traffic rules, rewritten IN PLACE to the bare #/routing (and fetches /api/apps on a capable host)", async () => {
     const fetchMock = stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true } },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [], appGroups: [{ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] }] } },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [], apps: [{ app: "firefox.desktop", gateway: "local" }], domainOff: [], appOff: [] } },
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
     });
     history.replaceState(null, "", "/#/routing/apps");
@@ -196,7 +196,7 @@ describe("hash routing", () => {
     expect(history.length).toBe(entries); // …replaced, not pushed: no dead Back step onto the same view
     const rules = view.container.querySelector('[data-routing-panel="rules"]')!;
     expect(rules.classList.contains("hidden")).toBe(false);
-    act(() => (rules.querySelector('#app-groups tr[data-app-group="Browsers"] button[aria-expanded]') as HTMLButtonElement).click());
+    act(() => (rules.querySelector("#app-section-local button[aria-expanded]") as HTMLButtonElement).click());
     await waitFor(() => expect(rules.querySelector('#app-groups tr[data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
   });
@@ -264,7 +264,7 @@ describe("accessibility sweep", () => {
     stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true, appPaths: true } }, // apps: true → the app groups editor and its modals join the sweep; appPaths (plan macos-app-groups) → the add-app modal's "add by path" input too
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }, { label: "VLC", package: "vlc.desktop" }] },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }], appGroups: [{ name: "Browsers", gateway: "gw1", apps: ["firefox.desktop"] }] } },
+      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [{ app: "firefox.desktop", gateway: "gw1" }], domainOff: [], appOff: [] } },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });
@@ -278,16 +278,16 @@ describe("accessibility sweep", () => {
     await settle();
     // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G and the app
     // group first
-    act(() => (root.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
-    act(() => (root.querySelector('#app-groups tr.er-group button[aria-expanded]') as HTMLButtonElement).click());
+    act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
+    act(() => (root.querySelector("#app-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
     expect(root.querySelectorAll("#app-groups tr[data-app]").length).toBe(1);
-    expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(1);
+    expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(2); // the static sections: "this device (direct)" + gw1
     expect(root.querySelectorAll("#capture-table .cap-check").length).toBe(1);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ['#profiles button[aria-label="edit"]', "#import-cfg", "#add-access-rule", "#new-group", "#add-rule", "#new-app-group", "#add-app"]) { // the profile row's edit = the rename modal (plan import-only-profiles: its one input is the name); #add-rule = the exit-rules modal — its group pick + pattern input must be labelled too; #new-app-group / #add-app = the app groups modals (name + gateway; group pick + search box)
+    for (const opener of ['#profiles button[aria-label="edit"]', "#import-cfg", "#add-access-rule"]) { // the profile row's edit = the rename modal (plan import-only-profiles: its one input is the name). The group/add modals retired with plan static-exit-node-groups — the only modal left on Traffic rules is add-app, opened from a section header and covered by app-groups.test.tsx
       act(() => (root.querySelector(opener) as HTMLButtonElement).click());
       const dlg = document.querySelector('[role="dialog"]')!;
       expect(dlg).not.toBeNull();
