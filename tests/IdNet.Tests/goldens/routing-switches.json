@@ -16,43 +16,28 @@
     "dnsMode": "system",
     "dohProvider": "cloudflare",
     "exitNodes": {
-      "groups": [
-        {
-          "name": "On",
-          "gateway": "gw-1",
-          "enabled": true
-        },
-        {
-          "name": "Off",
-          "gateway": "gw-2",
-          "enabled": false
-        }
-      ],
       "rules": [
         {
           "id": "@id@",
           "pattern": "a[.]",
-          "gateway": "gw-2",
-          "group": "Off"
+          "gateway": "gw-2"
         }
       ],
-      "appGroups": [
+      "apps": [
         {
-          "name": "Work",
-          "gateway": "node-a",
-          "apps": [
-            "firefox"
-          ],
-          "enabled": false
+          "app": "firefox",
+          "gateway": "node-a"
         },
         {
-          "name": "Play",
-          "gateway": "node-b",
-          "apps": [
-            "steam"
-          ],
-          "enabled": true
+          "app": "steam",
+          "gateway": "node-b"
         }
+      ],
+      "domainOff": [
+        "gw-2"
+      ],
+      "appOff": [
+        "node-a"
       ]
     }
   }

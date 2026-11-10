@@ -148,7 +148,7 @@ public interface IClientPlatform
 
     /// <summary>This host's canonical form of an app id (plan macos-app-groups — macOS resolves an executable path with
     /// <c>realpath</c>, so a symlinked tool and its target are one app). Called for every (trimmed, non-empty) app id of an incoming
-    /// <c>exitNodes.appGroups</c> PUT before anything is written: the returned <c>Id</c> is what is stored (and what duplicates are
+    /// <c>exitNodes.apps</c> PUT before anything is written: the returned <c>Id</c> is what is stored (and what duplicates are
     /// detected on); a non-null <c>Error</c> is the PUT's 400 message and nothing is saved. Default: the id unchanged.</summary>
     (string? Id, string? Error) NormalizeAppId(string id) => (id, null);
 

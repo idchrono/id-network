@@ -8,7 +8,7 @@ import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
 import { downloadBlob, isNativeMode } from "../../transport";
-import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
+import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, domainSectionIds, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
 
 const ruledBadge = <Badge title="a rule with exactly this pattern is already in the table above">ruled</Badge>;
@@ -33,8 +33,8 @@ export default function CaptureTable() {
       routeMode: x.routeMode,
       platform: x.st.platform,
       observeDns: x.observeDns,
-      exitGroups: x.exitGroups,
-      exitRules: x.exitRules, // the "ruled" badge — an edit re-renders this table, a stats frame does not
+      exitRules: x.exitRules, // the "ruled" badge + the target sections — an edit re-renders this table, a stats frame does not
+      domainOff: x.domainOff, // plan static-exit-node-groups: an off-listed gateway keeps its section here too
       capturedDomains: x.capturedDomains,
       captureSelected: x.captureSelected,
       captureGroupSelected: x.captureGroupSelected,
@@ -44,7 +44,7 @@ export default function CaptureTable() {
 
   // Capture section local UI state — survives polls and page switches (the page stays mounted, just .hidden).
   const [filter, setFilter] = useState("");
-  const [capGroup, setCapGroup] = useState("");
+  const [capTarget, setCapTarget] = useState("");
   const [sort, setSort] = useState<CaptureSort>(loadSort);
   const pickSort = (v: CaptureSort) => {
     setSort(v);
@@ -54,16 +54,14 @@ export default function CaptureTable() {
   const gateways = s.gateways || [];
   const inert = routingInertHint(s.routeMode, s.platform) !== null; // plan full-tunnel-app-domain-rules: observation and capture-adds act in Full tunnel, not in Mesh only (plan #74: the why is the page-level #routing-inert banner)
 
-  // The target is always an EXISTING group now (a group implies its own gateway — there is no separate picker): a deleted or
-  // renamed pick must not linger, and with nothing valid picked the selector falls back to the FIRST group, like the old
-  // uncontrolled select auto-showed its first option. Zero groups → the picker is replaced by the "create a group in Domain
-  // rules →" control and "add selected" is disabled; App's "create a group first" toast guard stays as the stale-pick backstop.
+  // The target is a STATIC section now (plan static-exit-node-groups): one option per exit node (domainSectionIds — the same order the
+  // Domain rules table shows), every one of them always exists, so the pick can only go stale against the live advertisement: an
+  // offline-kept pick stays selectable, a plain "" (nothing picked yet) falls back to the first section, like the old uncontrolled
+  // select auto-showed its first option.
+  const sections = useMemo(() => domainSectionIds(s.gateways, s.exitRules, s.domainOff), [s.gateways, s.exitRules, s.domainOff]);
   useEffect(() => {
-    if (!capGroup || !s.exitGroups.some((g) => g.name === capGroup)) setCapGroup(s.exitGroups[0]?.name ?? "");
-  }, [capGroup, s.exitGroups]);
-
-  // the picked group's gateway for the "→ …" note next to the picker (its rules all leave through it)
-  const targetGroup = capGroup ? s.exitGroups.find((g) => g.name === capGroup) : undefined;
+    if (!capTarget || !sections.includes(capTarget)) setCapTarget(sections[0] ?? "");
+  }, [capTarget, sections]);
 
   const clearCaptured = async () => {
     try {
@@ -229,37 +227,23 @@ export default function CaptureTable() {
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
         </Select>
-        {/* existing groups only — every rule belongs to a group, and the picked group's gateway applies to every new row.
-            Zero groups: there is nothing to pick, so the select and its gateway note give way to a control that walks the
-            user to Domain rules (plan #74) — dispatched through the store's own sub-tab path, exactly the NavBar's onSelect */}
-        {s.exitGroups.length > 0 ? (
-          <>
-            <Select id="capture-group" aria-label="target rule group" title="target rule group for the new rules (its exit-node applies)" value={capGroup} onChange={(e) => setCapGroup(e.target.value)}>
-              {s.exitGroups.map((g) => (
-                <option key={g.uid} value={g.name}>
-                  {g.name}
-                </option>
-              ))}
-            </Select>
-            <span id="capture-target-note" className={"dim mono" + (targetGroup ? "" : " hidden")}>
-              {targetGroup ? `→ ${gatewayLabel(targetGroup.gateway, gateways)}` : ""}
-            </span>
-          </>
-        ) : (
-          <Button
-            id="capture-create-group"
-            variant="ghost"
-            title="until the first group exists there is nowhere to add a rule — opens Traffic rules, where groups are made"
-            onClick={() => d({ type: "page", page: "routing", routingSub: "rules" })}
-          >
-            create a group in Domain rules →
-          </Button>
-        )}
+        {/* one option per static exit-node section (plan static-exit-node-groups) — the picked gateway applies to every new rule,
+            exactly like the Domain rules table's sections; there is nothing to create first */}
+        <Select id="capture-target" aria-label="target exit node for the new rules" title="the exit node the new rules route through" value={capTarget} onChange={(e) => setCapTarget(e.target.value)}>
+          {sections.map((id) => (
+            <option key={id} value={id}>
+              {gatewayLabel(id, gateways)}
+            </option>
+          ))}
+        </Select>
+        <span id="capture-target-note" className="dim mono">
+          → {gatewayLabel(capTarget, gateways)}
+        </span>
         <Button
           id="capture-add"
           variant="primary"
-          disabled={inert || s.exitGroups.length === 0} // it writes + saves rules — inert in Mesh only (plan full-tunnel-app-domain-rules); zero groups → nothing to add to, the button itself says so (App's "create a group first" toast stays as the stale-pick backstop)
-          onClick={() => void addSelectedToRules({ groupName: capGroup })}
+          disabled={inert || !capTarget} // it writes + saves rules — inert in Mesh only (plan full-tunnel-app-domain-rules)
+          onClick={() => void addSelectedToRules({ gateway: capTarget })}
         >
           add selected to rules
         </Button>

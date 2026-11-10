@@ -3,10 +3,10 @@ using IdNet.Client.Tunnel;
 
 namespace IdNet.Client.Cli;
 
-/// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed. Also owns observe-only capture (plan exit-node-domain-capture): <c>observe on|off</c> flips the flag that lets DNS observation run with zero rules, and <c>add-from-capture</c> turns a captured round into bulk rules in one validate+persist pass. Plan traffic-rules-switches: <c>on|off</c> (aliases <c>enable|disable</c>) set the Domain rules section switch, and <c>list</c> shows it plus every switched-off group.</summary>
+/// <summary>The one-shot <c>exit-rules</c> command (plan exit-node-domain-rules): manages the per-domain exit-node rules and default in the shared routing file directly — a running instance hot-reloads it through its FileSystemWatcher within ~150 ms, so no reconnect is needed. Also owns observe-only capture (plan exit-node-domain-capture): <c>observe on|off</c> flips the flag that lets DNS observation run with zero rules, and <c>add-from-capture</c> turns a captured round into bulk rules in one validate+persist pass. Plan traffic-rules-switches: <c>on|off</c> (aliases <c>enable|disable</c>) set the Domain rules section switch, and <c>list</c> shows it. Plan static-exit-node-groups: there are no group entities anymore — the positional <c>&lt;nodeId&gt;</c> IS the static per-exit-node section a rule joins, so <c>add</c>/<c>add-from-capture</c> take no <c>--group</c> and <c>list</c> shows no group table.</summary>
 internal static class ExitRulesCommand
 {
-    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' --group <name> [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | on|off (alias enable|disable) | observe on|off | add-from-capture <nodeId> --group <name> [--all|--domain a,b]";
+    private const string Usage = "usage: {binary} exit-rules list | add <nodeId> --pattern '…' [--before ruleId] | remove <ruleId|pattern> | default set <nodeId>|clear | on|off (alias enable|disable) | observe on|off | add-from-capture <nodeId> [--all|--domain a,b]";
 
     public static int Run(string[] args, string binary, string? routingPath = null) // routingPath: tests redirect; null = the default shared file
     {
@@ -24,46 +24,46 @@ internal static class ExitRulesCommand
                         Console.WriteLine($"(not applied — route mode is {store.RouteMode.ToWire()}; the settings below are kept, 'route-mode full' applies them)");
                     }
 
-                    // Plan traffic-rules-switches: the Domain rules section switch, then every group with its own switch — an off one is kept, not applied.
+                    // Plan traffic-rules-switches: the Domain rules section switch — off keeps every rule, but applies none.
                     Console.WriteLine($"domain rules: {(store.DomainRulesEnabled ? "on" : "(off — kept, not applied; 'exit-rules on' applies them)")}");
                     Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
-                    var groups = store.ExitGroups;
-                    if (groups.Count > 0)
+
+                    // Plan static-exit-node-groups: the sections whose rules are switched off — marked on their rows, listed when they hold none.
+                    var off = store.DomainGroupsOff;
+                    var rules = store.ExitRules;
+                    var silentOff = off.Where(g => !rules.Any(r => r.Gateway == g)).ToArray();
+                    if (silentOff.Length > 0)
                     {
-                        CliOutput.PrintTable(new[] { "GROUP", "GATEWAY" }, groups.Select(g => new[] { GroupLabel(g), g.Gateway }).ToArray());
+                        Console.WriteLine($"sections off: {string.Join(", ", silentOff.Select(g => g.Length > 0 ? g : "(follow target)"))}");
                     }
 
-                    var rules = store.ExitRules;
                     if (rules.Count == 0) { Console.WriteLine("no rules — all traffic uses the default."); return 0; }
-                    // A rule of a switched-off group carries the group's "(off)". Every stored rule has a group (the store drops group-less rows at load).
-                    CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY", "GROUP" },
-                        rules.Select(r => new[] { r.Id[..8], r.Pattern, r.Gateway, RuleGroupLabel(groups, r.Group ?? "") }).ToArray());
+                    CliOutput.PrintTable(new[] { "ID", "PATTERN", "GATEWAY" },
+                        rules.Select(r => new[] { r.Id[..8], r.Pattern, off.Contains(r.Gateway, StringComparer.Ordinal) ? $"{r.Gateway} (off)" : r.Gateway }).ToArray());
                     return 0;
                 }
 
             case "add":
                 {
                     if (args.Length < 3) { Console.Error.WriteLine(Usage.Replace("{binary}", binary)); return 2; }
-                    string? pattern = null, beforeId = null, group = null;
+                    string? pattern = null, beforeId = null;
                     for (var i = 3; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
                             case "--pattern" when ++i < args.Length: pattern = args[i]; break;
-                            case "--group" when ++i < args.Length: group = args[i]; break;
                             case "--before" when ++i < args.Length: beforeId = args[i]; break;
                             default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
                         }
                     }
 
                     if (string.IsNullOrWhiteSpace(pattern)) { Console.Error.WriteLine("error: --pattern is required (a regex matched against the destination domain)"); return 2; }
-                    if (string.IsNullOrWhiteSpace(group)) { Console.Error.WriteLine("error: --group <name> is required — rules without a group are not applied, and it must name an existing group"); return 2; }
 
-                    var err = store.AddExitRule(args[2], pattern, group, beforeId); // validates + persists (the ref against the stored groups included); a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
+                    var err = store.AddExitRule(args[2], pattern, beforeId); // validates + persists; the positional gateway IS the static section (plan static-exit-node-groups); a running instance picks it up automatically ("local" is accepted too — plan local-exit-node)
                     if (err is not null) { Console.Error.WriteLine($"error: {err}"); return 1; }
                     var gw = args[2] == IdNet.Client.Tunnel.Gateway.Local ? "'local' (this machine's own internet)" : args[2];
-                    Console.WriteLine($"added rule for '{pattern}' in group '{group.Trim()}' → gateway {gw} — a running instance picks this up without reconnect");
-                    PrintOffNotes(store, group);
+                    Console.WriteLine($"added rule for '{pattern}' → gateway {gw} — a running instance picks this up without reconnect");
+                    PrintOffNotes(store, args[2]);
                     return 0;
                 }
 
@@ -111,7 +111,7 @@ internal static class ExitRulesCommand
             case "disable":
                 {
                     // Plan traffic-rules-switches: the Domain rules section switch (key DomainRulesEnabled);
-                    // enable|disable are aliases. Off keeps every group and rule; a running instance re-applies its policy on the hot reload.
+                    // enable|disable are aliases. Off keeps every rule; a running instance re-applies its policy on the hot reload.
                     if (args.Length != 2) { Console.Error.WriteLine($"usage: {binary} exit-rules on|off (alias enable|disable)"); return 2; }
                     var on = args[1] is "on" or "enable";
                     store.SetDomainRulesEnabled(on);
@@ -139,20 +139,18 @@ internal static class ExitRulesCommand
 
             case "add-from-capture":
                 {
-                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> --group <name> [--all|--domain a,b]"); return 2; }
-                    bool all = false; string? domainList = null, group = null;
+                    if (args.Length < 3) { Console.Error.WriteLine($"usage: {binary} exit-rules add-from-capture <nodeId> [--all|--domain a,b]"); return 2; }
+                    bool all = false; string? domainList = null;
                     for (var i = 3; i < args.Length; i++)
                     {
                         switch (args[i])
                         {
-                            case "--group" when ++i < args.Length: group = args[i]; break;
                             case "--all": all = true; break;
                             case "--domain" when ++i < args.Length: domainList = args[i]; break;
                             default: Console.Error.WriteLine($"error: unknown flag '{args[i]}'"); return 2;
                         }
                     }
 
-                    if (string.IsNullOrWhiteSpace(group)) { Console.Error.WriteLine("error: --group <name> is required — rules without a group are not applied, and it must name an existing group"); return 2; }
                     if (all == (domainList is not null)) { Console.Error.WriteLine("exactly one of --all or --domain a,b is required"); return 2; }
 
                     var captured = CapturedDomainsFile.Read(CapturedDomainsFile.DefaultPath); // the running instance mirrors its session's registry here
@@ -164,15 +162,15 @@ internal static class ExitRulesCommand
                     wanted = wanted.Where(d => { if (known.Contains(d)) { return true; } Console.Error.WriteLine($"warning: '{d}' is not in the capture list — skipped"); return false; }).ToList();
 
                     // The suggested pattern comes from the ONE shared generator, so UI, file and rules can never disagree.
-                    var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For), group); // validates all first (the ref against stored groups included), skips already-covered patterns, one persist — idempotent re-runs add nothing
+                    var res = store.AddExitRules(args[2], wanted.Select(DomainRulePatterns.For)); // validates all first, skips already-covered patterns, one persist — idempotent re-runs add nothing
                     if (res.Error is not null) { Console.Error.WriteLine($"error: {res.Error}"); return 1; }
                     var gw = args[2] == Gateway.Local ? "'local' (this machine's own internet)" : args[2];
                     Console.WriteLine(res.Added > 0
-                        ? $"+{res.Added} rule(s) in group '{group.Trim()}' for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
+                        ? $"+{res.Added} rule(s) for gateway {gw}{(res.Skipped > 0 ? $", skipped {res.Skipped} already covered" : "")} — a running instance picks this up without reconnect"
                         : $"nothing to add — all {res.Skipped} selected domain(s) already have a rule with the same pattern");
                     if (res.Added > 0)
                     {
-                        PrintOffNotes(store, group);
+                        PrintOffNotes(store, args[2]);
                     }
 
                     return 0; // an idempotent no-op re-run is still success: nothing was wrong, there was just nothing new
@@ -184,23 +182,13 @@ internal static class ExitRulesCommand
         }
     }
 
-    /// <summary>The stored group a rule ref resolves to — case-insensitively, like the store's own validation — or null.</summary>
-    private static ExitNodeGroup? FindGroup(IReadOnlyList<ExitNodeGroup> groups, string? name) =>
-        groups.FirstOrDefault(g => string.Equals(g.Name, (name ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>A group's name for <c>list</c>, with " (off)" when its switch is off (plan traffic-rules-switches).</summary>
-    private static string GroupLabel(ExitNodeGroup g) => g.IsEnabled ? g.Name : $"{g.Name} (off)";
-
-    private static string RuleGroupLabel(IReadOnlyList<ExitNodeGroup> groups, string group) =>
-        FindGroup(groups, group) is { } g ? GroupLabel(g) : group;
-
-    /// <summary>After an add (plan traffic-rules-switches): adding into a switched-off group, or while the Domain rules section is off,
-    /// works — the rule is stored — but it does not apply yet, so say so.</summary>
-    private static void PrintOffNotes(RoutingSettings store, string group)
+    /// <summary>After an add (plan traffic-rules-switches + static-exit-node-groups): adding into a switched-off static section, or
+    /// while the Domain rules section is off, works — the rule is stored — but it does not apply yet, so say so.</summary>
+    private static void PrintOffNotes(RoutingSettings store, string gateway)
     {
-        if (FindGroup(store.ExitGroups, group) is { IsEnabled: false } g)
+        if (store.DomainGroupsOff.Contains(gateway.Trim(), StringComparer.Ordinal))
         {
-            Console.WriteLine($"note: group '{g.Name}' is off — the rule is kept but not applied until the group is switched on");
+            Console.WriteLine($"note: the rules of gateway '{gateway.Trim()}' are switched off — the rule is kept but not applied until that section is switched on");
         }
 
         if (!store.DomainRulesEnabled)

@@ -1,11 +1,11 @@
 // The Routing page's Traffic rules sub-tab (plan traffic-rules-app-groups — the old Rules and Apps sub-tabs merged): ONE Save / Discard
 // bar for the whole sub-tab, then the read-only unmatched-traffic line (UnmatchedTargetLine — plan traffic-rules-switches moved it up
 // from the domain rules: the target picked on the Connection page is the fallback of BOTH sections), then the App rules section
-// (AppGroupsEditor — named "App rules" since plan traffic-rules-switches; code and JSON keep "app groups") above the domain rules
-// (ExitRulesEditor), then one merged "how it works". Everything below the bar edits ONE store working set (app groups, domain
-// groups, rules, and — plan traffic-rules-switches — the two section switches and every group's own switch) — nothing persists until the bar's save, which issues ONE PUT /api/routing (App's saveTrafficRules; the server
+// (AppGroupsEditor — named "App rules" since plan traffic-rules-switches) above the domain rules
+// (ExitRulesEditor), then one merged "how it works". Everything below the bar edits ONE store working set (app assignments, rules,
+// the two off-lists and — plan traffic-rules-switches — the two section switches; static sections since plan static-exit-node-groups) — nothing persists until the bar's save, which issues ONE PUT /api/routing (App's saveTrafficRules; the server
 // validates all parts together, so a 400 writes nothing). Save is enabled while anything is dirty and the stored mode is not Mesh only — on a host without per-destination routing
-// (Android) that means app-group edits, since the domain rules are inert there; discard (confirmed) restores all three from the last
+// (Android) that means app-rule edits, since the domain rules are inert there; discard (confirmed) restores everything from the last
 // save. A thin composition: the bar, the unmatched line and the hint subscribe to their own tiny slices (a dirty FLIP, the default
 // target + gateways, the platform), each editor to its own, so an edit re-renders only the editor it touches plus the bar when the
 // dirty state flips. The nav dot + beforeunload guard live in UnsavedDot.
@@ -24,7 +24,7 @@ function TrafficRulesBar() {
   const discard = async () => {
     const ok = await ask({
       title: "Discard unsaved traffic rules?",
-      message: "The app rules and the domain rules — every on/off switch, group, app and rule — go back to the last saved state; nothing else on this page changes.",
+      message: "The app rules and the domain rules — every on/off switch, app and rule — go back to the last saved state; nothing else on this page changes.",
       confirmLabel: "discard",
       danger: true,
     });
@@ -114,20 +114,21 @@ function TrafficRulesHint() {
   return (
     <Hint>
       Traffic rules apply in Full tunnel (the Routing mode on the Connection page; not in Mesh only) and decide in a fixed order. App
-      rules come first: every app in a group sends ALL its traffic the group's way — through its exit node (an offline node falls back
-      to the domain rules, then the picked target) or straight out this device's own internet — even to a domain whose rule says
-      otherwise. A group still marked “follow the Connection page target” uses the tunnel without a
-      node of its own. Then the domain rules: regex rules on this machine's DNS answers (the client observes its own resolver while at
-      least one rule exists), tried in table order — the first match sends the traffic through its group's exit-node or, with “this
-      device”, out your own internet; a gateway that is offline simply never matches. Rules are collected into named groups (one name +
-      ONE exit-node per group, e.g. “Youtube Video”); deleting a group deletes its rules (or, for an app group, its apps) with it.
-      Each section and each group has
+      rules come first: every app assigned to an exit-node section sends ALL its traffic that section's way — through its exit node (an
+      offline node falls back to the domain rules, then the picked target) or straight out this device's own internet — even to a domain
+      whose rule says otherwise. Apps in the “follow the Connection page target” bucket (hosts that cannot pick a node per app) use the
+      tunnel without a node of their own. Then the domain rules: regex rules on this machine's DNS answers (the client observes its own
+      resolver while at least one rule exists), tried in table order — the first match sends the traffic through its section's exit-node
+      or, with “this device”, out your own internet; a gateway that is offline simply never matches. Both editors list one static section
+      per exit node — the sections ARE the exit nodes (“this device” included), so there is nothing to create, rename or delete;
+      “+ add” inside a section writes straight into its block.
+      Each section and each gateway's block has
       its own “on” switch: switched off, it keeps its apps or rules — stored and editable — but none of them apply until it is switched
       back on and saved.{" "}
       {p.linux ? (
         <>
           Apps come from the application menu; apps started from a terminal need <code>idnet-client-linux run &lt;id&gt;</code> to be
-          recognised. “This device” apps leave directly but still reach the mesh. Turning app rules on or off (any app in any group vs
+          recognised. “This device” apps leave directly but still reach the mesh. Turning app rules on or off (any assigned app vs
           none) applies at the next connect; changing them while on applies within a few seconds to new connections — open connections
           stay where they are.{" "}
         </>
@@ -138,12 +139,12 @@ function TrafficRulesHint() {
             tools can be added by path.
           </span>{" "}
           Apps come from the Applications folders. Changes apply within a few seconds to new connections — open connections stay where
-          they are{p.appLocal ? "; turning app rules on or off (any app in any group vs none) applies at the next connect" : ""}.{" "}
+          they are{p.appLocal ? "; turning app rules on or off (any assigned app vs none) applies at the next connect" : ""}.{" "}
         </>
       ) : p.apps && p.localExit !== true ? (
         <>
           Only apps with a launcher icon are listed. Which apps use the tunnel applies at the next connect; “this device” apps stay outside
-          the tunnel and cannot reach the mesh. A group's exit-node change reaches new connections at once (Android 10 or newer). Domain
+          the tunnel and cannot reach the mesh. An app's exit-node change reaches new connections at once (Android 10 or newer). Domain
           rules are kept here but not applied — this device has no per-destination routing.{" "}
         </>
       ) : (

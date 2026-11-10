@@ -97,18 +97,19 @@ public static class CliUsage
         (false, "exit-rules …", ["manage per-domain exit-node routing (~/.config/idnet/routing.json):"]),
         (true, "list",
         [
-            "show the domain rules switch, the default, groups + rules (switched-off ones",
-            "marked \"(off)\"); a running instance hot-reloads this file automatically",
+            "show the domain rules switch, the default and the rules (each names its",
+            "gateway — the static per-exit-node section it belongs to); a running",
+            "instance hot-reloads this file automatically",
         ]),
         (true, "on|off",
         [
-            "switch the domain rules on/off (off keeps every group and rule, not applied); a",
+            "switch the domain rules on/off (off keeps every rule, not applied); a",
             "running client in full tunnel applies it live — enable|disable are aliases",
         ]),
-        (true, "add <nodeId> --pattern '…' --group <name> [--before ruleId]",
+        (true, "add <nodeId> --pattern '…' [--before ruleId]",
         [
-            "route matching domains through that gateway (first match wins); --group is",
-            "required — rules without a group are not applied",
+            "route matching domains through that gateway (first match wins); the",
+            "nodeId IS the static section the rule joins — no groups to create",
         ]),
         (true, "remove <ruleId|pattern>", ["drop one rule by id — or every rule with that pattern"]),
         (true, "default set <nodeId>|clear", ["fallback exit-node for unmatched traffic (cleared = auto-pick as before)"]),
@@ -117,10 +118,10 @@ public static class CliUsage
             "capture mode: run DNS observation even with ZERO rules, so a fresh device can",
             "start capturing; nothing is routed by it until you add rules (list cleared each connect)",
         ]),
-        (true, "add-from-capture <nodeId> --group <name> [--all|--domain a,b]",
+        (true, "add-from-capture <nodeId> [--all|--domain a,b]",
         [
             "one rule per captured domain — pattern matches that domain + its subdomains",
-            "only; idempotent re-runs; --group is required here too",
+            "only; idempotent re-runs; every rule joins the section of the given nodeId",
         ]),
         (false, "port-forwards …",
         [

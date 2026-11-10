@@ -1,10 +1,10 @@
 ---
 type: Domain
 title: Mesh-only mode (the "Mesh only" route mode)
-description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app groups and DNS mode are ignored; applied at connect.'
+description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app assignments and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T03:25:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:50:00+05:00 }
 sources:
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
@@ -62,7 +62,7 @@ Two other ways into a mesh-only session:
   reads as mesh with a warning (`routing.json: unknown route mode '<x>' — reading it as mesh only; …`)
   until the user picks Full tunnel ([route modes](route-modes.md#storage)).
 - **Android, target "this device", no tunnel app.** With Full tunnel stored on a host without per-destination routing,
-  a `local` target and no app group that uses the tunnel (`RoutingSettings.TunnelApps` empty — "this device" groups do not
+  a `local` target and no app that uses the tunnel (`RoutingSettings.TunnelApps` empty — "this device" apps do not
   count, their apps go direct anyway), nothing would enter the tunnel. `DesktopApp.ConnectRouteMode` then passes
   `MeshOnly = true` with the effective mode `mesh` and logs
   `route mode: unmatched traffic goes direct and no app group uses the tunnel — this session runs mesh only …` ([route modes](route-modes.md#connect-the-effective-mode)).
@@ -84,8 +84,8 @@ Two other ways into a mesh-only session:
   [redirection](../system-dns/dns-redirect.md) is ever installed.
   `*.idnet` still answers if you query the loopback resolver directly, but nothing points the system at it — mesh names
   do not resolve for host applications, by design: access is overlay-IP only.
-- **Exit routing and the app groups are ignored.** The stored default, rules, groups, the observation wish and the app
-  groups never apply (the engine's `RulesApply` gate is false for a mesh-only session, so no flow hook either, and
+- **Exit routing and the app rules are ignored.** The stored default, rules, the off-lists, the observation wish and the app
+  assignments never apply (the engine's `RulesApply` gate is false for a mesh-only session, so no flow hook either, and
   `DesktopApp.SessionAppRoutes` is empty) — exactly like an
   exit-node session ignores them for its own flows ([exit-node domain routing](exit-node-domain-routing.md),
   [local exit node](local-exit-node.md)).
@@ -116,7 +116,7 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 - Connection page: "Mesh only" is the second option (`value="mesh"`) of the "Routing mode" select (`<select id="route-mode">`), inside the card's closed "Advanced · applies at the next connect" `<details className="conn-advanced">` (folded together with the transport selector by plan #74; the whole block stays hidden while no profile exists). A pick is saved optimistically
   via `PUT /api/routing {routeMode: "mesh"}` and reverted on failure, with a toast saying it applies at the next connect ([route modes](route-modes.md#interface)).
-- While the stored mode is mesh: the Full-tunnel target picker (the "Exit node" select in the hoisted connect bar since plan #74) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place in the bar (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Traffic rules (app groups and domain rules — the bar's Save disabled, its reason also a visible line under the bar, plan #74), DNS observation and Capture controls disable; the App rules add/remove/edit controls and the section and group on/off switches are disabled (so are the Domain rules switches) — since plan #74 the reason reads ONCE in the page-level `#routing-inert` banner (the `#app-groups-inert` and other per-section copies are gone); the read-only "unmatched traffic →" line at the top of the sub-tab stays visible. Picking another mode restores exactly what was configured.
+- While the stored mode is mesh: the Full-tunnel target picker (the "Exit node" select in the hoisted connect bar since plan #74) is not rendered (the stored `ExitNodes.Default` untouched, no auto-clear) and the dim hint `MESH_ONLY_HINT` ("mesh only — internet, DNS and exit routing are untouched") takes its place in the bar (there is no separate Exit Node card; the Connection page is one centred column at every width, ≥1200px included). On the Routing page the Traffic rules (app rules and domain rules — the bar's Save disabled, its reason also a visible line under the bar, plan #74), DNS observation and Capture controls disable; the App rules add/remove controls and the section and gateway on/off switches are disabled (so are the Domain rules switches) — since plan #74 the reason reads ONCE in the page-level `#routing-inert` banner (the `#app-groups-inert` and other per-section copies are gone); the read-only "unmatched traffic →" line at the top of the sub-tab stays visible. Picking another mode restores exactly what was configured.
 - The DNS settings no longer sit under this panel: since plan web-ui-dns-updates-pages they live on their own **DNS** tab (`pages/dns/DnsCard.tsx`) and do NOT hide there while mesh-only is set — the card stays visible and editable with an in-card warning "DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections." (the stored mode likewise untouched, applying at the next full-tunnel connect).
 - While connected AND the live session's mode differs from the one the next connect would run, a line
   (`#route-mode-pending`, "this session runs … — … applies at the next connect") explains that the session keeps the

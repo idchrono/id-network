@@ -1,41 +1,40 @@
-// The "App rules" section of the Routing page's Traffic rules sub-tab (plan traffic-rules-switches renamed it from "App groups" — the
-// section and its texts only: texts about ONE group keep "app group", code and JSON keep appGroups) — the app groups (plan
-// traffic-rules-app-groups; the successor of the retired Apps sub-tab's flat app list — plan full-tunnel-app-domain-rules, android-web-ui-parity task 09, linux-per-app-split-tunnel): apps collected into named
-// groups, each with ONE gateway like a domain group — an exit node, "this device" (direct, outside the tunnel) or, for a group that never
-// chose, "follow the Connection page target" (""). An app group outranks every domain rule: its apps send ALL their
-// internet traffic its way (an offline node falls back to rules › picked target › auto). A table like the domain groups: header rows
-// (AppGroupHeaderRow: fold chevron, name, gateway, app count, delete) with their member apps (label + id + remove) — FOLDED by default,
-// name-keyed local state (uids are re-minted on every refetch/discard, so a save or a discard must not silently fold the table); no ↑/↓.
+// The "App rules" section of the Routing page's Traffic rules sub-tab (plan traffic-rules-switches renamed it from "App groups";
+// static sections since plan static-exit-node-groups — the named groups are gone): one STATIC section per exit node, plus "this
+// device" (direct, outside the tunnel) and — only on hosts that cannot pick a node per app — the "follow the Connection page target"
+// bucket. An app assignment sends ALL that app's internet traffic its section's way, ahead of the domain rules (an offline node falls
+// back to rules › picked target › auto). A table like the Domain rules editor: static header rows (SectionHeaderRow: fold chevron, the
+// gateway's own on/off switch, member count, "+ add app") with their member apps (label + id + remove) — FOLDED by default,
+// GATEWAY-ID-keyed local state (stable across refetches, so a save never silently folds the table); no ↑/↓. Moving an app between
+// sections is a remove here plus an add there — an app lives in at most ONE section.
 // Everything is a DRAFT (store working set): the sub-tab's ONE Save / Discard bar (TrafficRulesPanel) persists or drops it with the
-// domain rules. "+ new group" (#new-app-group) opens NewAppGroupModal; "+ add app" opens AddAppModal — the ONLY place the host's whole inventory
-// renders — with a group select defaulting to the last group used. Capability-gated on /api/state.platform: without `apps` the section
-// is inactive, shows the host's reason (appsReason, else a generic line) and fetches NOTHING (/api/apps answers 404 there); with it,
-// /api/apps is fetched once, the first time the Traffic rules sub-tab is actually shown (labels + the picker; a failed enumeration
-// leaves the ids without labels). Node options need `appExitNodes` (Linux cgroup v2, Android 10+) — else they are disabled with
-// `appExitNodesReason` (Android 8–9); "this device" needs `appLocal !== false` — else it is disabled and the host's `appLocalReason` shows
-// under the head (macOS until its reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert in Mesh only (plan #74: controls disabled, folding kept — the why is the page-level #routing-inert banner, no per-section copy). On a per-app tunnel
-// (Android: no per-destination routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next
-// connect would reach only the mesh — computed from the draft's EFFECTIVE view (activeAppGroups: the section switch and each group's), so
-// the warning shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badge;
-// disabled while inert; no switch at all on the unavailable variant) switches the whole section, each header row its group
-// (AppGroupHeaderRow) — drafts saved by the bar. Off keeps every group and app stored and editable: #app-rules-off says so, an off
-// group's member rows are dimmed (tr.off).
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+// domain rules. "+ add app" on a header opens AddAppModal pinned to that section — the ONLY place the host's whole inventory renders.
+// Capability-gated on /api/state.platform: without `apps` the section is inactive, shows the host's reason (appsReason, else a generic
+// line) and fetches NOTHING (/api/apps answers 404 there); with it, /api/apps is fetched once, the first time the Traffic rules sub-tab
+// is actually shown (labels + the picker; a failed enumeration leaves the ids without labels). Node sections need `appExitNodes`
+// (Linux cgroup v2, Android 10+) — without it apps route through the follow-target bucket (Android 8–9: appExitNodesReason explains);
+// the "this device" section needs `appLocal !== false` — else the host's `appLocalReason` shows under the head (macOS until its
+// reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert in Mesh only (plan #74: controls disabled, folding
+// kept — the why is the page-level #routing-inert banner, no per-section copy). On a per-app tunnel (Android: no per-destination
+// routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next connect would reach only the
+// mesh — computed from the draft's EFFECTIVE view (activeAppSections: the section switch AND each gateway's off-list), so the warning
+// shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badge; disabled
+// while inert; no switch at all on the unavailable variant) switches the whole section, each header row its gateway — drafts saved by
+// the bar. Off keeps every assignment stored and editable: #app-rules-off says so, an off section's member rows are dimmed (tr.off).
+import { useEffect, useState, type ReactNode } from "react";
 import { appLocalWhy } from "../../components/GatewayOptions";
-import { ApplyBadge, Button, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
-import type { AppEntry, AppGroupDraft, AppsResponse } from "../../types";
-import { LOCAL_EXIT, SECTION_OFF_NOTE, activeAppGroups, appGatewayOptionIds, gatewayLabel, tunnelApps, unmatchedTarget } from "../../utils";
+import type { AppEntry, AppsResponse } from "../../types";
+import { FOLLOW_TARGET, LOCAL_EXIT, SECTION_OFF_NOTE, activeAppSections, appSectionIds, sectionLabel, tunnelApps, unmatchedTarget } from "../../utils";
 import AddAppModal from "./AddAppModal";
-import AppGroupHeaderRow from "./AppGroupHeaderRow";
-import NewAppGroupModal from "./NewAppGroupModal";
+import SectionHeaderRow from "./SectionHeaderRow";
 
 const NO_APPS_REASON = "app selection is not available on this device";
 const NO_APP_NODES_REASON = "choosing an exit node per app is not available on this device";
 
 export default function AppGroupsEditor() {
-  const { d, api, getState } = useClient();
+  const { d, api } = useClient();
   const s = useStore(
     (x) => ({
       // THE gate — the capability flag, not the OS name (no flag: false or absent)
@@ -43,28 +42,25 @@ export default function AppGroupsEditor() {
       reason: x.st.platform?.appsReason?.trim() || NO_APPS_REASON,
       platform: x.st.platform,
       gateways: x.st.gateways,
-      // Wording only: Linux and macOS re-read the app groups while app mode is on (edits reach new connections live); Android bakes them at connect.
+      // Wording only: Linux and macOS re-read the app rules while app mode is on (edits reach new connections live); Android bakes them at connect.
       live: ["linux", "macos"].includes(String(x.st.platform?.name || "").toLowerCase()),
       // A per-app tunnel (no per-destination routing: Android) with "this device" as the unmatched target: only tunnel apps use the tunnel at all.
       appsOnlyTarget: x.st.platform?.localExit !== true && unmatchedTarget(x.exitDefault) === LOCAL_EXIT,
       mesh: x.routeMode === "mesh",
       shown: x.page === "routing" && x.routingSub === "rules",
-      appGroups: x.appGroups,
+      apps: x.apps,
+      appOff: x.appOff, // plan static-exit-node-groups: the draft's off-listed gateways (per-section switches)
       appRulesEnabled: x.appRulesEnabled, // plan traffic-rules-switches: the section switch (draft)
     }),
     shallowEqual,
   );
-  // the node options as an id list compared item by item — typing a domain pattern (a new exitRules array) never re-renders this table
-  const gwIds = useStore((x) => appGatewayOptionIds(x.st.gateways, x.exitRules, x.exitDefault, x.appGroups), shallowEqual);
-  const gwOpts = useMemo(() => gwIds.map((id) => ({ id, label: gatewayLabel(id, s.gateways) })), [gwIds, s.gateways]);
 
   const [inventory, setInventory] = useState<AppEntry[] | null>(null); // null until /api/apps answers (or fails)
   const [failed, setFailed] = useState(false);
-  const [showNewGroup, setShowNewGroup] = useState(false);
-  const [picking, setPicking] = useState(false);
-  // Which groups are unfolded and which one "+ add app" targets by default — both by NAME (see the file header), nothing persisted.
+  // "+ add app" is pinned to the section whose header opened it (null = closed); its picked app joins that gateway.
+  const [picking, setPicking] = useState<string | null>(null);
+  // Which sections are unfolded — keyed on the GATEWAY ID (see the file header), nothing persisted.
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
-  const [lastGroup, setLastGroup] = useState<string | null>(null);
 
   // Fetched once, the first time the Traffic rules sub-tab is visible on a capable host — never without platform.apps === true.
   const wantInventory = s.enabled && s.shown && inventory === null && !failed;
@@ -73,38 +69,25 @@ export default function AppGroupsEditor() {
     let dead = false;
     api<AppsResponse>("/api/apps")
       .then((r) => !dead && setInventory(r.apps || []))
-      .catch(() => !dead && setFailed(true)); // the grouped ids still render, just without labels
+      .catch(() => !dead && setFailed(true)); // the assigned ids still render, just without labels
     return () => {
       dead = true;
     };
   }, [api, wantInventory]);
 
-  const toggleGroup = (name: string) => {
+  const toggleSection = (id: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
-      if (next.has(name)) next.delete(name);
-      else next.add(name);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
       return next;
     });
   };
-  // a rename keeps an unfolded group unfolded (and the picker's default group) — the keys are names
-  const renamed = (from: string, to: string) => {
-    setExpanded((prev) => {
-      if (!prev.has(from)) return prev;
-      const next = new Set(prev);
-      next.delete(from);
-      next.add(to);
-      return next;
-    });
-    setLastGroup((prev) => (prev === from ? to : prev));
-  };
-  // the picker hands (group, app) back: into the draft, remembered as the default group, and that group unfolds so the app is visible
-  const addApp = (groupUid: string, app: string) => {
-    d({ type: "add-app", groupUid, app });
-    const g = getState().appGroups.find((x) => x.uid === groupUid);
-    if (!g) return;
-    setLastGroup(g.name);
-    setExpanded((prev) => (prev.has(g.name) ? prev : new Set(prev).add(g.name)));
+  // the picker hands an app back: into the draft under the pinned gateway, and that section unfolds so the app is visible
+  const addApp = (app: string) => {
+    if (picking === null) return;
+    d({ type: "add-app", gateway: picking, app });
+    setExpanded((prev) => (prev.has(picking) ? prev : new Set(prev).add(picking)));
   };
 
   if (!s.enabled) {
@@ -122,13 +105,12 @@ export default function AppGroupsEditor() {
   const labels = new Map((inventory ?? []).map((a) => [a.package, a.label]));
   const nodesWhy = s.platform?.appExitNodes === true ? null : s.platform?.appExitNodesReason?.trim() || NO_APP_NODES_REASON;
   const localWhy = s.platform?.appLocal === false ? appLocalWhy(s.platform) : null;
-  const defaultGroup = s.appGroups.find((g) => g.name === lastGroup) ?? s.appGroups[0];
 
-  const memberRow = (g: AppGroupDraft, id: string): ReactNode => {
+  const memberRow = (gateway: string, id: string): ReactNode => {
     const label = labels.get(id); // gone from the inventory (uninstalled) or no inventory at all → the id alone
     return (
-      // a member of a switched-off group is dimmed with its header (plan traffic-rules-switches) — still a member, still removable
-      <Tr key={g.uid + "/" + id} data-app={id} className={g.enabled === false ? "off" : undefined}>
+      // a member of a switched-off section is dimmed with its header (plan traffic-rules-switches) — still assigned, still removable
+      <Tr key={gateway + "/" + id} data-app={id} className={s.appOff.includes(gateway) ? "off" : undefined}>
         <Td label="app">
           {label !== undefined && (
             <>
@@ -138,7 +120,7 @@ export default function AppGroupsEditor() {
           <span className="dim mono">{id}</span>
         </Td>
         <Td className="row-actions">
-          <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from ${g.name}`} disabled={inert} onClick={() => d({ type: "remove-app", groupUid: g.uid, app: id })}>
+          <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from the ${sectionLabel(gateway, s.gateways)} section`} disabled={inert} onClick={() => d({ type: "remove-app", gateway, app: id })}>
             <TrashIcon />
             <span className="btn-label">remove</span>
           </IconButton>
@@ -147,11 +129,34 @@ export default function AppGroupsEditor() {
     );
   };
 
+  const sections = appSectionIds(s.gateways, s.apps, s.appOff, s.platform?.appExitNodes !== true);
+  const advertised = new Set((s.gateways || []).map((g) => g.nodeId));
   const rows: ReactNode[] = [];
-  for (const g of s.appGroups) {
-    const collapsed = !expanded.has(g.name);
-    rows.push(<AppGroupHeaderRow key={g.uid} g={g} gwOpts={gwOpts} platform={s.platform} inert={inert} collapsed={collapsed} onToggle={() => toggleGroup(g.name)} onRenamed={renamed} />);
-    if (!collapsed) for (const id of g.apps) rows.push(memberRow(g, id)); // folded: the group is its header alone
+  for (const id of sections) {
+    const members = s.apps.filter((a) => a.gateway === id).map((a) => a.app); // contiguous by construction — canonical order keeps one block per section
+    const collapsed = !expanded.has(id);
+    rows.push(
+      <SectionHeaderRow
+        key={id}
+        gateway={id}
+        label={sectionLabel(id, s.gateways)}
+        colSpan={2}
+        memberNoun="apps"
+        memberCount={members.length}
+        off={s.appOff.includes(id)}
+        offline={id !== LOCAL_EXIT && id !== FOLLOW_TARGET && !advertised.has(id)} // stored assignments of a node offline right now — kept, dimmed, switchable back on
+        inert={inert}
+        collapsed={collapsed}
+        onToggle={() => toggleSection(id)}
+        onSwitch={(on) => d({ type: "set-app-off", gateway: id, on })}
+        onAdd={() => setPicking(id)}
+        addId={`add-app-${id}`}
+        addLabel="+ add app"
+        addDisabled={id === LOCAL_EXIT && s.platform?.appLocal === false} // the host says apps cannot use this device — same refusal the old gateway picker drew on the option
+        addDisabledTitle={id === LOCAL_EXIT && s.platform?.appLocal === false && localWhy ? localWhy : undefined}
+      />,
+    );
+    if (!collapsed) for (const m of members) rows.push(memberRow(id, m)); // folded: the section is its header alone
   }
 
   return (
@@ -163,7 +168,7 @@ export default function AppGroupsEditor() {
         title={
           <>
             App rules
-            {/* when SAVED app-group edits take effect — exactly ONE badge per host (plan #74): Linux / macOS re-read the groups while the
+            {/* when SAVED app-rule edits take effect — exactly ONE badge per host (plan #74): Linux / macOS re-read them while the
                 section is on (edits reach new connections within seconds), so the live badge's wording carries the on/off-switch nuance;
                 everything else — Android bakes the rules at connect — keeps the next-connect wording */}
             {s.live ? (
@@ -171,17 +176,6 @@ export default function AppGroupsEditor() {
             ) : (
               <ApplyBadge kind="next-connect" />
             )}
-          </>
-        }
-        actions={
-          <>
-            <Button id="new-app-group" variant="ghost" disabled={inert} onClick={() => setShowNewGroup(true)}>
-              + new group
-            </Button>
-            {/* an app can only join an existing group — with none yet there is nowhere to put one, so the button waits for a group */}
-            <Button id="add-app" variant="ghost" disabled={inert || s.appGroups.length === 0} title={!s.appGroups.length ? "create an app group first" : undefined} onClick={() => setPicking(true)}>
-              + add app
-            </Button>
           </>
         }
       >
@@ -205,18 +199,18 @@ export default function AppGroupsEditor() {
       )}
       {nodesWhy && (
         <p id="app-groups-nodes-unavailable" className="dim hint">
-          {nodesWhy} — a group can send its apps out this device or follow the Connection page target
+          {nodesWhy} — apps route through the target bucket or out this device
         </p>
       )}
       {localWhy && (
         <p id="app-groups-local-unavailable" className="dim hint">
-          {localWhy} — a group sends its apps through an exit node for now
+          {localWhy} — apps route through an exit node for now
         </p>
       )}
       {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect falls back to mesh only) */}
-      {s.appsOnlyTarget && tunnelApps(activeAppGroups(s)).length === 0 && (
+      {s.appsOnlyTarget && tunnelApps(activeAppSections(s)).length === 0 && (
         <p id="app-groups-empty-warning" className="warn-text">
-          no app group uses the tunnel — only the mesh is reachable, internet goes direct
+          no app uses the tunnel — only the mesh is reachable, internet goes direct
         </p>
       )}
       <TableWrap>
@@ -224,14 +218,21 @@ export default function AppGroupsEditor() {
           {rows}
         </Table>
       </TableWrap>
-      {!s.appGroups.length && (
+      {!s.apps.length && (
         <EmptyState id="app-groups-empty">
-          no app rules — every app follows the domain rules and the unmatched-traffic target.
+          no app rules — every app follows the domain rules and the unmatched-traffic target. “+ add app” on an exit node above writes its first one.
         </EmptyState>
       )}
-      {showNewGroup && <NewAppGroupModal gwOpts={gwOpts} onCreated={(name) => setLastGroup(name)} onClose={() => setShowNewGroup(false)} />}
-      {picking && defaultGroup && (
-        <AddAppModal inventory={inventory} groups={s.appGroups} defaultGroupUid={defaultGroup.uid} failed={failed} appPaths={s.platform?.appPaths === true} onAdd={addApp} onClose={() => setPicking(false)} />
+      {picking !== null && (
+        <AddAppModal
+          inventory={inventory}
+          taken={s.apps.map((a) => ({ app: a.app, section: sectionLabel(a.gateway, s.gateways) }))}
+          gatewayLabel={sectionLabel(picking, s.gateways)}
+          failed={failed}
+          appPaths={s.platform?.appPaths === true}
+          onAdd={addApp}
+          onClose={() => setPicking(null)}
+        />
       )}
     </div>
   );

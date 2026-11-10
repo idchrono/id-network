@@ -1,18 +1,17 @@
 // Plan phase 3 — when settings take effect: the reconnect-banner reasons (pendingReconnect + the derived mode mismatch),
-// the Traffic rules dirty tracking (isTrafficDirty / discard-exit-edits / nav dot / beforeunload — plan traffic-rules-app-groups: app groups,
-// domain groups and rules share ONE Save bar), the reconnect thunk, and one ApplyBadge of the right kind on every persisted setting.
+// the Traffic rules dirty tracking (isTrafficDirty / discard-exit-edits / nav dot / beforeunload — plan static-exit-node-groups: the
+// static-section app assignments and rules share ONE Save bar), the reconnect thunk, and one ApplyBadge of the right kind on every persisted setting.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiFn } from "../api";
 import { runReconnect } from "../reconnect";
 import { createStore, initStore, reducer, type Store } from "../store";
-import type { AppGroupDraft, ExitGroup, ExitRule, StateFrame } from "../types";
+import type { AppAssignment, ExitRule, StateFrame } from "../types";
 import { isTrafficDirty, reconnectReasons } from "../utils";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-const rule = (uid: string, pattern: string, gateway = "gw1", group: string | null = null, id = "id-" + pattern): ExitRule => ({ uid, id, pattern, gateway, group });
-const grp = (uid: string, name: string, gateway: string): ExitGroup => ({ uid, name, gateway });
-const appGrp = (uid: string, name: string, gateway: string, apps: string[]): AppGroupDraft => ({ uid, name, gateway, apps });
+const rule = (uid: string, pattern: string, gateway = "gw1", id = "id-" + pattern): ExitRule => ({ uid, id, pattern, gateway });
+const asg = (uid: string, app: string, gateway: string): AppAssignment => ({ uid, app, gateway });
 const connected: StateFrame = { state: "connected", status: "connected", peers: [] };
 const idle: StateFrame = { state: "idle", status: "idle", peers: [] };
 
@@ -41,7 +40,7 @@ describe("pendingReconnect", () => {
   });
 
   it("reconnectReasons adds the derived mode mismatch and is empty unless connected", () => {
-    const none = { groups: [], rules: [], appGroups: [] };
+    const none = { rules: [], apps: [], domainOff: [], appOff: [] };
     const base = { st: { ...connected, meshOnly: false, routeMode: "full" as const }, routeMode: "full" as const, exitSaved: none, exitDefault: "", pendingReconnect: ["subnets" as const] };
     expect(reconnectReasons(base)).toEqual(["subnets"]);
     expect(reconnectReasons({ ...base, routeMode: "mesh" })).toEqual(["subnets", "mode"]); // mode switched to mesh-only mid-session
@@ -49,80 +48,76 @@ describe("pendingReconnect", () => {
     // plan full-tunnel-app-domain-rules: Android's "this device" target with no tunnel app connects mesh-only — nothing pending…
     const android = { ...connected, meshOnly: true, routeMode: "mesh" as const, platform: { name: "Android", apps: true, localExit: false } };
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local" })).toEqual(["subnets"]);
-    const savedTunnel = { ...none, appGroups: [appGrp("a1", "Browsers", "gw1", ["com.a"])] };
+    const savedTunnel = { ...none, apps: [asg("a1", "com.a", "gw1")] };
     expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: savedTunnel })).toEqual(["subnets", "mode"]); // …until a tunnel app is SAVED
-    // plan traffic-rules-app-groups: only the saved app groups count — a "this device" group carries nothing into the tunnel
-    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...none, appGroups: [appGrp("a2", "Local", "local", ["com.a"])] } })).toEqual(["subnets"]);
+    // plan static-exit-node-groups: only the saved SPLIT counts — an app in the "this device" section carries nothing into the tunnel,
+    // and an off-listed gateway's section carries nothing either
+    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...none, apps: [asg("a2", "com.a", "local")] } })).toEqual(["subnets"]);
+    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...savedTunnel, appOff: ["gw1"] } })).toEqual(["subnets"]);
     expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
   });
 });
 
 describe("traffic rules dirty tracking", () => {
-  const savedGroups = [grp("g1", "Video", "gw1"), grp("g2", "Mail", "gw2")];
-  const savedRules = [rule("u1", "a", "gw1", "Video"), rule("u2", "b", "gw2", "Mail"), rule("u3", "c")];
-  const savedApps = [appGrp("a1", "Browsers", "gw1", ["firefox", "chromium"])];
+  const savedRules = [rule("u1", "a", "gw1"), rule("u2", "b", "gw2"), rule("u3", "c", "local")];
+  const savedApps = [asg("a1", "firefox", "gw1"), asg("a2", "chromium", "gw1")];
   const clean = (): Store =>
     reducer(store(), {
       type: "routing-settings",
-      settings: { ...store(), exitGroups: savedGroups, exitRules: savedRules, appGroups: savedApps },
+      settings: { ...store(), exitRules: savedRules, apps: savedApps, domainOff: [], appOff: [] },
     });
 
-  it("routing-settings snapshots exitSaved (app groups included) — a fresh fetch is clean", () => {
+  it("routing-settings snapshots exitSaved (app assignments + off-lists included) — a fresh fetch is clean", () => {
     const s = clean();
-    expect(s.exitSaved).toEqual({ groups: savedGroups, rules: savedRules, appGroups: savedApps, appRulesEnabled: true, domainRulesEnabled: true }); // plan traffic-rules-switches: the section switches are snapshotted too
+    expect(s.exitSaved).toEqual({ rules: savedRules, apps: savedApps, domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true }); // plan traffic-rules-switches: the section switches are snapshotted too
     expect(isTrafficDirty(s)).toBe(false);
   });
 
-  it("app-group edits are dirty too — one Save covers app groups, domain groups and rules", () => {
+  it("app edits are dirty too — one Save covers app assignments, domain rules and both off-lists", () => {
     const s = clean();
-    expect(isTrafficDirty(reducer(s, { type: "add-app", groupUid: "a1", app: "vlc" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "remove-app", groupUid: "a1", app: "firefox" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "set-app-group-gateway", uid: "a1", gateway: "local" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "rename-app-group", uid: "a1", to: "Web" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "add-app-group", uid: "a2", name: "Work", gateway: "gw2" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "delete-app-group", uid: "a1" }))).toBe(true);
-    // removing then re-adding the same app restores a clean state: members compare as a set
-    expect(isTrafficDirty(reducer(reducer(s, { type: "remove-app", groupUid: "a1", app: "firefox" }), { type: "add-app", groupUid: "a1", app: "firefox" }))).toBe(false);
+    expect(isTrafficDirty(reducer(s, { type: "add-app", gateway: "gw1", app: "vlc" }))).toBe(true);
+    expect(isTrafficDirty(reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" }))).toBe(true);
+    expect(isTrafficDirty(reducer(s, { type: "add-app", gateway: "gw2", app: "firefox" }))).toBe(false); // a no-op: firefox already has a section — nothing changed
+    expect(isTrafficDirty(reducer(s, { type: "set-app-off", gateway: "gw1", on: false }))).toBe(true);
+    expect(isTrafficDirty(reducer(s, { type: "set-domain-off", gateway: "gw2", on: false }))).toBe(true);
+    // removing then re-adding the same app restores a clean state: assignments compare as a set
+    expect(isTrafficDirty(reducer(reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" }), { type: "add-app", gateway: "gw1", app: "firefox" }))).toBe(false);
   });
 
   it("uid-only differences are not dirty", () => {
     const s = clean();
-    const reUid = { ...s, exitGroups: s.exitGroups.map((g) => ({ ...g, uid: g.uid + "x" })), exitRules: s.exitRules.map((r) => ({ ...r, uid: r.uid + "x" })) };
+    const reUid = { ...s, exitRules: s.exitRules.map((r) => ({ ...r, uid: r.uid + "x" })), apps: s.apps.map((a) => ({ ...a, uid: a.uid + "x" })) };
     expect(isTrafficDirty(reUid)).toBe(false);
   });
 
-  it("pattern, gateway, order and group changes are dirty", () => {
+  it("pattern, gateway and rule-order changes are dirty", () => {
     const s = clean();
     expect(isTrafficDirty(reducer(s, { type: "update-exit-rule", uid: "u3", patch: { pattern: "c2" } }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "update-exit-rule", uid: "u3", patch: { gateway: "gw9" } }))).toBe(true);
-    expect(isTrafficDirty({ ...s, exitRules: [s.exitRules[1], s.exitRules[0], s.exitRules[2]] })).toBe(true); // rule order
-    expect(isTrafficDirty({ ...s, exitGroups: [s.exitGroups[1], s.exitGroups[0]] })).toBe(true); // group order
-    expect(isTrafficDirty(reducer(s, { type: "rename-group", uid: "g1", to: "Clips" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "set-group-gateway", uid: "g2", gateway: "gw3" }))).toBe(true);
-    expect(isTrafficDirty(reducer(s, { type: "add-group", uid: "g3", name: "New", gateway: "gw1" }))).toBe(true);
+    expect(isTrafficDirty(reducer(s, { type: "update-exit-rule", uid: "u3", patch: { gateway: "gw9" } }))).toBe(true); // moving a rule to another section
+    expect(isTrafficDirty({ ...s, exitRules: [s.exitRules[1], s.exitRules[0], s.exitRules[2]] })).toBe(true); // rule order == match priority
+    expect(isTrafficDirty(reducer(s, { type: "add-rule", gateway: "gw1", pattern: "new" }))).toBe(true);
     expect(isTrafficDirty(reducer(s, { type: "delete-exit-rule", uid: "u1" }))).toBe(true);
-    expect(isTrafficDirty({ ...s, exitRules: s.exitRules.map((r) => (r.uid === "u3" ? { ...r, group: "Mail" } : r)) })).toBe(true); // membership
   });
 
-  it("discard-exit-edits restores the snapshot (app groups included) and leaves other fields and routingRev untouched", () => {
+  it("discard-exit-edits restores the snapshot (assignments and off-lists included) and leaves other fields and routingRev untouched", () => {
     const s0 = clean();
     let s = reducer(s0, { type: "update-exit-rule", uid: "u1", patch: { pattern: "changed" } });
-    s = reducer(s, { type: "delete-group", uid: "g2" });
-    s = reducer(s, { type: "remove-app", groupUid: "a1", app: "firefox" });
-    s = reducer(s, { type: "add-app-group", uid: "a2", name: "Work", gateway: "gw2" });
+    s = reducer(s, { type: "remove-app", gateway: "gw1", app: "firefox" });
+    s = reducer(s, { type: "add-app", gateway: "local", app: "mpv" });
+    s = reducer(s, { type: "set-domain-off", gateway: "gw1", on: false });
     s = reducer(s, { type: "routing-patch", patch: { localSubnets: ["10.0.0.0/8"], observeDns: true } });
     s = { ...s, captureSelected: { "x.com": true } };
     const before = s;
     const after = reducer(s, { type: "discard-exit-edits" });
     expect(isTrafficDirty(after)).toBe(false);
-    expect(after.exitGroups.map(({ name, gateway }) => ({ name, gateway }))).toEqual(savedGroups.map(({ name, gateway }) => ({ name, gateway })));
     expect(after.exitRules.map((r) => r.pattern)).toEqual(["a", "b", "c"]);
-    expect(after.appGroups.map(({ name, gateway, apps }) => ({ name, gateway, apps }))).toEqual([{ name: "Browsers", gateway: "gw1", apps: ["firefox", "chromium"] }]);
+    expect(after.apps.map((a) => [a.app, a.gateway])).toEqual([["firefox", "gw1"], ["chromium", "gw1"]]);
+    expect(after.domainOff).toEqual([]);
     expect(after.routingRev).toBe(before.routingRev);
-    const { exitGroups: _g, exitRules: _r, appGroups: _a, ...rest } = after;
-    const { exitGroups: _g0, exitRules: _r0, appGroups: _a0, ...restBefore } = before;
-    void [_g, _r, _a, _g0, _r0, _a0];
+    const { exitRules: _r, apps: _a, domainOff: _d, appOff: _o, ...rest } = after;
+    const { exitRules: _r0, apps: _a0, domainOff: _d0, appOff: _o0, ...restBefore } = before;
+    void [_r, _a, _d, _o, _r0, _a0, _d0, _o0];
     expect(rest).toEqual(restBefore); // every other field (drafts, flags, capture selection, snapshot) unchanged
   });
 });
@@ -180,7 +175,7 @@ describe("runReconnect", () => {
 const ROUTING = {
   localSubnets: [],
   routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor below acts in Full tunnel
-  exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }, { id: "r2", pattern: "b\\.com", gateway: "gw2", group: null }] },
+  exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }, { id: "r2", pattern: "b\\.com", gateway: "gw2" }], apps: [{ app: "firefox", gateway: "gw1" }], domainOff: [], appOff: [] },
 };
 
 describe("in the app", () => {
@@ -304,7 +299,7 @@ describe("in the app", () => {
     expect(unloadPrevented()).toBe(false);
 
     const pattern = () => c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!;
-    act(() => (c.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // unfold G — member rows are hidden by default now, and the uid-keyed DOM below assumes they exist
+    act(() => (c.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the frankfurt section — member rows are hidden by default, and the DOM below assumes they exist
 
     fireEvent.change(pattern(), { target: { value: "x\\.com" } });
     expect(dot()?.getAttribute("aria-label")).toBe("unsaved traffic rules");
@@ -313,7 +308,7 @@ describe("in the app", () => {
 
     act(() => (c.querySelector("#discard-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(document.querySelector("#confirm-message")?.textContent).toContain("app rules and the domain rules — every on/off switch, group, app and rule"); // the confirm speaks of the whole sub-tab (plan traffic-rules-switches: the switches too)
+    expect(document.querySelector("#confirm-message")?.textContent).toContain("app rules and the domain rules — every on/off switch, app and rule"); // the confirm speaks of the whole sub-tab (plan traffic-rules-switches: the switches too)
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click()); // the confirm dialog
     await settle();
     expect(pattern().value).toBe("a\\.com");

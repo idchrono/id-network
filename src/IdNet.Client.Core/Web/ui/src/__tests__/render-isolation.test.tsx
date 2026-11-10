@@ -60,7 +60,7 @@ const count = (id: string) => renders[id] || 0;
 beforeEach(() => {
   stubServer({
     // a non-empty editor and capture list, so "not re-rendered" is not vacuous
-    "/api/routing": { localSubnets: [], exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a.com", gateway: "gw1", group: "G" }] } },
+    "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] } },
     "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
   });
 });
@@ -89,7 +89,7 @@ describe("render isolation", () => {
     act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // the poll needs Routing's Capture sub-tab now…
     act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
     await settle();
-    act(() => (view.container.querySelector('#exit-rules tr.er-group button[aria-expanded]') as HTMLButtonElement).click()); // unfold G — member rows are hidden by default now…
+    act(() => (view.container.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the gw1 section — member rows are hidden by default now…
     expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content
     expect(view.container.querySelectorAll("#capture-table .cap-member")).toHaveLength(1);
     reset();

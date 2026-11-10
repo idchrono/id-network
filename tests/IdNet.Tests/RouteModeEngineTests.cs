@@ -332,10 +332,10 @@ public sealed class RouteModeEngineTests
     }
 
     [Fact]
-    public void Switched_Off_App_Groups_Count_As_Absent_For_The_Connect_Time_Decisions()
+    public void Switched_Off_App_Sections_Count_As_Absent_For_The_Connect_Time_Decisions()
     {
-        // Plan traffic-rules-switches: a disabled app group, or every group while the App rules section is off, behaves as if it
-        // were in no group — ConnectRouteMode / ConnectAppsOnlyVpn / SessionAppRoutes read the ACTIVE groups.
+        // Plan traffic-rules-switches + static-exit-node-groups: an app section on the off-list, or every section while the App rules
+        // switch is off, behaves as if there were no assignments — ConnectRouteMode / ConnectAppsOnlyVpn / SessionAppRoutes read the ACTIVE view.
         AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
         AppGroup video = new("Video", "gw-eu", ["org.example.video"]);
         using var android = new AppFixture(new RecordingPlatform { LocalExitReason = "no per-destination routing here" });
@@ -344,22 +344,22 @@ public sealed class RouteModeEngineTests
         Assert.True(android.App.ConnectAppsOnlyVpn());
         Assert.Equal(["org.example.video"], android.App.SessionAppRoutes().TunnelApps.Keys); // idle: the stored Full answers
 
-        // The tunnel group off: only "this device" apps remain — exactly the "no tunnel app → mesh" fallback.
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video with { Enabled = false }]));
+        // The tunnel gateway's section off: only "this device" apps remain — exactly the "no tunnel app → mesh" fallback.
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], ["gw-eu"]));
         Assert.Equal((RouteMode.Mesh, true), android.App.ConnectRouteMode());
         Assert.False(android.App.ConnectAppsOnlyVpn());
         Assert.Empty(android.App.SessionAppRoutes().TunnelApps);
         Assert.Equal(["org.example.maps"], android.App.SessionAppRoutes().LocalApps.ToList());
 
-        // Every group on, the section off: as if there were no app groups at all.
-        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], appRulesEnabled: false));
+        // Every gateway on, the App rules switch off: as if there were no app assignments at all.
+        Assert.Null(android.App.Routing.MergeExitBlock(false, null, null, null, [direct, video], [], appRulesEnabled: false));
         Assert.Equal((RouteMode.Mesh, true), android.App.ConnectRouteMode());
         Assert.False(android.App.ConnectAppsOnlyVpn());
         Assert.True(android.App.SessionAppRoutes().IsEmpty);
         var membership = AppVpnMembership.For(android.App.AppsOnlyVpn, android.App.SessionAppRoutes());
         Assert.Null(membership.Allowed);    // every app in the tunnel…
         Assert.Null(membership.Disallowed); // …the "this device" group no longer carves its app out
-        Assert.Equal(2, android.App.Routing.AppGroups.Count); // the stored groups are untouched
+        Assert.Equal(2, android.App.Routing.AppGroups.Count); // the stored sections are untouched
 
         Assert.Null(android.App.Routing.SetAppRulesEnabled(true)); // re-enabling restores them
         Assert.Equal((RouteMode.Full, false), android.App.ConnectRouteMode());
@@ -663,19 +663,19 @@ public sealed class RouteModeEngineTests
     }
 
     [Fact]
-    public void App_Mode_Ignores_Switched_Off_App_Groups()
+    public void App_Mode_Ignores_Switched_Off_App_Sections()
     {
-        // Plan traffic-rules-switches: ConnectAppMode reads the ACTIVE groups — a disabled group or an off section routes no app.
+        // Plan traffic-rules-switches + static-exit-node-groups: ConnectAppMode reads the ACTIVE sections — an off gateway or an off section routes no app.
         AppGroup direct = new("Direct", Gateway.Local, ["org.example.maps"]);
         using var mac = new AppFixture(new ReflectingPlatform());
         Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
         Assert.True(mac.App.ConnectAppMode());
 
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct with { Enabled = false }]));
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, null, [Gateway.Local])); // the "this device" section goes off
         Assert.False(mac.App.ConnectAppMode());
         Assert.True(mac.App.SessionAppRoutes().IsEmpty);
 
-        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct]));
+        Assert.Null(mac.App.Routing.MergeExitBlock(false, null, null, null, [direct], appGroupsOff: [])); // the whole-truth off-list clears → the section is back on
         Assert.Null(mac.App.Routing.SetAppRulesEnabled(false));
         Assert.False(mac.App.ConnectAppMode());
         Assert.True(mac.App.SessionAppRoutes().IsEmpty);

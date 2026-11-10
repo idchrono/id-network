@@ -11,7 +11,7 @@ sources:
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
   - id: plan-relay-only
     resource: https://github.com/idchrono/id-network/issues/15
-    title: Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead
+    title: 'Data plane: relay-only — remove the direct peer-to-peer path and all code it leaves dead'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code

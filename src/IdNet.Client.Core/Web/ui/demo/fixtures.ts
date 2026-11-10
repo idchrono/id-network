@@ -1,6 +1,6 @@
 // Deterministic demo data for the client SPA (dev-only, see demo/plugin.ts). Shapes follow src/types.ts — the same wire
 // the tests' src/__tests__/fakeServer.ts fakes — but the content is deliberately awkward for layout work: 40+ char
-// names, 28 peers (online/offline/blocked), 3 exit-rule groups with 13 rules, 3 app groups (one "not chosen"),
+// names, 28 peers (online/offline/blocked), 14 exit rules in the static per-gateway sections (one offline gateway switched off), 6 app assignments (one under that off gateway),
 // captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 import type {
@@ -16,7 +16,7 @@ import type {
   StateFrame,
   StatsFrame,
   UpdateResponse,
-  WireAppGroup,
+  WireAppAssignment,
 } from "../src/types";
 
 export interface DemoLogEntry {
@@ -39,9 +39,9 @@ export interface DemoState {
 }
 
 // The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
-// capability-gated states (plan traffic-rules-app-groups): linux (cgroup v2: app groups + a node per group), android (10+: app groups +
-// nodes, domain rules inert), android9 (app groups without nodes), macos (plan macos-app-groups: bundle ids + CLI tools by path, nodes per
-// group, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
+// capability-gated states (plans traffic-rules-app-groups + static-exit-node-groups): linux (cgroup v2: per-app nodes), android (10+:
+// per-app nodes, domain rules inert), android9 (apps ride the follow-target bucket), macos (plan macos-app-groups: bundle ids + CLI tools
+// by path, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
@@ -226,25 +226,25 @@ export function createDemoState(platformKey = "linux"): DemoState {
   const macos = platform.name === "macOS";
   const inventory = android ? ANDROID_APPS : macos ? MAC_APPS : LINUX_APPS;
   const app = (i: number) => inventory[i].package;
-  // plan traffic-rules-app-groups: a node group, a "this device" group and a group that never chose ("" = not
-  // chosen — on a host that picks a node per app its row asks to "pick an exit node", and a save of the app part waits for one)
-  const appGroups: WireAppGroup[] = [
-    { name: "browsers-and-everything-that-should-look-like-the-frankfurt-office", gateway: id(0), apps: [app(0), app(1)] },
-    // macOS cannot send an app group out this device yet (appLocal false) — its second group is CLI tools by path through a node instead
-    macos ? { name: "cli-tools", gateway: id(8), apps: [app(3), "/usr/local/bin/tool", "/opt/homebrew/bin/yt-dlp"] } : { name: "direct", gateway: "local", apps: [app(3)] },
-    { name: "Apps", gateway: "", apps: [app(2)] },
-    { name: "paused", gateway: id(14), apps: [app(4)], enabled: false }, // plan traffic-rules-switches: a switched-off group — kept, not applied
-  ];
-  const groups = [
-    { name: "streaming-services-and-video-on-demand-platforms", gateway: id(0) },
-    { name: "work", gateway: id(8) },
-    { name: "regional-banking-and-government-portals-poland", gateway: id(14), enabled: false }, // plan traffic-rules-switches: switched off — its rules are kept, not applied
+  // Plan static-exit-node-groups: rules and app assignments live in the STATIC per-exit-node sections — each member
+  // simply names its gateway ("local" = this device, "" = the follow-the-target bucket, only where a node per app
+  // cannot be picked). id(14) is a gateway the mesh still remembers but that is offline: its sections stay stored,
+  // switched off through domainOff / appOff — the dimmed, editable tail the editors fold open on demand.
+  const assign = (gateway: string, ...idx: number[]): WireAppAssignment[] => idx.map((i) => ({ app: app(i), gateway }));
+  const appAssignments: WireAppAssignment[] = [
+    ...assign(id(0), 0, 1), // everything that should look like the Frankfurt office
+    // macOS cannot send an app out this device yet (appLocal false) — CLI tools by path through a node instead
+    ...(macos ? [{ app: "/usr/local/bin/tool", gateway: id(8) }, { app: "/opt/homebrew/bin/yt-dlp", gateway: id(8) }, ...assign(id(8), 3)] : [...assign("local", 3)]),
+    // android9 cannot pick a node per app — its app rides the Connection page target (the "" bucket)
+    ...(platform.appExitNodes === true ? assign(id(0), 2) : [{ app: app(2), gateway: "" }]),
+    ...assign(id(14), 4), // under the switched-off gateway — kept, not applied
   ];
   const rules = [
-    ...["netflix.com", "nflxvideo.net", "youtube.com", "googlevideo.com", "disneyplus.com", "primevideo.com"].map((d) => [d, 0] as const),
-    ...["intranet.example-company-infrastructure.net", "atlassian.net", "slack.com", "zoom.us"].map((d) => [d, 1] as const),
-    ...["pkobp.pl", "gov.pl", "mbank.pl"].map((d) => [d, 2] as const),
-  ].map(([d, g], i) => ({ id: "r" + (i + 1), pattern: pat(d), gateway: groups[g].gateway, group: groups[g].name }));
+    ...["netflix.com", "nflxvideo.net", "youtube.com", "googlevideo.com", "disneyplus.com", "primevideo.com"].map((d) => [d, id(0)] as const),
+    ...["intranet.example-company-infrastructure.net", "atlassian.net", "slack.com", "zoom.us"].map((d) => [d, id(8)] as const),
+    ...["pkobp.pl", "gov.pl", "mbank.pl"].map((d) => [d, id(14)] as const),
+    ...["local-media-server.example"].map((d) => [d, "local"] as const),
+  ].map(([d, gw], i) => ({ id: "r" + (i + 1), pattern: pat(d), gateway: gw }));
 
   return {
     st: {
@@ -273,14 +273,14 @@ export function createDemoState(platformKey = "linux"): DemoState {
     routing: {
       localSubnets: ["192.168.1.0/24", "10.20.0.0/16"],
       advertisedSubnets: [],
-      appRulesEnabled: true, // plan traffic-rules-switches: both sections on (the groups above carry one switched-off group of each kind)
+      appRulesEnabled: true, // plan traffic-rules-switches: both section switches on (id(14)'s sections are off via the lists below)
       domainRulesEnabled: true,
       observeDns: true,
       dnsMode: "direct-doh",
       dohProvider: "cloudflare",
       routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
-      exitNodes: { default: id(0), groups, rules, appGroups },
+      exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
     },
     apps: inventory,
     accessRules: [

@@ -1,10 +1,10 @@
 ---
 type: Component
 title: macOS client (idnet-client-mac)
-description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), app groups by socket-owner lookup, userspace termination relay for "this device", launchd service.'
+description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-08T09:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:40:00+05:00 }
 sources:
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
@@ -17,7 +17,7 @@ sources:
     title: 'Client UX 3/4: manage the running client from the terminal (Unix token file on both binaries; status/connect/disconnect dispatch)'
   - id: mac-token-file
     resource: src/IdNet.Client.Mac/Program.cs
-    title: passes ConfigPaths.File("web-token") — a generated token persists 0600 and is read back (orchestrator decision: the token file lands on both Unix binaries); usage text still hand-written
+    title: 'passes ConfigPaths.File("web-token") — a generated token persists 0600 and is read back (orchestrator decision: the token file lands on both Unix binaries); usage text still hand-written'
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -110,7 +110,7 @@ shared host.
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
 | `IAppSplitTunnel` | `AppSplitUnsupported` null, `Inventory` = `MacAppInventory`, `AppRoutesProvider` stored for the flow resolver ([app groups](#app-groups-app-identity-and-the-local-relay)) |
-| `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app group's node; `AppExitNodesUnsupported` null |
+| `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app's assigned node; `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
 | `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the userspace `MacLocalRelay` (terminated TCP flows + UDP/ICMP over one raw-BPF egress; installs **no pf rule**; implemented; not reached while `AppLocalUnsupported` is set) |
 | `CleanupRouting()` | flushes the `/1` defaults, strips the pf marker blocks (DNS redirect, exit NAT, plus a **stale** app-direct pair an older run left), the per-destination host routes and DoH provider routes a killed run left |
@@ -219,8 +219,8 @@ stock file Apple's `anchor "com.apple/*"`) and never between the markers of an i
 
 ## App groups (app identity and the local relay)
 
-Routing → Traffic rules → **App rules** (the app groups; the section was named "App groups" before plan
-traffic-rules-switches) work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus "this device" for
+Routing → Traffic rules → **App rules** (the static per-exit-node sections of plan [#119](https://github.com/idchrono/id-network/issues/119);
+the section was named "App groups" before plan traffic-rules-switches, the named groups before #119) work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus "this device" for
 now. Full mechanics: [route modes — macOS owner lookup and the local relay](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
@@ -230,7 +230,7 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   WebKit helper sockets carry `so_e_pid` = the Safari.app pid, `nsurlsessiond` background transfers leave it 0);
   `proc_pidpath` + `realpath` give the executable, and the **outermost** `.app` on that path gives the bundle id
   (`CFBundleIdentifier`; helpers inside the bundle count as the app). Outside a bundle the real executable path is the id.
-  So group app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
+  So assignable app ids are bundle ids (`com.google.Chrome`) or absolute paths (`/usr/bin/curl`). Root suffices — no
   entitlement, kext, NetworkExtension or Full Disk Access. The xnu layout the parser cites is proven by **sanitized real
   macOS 26.6.2 dumps** committed under `tests/IdNet.Tests/Fixtures/` (recorded non-root; lengths/kinds/counts/ports
   verbatim, addresses/pids synthetic — `MacSocketOwnerTests`); the delegated `so_e_pid ≠ so_last_pid` entry is not among
@@ -240,18 +240,18 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   `BinaryPlist`). CLI tools are added by path in the "+ add app" modal (`platform.appPaths`); the stored id is the
   symlink-resolved real path, and a missing file is a 400.
 - **Node pinning.** `MacPlatform.GatewayFor` → the shared `AppFlowGatewayResolver` over the owner lookup (owner TTL 30 s,
-  `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of a grouped
-  app exits through the group's node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
+  `OwnerTtlMs`; per-flow cache; a 50 ms PCB snapshot shared by a burst of new flows). A new IPv4 TCP/UDP flow of an
+  assigned app exits through its node; open connections keep theirs. Lookup failures answer "no opinion" with at most one
   warning a minute. On-host verified on macOS 26.6.2 under plan
-  [#45](https://github.com/idchrono/id-network/issues/45) (2026-11-07): a grouped CLI tool added by path and a GUI bundle's
-  helper flows exit with the pinned node's egress IP, non-group apps beside an active group keep the rule › target order,
-  an open connection keeps its node across a group gateway change, a symlinked path is stored resolved.
+  [#45](https://github.com/idchrono/id-network/issues/45) (2026-11-07): a CLI tool added by path and a GUI bundle's
+  helper flows exit with the pinned node's egress IP, unassigned apps beside the assigned ones keep the rule › target order,
+  an open connection keeps its node across a gateway re-assignment, a symlinked path is stored resolved.
 - **"This device" — the userspace termination relay, disabled.** The whole path is in the tree (`IAppLocalEgress`, the
   engine's app mode, the `MeshNode` `LocalEgress` sink, `MacLocalRelay`, `LocalTcpFlow`, `BpfDevice`), but
   `AppLocalUnsupported` = `AppLocalPendingReason`
   until the shipped termination design (issue [#19](https://github.com/idchrono/id-network/issues/19)) passes its manual
   acceptance on a macOS 26 host. Meanwhile the UI shows "this device" disabled with
-  that reason, `PUT /api/routing` refuses a `local` app group, and the engine never starts app mode, so sessions use the
+  that reason, `PUT /api/routing` refuses a `local` app assignment, and the engine never starts app mode, so sessions use the
   usual LOCAL / TUN bases. Once enabled, `Reflect` hands each direct-verdict packet to `MacLocalRelay.Handle`, which
   **terminates it in userspace** (nothing is ever written back into the utun; the relay's own injected replies are the only
   writes into the session's TUN):
@@ -278,18 +278,18 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
     packets, so no pf shape delivers them, and `IP_BOUND_IF` dies under the `/1` split —
     [#1](https://github.com/idchrono/id-network/issues/1) → [#19](https://github.com/idchrono/id-network/issues/19)
     ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
-- **Switches** (plan traffic-rules-switches). Only ACTIVE groups route — the App rules section on AND the group on:
+- **Switches** (plans traffic-rules-switches + [#119](https://github.com/idchrono/id-network/issues/119)). Only ACTIVE sections route — the App rules section on AND the gateway not switched off:
   `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
-  so the apps of a switched-off group, or of every group while App rules is off, get no verdict and follow the domain
+  so the apps under a switched-off gateway, or every app while App rules is off, get no verdict and follow the domain
   rules and the target. The resolver reads the routes per new flow, so after Save a switch reaches new flows live; open
-  connections keep their node. The Domain rules section switch and the domain group switches apply live too (policy hot
-  swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and a group `"Enabled": false` in routing.json (missing = on;
+  connections keep their node. The Domain rules section switch and the domain gateway switches apply live too (policy hot
+  swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and the `AppGroupsOff` / `DomainGroupsOff` gateway lists in routing.json (missing = on;
   [routing settings](../features/exit-routing/routing-settings.md)).
   The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
-  rules ([route modes](../features/exit-routing/route-modes.md#section-and-group-switches)).
+  rules ([route modes](../features/exit-routing/route-modes.md#section-and-gateway-switches)).
 - **Limits.** IPv4 only; Safari / WebKit flows ARE attributed to their app (the kernel sets `so_e_pid` to the Safari.app
   pid on the WebKit helper's socket — macOS 26.6.2), background downloads (`nsurlsessiond`) are not — they resolve to the
-  daemon itself, which matches no user group; a
+  daemon itself, which matches no user assignment; a
   pid reused within 30 s can misattribute a new flow; a path id for an interpreter covers every script it runs.
 
 ## Configuration storage
@@ -318,7 +318,7 @@ differences are in the payloads, not the shape:
 - `GET /api/state` carries `platform: {name:"macOS", exitNode:true, localExit:true, apps:true, appExitNodes:true,
   appLocal:false, appLocalReason:"this device for app groups on macOS is awaiting verification on macOS 26", appPaths:true, …}`
 - `GET /api/apps` answers the `.app` inventory (`{label, package}` with `package` = bundle id)
-- `PUT /api/routing` refuses a `local` app group (`app group “X”: this device is not available on macOS — …`) and stores a
+- `PUT /api/routing` refuses a `local` app assignment (`“this device” is not available on macOS for app rules — …`) and stores a
   path app id as its real path (`app “/x” does not exist on this Mac` otherwise)
 
 ## Service mode (launchd)
@@ -385,7 +385,7 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
   the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — the block
   goes in the translation section, before Apple's filter anchor (pf enforces rule order).
-- App rules (app groups): node pinning only for now; "this device" for app groups is implemented (userspace termination
+- App rules: node pinning only for now; "this device" is implemented (userspace termination
   relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
   the `AppLocalUnsupported` gate flips.
 - No menu-bar status item; management is the web UI.

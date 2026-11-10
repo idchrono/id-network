@@ -21,7 +21,7 @@ const ROUTING = {
   dnsMode: "system",
   dohProvider: "cloudflare",
   routeMode: "full",
-  exitNodes: { default: "", groups: [{ name: "G", gateway: "gw1" }], rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }] },
+  exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true, routeMode: "full" }; // an exit-node device — the Advertised LANs card's normal home
 
@@ -116,7 +116,7 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
 
   it("traffic-rules drafts still trigger the guard with their existing label", async () => {
     const { c } = await openApp("#/routing");
-    act(() => (c.querySelector("#exit-rules tr.er-group button[aria-expanded]") as HTMLButtonElement).click()); // unfold G — member rows are folded by default
+    act(() => (c.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the gw1 section — member rows are folded by default
     fireEvent.change(c.querySelector("#exit-rules .er-pattern") as HTMLInputElement, { target: { value: "b\\.com" } });
     expect(routingDot(c)?.getAttribute("aria-label")).toBe("unsaved traffic rules"); // the label pinned by the traffic-rules suite
     expect(dnsDot(c)).toBeNull();

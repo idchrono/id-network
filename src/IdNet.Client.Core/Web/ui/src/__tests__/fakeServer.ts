@@ -191,7 +191,8 @@ export function stubServer(overrides: Record<string, unknown> = {}) {
       }
     }
     if (path === "/api/routing/check") {
-      // plan traffic-rules-switches: RoutingApi answers rulesOff:true when the body's Domain rules switch is off (the match is still computed)
+      // plan traffic-rules-switches: RoutingApi answers rulesOff:true when the body's Domain rules switch is off (the match is still
+      // computed); plan static-exit-node-groups adds `domainOff` — rules of those gateways are skipped from the match, still validated
       const req = JSON.parse(String(_init?.body ?? "{}")) as { domainRulesEnabled?: boolean };
       const canned = (table[path] ?? {}) as Record<string, unknown>;
       return { status: 200, ok: true, statusText: "OK", json: async () => (req.domainRulesEnabled === false ? { ...canned, rulesOff: true } : canned) };
@@ -226,10 +227,11 @@ function renameProfile(table: Record<string, unknown>, id: string, raw: BodyInit
 }
 
 /** Makes PUT /api/routing stateful the way RoutingApi merges it (plan traffic-rules-app-groups' save → re-fetch round trip): top-level
- *  keys replace, `exitNodes` merges PER KEY (a present key replaces, an absent one keeps — so a save without `appGroups` keeps the
- *  stored app groups), and the next GET reads back what was saved — with the section switches and the group `enabled` flags filled in
- *  as booleans (plan traffic-rules-switches, see readBack). Everything else still answers from the stubServer table. Returns a
- *  getter for the stored routing document. Install it AFTER stubServer (it wraps the table-backed implementation). */
+ *  keys replace, `exitNodes` merges PER KEY (a present key replaces, an absent one keeps — so a save without `apps` keeps the stored
+ *  assignments, plan static-exit-node-groups), and the next GET reads back what was saved — with the section switches filled in as
+ *  booleans and the apps / domainOff / appOff arrays always present (plan traffic-rules-switches, see readBack). Everything else still
+ *  answers from the stubServer table. Returns a getter for the stored routing document. Install it AFTER stubServer (it wraps the
+ *  table-backed implementation). */
 export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, initial: Record<string, unknown>): () => Record<string, unknown> {
   const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
   let current = clone(initial);
@@ -247,17 +249,16 @@ export function persistRoutingPuts(fetchMock: ReturnType<typeof stubServer>, ini
   return () => current;
 }
 
-// GET /api/routing as RoutingApi answers it since plan traffic-rules-switches: both section switches and every group's `enabled` are
-// always booleans (a missing key / field = on), so a stored "absent" and a stored `true` read back the same.
+// GET /api/routing as RoutingApi answers it since plan static-exit-node-groups: both section switches are always booleans (a missing
+// key = on), and inside exitNodes the `apps` / `domainOff` / `appOff` arrays are always present ([] when nothing was stored).
 function readBack(doc: Record<string, unknown>): Record<string, unknown> {
   const on = (v: unknown) => v !== false;
-  const en = doc.exitNodes as { groups?: { enabled?: boolean }[] | null; appGroups?: { enabled?: boolean }[] | null } | null | undefined;
-  const flag = <T extends { enabled?: boolean }>(gs: T[] | null | undefined) => gs?.map((g) => ({ ...g, enabled: on(g.enabled) }));
+  const en = doc.exitNodes as Record<string, unknown> | null | undefined;
   return {
     ...doc,
     appRulesEnabled: on(doc.appRulesEnabled),
     domainRulesEnabled: on(doc.domainRulesEnabled),
-    ...(en ? { exitNodes: { ...en, ...(en.groups ? { groups: flag(en.groups) } : {}), ...(en.appGroups ? { appGroups: flag(en.appGroups) } : {}) } } : {}),
+    ...(en ? { exitNodes: { apps: [], domainOff: [], appOff: [], ...en } } : {}),
   };
 }
 

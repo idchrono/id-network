@@ -1,13 +1,13 @@
 // Characterization tests for the store reducer — they pin CURRENT behavior so later refactors have a safety net.
 import { beforeEach, describe, expect, it } from "vitest";
 import { initStore, reducer, routingSubFromHash, type Store } from "../store";
-import type { AppGroupDraft, ExitGroup, ExitRule, PeerInfo, StateFrame } from "../types";
-import { canonicalizeExitRules, isAnyRoutingDraftDirty, isAppGroupsDirty, isTrafficDirty, wireExitNodes } from "../utils";
+import type { AppAssignment, ExitRule, PeerInfo, StateFrame } from "../types";
+import { isAnyRoutingDraftDirty, isTrafficDirty, wireRules } from "../utils";
 
-// uid defaults to one derived from the pattern, so expectations can name a row's uid without knowing the minted value
-const rule = (pattern: string, gateway: string, group: string | null = null, id = "", uid = "u-" + pattern): ExitRule => ({ uid, id, pattern, gateway, group });
-const grp = (uid: string, name: string, gateway: string): ExitGroup => ({ uid, name, gateway });
-const ag = (uid: string, name: string, gateway: string, apps: string[] = []): AppGroupDraft => ({ uid, name, gateway, apps });
+// uid defaults to one derived from the pattern + gateway, so expectations can name a row's uid without knowing the minted value
+const rule = (pattern: string, gateway: string, id = "", uid = "u-" + pattern + "@" + gateway): ExitRule => ({ uid, id, pattern, gateway });
+const asg = (app: string, gateway: string, uid = "a-" + app): AppAssignment => ({ uid, app, gateway });
+const gws = (ids: string[]): StateFrame => ({ state: "idle", status: "idle", peers: [], gateways: ids.map((nodeId) => ({ nodeId })) });
 
 function store(patch: Partial<Store> = {}): Store {
   return { ...initStore(), ...patch };
@@ -32,315 +32,215 @@ describe("auth / shell", () => {
   });
 });
 
-describe("exit-rules editor", () => {
-  it("add-rule-in-group appends into the target block with inherited gateway and a fresh uid", () => {
-    const base = store({
-      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "", "A"), rule("b1.com", "", "B")],
+describe("exit-rules editor (static sections, plan static-exit-node-groups)", () => {
+  const base = () =>
+    store({
+      st: gws(["gwA", "gwB"]),
+      exitRules: [rule("a1.com", "gwA", "1"), rule("b1.com", "gwB", "2")],
     });
-    const s = reducer(base, { type: "add-rule-in-group", groupUid: "g2", pattern: "  n.example " });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com", "n.example"]); // end of B's block — table order stays == match priority
+
+  it("add-rule writes the row with the section gateway at the END of its block, trimmed, fresh uid", () => {
+    const s = reducer(base(), { type: "add-rule", gateway: "gwB", pattern: "  n.example " });
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com", "n.example"]); // end of gwB's block — table order stays == match priority
     const row = s.exitRules[2];
-    expect(row).toMatchObject({ id: "", pattern: "n.example", gateway: "gwB", group: "B" }); // inherits the group's pick; no server id until save
+    expect(row).toMatchObject({ id: "", pattern: "n.example", gateway: "gwB" }); // no server id until save
     expect(row.uid).toBeTruthy();
-    expect(base.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com"]); // input untouched — a new array was dispatched
+    expect(base().exitRules.map((r) => r.pattern)).toEqual(["a1.com", "b1.com"]); // input untouched — a new array was dispatched
   });
 
-  it("add-rule-in-group into an empty group lands before later groups", () => {
-    const base = store({
-      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("b1.com", "", "B")], // A has no members yet — its block is empty before B's
+  it("add-rule on an empty middle section lands before any LATER section's rows", () => {
+    const base2 = () => store({ st: gws(["gwA", "gwB", "local"]), exitRules: [rule("z.com", "local", "9")] });
+    const s = reducer(base2(), { type: "add-rule", gateway: "gwB", pattern: "n.example" });
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["n.example", "z.com"]); // canonical layout kept without a re-sort
+    expect(reducer(base2(), { type: "add-rule", gateway: "local", pattern: "l.example" }).exitRules.map((r) => r.pattern)).toEqual(["z.com", "l.example"]);
+  });
+
+  it("add-rule with an empty gateway is a no-op — rules never follow the target (that bucket is apps-only)", () => {
+    const b = base();
+    expect(reducer(b, { type: "add-rule", gateway: "  ", pattern: "x" })).toBe(b); // state reference unchanged — no listeners fire either
+  });
+
+  it("two add-rule rows mint distinct uids in one session", () => {
+    const s1 = reducer(base(), { type: "add-rule", gateway: "gwA", pattern: "x.com" });
+    const s2 = reducer(s1, { type: "add-rule", gateway: "gwA", pattern: "y.com" });
+    expect(s2.exitRules[2].uid).not.toBe(s2.exitRules[3].uid);
+  });
+
+  it("update-exit-rule patches pattern by uid (unknown uid: same state)", () => {
+    const b = base();
+    const s = reducer(b, { type: "update-exit-rule", uid: "u-b1.com@gwB", patch: { pattern: "mail\\.example" } });
+    expect(s.exitRules[1].pattern).toBe("mail\\.example");
+    expect(reducer(b, { type: "update-exit-rule", uid: "nope", patch: { pattern: "x" } }).exitRules.map((r) => r.pattern)).toEqual(b.exitRules.map((r) => r.pattern));
+  });
+
+  it("delete-exit-rule removes exactly the addressed row", () => {
+    const s = reducer(base(), { type: "delete-exit-rule", uid: "u-a1.com@gwA" });
+    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-b1.com@gwB"]);
+  });
+
+  it("add-rules (the capture add) inserts each row at the end of its named gateway's block", () => {
+    const s = reducer(base(), {
+      type: "add-rules",
+      rules: [rule("x.example", "local", "", "n1"), rule("y.example", "gwA", "", "n2")],
     });
-    const s = reducer(base, { type: "add-rule-in-group", groupUid: "g1", pattern: "n.example" });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["n.example", "b1.com"]); // appendRulesToGroups keeps the canonical layout without a re-sort
-  });
-
-  it("add-rule-in-group for an unknown group uid is a no-op — every rule belongs to a group", () => {
-    const base = store({ exitGroups: [grp("g1", "A", "gwA")], exitRules: [rule("a1.com", "", "A")] });
-    expect(reducer(base, { type: "add-rule-in-group", groupUid: "nope", pattern: "x.example" })).toBe(base); // state reference unchanged — no listeners fire either
-  });
-
-  it("two add-rule-in-group rows mint distinct uids in one session", () => {
-    const base = store({ exitGroups: [grp("g1", "A", "gwA")] });
-    const s = reducer(reducer(base, { type: "add-rule-in-group", groupUid: "g1", pattern: "a.example" }), { type: "add-rule-in-group", groupUid: "g1", pattern: "b.example" });
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a.example", "b.example"]); // contiguous inside A's block
-    expect(s.exitRules[0].uid).not.toBe(s.exitRules[1].uid);
-  });
-
-  it("update-exit-rule patches only the addressed row", () => {
-    const base = store({ exitRules: [rule("a.com", "gw1"), rule("b.com", "gw2")] });
-    const s = reducer(base, { type: "update-exit-rule", uid: "u-b.com", patch: { pattern: "c.com" } });
-    expect(s.exitRules).toEqual([rule("a.com", "gw1"), rule("c.com", "gw2", null, "", "u-b.com")]);
-    expect(base.exitRules[1].pattern).toBe("b.com"); // input untouched
-  });
-
-  it("delete-exit-rule removes the addressed row", () => {
-    const base = store({ exitRules: [rule("a.com", "gw1"), rule("b.com", "gw2"), rule("c.com", "gw3")] });
-    expect(reducer(base, { type: "delete-exit-rule", uid: "u-b.com" }).exitRules.map((r) => r.pattern)).toEqual(["a.com", "c.com"]);
-  });
-
-  it("deleting a middle row leaves the other rows' uids and values intact", () => {
-    const base = store({
-      exitRules: [rule("a.com", "gw1", null, "id-a", "ua"), rule("b.com", "gw2", null, "", "ub"), rule("c.com", "gw3", null, "id-c", "uc")],
-    });
-    const s = reducer(base, { type: "delete-exit-rule", uid: "ub" });
-    expect(s.exitRules).toEqual([rule("a.com", "gw1", null, "id-a", "ua"), rule("c.com", "gw3", null, "id-c", "uc")]);
-    // the survivors still answer to their own uid: an edit after the delete lands on the row it was meant for
-    const edited = reducer(s, { type: "update-exit-rule", uid: "uc", patch: { pattern: "c2.com" } });
-    expect(edited.exitRules.map((r) => r.pattern)).toEqual(["a.com", "c2.com"]);
-  });
-
-  it("add-group appends an empty group", () => {
-    const s = reducer(store({ exitGroups: [grp("g1", "A", "gw1")] }), { type: "add-group", uid: "g2", name: "B", gateway: "gw2" });
-    expect(s.exitGroups).toEqual([grp("g1", "A", "gw1"), grp("g2", "B", "gw2")]);
-    expect(s.exitRules).toEqual([]);
-  });
-
-  it("rename-group renames and carries members along, matched case-insensitively", () => {
-    const base = store({
-      exitGroups: [grp("g1", "Video", "gw1"), grp("g2", "Other", "gw2")],
-      exitRules: [rule("a.com", "gw1", "video"), rule("b.com", "gw1", "VIDEO"), rule("c.com", "gw2", "Other"), rule("d.com", "gw3")],
-    });
-    const s = reducer(base, { type: "rename-group", uid: "g1", to: "Streams" });
-    expect(s.exitGroups.map((g) => g.name)).toEqual(["Streams", "Other"]);
-    expect(s.exitRules.map((r) => r.group)).toEqual(["Streams", "Streams", "Other", null]);
-  });
-
-  it("rename-group of an unknown uid is a no-op", () => {
-    const base = store({ exitGroups: [grp("g1", "A", "gw1")] });
-    expect(reducer(base, { type: "rename-group", uid: "nope", to: "B" })).toBe(base);
-  });
-
-  it("set-group-gateway changes only that group's gateway", () => {
-    const base = store({ exitGroups: [grp("g1", "A", "gw1"), grp("g2", "B", "gw2")] });
-    const s = reducer(base, { type: "set-group-gateway", uid: "g2", gateway: "gw9" });
-    expect(s.exitGroups).toEqual([grp("g1", "A", "gw1"), grp("g2", "B", "gw9")]);
-  });
-
-  it("delete-group removes the group AND all of its member rows — nothing is demoted (matched case-insensitively)", () => {
-    const base = store({
-      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "", "A"), rule("a2.com", "", "a"), rule("b1.com", "", "B"), rule("b2.com", "", "B")], // a2 refs the group lowercase — still its member
-    });
-    const s = reducer(base, { type: "delete-group", uid: "g1" });
-    expect(s.exitGroups).toEqual([grp("g2", "B", "gwB")]);
-    // B's block stays put — only the deleted group's members are gone; rule() derives the
-    // uid from the pattern, so toEqual also proves every survivor kept its row identity (no re-canonicalization rebuild)
-    expect(s.exitRules).toEqual([rule("b1.com", "", "B"), rule("b2.com", "", "B")]);
-  });
-
-  it("delete-group of an unknown uid is a no-op", () => {
-    const base = store({ exitGroups: [grp("g1", "A", "gw1")] });
-    expect(reducer(base, { type: "delete-group", uid: "nope" })).toBe(base);
-  });
-
-  it("add-rules inserts each rule at the end of its group's block", () => {
-    const base = store({
-      exitGroups: [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")],
-      exitRules: [rule("a1.com", "gwA", "A"), rule("b1.com", "gwB", "B")],
-    });
-    const s = reducer(base, { type: "add-rules", rules: [rule("a2.com", "gwA", "a"), rule("u2.com", "gwU")] }); // u2 names no group — not added
-    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a1.com", "a2.com", "b1.com"]);
+    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-a1.com@gwA", "n2", "u-b1.com@gwB", "n1"]);
   });
 });
 
-describe("exit-rules reorder", () => {
-  const groups = [grp("g1", "A", "gwA"), grp("g2", "B", "gwB")];
-  const rules = [rule("a1", "", "A"), rule("a2", "", "A"), rule("b1", "", "B"), rule("b2", "", "B")];
-  const base = () => store({ exitGroups: groups, exitRules: rules, exitSaved: { groups, rules, appGroups: [] } });
-  const order = (s: Store) => s.exitRules.map((r) => r.pattern);
+describe("exit-rules reorder (section edges block the move)", () => {
+  const base = () =>
+    store({
+      st: gws(["gwA", "gwB"]),
+      exitRules: [rule("a1", "gwA", "1"), rule("a2", "gwA", "2"), rule("b1", "gwB", "3")],
+    });
 
-  it("move-exit-rule swaps with its neighbour inside a group block", () => {
-    const s = reducer(base(), { type: "move-exit-rule", uid: "u-a2", dir: -1 });
-    expect(order(s)).toEqual(["a2", "a1", "b1", "b2"]);
-    expect(s.exitRules[0]).toBe(rules[1]); // rows move, they are not rebuilt — uid and every field travel along
-    expect(isTrafficDirty(s)).toBe(true); // a move is an unsaved edit
+  it("move-exit-rule swaps rows inside one section", () => {
+    const s = reducer(base(), { type: "move-exit-rule", uid: "u-a2@gwA", dir: -1 });
+    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-a2@gwA", "u-a1@gwA", "u-b1@gwB"]);
   });
 
-  it("move-exit-rule swaps inside the last block", () => {
-    expect(order(reducer(base(), { type: "move-exit-rule", uid: "u-b1", dir: 1 }))).toEqual(["a1", "a2", "b2", "b1"]);
+  it("a move at a section edge is a no-op — a rule never hops into its neighbour's section", () => {
+    expect(reducer(base(), { type: "move-exit-rule", uid: "u-a2@gwA", dir: 1 }).exitRules.map((r) => r.uid)).toEqual(["u-a1@gwA", "u-a2@gwA", "u-b1@gwB"]);
+    expect(reducer(base(), { type: "move-exit-rule", uid: "u-b1@gwB", dir: -1 }).exitRules.map((r) => r.uid)).toEqual(["u-a1@gwA", "u-a2@gwA", "u-b1@gwB"]);
   });
 
-  it("move-exit-rule is a no-op at a block edge and at the ends of the list", () => {
+  it("a move at the ends of the list is a no-op", () => {
     const b = base();
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-a2", dir: 1 })).toBe(b); // last of A — B's block is not its neighbour
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-b1", dir: -1 })).toBe(b); // first of B
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-a1", dir: -1 })).toBe(b); // the very top
-    expect(reducer(b, { type: "move-exit-rule", uid: "u-b2", dir: 1 })).toBe(b); // the very bottom
-    expect(reducer(b, { type: "move-exit-rule", uid: "nope", dir: 1 })).toBe(b);
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-a1@gwA", dir: -1 })).toBe(b);
+    expect(reducer(b, { type: "move-exit-rule", uid: "u-b1@gwB", dir: 1 })).toBe(b);
   });
 
-  it("move-group moves the whole member block and keeps the layout canonical", () => {
-    const s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
-    expect(s.exitGroups.map((g) => g.name)).toEqual(["B", "A"]);
-    expect(s.exitGroups.map((g) => g.uid)).toEqual(["g2", "g1"]);
-    expect(order(s)).toEqual(["b1", "b2", "a1", "a2"]); // members contiguous after their header
-    expect(canonicalizeExitRules(s.exitRules, s.exitGroups).rules.map((r) => r.pattern)).toEqual(order(s)); // already canonical
-    expect(s.exitRules.map((r) => r.uid)).toEqual(["u-b1", "u-b2", "u-a1", "u-a2"]);
-    expect(isTrafficDirty(s)).toBe(true);
-    // …and back again restores the saved order (not dirty)
-    expect(isTrafficDirty(reducer(s, { type: "move-group", uid: "g2", dir: 1 }))).toBe(false);
-  });
-
-  it("move-group is a no-op at the edges", () => {
-    const b = base();
-    expect(reducer(b, { type: "move-group", uid: "g1", dir: -1 })).toBe(b);
-    expect(reducer(b, { type: "move-group", uid: "g2", dir: 1 })).toBe(b);
-    expect(reducer(b, { type: "move-group", uid: "nope", dir: 1 })).toBe(b);
-  });
-
-  it("saving after moves sends the rules in displayed order", () => {
-    let s = reducer(base(), { type: "move-group", uid: "g2", dir: -1 });
-    s = reducer(s, { type: "move-exit-rule", uid: "u-a2", dir: -1 });
-    s = reducer(s, { type: "move-exit-rule", uid: "u-b2", dir: -1 });
-    // the save PUT body is built by wireExitNodes over the store order — the same order the table renders top to bottom
-    const wire = wireExitNodes(s.exitRules, s.exitGroups);
-    expect(wire.groups).toEqual([{ name: "B", gateway: "gwB" }, { name: "A", gateway: "gwA" }]);
-    expect(wire.rules.map((r) => [r.pattern, r.gateway, r.group])).toEqual([
-      ["b2", "gwB", "B"],
-      ["b1", "gwB", "B"],
-      ["a2", "gwA", "A"],
-      ["a1", "gwA", "A"],
-    ]);
+  it("saving after a move writes the displayed order", () => {
+    const s = reducer(base(), { type: "move-exit-rule", uid: "u-a2@gwA", dir: -1 });
+    expect(wireRules(s.exitRules).map((r) => r.pattern)).toEqual(["a2", "a1", "b1"]);
   });
 });
 
-// plan traffic-rules-app-groups: the app part of the Traffic rules working set — drafts until the one Save, one membership per app
-describe("app groups editor", () => {
-  const saved = [ag("a1", "Browsers", "gw1", ["firefox.desktop", "chromium.desktop"]), ag("a2", "Local", "local", ["steam.desktop"])];
-  const base = () => store({ appGroups: saved, exitSaved: { groups: [], rules: [], appGroups: saved } });
+describe("app rules editor (flat assignments, plan static-exit-node-groups)", () => {
+  const base = () =>
+    store({
+      st: gws(["gwA", "gwB"]),
+      apps: [asg("firefox.desktop", "gwA", "u1"), asg("term", "local", "u2")],
+    });
 
-  it("add-app-group appends an EMPTY group with the given gateway — a draft, the snapshot untouched", () => {
-    const s = reducer(base(), { type: "add-app-group", uid: "a3", name: "Work", gateway: "" });
-    expect(s.appGroups).toEqual([...saved, ag("a3", "Work", "")]);
-    expect(s.exitSaved.appGroups).toBe(saved);
-    expect(isTrafficDirty(s)).toBe(true);
-    expect(isAppGroupsDirty(s)).toBe(true);
-  });
-
-  it("rename-app-group and set-app-group-gateway touch only the addressed group; an unknown uid is a no-op", () => {
+  it("add-app lands at the end of its section block; an empty id is a no-op", () => {
+    const s = reducer(base(), { type: "add-app", gateway: "local", app: " vlc.desktop " });
+    expect(s.apps.map((a) => [a.app, a.gateway])).toEqual([["firefox.desktop", "gwA"], ["term", "local"], ["vlc.desktop", "local"]]);
     const b = base();
-    const renamed = reducer(b, { type: "rename-app-group", uid: "a1", to: "Web" });
-    expect(renamed.appGroups.map((g) => g.name)).toEqual(["Web", "Local"]);
-    expect(renamed.appGroups[1]).toBe(saved[1]); // the other group keeps its identity
-    const regw = reducer(b, { type: "set-app-group-gateway", uid: "a2", gateway: "gw2" });
-    expect(regw.appGroups.map((g) => g.gateway)).toEqual(["gw1", "gw2"]);
-    expect(reducer(b, { type: "rename-app-group", uid: "nope", to: "X" })).toBe(b);
-    expect(reducer(b, { type: "set-app-group-gateway", uid: "nope", gateway: "gw9" })).toBe(b);
+    expect(reducer(b, { type: "add-app", gateway: "gwA", app: "   " })).toBe(b);
   });
 
-  it("delete-app-group removes the group AND its apps (they are in no group any more); unknown uid is a no-op", () => {
+  it("an app already assigned to ANY section never joins a second one", () => {
+    const s = reducer(base(), { type: "add-app", gateway: "gwB", app: "firefox.desktop" });
+    expect(s.apps.map((a) => a.uid)).toEqual(["u1", "u2"]); // reference-equal rows — state changed but the row set did not
+    expect(s.apps).toHaveLength(2);
+  });
+
+  it("add-app on an empty middle section respects the canonical section order", () => {
+    const s = reducer(store({ st: gws(["gwA", "gwB", "local"]), apps: [asg("term", "local", "u2")] }), { type: "add-app", gateway: "gwB", app: "mpv" });
+    expect(s.apps.map((a) => a.gateway)).toEqual(["gwB", "local"]);
+  });
+
+  it("remove-app takes the (gateway, app) pair out; a wrong gateway or a missing app is a no-op", () => {
     const b = base();
-    const s = reducer(b, { type: "delete-app-group", uid: "a1" });
-    expect(s.appGroups).toEqual([saved[1]]);
-    expect(s.appGroups.flatMap((g) => g.apps)).toEqual(["steam.desktop"]);
-    expect(reducer(b, { type: "delete-app-group", uid: "nope" })).toBe(b);
+    expect(reducer(b, { type: "remove-app", gateway: "gwA", app: "firefox.desktop" }).apps.map((a) => a.uid)).toEqual(["u2"]);
+    expect(reducer(b, { type: "remove-app", gateway: "gwB", app: "firefox.desktop" })).toBe(b);
+    expect(reducer(b, { type: "remove-app", gateway: "gwA", app: "nope" })).toBe(b);
+  });
+});
+
+describe("routing-settings + discard (the working set and the snapshot)", () => {
+  const settings = {
+    localSubnets: [],
+    advertisedSubnets: [],
+    observeDns: false,
+    dnsMode: "system",
+    dohProvider: "cloudflare",
+    routeMode: "full" as const,
+    transport: "udp" as const,
+    exitDefault: "gwA",
+    exitRules: [rule("a", "gwA", "1", "r1")],
+    apps: [asg("firefox", "gwA", "x1")],
+    domainOff: ["gwB"],
+    appOff: [""],
+    appRulesEnabled: false,
+    domainRulesEnabled: true,
+  };
+
+  it("routing-settings fills the working set AND the snapshot; discard restores everything with fresh uids", () => {
+    const s = reducer(store(), { type: "routing-settings", settings });
+    expect(s.exitSaved).toMatchObject({ rules: s.exitRules, apps: s.apps, domainOff: ["gwB"], appOff: [""], appRulesEnabled: false, domainRulesEnabled: true });
+    expect(isTrafficDirty(s)).toBe(false);
+    const edited = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b.example" });
+    expect(isTrafficDirty(edited)).toBe(true);
+    const d = reducer(edited, { type: "discard-exit-edits" });
+    expect(d.exitRules.map((r) => r.pattern)).toEqual(["a"]);
+    expect(d.apps.map((a) => a.app)).toEqual(["firefox"]);
+    expect(d.domainOff).toEqual(["gwB"]);
+    expect(d.appOff).toEqual([""]);
+    expect(d.appRulesEnabled).toBe(false); // plan traffic-rules-switches: the section switches go back too
+    expect(d.exitRules[0].uid).not.toBe("r1"); // fresh uids — no row of the dropped working set keeps its DOM
+    expect(isTrafficDirty(d)).toBe(false);
   });
 
-  it("add-app puts an app into the addressed group — never a second membership, never into a missing group", () => {
-    const b = base();
-    const s = reducer(b, { type: "add-app", groupUid: "a2", app: " vlc.desktop " });
-    expect(s.appGroups[1].apps).toEqual(["steam.desktop", "vlc.desktop"]); // trimmed, appended
-    expect(s.appGroups[0]).toBe(saved[0]);
-    expect(reducer(b, { type: "add-app", groupUid: "a2", app: "firefox.desktop" })).toBe(b); // already in Browsers — one group per app
-    expect(reducer(b, { type: "add-app", groupUid: "a1", app: "firefox.desktop" })).toBe(b); // …or twice in the same one
-    expect(reducer(b, { type: "add-app", groupUid: "nope", app: "vlc.desktop" })).toBe(b);
-    expect(reducer(b, { type: "add-app", groupUid: "a1", app: "  " })).toBe(b);
+  it("add-rules-saved re-keys the idless draft rows by pattern + gateway and moves the snapshot", () => {
+    const s0 = reducer(store(), { type: "routing-settings", settings: { ...settings, exitRules: [rule("a", "gwA", "1", "r0")], apps: [], domainOff: [], appOff: [] } });
+    const draft = reducer(s0, { type: "add-rule", gateway: "gwA", pattern: "b.example" });
+    const savedRules = [rule("a", "gwA", "1", "srv1"), rule("b.example", "gwA", "7", "srv2")];
+    const s = reducer(draft, {
+      type: "add-rules-saved",
+      exitSaved: { ...s0.exitSaved, rules: savedRules },
+    });
+    expect(s.exitRules.find((r) => r.pattern === "b.example")!.id).toBe("7"); // the id the server minted rides onto the draft row
+    expect(isTrafficDirty(s)).toBe(false);
   });
+});
 
-  it("remove-app takes the app out of its group only; a missing app or group is a no-op", () => {
-    const b = base();
-    const s = reducer(b, { type: "remove-app", groupUid: "a1", app: "firefox.desktop" });
-    expect(s.appGroups[0].apps).toEqual(["chromium.desktop"]);
-    expect(saved[0].apps).toEqual(["firefox.desktop", "chromium.desktop"]); // input untouched — a new array was dispatched
-    expect(reducer(b, { type: "remove-app", groupUid: "a2", app: "firefox.desktop" })).toBe(b); // not in THAT group
-    expect(reducer(b, { type: "remove-app", groupUid: "nope", app: "firefox.desktop" })).toBe(b);
-  });
-
-  it("routing-settings fills the working set AND the snapshot; discard-exit-edits restores app groups with domain groups and rules", () => {
-    const fetched = reducer(store(), {
+describe("traffic rules switches (plan traffic-rules-switches + static-exit-node-groups)", () => {
+  const fetched = () =>
+    reducer(store(), {
       type: "routing-settings",
-      settings: { ...store(), exitGroups: [grp("g1", "G", "gw1")], exitRules: [rule("a.com", "gw1", "G")], appGroups: saved },
+      settings: {
+        localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dohProvider: "cloudflare", routeMode: "full" as const, transport: "udp" as const,
+        exitDefault: "", exitRules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true,
+      },
     });
-    expect(fetched.appGroups).toBe(saved);
-    expect(fetched.exitSaved).toEqual({ groups: [grp("g1", "G", "gw1")], rules: [rule("a.com", "gw1", "G")], appGroups: saved, appRulesEnabled: true, domainRulesEnabled: true });
-    expect(isTrafficDirty(fetched)).toBe(false);
-
-    let s = reducer(fetched, { type: "remove-app", groupUid: "a1", app: "firefox.desktop" });
-    s = reducer(s, { type: "add-app-group", uid: "a3", name: "Work", gateway: "gw2" });
-    s = reducer(s, { type: "delete-exit-rule", uid: "u-a.com" });
-    s = reducer(s, { type: "rename-group", uid: "g1", to: "H" });
-    expect(isTrafficDirty(s)).toBe(true);
-    const back = reducer(s, { type: "discard-exit-edits" });
-    expect(isTrafficDirty(back)).toBe(false);
-    expect(back.appGroups.map(({ name, gateway, apps }) => ({ name, gateway, apps }))).toEqual(saved.map(({ name, gateway, apps }) => ({ name, gateway, apps })));
-    expect(back.appGroups.map((g) => g.uid)).not.toEqual(saved.map((g) => g.uid)); // fresh uids — no row of the dropped draft keeps its DOM
-    expect(back.exitGroups.map((g) => g.name)).toEqual(["G"]);
-    expect(back.exitRules.map((r) => r.pattern)).toEqual(["a.com"]);
-  });
-});
-
-// Plan traffic-rules-switches: the section switches (App rules / Domain rules) and the per-group switches are drafts like every other
-// Traffic rules edit — the working set flips, the snapshot (exitSaved) keeps the server truth, discard restores both kinds.
-describe("traffic rules switches (plan traffic-rules-switches)", () => {
-  const fetchedWith = (patch: Partial<Store>) =>
-    reducer(store(), { type: "routing-settings", settings: { ...store(), exitGroups: [grp("g1", "G", "gw1")], exitRules: [rule("a.com", "gw1", "G")], appGroups: [ag("a1", "Browsers", "gw1", ["firefox.desktop"])], ...patch } });
-
-  it("both section switches default to on; routing-settings snapshots whatever the server said", () => {
-    expect(initStore()).toMatchObject({ appRulesEnabled: true, domainRulesEnabled: true });
-    const off = fetchedWith({ appRulesEnabled: false, domainRulesEnabled: false });
-    expect(off).toMatchObject({ appRulesEnabled: false, domainRulesEnabled: false });
-    expect(off.exitSaved).toMatchObject({ appRulesEnabled: false, domainRulesEnabled: false });
-    expect(isTrafficDirty(off)).toBe(false);
-  });
 
   it("set-app-rules-enabled / set-domain-rules-enabled flip the draft only — dirty until discard restores the snapshot", () => {
-    const s0 = fetchedWith({});
-    const a = reducer(s0, { type: "set-app-rules-enabled", on: false });
-    expect(a.appRulesEnabled).toBe(false);
-    expect(a.exitSaved.appRulesEnabled).toBe(true);
-    expect(isTrafficDirty(a)).toBe(true);
-    expect(isAppGroupsDirty(a)).toBe(true); // the app part counts the section switch
-    const dom = reducer(s0, { type: "set-domain-rules-enabled", on: false });
-    expect(dom.domainRulesEnabled).toBe(false);
-    expect(isTrafficDirty(dom)).toBe(true);
-    expect(isAppGroupsDirty(dom)).toBe(false); // a domain switch never drags the app groups into the save
-    const back = reducer(reducer(a, { type: "set-domain-rules-enabled", on: false }), { type: "discard-exit-edits" });
-    expect(back).toMatchObject({ appRulesEnabled: true, domainRulesEnabled: true });
-    expect(isTrafficDirty(back)).toBe(false);
+    const s = reducer(reducer(fetched(), { type: "set-app-rules-enabled", on: false }), { type: "set-domain-rules-enabled", on: false });
+    expect(s.appRulesEnabled).toBe(false);
+    expect(s.domainRulesEnabled).toBe(false);
+    expect(isTrafficDirty(s)).toBe(true);
+    expect(isTrafficDirty(reducer(s, { type: "discard-exit-edits" }))).toBe(false);
   });
 
-  it("set-group-enabled / set-app-group-enabled switch one group by uid (unknown uid = no-op); discard restores them", () => {
-    const s0 = fetchedWith({});
-    const g = reducer(s0, { type: "set-group-enabled", uid: "g1", on: false });
-    expect(g.exitGroups[0].enabled).toBe(false);
-    expect(isTrafficDirty(g)).toBe(true);
-    expect(isAppGroupsDirty(g)).toBe(false);
-    const a = reducer(s0, { type: "set-app-group-enabled", uid: "a1", on: false });
-    expect(a.appGroups[0].enabled).toBe(false);
-    expect(a.appGroups[0].apps).toEqual(["firefox.desktop"]); // its apps stay members
-    expect(isAppGroupsDirty(a)).toBe(true);
-    expect(reducer(s0, { type: "set-group-enabled", uid: "nope", on: false })).toBe(s0);
-    expect(reducer(s0, { type: "set-app-group-enabled", uid: "nope", on: false })).toBe(s0);
-    const on = reducer(g, { type: "set-group-enabled", uid: "g1", on: true }); // back on = clean again (absent and true mean the same)
-    expect(isTrafficDirty(on)).toBe(false);
-    const back = reducer(reducer(g, { type: "set-app-group-enabled", uid: "a1", on: false }), { type: "discard-exit-edits" });
-    expect(back.exitGroups[0].enabled).not.toBe(false);
-    expect(back.appGroups[0].enabled).not.toBe(false);
-    expect(isTrafficDirty(back)).toBe(false);
+  it("set-domain-off / set-app-off add and remove gateway ids — the empty follow-target id is meaningful for apps", () => {
+    let s = reducer(fetched(), { type: "set-domain-off", gateway: "gwA", on: false });
+    expect(s.domainOff).toEqual(["gwA"]);
+    s = reducer(s, { type: "set-domain-off", gateway: "gwA", on: true });
+    expect(s.domainOff).toEqual([]);
+    s = reducer(s, { type: "set-app-off", gateway: "", on: false });
+    expect(s.appOff).toEqual([""]);
+    s = reducer(s, { type: "set-app-off", gateway: "local", on: false });
+    expect(s.appOff).toEqual(["", "local"]);
+    s = reducer(s, { type: "set-app-off", gateway: "", on: true });
+    expect(s.appOff).toEqual(["local"]);
   });
 
-  it("a switched-off group stays editable: rename, gateway and membership edits keep it off", () => {
-    let s = reducer(fetchedWith({}), { type: "set-group-enabled", uid: "g1", on: false });
-    s = reducer(s, { type: "rename-group", uid: "g1", to: "H" });
-    s = reducer(s, { type: "set-group-gateway", uid: "g1", gateway: "gw2" });
-    s = reducer(s, { type: "add-rule-in-group", groupUid: "g1", pattern: "b.com" });
-    expect(s.exitGroups[0]).toMatchObject({ name: "H", gateway: "gw2", enabled: false });
-    expect(s.exitRules.map((r) => r.group)).toEqual(["H", "H"]);
-    let a = reducer(fetchedWith({}), { type: "set-app-group-enabled", uid: "a1", on: false });
-    a = reducer(a, { type: "add-app", groupUid: "a1", app: "vlc.desktop" });
-    a = reducer(a, { type: "rename-app-group", uid: "a1", to: "Web" });
-    expect(a.appGroups[0]).toMatchObject({ name: "Web", enabled: false, apps: ["firefox.desktop", "vlc.desktop"] });
+  it("a switch that does not change the lists is SILENT — the state reference is returned untouched", () => {
+    const b = fetched();
+    expect(reducer(b, { type: "set-domain-off", gateway: "gwA", on: true })).toBe(b); // already on
+    const off = reducer(b, { type: "set-domain-off", gateway: "gwA", on: false });
+    expect(reducer(off, { type: "set-domain-off", gateway: "gwA", on: false })).toBe(off); // already off
+  });
+
+  it("an off-listed gateway stays editable: its rules and apps are kept, the off-list only drives the view", () => {
+    let s = reducer(fetched(), { type: "routing-settings", settings: { localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dohProvider: "cloudflare", routeMode: "full" as const, transport: "udp" as const, exitDefault: "", exitRules: [rule("a", "gwA", "1", "r1")], apps: [asg("firefox", "gwA", "x1")], domainOff: ["gwA"], appOff: [], appRulesEnabled: true, domainRulesEnabled: true } });
+    s = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b" });
+    s = reducer(s, { type: "add-app", gateway: "gwA", app: "mpv" });
+    expect(s.exitRules.map((r) => r.pattern)).toEqual(["a", "b"]); // the off section still takes edits
+    expect(s.apps.map((a) => a.app)).toEqual(["firefox", "mpv"]);
+    expect(s.domainOff).toEqual(["gwA"]); // and it stays off through them
   });
 });
 

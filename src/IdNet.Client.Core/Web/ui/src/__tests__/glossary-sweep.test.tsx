@@ -2,7 +2,8 @@
 // against the fake server, in both the Full-tunnel and the Mesh-only frame. Canonical: pickers/selects offer
 // "this device (direct)" and "auto (first available)"; the Domain rules column reads "exit node"; every group/rule add
 // button reads "+ add rule"; the token gate's submit reads "Sign in". The retired forms — "this device (own internet)",
-// "+ pattern", a table headed "gateway", the gate submitting "Connect" — are asserted ABSENT; that pinning is the point
+// "+ pattern", a table headed "gateway", the gate submitting "Connect", the retired "+ new group" / "+ new app group"
+// buttons (plan static-exit-node-groups made the sections static) — are asserted ABSENT; that pinning is the point
 // (the utils.ts constants are their only remaining spelling, and re-introducing a retired string here fails this test).
 // The kit TokenGate is shared with the server admin UI (src/IdNet.Server/Web/ui/src/App.tsx renders the same component),
 // so the gate assertion below covers both SPAs' rendered gate; no server-ui test anchors the old wording (measured).
@@ -26,9 +27,10 @@ const ROUTING = {
   routeMode: "full",
   exitNodes: {
     default: "",
-    groups: [{ name: "G", gateway: "gw1" }],
-    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1", group: "G" }],
-    appGroups: [{ name: "Browsers", gateway: "local", apps: ["firefox.desktop"] }],
+    rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
+    apps: [{ app: "firefox.desktop", gateway: "local" }],
+    domainOff: [],
+    appOff: [],
   },
 };
 const APPS = { apps: [{ label: "Firefox", package: "firefox.desktop" }] };
@@ -51,6 +53,8 @@ function expectNoRetiredForms(c: HTMLElement) {
   expect(body.includes("this device (own internet)"), 'retired "this device (own internet)"').toBe(false);
   expect(body.includes("+ pattern"), 'retired "+ pattern"').toBe(false);
   expect(buttonsWithText(c, "Connect").length, 'gate submit must not read "Connect"').toBe(0);
+  expect(buttonsWithText(c, "+ new group").length, 'retired "+ new group" (plan static-exit-node-groups)').toBe(0);
+  expect(buttonsWithText(c, "+ new app group").length, 'retired "+ new app group"').toBe(0);
   for (const th of c.querySelectorAll("table thead th")) expect((th.textContent ?? "").trim(), 'a table headed "gateway"').not.toBe("gateway");
 }
 
@@ -84,38 +88,25 @@ describe("glossary sweep (plan #74)", () => {
 
     // the Domain rules table is headed "exit node", and its mirror cell keeps the matching data-label (responsive convention b)
     expect(texts(c.querySelectorAll("#exit-rules thead th"))).toEqual(["pattern (regex, case-insensitive)", "exit node", ""]);
-    click(c, "#exit-rules tr.er-group button[aria-expanded]"); // unfold G — the header select, the mirror cell and the row's add button render
+    click(c, "#domain-section-gw1 button[aria-expanded]"); // unfold the section — the mirror cell renders
     const mirror = c.querySelector("#exit-rules .er-gw-mirror")!;
     expect(mirror.getAttribute("data-label")).toBe("exit node");
     expect(mirror.textContent).toBe("via frankfurt");
 
-    // the group-header select names its column and offers the canonical options
-    const gSel = c.querySelector<HTMLSelectElement>('#exit-rules tr.er-group select[aria-label="exit node for group G"]')!;
-    expect(gSel).not.toBeNull();
-    expect(optionPairs(gSel)).toContainEqual(["local", "this device (direct)"]);
-
-    // the app-group gateway picker is the same set (its group lives on "this device")
-    const agSel = c.querySelector<HTMLSelectElement>('#app-groups tr[data-app-group="Browsers"] select')!;
-    expect(optionPairs(agSel)).toContainEqual(["local", "this device (direct)"]);
+    // plan static-exit-node-groups: the static sections ARE the vocabulary — one header per exit node in canonical words
+    expect(c.querySelector("#domain-section-gw1 .er-gname")!.textContent).toBe("frankfurt");
+    expect(c.querySelector("#domain-section-local .er-gname")!.textContent).toBe("this device (direct)");
+    expect(c.querySelector("#app-section-local .er-gname")!.textContent).toBe("this device (direct)"); // the stored app sits there
 
     // the read-only unmatched-traffic mirror speaks the picker's words
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
 
-    // "+ add rule" is the only add wording: the head button AND the group row's button, nothing else
-    expect(c.querySelector("#add-rule")!.textContent!.trim()).toBe("+ add rule");
-    expect(buttonsWithText(c.querySelector("#exit-rules")! as HTMLElement, "+ add rule")).toHaveLength(1); // the group row's own
-    expect(c.querySelector("#new-group")!.textContent!.trim()).toBe("+ new group");
-
-    // the new-group modal points at the canonical button and the canonical column word
-    click(c, "#new-group");
-    const dlg = document.querySelector('[role="dialog"]')!;
-    expect(dlg.textContent).toContain("exit node for the whole group");
-    expect(dlg.textContent).toContain("“+ add rule” on its row");
-    act(() => (dlg.querySelector("#ng-cancel") as HTMLButtonElement).click());
-    await settle();
-
+    // "+ add rule" is the only add wording, one per static section — and "+ add app" likewise (no create buttons anywhere)
+    expect(buttonsWithText(c.querySelector("#exit-rules")! as HTMLElement, "+ add rule")).toHaveLength(3); // gw1, gw2, local
+    expect(buttonsWithText(c.querySelector("#app-groups")! as HTMLElement, "+ add app")).toHaveLength(3);
     expectNoRetiredForms(c);
-  });
+
+});
 
   it("mesh only: controls are disabled but still speak the canonical words; no retired form anywhere", async () => {
     stubServer({ "/api/state": frame({ routeMode: "mesh", meshOnly: true }), "/api/routing": { ...ROUTING, routeMode: "mesh" }, "/api/apps": APPS });
@@ -125,10 +116,10 @@ describe("glossary sweep (plan #74)", () => {
 
     click(c, '[data-page="routing"]');
     await settle();
-    click(c, "#exit-rules tr.er-group button[aria-expanded]");
-    const gSel = c.querySelector<HTMLSelectElement>("#exit-rules tr.er-group select")!;
-    expect(gSel.disabled).toBe(true); // inert — but the options keep the canonical labels
-    expect(optionPairs(gSel)).toContainEqual(["local", "this device (direct)"]);
+    click(c, "#domain-section-gw1 button[aria-expanded]"); // folding stays live…
+    expect(c.querySelector<HTMLInputElement>("#domain-section-enabled-gw1")!.disabled).toBe(true); // …the switch and the add buttons are inert —
+    expect((c.querySelector("#add-rule-local") as HTMLButtonElement).disabled).toBe(true); // yet every label still speaks the canonical words
+    expect(c.querySelector("#domain-section-local .er-gname")!.textContent).toBe("this device (direct)");
     expect(texts(c.querySelectorAll("#exit-rules thead th"))).toEqual(["pattern (regex, case-insensitive)", "exit node", ""]);
     expectNoRetiredForms(c);
   });

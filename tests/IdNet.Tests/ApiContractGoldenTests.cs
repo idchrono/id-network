@@ -191,14 +191,14 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden()
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","groups":[{"name":"g1","gateway":"","enabled":false}],"rules":[{"pattern":"*.ok.example","gateway":""}]}}"""));
+            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
 
     [Fact]
-    public async Task Routing_Switches_Golden() // plan traffic-rules-switches: both section booleans + a boolean `enabled` on every group of both kinds
+    public async Task Routing_Switches_Golden() // plan traffic-rules-switches + static-exit-node-groups: the section booleans + the per-gateway off-lists of both kinds
         => await CaptureAsync("routing-switches", HttpMethod.Get, "/api/routing", async fx =>
         {
             var put = await fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-                """{"appRulesEnabled":false,"exitNodes":{"groups":[{"name":"On","gateway":"gw-1"},{"name":"Off","gateway":"gw-2","enabled":false}],"rules":[{"pattern":"a[.]","gateway":"gw-2","group":"Off"}],"appGroups":[{"name":"Work","gateway":"node-a","apps":["firefox"],"enabled":false},{"name":"Play","gateway":"node-b","apps":["steam"]}]}}""");
+                """{"appRulesEnabled":false,"exitNodes":{"rules":[{"pattern":"a[.]","gateway":"gw-2"}],"domainOff":["gw-2"],"apps":[{"app":"firefox","gateway":"node-a"},{"app":"steam","gateway":"node-b"}],"appOff":["node-a"]}}""");
             Assert.Equal(HttpStatusCode.OK, put.StatusCode);
             return await fx.SendAsync(HttpMethod.Get, "/api/routing");
         });
@@ -208,9 +208,9 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("routing-bad-switch", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing", """{"domainRulesEnabled":"off"}"""));
 
     [Fact]
-    public async Task RoutingCheck_Rules_Off_Golden() // plan traffic-rules-switches: a switched-off group never matches; the draft section switch → rulesOff
+    public async Task RoutingCheck_Rules_Off_Golden() // plan traffic-rules-switches + static-exit-node-groups: a rule of a switched-off gateway never matches; the draft section switch → rulesOff
         => await CaptureAsync("routing-check-rules-off", HttpMethod.Post, "/api/routing/check", fx => fx.SendRawAsync(HttpMethod.Post, "/api/routing/check",
-            """{"rules":[{"pattern":"ok[.]example$","gateway":"gwOff","group":"Off"},{"pattern":"example$","gateway":"gwOn","group":"On"}],"groups":[{"name":"Off","enabled":false},{"name":"On"}],"domainRulesEnabled":false,"default":"gwDef","domain":"a.ok.example"}"""));
+            """{"rules":[{"pattern":"ok[.]example$","gateway":"gwOff"},{"pattern":"example$","gateway":"gwOn"}],"domainOff":["gwOff"],"domainRulesEnabled":false,"default":"gwDef","domain":"a.ok.example"}"""));
 
     [Fact]
     public async Task RoutingCheck_Errors_And_Match_Golden()

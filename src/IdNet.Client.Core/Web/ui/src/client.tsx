@@ -39,7 +39,7 @@ export interface ClientCtx {
   /** Captured domains → rules: `groupName` must name an existing, SAVED group (it implies its own gateway); otherwise a toast,
    *  nothing appended. Persists ADD-ONLY (plan 71-silent-state-traps): the PUT carries the saved snapshot + the new rules —
    *  pending draft edits are neither sent nor lost. */
-  addSelectedToRules: (target: { groupName: string }) => Promise<void>;
+  addSelectedToRules: (target: { gateway: string }) => Promise<void>;
   /** The per-peer quick block/unblock toggle (keeps exactly one all-ports rule per node). */
   togglePeerAccess: (nodeId: string) => Promise<void>;
   /** Clipboard write through @idnet/ui's copyText (clipboard API + execCommand fallback) + toast. `what` names a bulky
