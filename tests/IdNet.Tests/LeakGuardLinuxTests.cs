@@ -1,0 +1,87 @@
+using IdNet.Core.Mesh;
+using IdNet.Core.Net;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan leak-guard-desktop task 02: the Linux guard's command builders pinned exactly — the chain body is the
+/// allow-list, nothing more (the DROP standing last is the feature; a reordered or extra ACCEPT is a leak), the mark
+/// rule carries <see cref="MeshNode.SocketMark"/>, teardown removes the jump before the chain. Pure text: no iptables
+/// is ever executed here, so these run on any host, root-free.</summary>
+public class LeakGuardLinuxTests
+{
+    private static GuardPolicy Policy(string? tun = "idnet0", bool v6 = true) => new(
+        tun,
+        ["203.0.113.9", "2001:db8::9"],
+        ControlTcpPort: 7777,
+        ControlUdpPort: 7778,
+        DoHAddresses: ["185.12.64.1"],
+        LanCidrs: ["192.168.1.0/24", "fd00:beef::/64"],
+        IncludeIpv6: v6);
+
+    [Fact]
+    public void ChainBody_IsExactlyTheAllowList_OrderLoadBearing()
+    {
+        var commands = LeakGuard.InstallCommands(Policy());
+        Assert.Equal(
+        [
+            "-t filter -F IDNETGUARD",
+            "-t filter -A IDNETGUARD -o idnet0 -j ACCEPT",          // the tunnel itself keeps working under the block
+            "-t filter -A IDNETGUARD -o lo -j ACCEPT",
+            "-t filter -A IDNETGUARD -d 192.168.1.0/24 -j ACCEPT",  // LAN: directly-connected ∪ LocalSubnets
+            "-t filter -A IDNETGUARD -d 255.255.255.255/32 -j ACCEPT",
+            "-t filter -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT",
+            "-t filter -A IDNETGUARD -p udp --sport 67 --dport 68 -j ACCEPT",
+            "-t filter -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT", // idnet's own sockets
+            "-t filter -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7777 -j ACCEPT",
+            "-t filter -A IDNETGUARD -d 203.0.113.9 -p udp --dport 7778 -j ACCEPT",
+            "-t filter -A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT",
+            "-t filter -A IDNETGUARD -j DROP",                      // …and this last, always
+        ], commands);
+        // v6 addresses never leak into the v4 chain:
+        Assert.DoesNotContain(commands, c => c.Contains("2001:db8::9") || c.Contains("fd00:beef::/64"));
+    }
+
+    [Fact]
+    public void BeforeAnySession_NoTunnelRule_InstallStillEndsInDrop()
+    {
+        var commands = LeakGuard.InstallCommands(Policy(tun: null));
+        Assert.DoesNotContain(commands, c => c.Contains("-o idnet")); // no interface rule yet — only the loopback one stays
+        Assert.EndsWith("-t filter -A IDNETGUARD -j DROP", commands[^1]);
+    }
+
+    [Fact]
+    public void V6Twin_GuardsV6EgressKeepsLinkLocalMulticastAndLan()
+    {
+        var commands = LeakGuard.InstallCommandsV6(Policy());
+        Assert.Equal("-t filter -F IDNETGUARD6", commands[0]);
+        Assert.Contains("-t filter -A IDNETGUARD6 -o idnet0 -j ACCEPT", commands);
+        Assert.Contains("-t filter -A IDNETGUARD6 -d fe80::/10 -j ACCEPT", commands);
+        Assert.Contains("-t filter -A IDNETGUARD6 -d fd00:beef::/64 -j ACCEPT", commands);
+        Assert.Contains("-t filter -A IDNETGUARD6 -d ff00::/8 -j ACCEPT", commands);
+        Assert.Contains(commands, c => c.Contains($"--mark 0x{MeshNode.SocketMark:x}/0xffffffff"));
+        Assert.Contains("-t filter -A IDNETGUARD6 -d 2001:db8::9 -p tcp --dport 7777 -j ACCEPT", commands);
+        Assert.EndsWith("-t filter -A IDNETGUARD6 -j DROP", commands[^1]);
+        Assert.DoesNotContain(commands, c => c.Contains("192.168.1.0/24")); // v4 stays out of v6
+    }
+
+    [Fact]
+    public void Teardown_JumpOutBeforeChainDelete()
+    {
+        Assert.Equal(
+        [
+            "-t filter -D OUTPUT -j IDNETGUARD",
+            "-t filter -F IDNETGUARD",
+            "-t filter -X IDNETGUARD",
+        ], LeakGuard.TeardownCommands());
+        Assert.Equal("-t filter -D OUTPUT -j IDNETGUARD6", LeakGuard.TeardownCommandsV6()[0]);
+    }
+
+    [Fact]
+    public void LeftoversProbe_CountsGuardChainsAsMarkers()
+    {
+        // The `cleanup-routing` verification must report a stranded guard as debris (both families).
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, ["-N IDNETGUARD\n-A IDNETGUARD -j DROP\n", null, null]));
+        Assert.True(NetConfig.RoutingLeftoversPresent(null, [null, "-N IDNETGUARD6\n", null]));
+        Assert.False(NetConfig.RoutingLeftoversPresent(null, ["-P OUTPUT ACCEPT\n-N DOCKER\n", "-P OUTPUT ACCEPT\n", null]));
+    }
+}

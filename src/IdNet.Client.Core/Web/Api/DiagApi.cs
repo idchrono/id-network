@@ -55,6 +55,9 @@ internal static class DiagApi
             StateSnapshotProvider = () => app.GetState(),
             StatsSnapshotProvider = () => app.Stats.Snapshot(),
             Settings = app.Routing,
+            // the platform adapter behind IClientDiagnostics probes (plan leak-guard-desktop made this slot load-bearing for
+            // the leak-guard check; NoClientPlatform implements no diagnostics seam, so non-desktop hosts keep Skipping)
+            Platform = app.Engine.Platform,
             ServerEndpoint = ResolveServerEndpoint(app),
             ControlStatusProvider = () =>
             {
@@ -109,6 +112,12 @@ internal static class DiagApi
                     : null;
                 return new DiagGatewaySelection(active, name, engine.MeshOnly);
             },
+            // plan leak-guard-desktop: the lifecycle truth + the exact policy last handed to the platform (drift = stale);
+            // null on guard-less hosts (Android, the CI fake) so the check Skips instead of guessing. Probe EXEMPTNESS note:
+            // the suite's own probes deliberately ride the DEFAULT handler/TcpProbe paths — locally originated traffic of
+            // THIS process is what the guard exempts by socket mark (Linux) / program (Windows) / pinned addresses (macOS),
+            // so a standing guard cannot blind the doctor; there is nothing to override.
+            LeakGuardProvider = () => app.LeakGuardIntent(),
         };
     }
 

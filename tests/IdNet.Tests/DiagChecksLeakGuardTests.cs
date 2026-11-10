@@ -1,0 +1,322 @@
+using IdNet.Client.App;
+using IdNet.Client.Diagnostics;
+using IdNet.Client.Diagnostics.Checks;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>
+/// Plan leak-guard-desktop task 07: the doctor's leak-guard layer. Pinned end-to-end at the levels this feature lives on —
+/// the check's verdict table (the canonical five), its LEAD position (the layer walks before Server and a failed Server
+/// gate must never Skip it: the guard is what turns "unreachable" into "LAN only", the doctor must always be allowed to
+/// say so), the per-platform pure parsers on fixture text (chain/jump/deny on Linux, marker block + pf state on macOS,
+/// profile policy + rule group + snapshot on Windows), and the exemptness wiring: the suite's probes are originated BY the
+/// guarded process, which is exactly the traffic the guard exempts — so a standing guard never blinds the doctor.
+/// </summary>
+public sealed class DiagChecksLeakGuardTests
+{
+    private static GuardPolicy Policy(string? tun = null) => new(tun, ["203.0.113.9"], 7098, 7099, null, ["192.168.0.0/24"]);
+
+    private sealed class FakeGuardPlatform : IClientDiagnostics
+    {
+        public string Name => "Linux";
+        public LeakGuardObserved? Observed { get; init; }
+        public GuardPolicy? SeenExpected { get; private set; }
+
+        public DiagProbeResult TunProbe() => new(true, "fake");
+        public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null) => new(true, "fake");
+        public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
+        {
+            SeenExpected = expected;
+            return Observed;
+        }
+    }
+
+    private static async Task<DiagCheckResult> Run(bool armed, LeakGuardObserved? observed, GuardPolicy? expected = null)
+    {
+        var ctx = new DiagContext
+        {
+            LeakGuardProvider = () => new DiagLeakGuardWanted(armed, expected),
+            Platform = new FakeGuardPlatform { Observed = observed },
+        };
+        return await new LeakGuardCheck().RunAsync(ctx, CancellationToken.None);
+    }
+
+    // ---- the verdict table (the #123 decision record — texts are the wire contract) -------------------------------
+
+    [Fact]
+    public async Task Armed_And_Matching_Passes()
+    {
+        var r = await Run(armed: true, new(true, true, "chain + jump + deny in force"));
+        Assert.Equal(DiagStatus.Pass, r.Status);
+        Assert.Contains("leak guard armed: internet blocked, LAN allowed", r.Detail);
+    }
+
+    [Fact]
+    public async Task Armed_But_Open_Fails_With_The_Leak_Wording()
+    {
+        var r = await Run(armed: true, new(false, true, "chain 'IDNETGUARD' not loaded"));
+        Assert.Equal(DiagStatus.Fail, r.Status); // the detector of the exact leak this feature removes
+        Assert.Equal("leak guard armed but egress is not blocked — traffic is leaving direct", r.Detail);
+        Assert.NotNull(r.Hint);
+    }
+
+    [Fact]
+    public async Task Armed_But_Stale_Warns()
+    {
+        var r = await Run(armed: true, new(true, false, "missing: -d 192.168.0.0/24"));
+        Assert.Equal(DiagStatus.Warn, r.Status);
+        Assert.Contains("stale allow-list", r.Detail);
+    }
+
+    [Fact]
+    public async Task Debris_While_Disconnected_Fails_Naming_Cleanup_Routing()
+    {
+        var r = await Run(armed: false, new(true, true, "31 rules, deny in force"));
+        Assert.Equal(DiagStatus.Fail, r.Status);
+        Assert.Contains("debris", r.Detail);
+        Assert.Contains("cleanup-routing", r.Detail + r.Hint);
+    }
+
+    [Fact]
+    public async Task Quiet_Idle_Passes()
+    {
+        var r = await Run(armed: false, new(false, true, "chain 'IDNETGUARD' not loaded"));
+        Assert.Equal(DiagStatus.Pass, r.Status);
+    }
+
+    [Fact]
+    public async Task Guard_Less_Hosts_Skip()
+    {
+        var noIntent = await new LeakGuardCheck().RunAsync(new DiagContext(), CancellationToken.None);
+        Assert.Equal(DiagStatus.Skip, noIntent.Status); // Android / bare tests: no provider, no verdict invented
+
+        var noProbe = await new LeakGuardCheck().RunAsync(
+            new DiagContext { LeakGuardProvider = () => new DiagLeakGuardWanted(false, null), Platform = "something-else" },
+            CancellationToken.None);
+        Assert.Equal(DiagStatus.Skip, noProbe.Status);
+    }
+
+    [Fact]
+    public async Task The_Expected_Policy_Is_Forwarded_To_The_Probe()
+    {
+        var expected = Policy();
+        var platform = new FakeGuardPlatform { Observed = new(true, true, "x") };
+        await new LeakGuardCheck().RunAsync(new DiagContext
+        {
+            LeakGuardProvider = () => new DiagLeakGuardWanted(true, expected),
+            Platform = platform,
+        }, CancellationToken.None);
+        Assert.Same(expected, platform.SeenExpected); // reality is diffed against the policy the APP handed the guard, never a re-guess
+    }
+
+    // ---- lead position: a failed Server gate must never hide the guard verdict ---------------------------------------
+
+    private sealed class FailingGate : IDiagCheck
+    {
+        public string Id => "server-tcp"; // same id the real gate carries: the runner names the blocker with it
+        public DiagLayer Layer => DiagLayer.Server;
+        public string Title => "fake gate";
+        public bool Gate => true;
+        public Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct) =>
+            Task.FromResult(new DiagCheckResult(Id, Layer, Title, DiagStatus.Fail, "down", null, 0));
+    }
+
+    [Fact]
+    public async Task Leak_Guard_Runs_First_And_Is_Not_Skipped_By_The_Server_Gate()
+    {
+        var runner = new DiagRunner([new LeakGuardCheck(), new FailingGate()]);
+        var ctx = new DiagContext
+        {
+            LeakGuardProvider = () => new DiagLeakGuardWanted(true, Policy()),
+            Platform = new FakeGuardPlatform { Observed = new(true, true, "in force") },
+        };
+        var report = (await runner.TryStart(ctx, null, CancellationToken.None))!;
+
+        Assert.Equal(DiagLayer.LeakGuard, report.Layers[0].Layer); // FIRST in the walk
+        Assert.NotEqual(DiagStatus.Skip, report.Layers[0].Checks[0].Status);
+        Assert.Equal(DiagStatus.Fail, report.Layers[^1].Checks[0].Status); // the gate still fails
+        Assert.Equal(DiagStatus.Pass, report.Layers[0].Checks[0].Status); // the guard still answered — nothing hides it
+    }
+
+    // ---- probe-exemptness wiring: the doctor runs INSIDE the guarded, exempted process --------------------------------
+
+    [Fact]
+    public async Task Armed_Wiring_Forwards_Intent_And_Keeps_Proses_Process_Native()
+    {
+        var dir = Directory.CreateTempSubdirectory("idnet-leakdiag-").FullName;
+        try
+        {
+            var platform = new GuardedProbePlatform();
+            var app = new DesktopApp(Path.Combine(dir, "profiles.json"), Path.Combine(dir, "stats.json"),
+                Path.Combine(dir, "rules.json"), Path.Combine(dir, "port-forwards.json"), Path.Combine(dir, "routing.json"), platform,
+                Path.Combine(dir, "update-settings.json"), Path.Combine(dir, "connection-state.json"),
+                desiredReconnectBackoff: _ => TimeSpan.FromHours(1));
+            app.Engine.CapturedDomainsPath = Path.Combine(dir, "captured-domains.json");
+            app.Engine.DohProviderRoutesStatePath = Path.Combine(dir, "doh-routes.json");
+            app.Engine.LocalExitStatePath = Path.Combine(dir, "local-exit.json");
+            app.Engine.ProviderHostResolver = _ => [];
+
+            var profile = app.AddProfile(new Profile
+            {
+                Name = "t",
+                Host = "127.0.0.1",
+                TcpPort = 1,
+                UdpPort = 1,
+                ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+                NodeKeyHex = new string('b', 64),
+                Network = "default",
+            });
+            Assert.Null(app.RequestConnect(profile)); // arms the guard (task 05) before dialing the dead port
+
+            var ctx = IdNet.Client.Web.Api.DiagApi.BuildContext(app); // the production wiring
+            var intent = ctx.LeakGuardProvider!.Invoke();
+            Assert.NotNull(intent);
+            Assert.True(intent!.Armed);
+            Assert.NotNull(intent.Expected); // the exact policy installed — the doctor compares reality against THIS
+            Assert.Null(ctx.ProbeHandler);   // EXEMPTNESS: the suite deliberately dials with the process's own sockets —
+            Assert.Null(ctx.TcpProbe);       // the very traffic the guard exempts by mark/program — a standing guard cannot blind the doctor
+
+            var r = await new LeakGuardCheck().RunAsync(ctx, CancellationToken.None);
+            Assert.Equal(DiagStatus.Pass, r.Status); // platform seam resolved via ctx.Platform → probe answered
+
+            app.RequestDisconnect();
+            app.Engine.Shutdown();
+            app.Dispose();
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { /* temp cleanup */ }
+        }
+    }
+
+    private sealed class GuardedProbePlatform : IClientPlatform, ILeakGuard, IClientDiagnostics
+    {
+        public string Name => "guarded-probe";
+        public ITun CreateTun() => IdNet.Core.Tun.LoopbackTun.CreatePair().A;
+        public void ConfigureInterface(string iface, System.Net.IPAddress ip, string subnet) { }
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => null;
+        public void SetupExitNodeNat() { }
+        public void SetupDnsRedirect(int localPort, System.Net.IPAddress? serverAddress = null) { }
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(System.Net.IPAddress d) { }
+        public void AddTunnelRoute(System.Net.IPAddress d) { }
+        public void AddTunnelSubnet(string cidr) { }
+        public void RemoveDirectRoute(System.Net.IPAddress d) { }
+        public void RemoveTunnelRoute(System.Net.IPAddress d) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+
+        public bool Armed;
+        public void Install(GuardPolicy policy) => Armed = true;
+        public void Remove() => Armed = false;
+        public bool GuardInstalled => Armed;
+
+        public DiagProbeResult TunProbe() => new(false, "fake");
+        public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null) => new(true, "fake");
+        public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected) =>
+            Armed ? new(true, true, "fake: chain + jump + deny in force") : new(false, true, "fake: nothing installed");
+    }
+
+    // ---- the pure per-platform parsers on fixture text ------------------------------------------------------------
+
+    private const string LinuxChainOk = """
+        -P IDNETGUARD ACCEPT
+        -A IDNETGUARD -o idnet0 -j ACCEPT
+        -A IDNETGUARD -o lo -j ACCEPT
+        -A IDNETGUARD -d 192.168.0.0/24 -j ACCEPT
+        -A IDNETGUARD -d 255.255.255.255/32 -j ACCEPT
+        -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT
+        -A IDNETGUARD -p udp --sport 67 --dport 68 -j ACCEPT
+        -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT
+        -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7098 -j ACCEPT
+        -A IDNETGUARD -d 203.0.113.9 -p udp --dport 7099 -j ACCEPT
+        -A IDNETGUARD -j DROP
+        """;
+
+    [Fact]
+    public void LinuxParser_Reads_Installed_Absent_Jumpless_And_Stale()
+    {
+        var output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
+
+        var ok = LinuxProbe.AssessGuard(LinuxChainOk, output, Policy("idnet0"));
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches);
+
+        Assert.False(LinuxProbe.AssessGuard(null, "", Policy()).Installed);            // chain absent = not loaded
+        Assert.False(LinuxProbe.AssessGuard(LinuxChainOk, "-P OUTPUT ACCEPT\n", Policy()).Installed); // loaded but not attached
+        var withoutDeny = LinuxChainOk.Replace("-A IDNETGUARD -j DROP", "");
+        Assert.False(LinuxProbe.AssessGuard(withoutDeny, output, Policy()).Installed); // deny edited away
+
+        var stale = LinuxChainOk.Replace("-d 192.168.0.0/24 -j ACCEPT", "-d 10.9.9.0/24 -j ACCEPT");
+        var verdict = LinuxProbe.AssessGuard(stale, output, Policy("idnet0"));
+        Assert.True(verdict.Installed);
+        Assert.False(verdict.AllowListMatches);
+        Assert.Contains("192.168.0.0/24", verdict.Detail);
+    }
+
+    [Fact]
+    public void MacParser_Reads_Block_State_And_Drift()
+    {
+        var block = PfLeakGuard.Block(Policy("utun4"));
+        Assert.True(MacProbe.ParseGuard(block, pfEnabled: true, Policy("utun4")).Installed);
+        Assert.False(MacProbe.ParseGuard(block, pfEnabled: false, Policy("utun4")).Installed); // conf ≠ loaded
+        Assert.False(MacProbe.ParseGuard("anchor \"com.apple/*\"\n", true, null).Installed);  // foreign pf.conf only
+
+        var drifted = block.Replace("192.168.0.0/24", "10.9.9.0/24");
+        var verdict = MacProbe.ParseGuard(drifted, true, Policy("utun4"));
+        Assert.True(verdict.Installed);
+        Assert.False(verdict.AllowListMatches);
+        Assert.Contains("192.168.0.0/24", verdict.Detail);
+
+        var noDeny = block.Replace("block drop out quick all", "# deny removed");
+        Assert.False(MacProbe.ParseGuard(noDeny, true, Policy("utun4")).Installed);
+    }
+
+    [Fact]
+    public void WinParser_Reads_Policy_Rules_And_Snapshot()
+    {
+        Dictionary<string, string?> Rules(string? tun = "Ethernet 3") => new()
+        {
+            ["self"] = "Rule Name:  idnet-guard-self",
+            ["tunnel"] = tun is null ? null : $"Rule Name:  idnet-guard-tunnel\nInterface Alias:  {tun}",
+            ["mesh"] = "Rule Name:  idnet-guard-mesh",
+            ["server-tcp"] = "Rule Name:  idnet-guard-server-tcp\nRemote Addresses:  203.0.113.9",
+            ["server-udp"] = "Rule Name:  idnet-guard-server-udp",
+            ["doh"] = null,
+            ["lan"] = "Rule Name:  idnet-guard-lan\nRemote Addresses:  192.168.0.0/24",
+        };
+        var blocked = "Current Profile: Domain\n  Firewall Policy:  BlockInbound,blockoutbound\n";
+        var allowed = "  Firewall Policy:  BlockInbound,AllowOutbound\n";
+        const string state = """{"FirewallPolicy":"BlockInbound,AllowOutbound"}""";
+
+        var ok = WinProbe.ParseGuard(blocked, Rules(), state, Policy("Ethernet 3"));
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches);
+
+        Assert.False(WinProbe.ParseGuard(allowed, Rules(), state, Policy("Ethernet 3")).Installed); // the flip is the enforcement
+        Assert.False(WinProbe.ParseGuard(null, Rules(), state, null).Installed);                    // profile unreadable
+
+        var noLan = Rules();
+        noLan["lan"] = null;
+        Assert.False(WinProbe.ParseGuard(blocked, noLan, state, Policy("Ethernet 3")).AllowListMatches); // owed rule gone
+
+        var drifted = Rules(tun: "Wi-Fi"); // alias moved — the tunnel allow no longer names this session's interface
+        Assert.False(WinProbe.ParseGuard(blocked, drifted, state, Policy("Ethernet 3")).AllowListMatches);
+
+        var noState = WinProbe.ParseGuard(blocked, Rules(), null, Policy("Ethernet 3"));
+        Assert.True(noState.Installed); // a missing snapshot never unblocks the verdict — it only loses the restore memory
+        Assert.Contains("snapshot", noState.Detail);
+    }
+}

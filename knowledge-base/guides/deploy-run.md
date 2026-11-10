@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
 sources:
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
@@ -308,6 +308,14 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
   (`sudo ip rule del fwmark 0x4945 priority 101 lookup 200`, plus any `to <LAN CIDR> priority 98 lookup main` rule
   without a fwmark) — `cleanup-routing` removes only the current rule forms. The tunnel-subnet rules that also live at
   101 are current; leave those.
+- **Leak-guard debris after a killed guarded client (plan [#123](https://github.com/idchrono/id-network/issues/123)):**
+  a client killed while its guard stood leaves the OS internet block in place — deliberately strict (the block IS the
+  leak prevention). Restore internet the honest way in the UI (**Disconnect**), or drain the leftovers with
+  `idnet-client-linux cleanup-routing` (same command on the other desktop builds): Linux deletes the `IDNETGUARD`/
+  `IDNETGUARD6` chains and their OUTPUT jumps, macOS strips its `/etc/pf.conf` marker block, Windows deletes the
+  `idnet leak guard` rule group and restores the pre-guard profile policy from the snapshot file. Reboot semantics
+  differ: Linux/macOS blocks do not survive reboot (plain internet returns until the next guarded connect), the Windows
+  policy flip DOES survive until cleanup/restore. `cleanup-routing` also runs on every service start before connecting.
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit

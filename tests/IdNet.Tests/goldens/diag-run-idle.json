@@ -9,6 +9,19 @@
     "durationMs": -1,
     "layers": [
       {
+        "layer": "leakGuard",
+        "checks": [
+          {
+            "id": "leak-guard",
+            "layer": "leakGuard",
+            "title": "Leak guard matches the connect intent",
+            "status": "skip",
+            "detail": "no leak-guard intent on this host — no desktop guard seam",
+            "durationMs": -1
+          }
+        ]
+      },
+      {
         "layer": "server",
         "checks": [
           {

@@ -128,7 +128,8 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
       <Hint>
         Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
         explanation lives on Routing → Traffic rules. The pick is stored and also used by the next connect; a live
-        session switches right away.
+        session switches right away. On connection loss internet stays blocked (LAN only) while a tunnel exit is
+        selected — “this device” and mesh-only never block.
       </Hint>
     </>
   );

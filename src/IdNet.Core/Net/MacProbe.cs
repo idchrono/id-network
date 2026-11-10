@@ -122,4 +122,88 @@ public static class MacProbe
     public static (bool Ok, string? Note) AppDirectVerdict(bool hasBlock) => hasBlock
         ? (false, "stale app-direct pf block in /etc/pf.conf — run cleanup-routing (the relay no longer uses pf)")
         : (true, null);
+
+    // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
+
+    /// <summary>Judge the installed macOS leak guard from the raw <c>/etc/pf.conf</c> text: the idnet LEAK-GUARD marker
+    /// block must be present with its explicit <c>block drop out quick all</c>, and pf must actually be serving a ruleset
+    /// (<paramref name="pfEnabled"/> from <c>pfctl -s info</c> — a conf block alone proves nothing).
+    /// <paramref name="expected"/> (null = only ask whether the block stands) is compared line-wise against what
+    /// <c>PfLeakGuard.Block</c> writes: interface pass (<c>on &lt;tun&gt;</c>), LAN passes (<c>to &lt;cidr&gt;</c>), the
+    /// <c>&lt;idnetguard&gt;</c>/<c>&lt;idnetguard_doh&gt;</c> const tables and the control/443 port rules.</summary>
+    public static (bool Installed, bool AllowListMatches, string Detail) ParseGuard(string pfConf, bool pfEnabled, GuardPolicy? expected)
+    {
+        var lines = pfConf.Split('\n').Select(l => l.Trim()).ToList();
+        var begin = lines.FindIndex(l => l.StartsWith(PfLeakGuard.MarkerBegin, StringComparison.Ordinal));
+        var end = lines.FindIndex(l => l.StartsWith(PfLeakGuard.MarkerEnd, StringComparison.Ordinal));
+        if (begin < 0 || end < 0 || end <= begin)
+        {
+            return (false, true, "no leak-guard block in /etc/pf.conf");
+        }
+
+        var block = lines.Skip(begin + 1).Take(end - begin - 1).ToList();
+        if (!block.Any(l => l.StartsWith("block drop out quick all", StringComparison.Ordinal)))
+        {
+            return (false, true, "leak-guard block present but its final deny is gone");
+        }
+
+        if (!pfEnabled)
+        {
+            return (false, true, "leak-guard block loaded but pf is not serving it (Status: disabled)");
+        }
+
+        if (expected is null)
+        {
+            return (true, true, $"{block.Count} pf lines deny outbound (intent not compared)");
+        }
+
+        var missing = new List<string>();
+        if (expected.TunnelInterface is { Length: > 0 } tun && !block.Any(l => l.Contains($"on {tun} ", StringComparison.Ordinal)))
+        {
+            missing.Add($"on {tun}");
+        }
+
+        foreach (var cidr in expected.LanCidrs)
+        {
+            if (!block.Any(l => l.Contains($"to {cidr} ", StringComparison.Ordinal) && l.StartsWith("pass out quick inet", StringComparison.Ordinal)))
+            {
+                missing.Add($"to {cidr}");
+            }
+        }
+
+        var serverTable = block.FirstOrDefault(l => l.Contains($"<{PfLeakGuard.ServerTable}>", StringComparison.Ordinal) && l.StartsWith("table", StringComparison.Ordinal)) ?? "";
+        var dohTable = block.FirstOrDefault(l => l.Contains($"<{PfLeakGuard.DohTable}>", StringComparison.Ordinal) && l.StartsWith("table", StringComparison.Ordinal)) ?? "";
+        if (expected.ServerAddresses.Count > 0)
+        {
+            foreach (var ip in expected.ServerAddresses)
+            {
+                if (!serverTable.Contains(ip, StringComparison.Ordinal))
+                {
+                    missing.Add($"server {ip}");
+                }
+            }
+
+            if (!block.Any(l => l.Contains($"port {expected.ControlTcpPort} ", StringComparison.Ordinal) && l.Contains("proto tcp", StringComparison.Ordinal)))
+            {
+                missing.Add($"tcp/{expected.ControlTcpPort}");
+            }
+
+            if (!block.Any(l => l.Contains($"port {expected.ControlUdpPort} ", StringComparison.Ordinal) && l.Contains("proto udp", StringComparison.Ordinal)))
+            {
+                missing.Add($"udp/{expected.ControlUdpPort}");
+            }
+        }
+
+        foreach (var ip in expected.DoHAddresses ?? [])
+        {
+            if (!dohTable.Contains(ip, StringComparison.Ordinal))
+            {
+                missing.Add($"doh {ip}");
+            }
+        }
+
+        return missing.Count == 0
+            ? (true, true, $"{block.Count} pf lines deny outbound, allow-list matches")
+            : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));
+    }
 }

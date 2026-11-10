@@ -191,4 +191,82 @@ public static class LinuxProbe
 
         return $"policy routing in place: {string.Join(", ", parts)}";
     }
+
+    // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
+
+    /// <summary>Judge the installed Linux leak guard: <paramref name="chainDump"/> is <c>iptables -S IDNETGUARD</c> stdout
+    /// (null = chain absent — the command fails), <paramref name="outputRules"/> the <c>iptables -S OUTPUT</c> dump. The
+    /// block stands when the chain exists, its final catch-all DROP is in it and OUTPUT actually jumps to it.
+    /// <paramref name="expected"/> (the policy the app last handed the guard, null = only ask whether it stands) is
+    /// matched against the builder's OWN key fragments — <c>-o &lt;tun&gt;</c>, <c>-d &lt;cidr&gt;</c>, <c>-d &lt;ip&gt; -p tcp
+    /// --dport &lt;port&gt;</c> — so the probe always asks exactly what <c>LeakGuard.InstallCommands</c> installs. v6 is
+    /// reported in the detail but never required: Install skips the ip6tables twin silently where ip6tables is absent.</summary>
+    public static (bool Installed, bool AllowListMatches, string Detail) AssessGuard(
+        string? chainDump, string outputRules, GuardPolicy? expected)
+    {
+        var lines = (chainDump ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && l.StartsWith("-A ", StringComparison.Ordinal)).ToList();
+        var chainPresent = chainDump is not null && lines.Count > 0;
+        var denyPresent = lines.Any(l => l.EndsWith("-j DROP", StringComparison.Ordinal));
+        var jumpPresent = outputRules.Contains($"-j {LeakGuard.Chain}", StringComparison.Ordinal);
+        if (!chainPresent)
+        {
+            return (false, true, $"chain '{LeakGuard.Chain}' not loaded");
+        }
+
+        if (!denyPresent)
+        {
+            return (false, true, $"chain '{LeakGuard.Chain}' loaded but its catch-all DROP is gone");
+        }
+
+        if (!jumpPresent)
+        {
+            return (false, true, $"chain '{LeakGuard.Chain}' loaded, OUTPUT does not jump to it");
+        }
+
+        if (expected is null)
+        {
+            return (true, true, $"{lines.Count} rules, deny in force (intent not compared)");
+        }
+
+        bool Allows(string fragment) => lines.Any(l => l.Contains(fragment, StringComparison.Ordinal) && l.EndsWith("-j ACCEPT", StringComparison.Ordinal));
+
+        var missing = new List<string>();
+        if (expected.TunnelInterface is { Length: > 0 } tun && !Allows($"-o {tun} "))
+        {
+            missing.Add($"-o {tun}");
+        }
+
+        foreach (var cidr in expected.LanCidrs)
+        {
+            if (!Allows($"-d {cidr} -j ACCEPT"))
+            {
+                missing.Add($"-d {cidr}");
+            }
+        }
+
+        foreach (var ip in expected.ServerAddresses)
+        {
+            if (!Allows($"-d {ip} -p tcp --dport {expected.ControlTcpPort}"))
+            {
+                missing.Add($"-d {ip} tcp/{expected.ControlTcpPort}");
+            }
+
+            if (!Allows($"-d {ip} -p udp --dport {expected.ControlUdpPort}"))
+            {
+                missing.Add($"-d {ip} udp/{expected.ControlUdpPort}");
+            }
+        }
+
+        foreach (var ip in expected.DoHAddresses ?? [])
+        {
+            if (!Allows($"-d {ip} -p tcp --dport 443"))
+            {
+                missing.Add($"doh {ip}/443");
+            }
+        }
+
+        return missing.Count == 0
+            ? (true, true, $"{lines.Count} rules, deny in force, allow-list matches")
+            : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));
+    }
 }

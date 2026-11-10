@@ -128,7 +128,14 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
 
   const up = st.state === "connected";
   const kind = connStateKind(st);
-  const statusText = st.status || (up ? "connected" : "idle");
+  // plan leak-guard-desktop: while the OS block stands and no session holds, the raw engine line ("idle", a reconnect
+  // text, even C#'s own overlay) understates what the user can FEEL — plain internet is not coming back on its own.
+  // The hero says the truth instead; while the guard works (Connected) it stays silent, and the flag never touches
+  // guard-less hosts (Android never sets it).
+  const guardBlocked = !!st.leakGuard && !up;
+  const statusText = guardBlocked
+    ? "connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"
+    : st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
   // the live session's exit: a mesh-only session has none (its own words, kept here — see heroExitLine); otherwise the Exit node
   // line's own #gateway-status words (ExitNodeSetting), rendered through the shared rule so the mirror knows when to step back

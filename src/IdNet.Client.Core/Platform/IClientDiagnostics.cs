@@ -1,3 +1,5 @@
+using IdNet.Core.Net;
+
 namespace IdNet.Client.Platform;
 
 /// <summary>The verdict of one read-only platform probe (plan diagnostics-doctor-page step 2): a boolean plus the human-readable
@@ -5,6 +7,14 @@ namespace IdNet.Client.Platform;
 /// Deliberately no hint field: actionable guidance is the doctor check's job (it knows the suite context and can phrase per-OS
 /// advice once for every failure), while probes stay dumb reporters of kernel state.</summary>
 public sealed record DiagProbeResult(bool Ok, string Detail);
+
+/// <summary>What a desktop platform's leak-guard probe OBSERVED (plan leak-guard-desktop): <see cref="Installed"/> = the OS
+/// block is really standing (chain loaded AND attached to the egress path AND its final deny in force — per-OS "the default
+/// is block-outbound" on Windows); <see cref="AllowListMatches"/> = the installed exception set still carries the expected
+/// policy (LAN CIDRs, tunnel interface when a session owns one, server/DoH addresses — a drift is stale but harmless, it
+/// only narrows); <see cref="Detail"/> names the observed facts / the first mismatch. Null from the probe = this platform
+/// family has no guard to observe.</summary>
+public sealed record LeakGuardObserved(bool Installed, bool AllowListMatches, string Detail);
 
 /// <summary>The optional read-only diagnostics seam implemented ALONGSIDE <see cref="IClientPlatform"/> by the desktop
 /// platforms (plan diagnostics-doctor-page step 2). Kept separate from the main seam on purpose: the session-critical interface
@@ -34,4 +44,13 @@ public interface IClientDiagnostics
     /// check); null lets platforms fall back to their own captured session context or report what they cannot verify.
     /// <paramref name="routeMode"/> is the wire name ("full"|"mesh"); null judges as full.</summary>
     DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null);
+
+    /// <summary>The installed leak-guard reality (plan leak-guard-desktop): Linux dumps the <c>IDNETGUARD</c> chain and its
+    /// OUTPUT jump, macOS reads the marker block out of <c>/etc/pf.conf</c> plus the pf load state, Windows reads the
+    /// profile's outbound policy, the guard rule group and its state file. <paramref name="expected"/> is the policy the
+    /// app last handed the guard (from the doctor context — the check owns intent, the probe only measures): when present
+    /// the probe's pure parser diffs it against the installed exception set (a missing LAN/interface/server entry = stale
+    /// allow-list, named in <see cref="LeakGuardObserved.Detail"/>); null compares nothing and only answers whether the
+    /// block stands. Null return = no guard family on this platform.</summary>
+    LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected);
 }

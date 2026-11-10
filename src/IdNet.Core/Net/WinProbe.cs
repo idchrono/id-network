@@ -122,4 +122,104 @@ public static class WinProbe
 
     private static int CountAdapters(JsonElement root)
         => HasProperty(root, "Adapters", out var adapters) && adapters.ValueKind == JsonValueKind.Array ? adapters.GetArrayLength() : 0;
+
+    // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
+
+    /// <summary>Judge the installed Windows leak guard: the enforcement is the current profile's OUTBOUND default
+    /// (<paramref name="profileOutput"/> = <c>netsh advfirewall show currentprofile</c>), the allow-list is the
+    /// <c>idnet-guard-*</c> rule group (<paramref name="rules"/> maps each rule name to its
+    /// <c>netsh … show rule name=&lt;n&gt; verbose</c> capture, null where the rule is absent), and
+    /// <paramref name="stateJson"/> the guard's restore-snapshot file (null/empty when gone). Installed = outbound is
+    /// really blocked. <paramref name="expected"/> (null = only ask whether the block stands) decides WHICH rules the
+    /// builder owed this machine (self/mesh always; tunnel/servers/doh/lan only with data) and deep-checks the drift that
+    /// matters operationally: LAN rule remote addresses and the tunnel rule's interface alias still name the expected
+    /// values. A missing snapshot file never flips the verdict — the block standing is what protects the user, the file
+    /// only remembers how to undo it (debris is cleanup-routing's job).</summary>
+    public static (bool Installed, bool AllowListMatches, string Detail) ParseGuard(
+        string? profileOutput, IReadOnlyDictionary<string, string?> rules, string? stateJson, GuardPolicy? expected)
+    {
+        var policy = WinLeakGuard.ParseFirewallPolicy(profileOutput);
+        if (policy is null)
+        {
+            return (false, true, "current firewall profile unreadable");
+        }
+
+        var outbound = policy.Split(',')[1];
+        if (!outbound.Equals("blockoutbound", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, true, $"profile allows outbound ({policy})");
+        }
+
+        var notes = new List<string>();
+        if (string.IsNullOrWhiteSpace(stateJson) || !stateJson.Contains("FirewallPolicy", StringComparison.OrdinalIgnoreCase))
+        {
+            notes.Add("restore snapshot missing — Disconnect will not know the pre-guard policy (cleanup-routing still drains the rules)");
+        }
+
+        if (expected is null)
+        {
+            return (true, true, "outbound blocked" + (notes.Count > 0 ? "; " + string.Join("; ", notes) : " (intent not compared)"));
+        }
+
+        var required = new List<string> { "self", "mesh" };
+        if (expected.TunnelInterface is { Length: > 0 })
+        {
+            required.Add("tunnel");
+        }
+
+        if (expected.ServerAddresses.Count > 0)
+        {
+            required.AddRange(["server-tcp", "server-udp"]);
+        }
+
+        if (expected.DoHAddresses is { Count: > 0 })
+        {
+            required.Add("doh");
+        }
+
+        if (expected.LanCidrs.Count > 0)
+        {
+            required.Add("lan");
+        }
+
+        var missing = required.Where(name => rules.TryGetValue(name, out var capture) && capture is not null ? false : true).ToList();
+        var drifted = new List<string>();
+        if (missing.Count == 0)
+        {
+            var lan = rules["lan"];
+            foreach (var cidr in expected.LanCidrs)
+            {
+                if (lan is null || !lan.Contains(cidr, StringComparison.OrdinalIgnoreCase))
+                {
+                    drifted.Add($"lan {cidr}");
+                }
+            }
+
+            if (expected.TunnelInterface is { Length: > 0 } tun)
+            {
+                var tunnel = rules["tunnel"];
+                if (tunnel is null || !tunnel.Contains(tun, StringComparison.OrdinalIgnoreCase))
+                {
+                    drifted.Add($"interface {tun}");
+                }
+            }
+
+            foreach (var ip in expected.ServerAddresses)
+            {
+                var server = rules["server-tcp"];
+                if (server is null || !server.Contains(ip, StringComparison.OrdinalIgnoreCase))
+                {
+                    drifted.Add($"server {ip}");
+                }
+            }
+        }
+
+        var stale = missing.Select(m => $"rule {m}")
+            .Concat(drifted)
+            .ToList();
+        var detail = string.Join("; ", notes);
+        return stale.Count == 0
+            ? (true, true, "outbound blocked, allow-list matches" + (detail.Length > 0 ? "; " + detail : ""))
+            : (true, false, "stale: " + string.Join(", ", stale.Take(4)) + (stale.Count > 4 ? $" (+{stale.Count - 4} more)" : "") + (detail.Length > 0 ? "; " + detail : ""));
+    }
 }

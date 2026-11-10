@@ -4,7 +4,7 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
 sources:
   - id: plan-101-connection-dedupe
     resource: https://github.com/idchrono/id-network/issues/101
@@ -876,3 +876,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
   [macOS client](../../clients/macos-client.md#app-groups-app-identity-and-the-local-relay).
 - No protocol or server change: an app's node is decided on the client and its traffic reaches that node as ordinary
   exit traffic.
+
+# Leak guard alongside the modes
+
+Full tunnel's premise — internet rides the tunnel — is what the **leak guard** enforces in the OS firewall (plan [#123](https://github.com/idchrono/id-network/issues/123)): a full-tunnel connect arms it, Mesh only and the "this device" target never do (their internet is not the tunnel's job to carry), and a live switch of the target/mode off the tunnel path lifts a standing block (see [leak guard](leak-guard.md)).

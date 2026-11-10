@@ -26,7 +26,7 @@ namespace IdNet.Client.Linux;
 /// app's leaves physically by the local rule at 98 (its advertised LANs stay in the tunnel at 97); the base (TUN catch-all at 100,
 /// or the LOCAL base) decides for everything else — no routed app keeps every step as before. The provider answers non-empty in
 /// every full-tunnel session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
-public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IClientDiagnostics
+public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IClientDiagnostics, ILeakGuard
 {
     // LAN bypass CIDRs of the current session (plan local-exit-node): a live mode switch must install/remove them with the global rule.
     private IReadOnlyList<string>? _localSubnets;
@@ -362,7 +362,14 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); LeakGuard.Remove(); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes) + leak-guard chains a killed guarded run left behind (plan leak-guard-desktop)
+
+    // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
+    // iptables command; Remove is the drain (also called by CleanupRouting); GuardInstalled is the cheap jump probe.
+    public void Install(GuardPolicy policy) => LeakGuard.Install(policy);
+    public void Refresh(GuardPolicy policy) => LeakGuard.Install(policy); // the fill is a flush-and-refill rewrite — same converge
+    public void Remove() => LeakGuard.Remove();
+    public bool GuardInstalled => LeakGuard.IsInstalled();
 
     /// <inheritdoc />
     public bool RoutingLeftoversPresent() =>
@@ -414,6 +421,18 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         {
             return new(false, $"routing probe failed: {ex.Message}");
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Linux judges the chain dump + OUTPUT jump against the expected policy via the pure
+    /// <see cref="LinuxProbe.AssessGuard"/> (plan leak-guard-desktop); an absent chain is a normal answer, not an error —
+    /// <c>iptables -S</c> fails on it and <see cref="TryCapture"/> reads that as null.</remarks>
+    public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
+    {
+        var chain = TryCapture("iptables", $"-S {LeakGuard.Chain}");
+        var output = TryCapture("iptables", "-S OUTPUT") ?? "";
+        var (installed, allowListMatches, detail) = LinuxProbe.AssessGuard(chain, output, expected);
+        return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —

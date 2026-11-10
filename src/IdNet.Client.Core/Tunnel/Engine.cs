@@ -377,6 +377,14 @@ public sealed class Engine
     public string? RequestedTransport => _session is not null ? (_session.Params.Transport == DataTransport.Tcp ? "tcp" : "udp") : null;
     public IPAddress? OverlayIp => _session?.Node.OverlayIp;
     public string Subnet => _session?.Node.OverlaySubnet ?? "100.64.0.0/16";
+    /// <summary>The live session's TUN interface name — the leak guard's interface exemption is only known once a session
+    /// exists, which is why the guard arms before the dial without it and refreshes at Connected (plan leak-guard-desktop).
+    /// Null while idle.</summary>
+    internal string? TunInterfaceName => _session?.Tun.Name;
+    /// <summary>The live session's pinned DoH provider addresses in numeric form (direct-doh DNS egress) — the guard's
+    /// exemption table needs them or DNS silently dies under the block (plan leak-guard-desktop). Empty while idle or on
+    /// gateway-served DNS.</summary>
+    internal IReadOnlyList<string> DohProviderAddresses => _session?.ProviderRoutes is { } routes ? [.. routes.Applied.Select(a => a.ToString())] : [];
     public string? ServerVersion => _session?.Node.ServerVersion;
     /// <summary>The live session's client-artifact announcement (plan client-auto-update): null when idle or the server publishes none.</summary>
     public UpdateAnnouncement? Update => _session?.Node.Update;

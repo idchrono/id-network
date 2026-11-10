@@ -8,6 +8,7 @@ import type { DiagLayerReport, DiagStatus } from "../../types";
 
 // Wire enum values (camelCase, ApiJson) → operator-facing group labels; an unknown future layer falls back to its own name.
 const LAYER_LABELS: Record<string, string> = {
+  leakGuard: "Leak guard", // plan leak-guard-desktop — the walk's first layer
   server: "Server",
   controlPlane: "Control plane",
   dns: "DNS",

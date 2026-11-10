@@ -64,6 +64,7 @@ export interface StateFrame {
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
   meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
+  leakGuard?: boolean | null; // plan leak-guard-desktop: the OS block on plain internet is armed (lifecycle truth of the desktop guard) — true BEFORE the first packet of the first session and after every drop, false/absent on guard-less hosts (Android) and after Disconnect; the hero says LAN-only while it stands off a live session
   routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after the Android "this device" + empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
@@ -239,9 +240,9 @@ export interface RoutingResponse {
 
 // Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full
 // DiagRunReport ({ runId, startedUtc, durationMs, layers }) — or {"never": true} before the first completed run. Enums are
-// camelCase strings on the wire (ApiJson's JsonStringEnumConverter): layer "server"|"controlPlane"|"dns"|"tunRouting"|
-// "dataPlane"|"gatewayEgress"|"health", status "pass"|"warn"|"fail"|"skip". `layer` stays a plain string so a future enum
-// member degrades to its own label in the UI instead of breaking rendering.
+// camelCase strings on the wire (ApiJson's JsonStringEnumConverter): layer "leakGuard"|"server"|"controlPlane"|"dns"|
+// "tunRouting"|"dataPlane"|"gatewayEgress"|"health", status "pass"|"warn"|"fail"|"skip". `layer` stays a plain string so a
+// future enum member degrades to its own label in the UI instead of breaking rendering.
 export type DiagStatus = "pass" | "warn" | "fail" | "skip";
 
 export interface DiagCheckResult {

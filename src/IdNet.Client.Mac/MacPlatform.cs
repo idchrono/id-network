@@ -39,7 +39,7 @@ namespace IdNet.Client.Mac;
 /// </list>
 /// Everything here needs root (creating a utun, editing routes) — run under <c>sudo</c> or as the launchd
 /// LaunchDaemon.</summary>
-public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IAppLocalEgress, IClientDiagnostics
+public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IAppLocalEgress, IClientDiagnostics, ILeakGuard
 {
     // Per-destination local-exit routing (plan local-exit-node): the session context live mode switches need, captured while it is still resolvable.
     private IPAddress? _physicalGw;  // resolved BEFORE any /1 split exists — afterwards every lookup answers with the utun itself
@@ -424,7 +424,14 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
             : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot relay direct flows");
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups) and per-destination host routes (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
+
+    // ---- leak guard (plan leak-guard-desktop): the pf marker block in /etc/pf.conf. Install throws (and restores the file)
+    // on validation failure; Remove is the drain (also called by CleanupRouting); GuardInstalled is the marker read.
+    public void Install(GuardPolicy policy) => PfLeakGuard.Install(policy);
+    public void Refresh(GuardPolicy policy) => PfLeakGuard.Install(policy); // strip-first rewrite — the utun name follows the live session
+    public void Remove() => PfLeakGuard.Remove();
+    public bool GuardInstalled => PfLeakGuard.IsInstalled();
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: ifconfig/route invocations here never mutate anything (all installs live in MacNetConfig). Parsing is
@@ -502,6 +509,32 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         {
             return new(false, $"routing probe failed: {ex.Message}");
         }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>macOS reads the marker block out of <c>/etc/pf.conf</c> (never writing) plus the live pf status, and lets
+    /// the pure <see cref="MacProbe.ParseGuard"/> judge it (plan leak-guard-desktop). A pfctl failure is reported, not
+    /// guessed: the probe says what it could not read.</remarks>
+    public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
+    {
+        var conf = PfLeakGuard.ReadConf();
+        if (conf is null)
+        {
+            return new LeakGuardObserved(false, true, "/etc/pf.conf unreadable");
+        }
+
+        bool pfEnabled;
+        try
+        {
+            pfEnabled = Capture("pfctl", "-s info").StartsWith("Status: Enabled", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            return new LeakGuardObserved(false, true, $"pfctl -s info failed: {ex.Message}");
+        }
+
+        var (installed, allowListMatches, detail) = MacProbe.ParseGuard(conf, pfEnabled, expected);
+        return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
