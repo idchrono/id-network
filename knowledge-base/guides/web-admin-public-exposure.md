@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:35:00+05:00 }
 sources:
+  - id: issue-120-server-nav-4-tabs
+    resource: https://github.com/idchrono/id-network/issues/120
+    title: 'Server web UI 4-tab collapse — the go-live steps read "Access page (2FA)" for TOTP enrollment and "Maintenance page (downloads)" for the update source (the seven tabs folded into Overview · Logs · Access · Maintenance)'
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
@@ -323,7 +326,7 @@ from openresty instead of the files).
   only by the authenticated announcement's hash cross-check —
   [client self-update](../features/client-updates/client-self-update.md#trust-model-one-origin-the-selected-sources-manifest))
   and reachable only by connected clients, so clients cannot update off-mesh. **Make the HTTPS root the server's
-  public update source** so clients use it automatically: admin UI opened at `https://<domain>/` → **Downloads** →
+  public update source** so clients use it automatically: admin UI opened at `https://<domain>/` → **Maintenance** (downloads) →
   *update source for clients* → **use this page's address** (fills `https://<domain>/downloads/`) → save — or pin it
   at deploy time with `--public-downloads-url https://<domain>/downloads/` / `IDNET_PUBLIC_DOWNLOADS_URL` (the UI then
   shows it read-only). A loopback address is refused (400 / exit 2): "use this page's address" from an `ssh -L` tunnel
@@ -333,7 +336,7 @@ from openresty instead of the files).
   CA-validated TLS ([server → Public update source](../server/server.md#public-update-source)). Verify:
   `curl -s https://<domain>/downloads/manifest.json` returns the published manifest. Clients that already selected
   another source keep it; their users can pick the https entry in the client's Updates card.
-  The admin UI's Downloads tab also offers per-artifact **Download** buttons linking to
+  The admin UI's downloads section (Maintenance page) also offers per-artifact **Download** buttons linking to
   `{origin}/downloads/{version}/{file}` on the same origin without any credential; they work through this proxy
   host and through an `ssh -L` tunnel alike.
 - **Pin the NPM image** (`image: jc21/nginx-proxy-manager:<release tag>`, never `:latest`), then
@@ -350,7 +353,7 @@ from openresty instead of the files).
 |---|---|---|
 | startup log lines | full admin code printed (`admin code: <token>`) in all three web-UI lines | masked everywhere: first 4 chars + `…` (`AdminToken.MaskToken`, `src/IdNet.Server/Program.cs`) — journald, the stored logs in `<data>/idnet.db` and the Logs tab all see only the mask |
 | weak operator codes | accepted silently | one startup Warn below 16 chars (length only; recommends ≥32 random), non-fatal |
-| backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Security tab or clear state with `--web-totp-reset` |
+| backup archives | contained root-level `security.json` (base32 TOTP secret) | excluded from every tar.gz (`src/IdNet.Server/Backup/BackupService.cs`) ⇒ **restoring an archive brings the admin up with 2FA OFF** — re-enroll via the Access page (2FA) or clear state with `--web-totp-reset` |
 | auth/config POSTs with missing or malformed JSON body / Content-Type | raw 500 on some routes; login failures could bypass lockout accounting | defined client errors: `POST /api/auth/login` counts it as a failed login (uniform 1 s delay, 401, toward lockout); `/api/security/totp/confirm·disable`, `POST /api/clients`, `PATCH /api/backups/config`, `PUT /api/proxy` answer their existing 400s (`AuthEndpoints.cs`, `ClientsEndpoints.cs`, `BackupsEndpoints.cs`, `ProxyEndpoints.cs`) |
 | behind a reverse proxy | forwarded headers never honored — every client shared the proxy's address (one lockout bucket, http join links) | opt-in trust list via `--web-trust-proxy`; unset keeps direct-connect behavior exactly |
 
@@ -367,7 +370,7 @@ from openresty instead of the files).
    journald written before the masking fix still contain the full old code, and `GET /api/logs` serves those lines
    back verbatim to anyone authenticated. If such a host was reachable beyond loopback, treat the code as
    burned: restart with a new one and prune/archive the old log files.
-3. **Enroll TOTP BEFORE creating the public proxy host** — Security tab → setup → confirm
+3. **Enroll TOTP BEFORE creating the public proxy host** — Access page (2FA) → setup → confirm
    (`/api/security/totp/setup·confirm`). Once the URL is on the internet, token-only auth means every bot
    on the net aims at your single static credential; sessions then guard everything under `/api/`.
 4. **Set `--web-trust-proxy` to NPM's source IP/CIDR** and restart. Without it all login traffic shares one

@@ -83,8 +83,14 @@ export default function BackupsPage() {
 
     return (
         <Card page>
-            <h2>backups</h2>
-            <p>The server snapshots its own data directory on a schedule — a full credential dump (the server's private key + all client records) — treat every archive as a secret. Archives are kept for the retention below and can be downloaded or deleted here. Restoring one is a host-side operation, not this ui — the server keeps writing the very files a restore overwrites. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span> — it stops the service, safety-copies the data dir, extracts the archive, fixes ownership and restarts.</p>
+            <h3>backups</h3>
+            <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span>.</p>
+            <details>
+                <summary>What the restore does, and where archives live</summary>
+                Archives are kept for the retention below and can be downloaded or deleted here. The restore stops the service,
+                safety-copies the data dir, extracts the archive, fixes ownership and restarts — the server keeps writing the very
+                files a restore overwrites, which is why it is run from the host, not from this ui.
+            </details>
             <Checkbox checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
                 {" run scheduled backups"}
             </Checkbox>

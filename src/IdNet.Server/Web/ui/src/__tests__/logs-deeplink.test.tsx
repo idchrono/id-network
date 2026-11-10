@@ -63,11 +63,11 @@ describe("logs deep link (plan #82 item 8)", () => {
         expect(rowsWith(root, "boot sequence complete")).toHaveLength(0); // …rows outside it never render
     });
 
-    it("boots at a bare / on the dashboard — the existing default is untouched", async () => {
+    it("boots at a bare / on Overview — the existing default is untouched", async () => {
         const { fetchMock, view } = await bootAt("#/", { [LOG_SEED_KEY]: SEED });
         const root = view.container;
 
-        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Dashboard");
+        expect(root.querySelector(".tab-bar .tab.active")?.textContent).toBe("Overview");
         expect(root.querySelector('input[aria-label="contains"]')).toBeNull(); // Logs did not mount
         expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith("/api/dashboard"))).toBe(true); // the dashboard page mounted and polled
     });

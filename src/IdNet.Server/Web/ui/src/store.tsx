@@ -29,7 +29,7 @@ export type ToastItem = KitToastItem;
 // #conn's three visual states: absent until the first setConn(), then kit ConnState "live" / "reconnecting" (plan #66 P3).
 export type ConnLive = "init" | "live" | "down";
 
-export type TabId = "dashboard" | "devices" | "backups" | "downloads" | "proxy" | "logs" | "security";
+export type TabId = "overview" | "logs" | "access" | "maintenance";
 
 // The whole GET /api/auth/status answer plus when it arrived (plan #83 item 1): version drives the header's #ver,
 // uptimeSeconds is a snapshot the dashboard uptime tile advances against receivedAt between probes.
@@ -47,7 +47,7 @@ export interface Store {
     modalTag: string | null; // which card is open — vanilla probed DOM identity + the .hidden class instead
     modalNode: ReactNode; // the open kit <Modal> element — App renders it verbatim where ModalHost sat (plan #66 P5)
     serverAddressRev: number; // bumped by an SSE `address` event while add-device is mounted — that card refetches (app.js refreshServerAddress/serverAddressEl)
-    activeTab: TabId; // which tab is selected in the tab bar (default "dashboard"; not persisted — boot lands on the dashboard, or on Logs for a shared "#/logs?…" link)
+    activeTab: TabId; // which tab is selected in the tab bar (default "overview"; not persisted — boot lands on Overview, or on Logs for a shared "#/logs?…" link)
     backupsData: BackupsResponse | null; // cached GET /api/backups result for the backups tab
     downloadsData: DownloadsResponse | null; // cached GET /api/downloads result for the downloads tab
     dashboard: DashboardCache; // selected range + host-history cache — survives tab switches so polling resumes with a delta
@@ -126,7 +126,7 @@ function initStore(): Store {
         // The dashboard is the landing tab (plan sqlite-storage-and-server-dashboard task 10); a shared "#/logs?…"
         // link is the one boot-time override (plan #82 item 8) — LogsPage restores the shared filters from the same
         // hash at mount, so the link opens the console already filtered instead of the dashboard.
-        activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "dashboard",
+        activeTab: window.location.hash.startsWith("#/logs") ? "logs" : "overview",
         backupsData: null,
         downloadsData: null,
         dashboard: emptyDashboardCache(),
@@ -279,12 +279,12 @@ export function AdminProvider({ children }: { children: ReactNode }) {
                 return;
             }
             toast(d.status === "completed" ? `backup created: ${d.fileName || ""}` : "backup failed");
-            // contract: events are cache invalidation — refetch for truth when backups tab is active
-            if (activeTabRef.current === "backups") void loadBackups();
+            // contract: events are cache invalidation — refetch for truth while the Maintenance tab (backups + downloads) is open
+            if (activeTabRef.current === "maintenance") void loadBackups();
         });
         es.addEventListener("downloads", () => {
-            // publish/delete changed the catalog server-side — refetch for truth when downloads tab is active
-            if (activeTabRef.current === "downloads") void loadDownloads();
+            // publish/delete changed the catalog server-side — refetch for truth while the Maintenance tab is open
+            if (activeTabRef.current === "maintenance") void loadDownloads();
         });
         es.onopen = () => {
             dispatch({ type: "conn", live: true });

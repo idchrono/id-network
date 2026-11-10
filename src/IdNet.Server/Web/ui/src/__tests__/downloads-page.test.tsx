@@ -46,7 +46,7 @@ async function openTab(label: string): Promise<void> {
 describe("downloads page", () => {
     it("every artifact row carries one ghost download anchor with a plain /downloads/{version}/{file} href and no query string", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         // rows render in seed order (versions outer, artifacts inner) — zip them against the expected pairs
         const expected = downloadsOn.versions.flatMap((v) => v.artifacts.map((a) => ({ version: v.version, file: a.file })));
@@ -69,7 +69,7 @@ describe("downloads page", () => {
 
     it("with the endpoint off there are zero download anchors while the off-state explainer stays", async () => {
         await renderAuthed({ "/api/downloads": downloadsOff });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         expect(document.querySelectorAll("a[download]")).toHaveLength(0); // no download anchor anywhere in the document
         expect(document.querySelectorAll(".card.page a.ghost")).toHaveLength(0); // and none inside the page card itself
@@ -82,7 +82,7 @@ describe("downloads page", () => {
     // button itself never flips here — the admin pages report with the toast, the public page flips).
     it("the sha-256 cell shows the 16-char prefix, copies the full hash on click and toasts \"sha-256 copied\"", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const writeText = vi.fn(() => Promise.resolve());
         vi.stubGlobal("navigator", { userAgent: "jsdom", platform: "", clipboard: { writeText } });
@@ -117,7 +117,7 @@ describe("downloads page — update source for clients", () => {
     // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed
     // tick. Since plan #114 the section shows no URL of its own, so the page's share row (fed by that one GET) is the signal.
     const openSource = async (effective: string) => {
-        await openTab("Downloads");
+        await openTab("Maintenance");
         await waitFor(() => expect(publicLink()).toContain(effective));
     };
 
@@ -216,7 +216,7 @@ describe("downloads page — update source for clients", () => {
 
     it("is absent while the download endpoint is off and its route is never called", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOff });
-        await openTab("Downloads"); // the off branch has no section, so nothing to wait for
+        await openTab("Maintenance"); // the off branch has no section, so nothing to wait for
 
         expect(document.querySelector("#dl-source")).toBeNull();
         expect(fetchMock.mock.calls.some(([path]) => String(path) === "/api/downloads/source")).toBe(false);
@@ -238,7 +238,7 @@ describe("downloads page — enabled tab order: upload, versions, update source"
     it("upload release leads the catalog, update source sits last, and its section opens with the manifest explanation", async () => {
         const stored = "https://vpn.example.com/downloads/";
         await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openTab("Downloads");
+        await openTab("Maintenance");
         await waitFor(() => expect(document.querySelector("#dl-public-link")?.textContent).toContain(stored));
 
         const publicLink = document.querySelector("#dl-public-link")!;
@@ -326,7 +326,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("a successful publish re-arms the picker and the staged state — a second folder can be picked and published without a reload", async () => {
         const publishRow = { version: STAMP_A, latest: true, artifacts: downloadsOn.versions[0].artifacts };
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/publish": publishRow });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`), artifactFile(`release-${STAMP_A}/idnet-client-win.exe`)]);
         await waitFor(() => expect(publishBtn().disabled).toBe(false)); // review armed on two whitelisted artifacts
@@ -360,7 +360,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("delete issues one DELETE, reads deleting… while it flies, and a second click during the flight issues nothing", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
         const net = armDeleteInterceptor(fetchMock);
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         fireEvent.click(deleteBtn());
         await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
@@ -385,7 +385,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
     it("a failed delete toasts the server's message and re-enables the button", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
         const net = armDeleteInterceptor(fetchMock);
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         fireEvent.click(deleteBtn());
         await waitFor(() => expect(document.querySelector("#confirm-message")).not.toBeNull());
@@ -402,7 +402,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 
     it("every artifact row carries its release version for the compact card layout, the desktop version cell stays the rowSpan one", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const expected = downloadsOn.versions.flatMap((v) => v.artifacts.map((_, i) => ({ version: v.version, count: v.artifacts.length, first: i === 0 })));
         const rows = [...document.querySelectorAll("tbody tr")];
@@ -427,7 +427,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
         fireEvent.change(view.container.querySelector("#code-input")!, { target: { value: VALID_CODE } }); // the credential held
         fireEvent.submit(view.container.querySelector("#gate-form")!); // is a login SESSION from here on
         await settle();
-        await openTab("Downloads"); // catalog GETs while the session is still live
+        await openTab("Maintenance"); // catalog GETs while the session is still live
         expireSession(); // the sliding TTL runs out while the operator works
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
@@ -442,7 +442,7 @@ describe("downloads page — publish frees the section, delete is busy", () => {
 
     it("a 401 on the raw upload still names the rejected token when 2FA is off", async () => {
         const { view } = await renderAuthed({ "/api/downloads": downloadsOn }); // bare admin token — no session can expire
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         pickFolder([artifactFile(`release-${STAMP_A}/idnet-client-linux-x64`)]);
         await waitFor(() => expect(publishBtn().disabled).toBe(false));
@@ -471,7 +471,7 @@ describe("downloads page — staging leftovers line", () => {
                 ],
             },
         });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const text = line();
         expect(text).not.toBeNull();
@@ -485,13 +485,13 @@ describe("downloads page — staging leftovers line", () => {
 
     it("an empty staging array renders no line", async () => {
         await renderAuthed({ "/api/downloads": { ...downloadsOn, staging: [] } });
-        await openTab("Downloads");
+        await openTab("Maintenance");
         expect(line()).toBeNull();
     });
 
     it("an older answer without the staging field at all renders no line", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn }); // the seeded fixture predates the field
-        await openTab("Downloads");
+        await openTab("Maintenance");
         expect(line()).toBeNull();
     });
 });
@@ -519,7 +519,7 @@ describe("downloads page — copyable public downloads link", () => {
     }
     // The source section's GET starts once the catalog rendered the enabled branch — wait for its answer to reach the row.
     const openSource = async (effective: string) => {
-        await openTab("Downloads");
+        await openTab("Maintenance");
         await waitFor(() => expect(publicLinkLine()).toContain(effective));
     };
 
@@ -588,7 +588,7 @@ describe("downloads page — copyable public downloads link", () => {
                 return fetchMock(path, init);
             }),
         );
-        await openTab("Downloads");
+        await openTab("Maintenance");
         await waitFor(() => expect(document.querySelector("#dl-source-error")?.textContent).toContain("the download endpoint is off"));
 
         const fallback = `${window.location.origin}/downloads/`;
@@ -621,7 +621,7 @@ function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: s
 describe("downloads page — copy dedupe (plan #103)", () => {
     it("empty catalog: the artifacts dir is named once and the update-source paragraph adds instead of restating", async () => {
         await renderAuthed({ "/api/downloads": { enabled: true, dir: "/var/lib/idnet/downloads", versions: [] } });
-        await openTab("Downloads");
+        await openTab("Maintenance");
 
         const body = document.body.textContent!;
         expect(body).toContain("Published client artifacts from /var/lib/idnet/downloads"); // the intro keeps the path

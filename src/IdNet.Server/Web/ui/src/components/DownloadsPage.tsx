@@ -338,15 +338,15 @@ export default function DownloadsPage() {
             {!data.enabled ? (
                 // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
                 <>
-                    <h2>downloads</h2>
+                    <h3>downloads</h3>
                     <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl together with --web, or set IDNET_DL=1 (+ IDNET_DL_DIR) next to the web ui's settings in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
                 </>
             ) : (
                 <>
                     {/* plan #84 finding 6 — enabled card order by frequency of use: intro + the shareable link, the frequent
                         upload release first, the versions catalog next, the set-once update source for clients last */}
-                    <h2>downloads</h2>
-                    <p>{`Published client artifacts from ${data.dir} — newest first. Releases are published and rolled back right here.`}</p>
+                    <h3>downloads</h3>
+                    <p>{`Published client artifacts from ${data.dir} — newest first.`}</p>
                     {/* plan #82 t06 — the /downloads/ page itself, for sharing with end users: the pin when the server pins
                         a source, else the announced root; while the source endpoint hasn't answered, this page's own root */}
                     <p id="dl-public-link">
