@@ -4,7 +4,7 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T03:12:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
 sources:
   - id: plan-dl-bridge
     resource: https://github.com/idchrono/id-network/issues/99
@@ -45,6 +45,9 @@ sources:
   - id: linux-probe
     resource: src/IdNet.Core/Net/LinuxProbe.cs
     title: LinuxProbe.Assess — two-mode (full/mesh) ip rule verdict, tunnel-app rule at 97 (masked or the previous exact form), the "this device" app rules at 98 / 97 (plan traffic-rules-app-groups), old prio-101 app rule = debris
+  - id: leak-guard-123
+    resource: https://github.com/idchrono/id-network/issues/123
+    title: 'Leak guard: OS-firewall internet block while the tunnel is the intended path (desktop) — arm at Connect press, release only on Disconnect, LAN and INPUT untouched; Linux chain+fwmark, macOS pf block+tables, Windows policy flip+exe rules; /api/state leakGuard + hero wording; leak-guard doctor layer first'
 ---
 
 # Purpose
@@ -55,7 +58,7 @@ The plan `diagnostics-doctor-page` automates the manual operator workflow: inste
 
 ## Engine (`src/IdNet.Client.Core/Diagnostics/`)
 
-* `DiagLayer` — `Server · ControlPlane · Dns · TunRouting · DataPlane · GatewayEgress · Health`; `DiagStatus` — `pass | warn | fail | skip`.
+* `DiagLayer` — `LeakGuard · Server · ControlPlane · Dns · TunRouting · DataPlane · GatewayEgress · Health` (`LeakGuard` LEADS the walk — plan [#123](https://github.com/idchrono/id-network/issues/123) — the one exception to append-at-end, wire-safe because enums serialize by camelCase name; see [leak guard](../exit-routing/leak-guard.md)); `DiagStatus` — `pass | warn | fail | skip`.
 * `IDiagCheck` (`Id`, `Layer`, `Title`, `Gate`, `RunAsync(DiagContext, ct)`) + `DiagSuite.Create(ctx)` registry; adding a check = one class + one registration line.
 * `DiagRunner`: layers run in order, checks within a layer concurrently; per-check timeout (default 5 s → `fail "timed out"`) inside a ~20 s global cap (stragglers `skip`). The first failed **gate** check marks every remaining check in HIGHER layers `skip` with detail naming the blocker id. Single-flight: a second concurrent run is rejected (the API maps it to 409). Progress callback `(checkId, status)` fires once per executed check; the last completed report is cached.
 * `DiagContext` carries everything hermetically through injectable providers (state/stats/settings snapshots, platform object, TCP probe delegate, resolver endpoint, DNS-egress projection, peer paths, gateway selection, `HttpMessageHandler` hook, sample spacing) — unit tests never touch the network.
@@ -64,7 +67,7 @@ The plan `diagnostics-doctor-page` automates the manual operator workflow: inste
 
 | # | id | Layer · gate | Probe / verdicts |
 |---|----|--------------|------------------|
-| 1 | `server-tcp` | Server · **gate** | TCP connect (+TLS handshake when https) to the profile's server control address; latency in detail |
+| 0 | `leak-guard` | LeakGuard · no gate | the OS block vs the connect intent (plan #123): `DiagContext.LeakGuardProvider` (armed flag + the exact policy last installed, from `DesktopApp.LeakGuardIntent()`) against `IClientDiagnostics.LeakGuardProbe(expected)` (`LeakGuardObserved`, pure parsers `LinuxProbe.AssessGuard`/`MacProbe.ParseGuard`/`WinProbe.ParseGuard`); verdicts armed+matching pass · armed-but-open **fail** (traffic leaving direct) · stale allow-list warn · debris-while-disconnected fail (`cleanup-routing`) · quiet pass; never a gate, never skippable by a lower gate — and `BuildContext` now fills `Platform = engine.Platform` (the slot existed unfilled; without it platform probes could only skip) || 1 | `server-tcp` | Server · **gate** | TCP connect (+TLS handshake when https) to the profile's server control address; latency in detail |
 | 2 | `control-session` | ControlPlane · **gate** | control link up + registration acknowledged; FM2 self-DoS pattern → warn hint |
 | 3 | `mesh-dns` | Dns · **gate** | A queries via UDP to the local zone resolver (`127.0.0.1:15353`, see [client DNS modes](../system-dns/client-dns-modes.md)) for own name + one online peer, compared against directory IPs |
 | 4 | `doh-reachability` | Dns | mode-gated (`skip` in system mode); HTTPS probe of the pinned provider (`DohProviders.Resolve ?? DefaultUrl`); warns on degraded-to-system |
@@ -97,7 +100,7 @@ Since plan [#72](https://github.com/idchrono/id-network/issues/72) the suite is 
 # Dependencies
 
 * Reads live state through additive read-only surfaces: `Engine.RegisteredName/.NetworkId/.Peers`, `DesktopApp.ActiveProfile/.Diagnostics/DnsEgress projection`, `StatsStore.Snapshot()`, gateway selection — no existing member behavior changed.
-* `IClientDiagnostics` is an OPTIONAL second seam beside [`IClientPlatform`](../../../src/IdNet.Client.Core/Platform/IClientPlatform.cs) (implemented by Linux/Mac/Win platforms via pure parsers `LinuxProbe`/`MacProbe`/`WinProbe` in `IdNet.Core/Net/`); absent → the tun-routing check skips with a reason. Android untouched; `NoClientPlatform` refuses like its siblings.
+* `IClientDiagnostics` is an OPTIONAL second seam beside [`IClientPlatform`](../../../src/IdNet.Client.Core/Platform/IClientPlatform.cs) (implemented by Linux/Mac/Win platforms via pure parsers `LinuxProbe`/`MacProbe`/`WinProbe` in `IdNet.Core/Net/`); absent → the tun-routing and leak-guard checks skip with a reason. Its third probe `LeakGuardProbe(GuardPolicy?)` (plan #123) reads the installed guard (Linux `iptables -S IDNETGUARD` + OUTPUT jump; macOS `/etc/pf.conf` marker block + `pfctl -s info`; Windows profile policy + `idnet-guard-*` rules + the restore snapshot) and diffs it against the policy the app last installed. Android untouched; `NoClientPlatform` refuses like its siblings.
 * The ip-echo probe reuses the URL chain of the server's own `PublicAddress` helper (`ifconfig.me`, `ipify`).
 
 # Examples

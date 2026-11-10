@@ -72,4 +72,9 @@ public sealed class DiagContext
     /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name,
     /// plus whether the session runs mesh-only so egress never leaves the mesh). Null → the check reports Skip.</summary>
     public Func<DiagGatewaySelection?>? GatewayProvider { get; init; }
+
+    /// <summary>The leak guard's INTENT for <c>leak-guard</c> (plan leak-guard-desktop): the DesktopApp lifecycle truth (armed
+    /// or not) plus the exact policy last handed to the platform — reality is judged against THIS, drifted = stale. Null
+    /// provider or null result = host without a guard seam (Android, tests) → the check reports Skip.</summary>
+    public Func<DiagLeakGuardWanted?>? LeakGuardProvider { get; init; }
 }

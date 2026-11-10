@@ -411,6 +411,8 @@ public class DiagChecksTunRoutingTests
             SeenRouteMode = routeMode;
             return new(RouteOk, RouteOk ? "policy routing in place" : "policy routing incomplete — missing fwmark escape to main at prio 99 (its absence while the catch-all lives is the FM2 self-loop signature)");
         }
+
+        public LeakGuardObserved? LeakGuardProbe(IdNet.Core.Net.GuardPolicy? expected) => null; // not this class's subject
     }
 
     private static DiagControlStatus Status(bool connected = true, bool fullTunnel = true, string? routeMode = null)

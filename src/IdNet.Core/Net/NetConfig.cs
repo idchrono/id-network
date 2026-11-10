@@ -528,14 +528,17 @@ public static class NetConfig
     /// <summary>The verification behind the <c>cleanup-routing</c> command (plan silent-state-traps task 04): true when idnet-owned
     /// kernel markers survived the best-effort teardown — a rule in one of the priority slots this product owns
     /// (<see cref="Rt.PrioLanBypass"/> … <see cref="Rt.PrioTunnel"/>; idnet's own slots per <see cref="Rt"/>) or one of its named
-    /// chains (the app-mode chains + <see cref="DnsRedirect.Chain"/>) in an <c>iptables -S</c> / <c>ip6tables -S</c> listing. A pure
+    /// chains (the app-mode chains + <see cref="DnsRedirect.Chain"/> + the leak-guard chains <see cref="LeakGuard.Chain"/> /
+    /// <see cref="LeakGuard.ChainV6"/> — drained by the guard removal <c>CleanupRouting</c> calls) in an
+    /// <c>iptables -S</c> / <c>ip6tables -S</c> listing. A pure
     /// parser over captured command output: the Linux platform layer probes, unit tests feed realistic text without root; a probe
     /// that could not run arrives as null and reads as CLEAN — verification only ever turns a claimed success into an honest
     /// failure, never the reverse. The exit node's IDNET/IDFWD chains are NOT markers: <see cref="CleanupRouting"/> never claims to remove them.</summary>
     public static bool RoutingLeftoversPresent(string? ipRuleShow, IReadOnlyList<string?>? iptablesListings = null) =>
         IpRuleIdnetSlotsOccupied(ipRuleShow)
         || (iptablesListings?.Any(l => l is not null && (l.Contains(AppChain) || l.Contains(AppScopeChain)
-               || l.Contains(AppNatChain) || l.Contains(AppV6Chain) || l.Contains(DnsRedirect.Chain))) ?? false);
+               || l.Contains(AppNatChain) || l.Contains(AppV6Chain) || l.Contains(DnsRedirect.Chain)
+               || l.Contains(LeakGuard.Chain) || l.Contains(LeakGuard.ChainV6))) ?? false);
 
     /// <summary>True when <c>ip rule show</c> output holds any rule in the priority slots idnet owns
     /// (<see cref="Rt.PrioLanBypass"/>–<see cref="Rt.PrioTunnel"/>): the kernel prints one rule per line, priority first

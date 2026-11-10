@@ -13,6 +13,7 @@ public static class DiagSuite
     /// <summary>Builds the registered check list for one run against <paramref name="ctx"/>.</summary>
     public static IReadOnlyList<IDiagCheck> Create(DiagContext ctx) =>
     [
+        new LeakGuardCheck(),      // LeakGuard (#0) — first, never a gate: the OS block decides whether "unreachable" even means anything (plan leak-guard-desktop)
         new ServerTcpCheck(),      // Server · gate (#1)
         new ControlSessionCheck(), // ControlPlane · gate (#2)
         new MeshDnsCheck(),        // Dns · gate (#3) — zone resolution before provider egress

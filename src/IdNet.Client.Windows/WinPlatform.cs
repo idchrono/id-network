@@ -38,7 +38,7 @@ namespace IdNet.Client.Windows;
 /// </list>
 /// Everything here needs elevation (creating/opening a Wintun adapter, editing routes): run from an administrator
 /// terminal or install as a service (<c>scripts/install-service-windows.ps1</c>, LocalSystem is elevated).</summary>
-public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
+public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuard
 {
     /// <summary>The adapter this process opened/created — routing installs on its LUID, which only the open handle
     /// can authoritatively provide (wireguard-go's approach; .NET 10's managed NetworkInterface exposes no numeric
@@ -170,10 +170,20 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
     /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>
-    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes)
+    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinLeakGuard.Remove(GuardStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes) + the guard's rules/policy a killed guarded run left behind (plan leak-guard-desktop)
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
     private static string DnsStatePath => ConfigPaths.File("dns-override.json");
+
+    /// <summary>The leak guard's snapshot home (the saved firewall policy the restore re-applies).</summary>
+    private static string GuardStatePath => ConfigPaths.File("leak-guard.json");
+
+    // ---- leak guard (plan leak-guard-desktop): profile default-block + group rules + snapshot restore. Install throws
+    // with the failing tool's output; Remove is the drain (also called by CleanupRouting); GuardInstalled = snapshot standing.
+    public void Install(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy);
+    public void Refresh(GuardPolicy policy) => WinLeakGuard.Install(GuardStatePath, policy); // the rule group converges; the snapshot keeps the true original policy
+    public void Remove() => WinLeakGuard.Remove(GuardStatePath);
+    public bool GuardInstalled => WinLeakGuard.IsInstalled(GuardStatePath);
 
     // ---- read-only diagnostics probes (plan diagnostics-doctor-page task 04) -----------------------------------------
     // Observation only: netsh reads the interface table, the state file is opened for reading — nothing here mutates routes
@@ -223,6 +233,57 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics
 
         var verdict = WinProbe.ParseDnsOverrideState(json);
         return new(verdict.Healthy, verdict.Detail);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Windows reads three facts (plan leak-guard-desktop): the current profile's firewall policy (the outbound
+    /// half IS the block), every <c>idnet-guard-*</c> rule with verbose detail (presence + remote-address/interface drift),
+    /// and the guard's restore snapshot — then hands all three to the pure <see cref="WinProbe.ParseGuard"/>. Absent rules
+    /// are a normal answer (netsh prints "No rules match"), so nothing here throws at the caller.</remarks>
+    public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
+    {
+        string? profile;
+        try
+        {
+            profile = Capture("netsh.exe", "advfirewall show currentprofile");
+        }
+        catch (Exception ex)
+        {
+            return new LeakGuardObserved(false, true, $"firewall profile unreadable: {ex.Message}");
+        }
+
+        var rules = new Dictionary<string, string?>();
+        foreach (var name in WinLeakGuard.RuleNames)
+        {
+            rules[name] = ShowRule($"idnet-guard-{name}");
+        }
+
+        string? state = null;
+        try
+        {
+            state = File.Exists(GuardStatePath) ? File.ReadAllText(GuardStatePath) : null;
+        }
+        catch
+        {
+            // an unreadable snapshot reads as a missing one — the parser already treats that as "no restore memory", not "no block"
+        }
+
+        var (installed, allowListMatches, detail) = WinProbe.ParseGuard(profile, rules, state, expected);
+        return new LeakGuardObserved(installed, allowListMatches, detail);
+    }
+
+    /// <summary>One guard rule's verbose dump, null when netsh says it does not exist (or fails — same answer for the probe).</summary>
+    private string? ShowRule(string fullName)
+    {
+        try
+        {
+            var output = Capture("netsh.exe", $"advfirewall firewall show rule name={fullName} verbose");
+            return output.Contains("Rule Name", StringComparison.OrdinalIgnoreCase) ? output : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunScCommand

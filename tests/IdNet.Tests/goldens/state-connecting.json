@@ -7,6 +7,7 @@
     "stateSeq": -1,
     "state": "connecting",
     "status": "connecting to 127.0.0.1 (control :@port@, data udp :@port@)…",
+    "leakGuard": false,
     "profile": "golden-live",
     "exitNode": false,
     "meshOnly": false,

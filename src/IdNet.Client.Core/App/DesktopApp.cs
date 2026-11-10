@@ -1,5 +1,9 @@
 
 
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using System.Numerics;
 using IdNet.Core;
 using IdNet.Core.Coordination;
 using IdNet.Core.Mesh;
@@ -192,6 +196,7 @@ public sealed class DesktopApp
         _desiredBackoff = desiredReconnectBackoff ?? MeshNode.ReconnectBackoff; // plan startup-connect-self-heal: production keeps the in-session curve so one policy paces every death
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
         Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
+        Engine.StateChanged += ReevaluateLeakGuard;        // plan leak-guard-desktop: a settled session REFRESHES the guard (the live TUN interface + DoH pins materialize at Connected), and a live gateway/mode switch that moves the effective target off the tunnel path removes it (the engine fires this event when such a change settles)
         _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
 
@@ -256,7 +261,13 @@ public sealed class DesktopApp
         {
             stateSeq = Interlocked.Increment(ref _stateSeq), // monotonic per-process capture order shared by every producer (see _stateSeq); the SPA's staleness guard compares it
             state = e.State.ToString().ToLowerInvariant(),
-            status = e.Status,
+            // plan leak-guard-desktop: the block's truth rides the state frame (lifecycle state; the doctor probes reality).
+            // While it stands and no session holds, the projected status stops promising "press Connect" — the engine's
+            // exhausted-budget string stays true for guard-less hosts, the overlay tells THIS host's truth.
+            status = _guardArmed && e.State != TunnelState.Connected && e.Status.Contains("press Connect", StringComparison.Ordinal)
+                ? "leak guard active — internet blocked, retrying"
+                : e.Status,
+            leakGuard = _guardArmed,
             profile = e.ProfileLabel,
             exitNode = e.ExitNode,
             meshOnly = e.MeshOnly, // plan mesh-only-mode: the LIVE session's mode — a mid-session checkbox flip does not change what a connected session displays (the setting applies at next connect)
@@ -556,6 +567,7 @@ public sealed class DesktopApp
         }
 
         var (routeMode, meshOnly) = ConnectRouteMode();
+        ArmLeakGuard(p); // plan leak-guard-desktop: armed at the CONNECT PRESS, before the dial — no window ever hands the host a plain route again; a throw is logged, never fails the connect (the desire stands, the doctor reports the gap)
         var err = Engine.Connect(new ConnectParams(
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
             p.NodeKeyHex, p.Network,
@@ -637,6 +649,211 @@ public sealed class DesktopApp
     private bool UnmatchedGoesDirectWithoutPerDestinationRouting() =>
         Engine.Platform.LocalExitUnsupported is not null && Routing.DefaultExitNodeId == Gateway.Local;
 
+    // ---- leak guard (plan leak-guard-desktop) ---------------------------------------------------------------------
+    // The OS-persistent block on the host's internet egress while the tunnel is the intended path: armed at the Connect
+    // press, refreshed at every session start (the TUN interface and DoH pins materialize there), removed only by an
+    // explicit Disconnect or a live switch of the effective target off the tunnel — NEVER by a session failure (a dead
+    // tunnel with a standing desire must leave the block, not a physical route) and never by process death. Platforms
+    // without the seam (Android, CI fakes) skip every line silently.
+
+    private ILeakGuard? Guard => Engine.Platform as ILeakGuard;
+    private Profile? _guardProfile; // what the current arm was dialed against — the session-refresh rebuilds its policy from it
+    private GuardPolicy? _guardPolicy; // the exact policy last handed to Install — the doctor's "stale?" question compares kernel reality against THIS
+    private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
+    private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
+
+    /// <summary>Does a connect starting NOW need the guard: this platform implements the seam, the route mode is full
+    /// tunnel, and the effective unmatched-traffic target is the tunnel — mesh-only and the "this device" target never
+    /// guard (their internet is not the tunnel's job to carry).</summary>
+    internal bool LeakGuardQualifies()
+    {
+        if (Guard is null)
+        {
+            return false;
+        }
+
+        var (mode, meshOnly) = ConnectRouteMode();
+        return mode == RouteMode.Full && !meshOnly && Routing.DefaultExitNodeId != Gateway.Local;
+    }
+
+    /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
+    /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
+    /// guard-less hosts (Android, the CI fake): the check Skips rather than guessing.</summary>
+    public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy);
+
+    /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between
+    /// the press and the first packet there is already no honest route to keep open). Best-effort: a throw is logged as
+    /// an error and the connect proceeds — the desire stands, the doctor's leak-guard check reports the gap.</summary>
+    private void ArmLeakGuard(Profile p)
+    {
+        _guardProfile = null;
+        _guardArmed = false;
+        var guard = Guard;
+        if (guard is null || !LeakGuardQualifies())
+        {
+            return;
+        }
+
+        try
+        {
+            _guardProfile = p;
+            _guardPolicy = BuildGuardPolicy(p, tunnelInterface: null, liveDoh: null);
+            guard.Install(_guardPolicy);
+            _guardArmed = true;
+            AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
+        }
+        catch (Exception ex)
+        {
+            _guardProfile = null;
+            _guardPolicy = null;
+            AppLog.Error($"leak guard: could not arm: {ex.Message} — connect proceeds UNPROTECTED (the doctor reports this)");
+        }
+    }
+
+    /// <summary>The one intent that restores plain internet: an explicit Disconnect. Removal is attempted even when this
+    /// process never armed anything (a crashed predecessor's block, a service-mode arm) — best effort, never throws.</summary>
+    private void RemoveLeakGuard()
+    {
+        _guardProfile = null;
+        _guardPolicy = null;
+        _guardArmed = false;
+        try
+        {
+            Guard?.Remove();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+        }
+    }
+
+    /// <summary>The <see cref="Engine.StateChanged"/> half (plan leak-guard-desktop): the edge INTO a Connected session
+    /// re-converges the guard with the now-known TUN interface and live DoH pins; a target/mode switch that moves the
+    /// effective path off the tunnel removes the block while it stands. A session LEAVING Connected never removes it —
+    /// the whole point is surviving the drop. Never throws: it runs on engine event paths.</summary>
+    internal void ReevaluateLeakGuard() // internal: the state events that drive it are exercised end-to-end by the lifecycle tests' fakes, which can also drive this seam directly
+    {
+        var guard = Guard;
+        if (guard is null)
+        {
+            return;
+        }
+
+        var live = Engine.State == TunnelState.Connected;
+        var wasLive = _guardLive;
+        _guardLive = live;
+        try
+        {
+            if (_guardArmed && !LeakGuardQualifies())
+            {
+                guard.Remove(); // the target/mode moved off the tunnel path while the block stood — internet restored (the live SelectGateway("local") / route-mode switch)
+                _guardArmed = false;
+                _guardProfile = null;
+                _guardPolicy = null;
+                AppLog.Info("leak guard: the effective target is off the tunnel path now — block lifted, internet restored");
+                return;
+            }
+
+            if (live && _guardProfile is { } p && (!_guardArmed || !wasLive) && LeakGuardQualifies())
+            {
+                // the edge INTO a session refreshes the guard with the now-live TUN interface + DoH pins; a block that
+                // came off while the target moved away re-arms the moment the tunnel path is back under a live session
+                _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses);
+                guard.Install(_guardPolicy); // idempotent converge
+                _guardArmed = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: re-evaluation failed: {ex.Message} (the doctor reports the gap)");
+        }
+    }
+
+    /// <summary>The policy for one arm/refresh: server addresses resolved NUMERIC (no hostname ever reaches a rule;
+    /// resolution failure keeps the guard on its own-socket exemption alone), LAN = directly-connected ∪ configured
+    /// LocalSubnets, live session inputs join at refresh time.</summary>
+    private GuardPolicy BuildGuardPolicy(Profile p, string? tunnelInterface, IReadOnlyList<string>? liveDoh)
+    {
+        var servers = new List<string>();
+        try
+        {
+            servers.AddRange(Dns.GetHostAddresses(p.Host).Select(a => a.ToString())); // sync like Engine's own resolve moments later; literals short-circuit
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: server host '{p.Host}' did not resolve: {ex.Message} — idnet's own path rides the mark/program exemption regardless");
+        }
+
+        var lan = DirectlyConnectedCidrs();
+        foreach (var subnet in Routing.LocalSubnets)
+        {
+            if (!lan.Contains(subnet))
+            {
+                lan.Add(subnet);
+            }
+        }
+
+        return new GuardPolicy(tunnelInterface, servers, p.TcpPort, p.UdpPort, liveDoh is { Count: > 0 } ? liveDoh : null, lan);
+    }
+
+    /// <summary>The host's directly-connected v4/v6 subnets from its own interface table — the LAN half of the allow-list,
+    /// computed by the caller as the seam promises. The tunnel's own addresses are the guard's INTERFACE exemption already,
+    /// and an unreadable table reads as "only the configured LocalSubnets", never as "block the LAN".</summary>
+    private static List<string> DirectlyConnectedCidrs()
+    {
+        var cidrs = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up
+                    || ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    var a = ua.Address;
+                    if (a.AddressFamily == AddressFamily.InterNetwork && ua.IPv4Mask is { } mask)
+                    {
+                        var bytes = a.GetAddressBytes();
+                        var maskBytes = mask.GetAddressBytes();
+                        var net = new byte[4];
+                        var prefix = 0;
+                        for (var i = 0; i < 4; i++)
+                        {
+                            net[i] = (byte)(bytes[i] & maskBytes[i]);
+                            prefix += BitOperations.PopCount(maskBytes[i]);
+                        }
+
+                        if (prefix is > 0 and <= 32)
+                        {
+                            cidrs.Add($"{new IPAddress(net)}/{prefix}");
+                        }
+                    }
+                    else if (a.AddressFamily == AddressFamily.InterNetworkV6 && !IsLinkLocalV6(a) && ua.PrefixLength > 0)
+                    {
+                        cidrs.Add($"{a}/{ua.PrefixLength}"); // link-local v6 never needs a rule — the chains pass fe80::/10 anyway
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Debug($"leak guard: interface table unreadable: {ex.Message} — LAN truth falls back to the configured LocalSubnets");
+        }
+
+        return cidrs;
+    }
+
+    /// <summary>fe80::/10 by bytes — every stack's link-local space, exempt on every guard platform without a rule.</summary>
+    private static bool IsLinkLocalV6(IPAddress a)
+    {
+        var b = a.GetAddressBytes();
+        return b.Length == 16 && b[0] == 0xfe && (b[1] & 0xc0) == 0x80;
+    }
+
     /// <summary>Persist the last-used selection so a reopened UI restores it. A no-op when nothing changed.</summary>
     private void PersistSelection(string targetId)
     {
@@ -656,6 +873,8 @@ public sealed class DesktopApp
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
         BumpDesireGeneration();   // plan startup-connect-self-heal: …and it cancels any pending supervisor retry IMMEDIATELY, synchronously — no backoff wait may outlive user intent; a later Connect starts a fresh generation on its own
+        RemoveLeakGuard();        // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent)
+        RemoveLeakGuard();        // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; the block goes before the async engine teardown
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }

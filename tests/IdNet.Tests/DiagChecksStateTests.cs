@@ -250,8 +250,8 @@ public class DiagChecksStateTests
     {
         var checks = DiagSuite.Create(DiagContext.Empty);
 
-        Assert.Equal(["server-tcp", "control-session", "mesh-dns", "doh-reachability", "tun-routing", "peer-path", "gateway-egress", "data-plane-health"], checks.Select(c => c.Id));
-        Assert.Equal([DiagLayer.Server, DiagLayer.ControlPlane, DiagLayer.Dns, DiagLayer.Dns, DiagLayer.TunRouting, DiagLayer.DataPlane, DiagLayer.GatewayEgress, DiagLayer.Health], checks.Select(c => c.Layer));
-        Assert.Equal([true, true, true, false, true, false, false, false], checks.Select(c => c.Gate)); // mesh DNS gates everything above it; DoH egress does not; tun-routing gates what rides the iface; peer-path/gateway-egress report without gating
+        Assert.Equal(["leak-guard", "server-tcp", "control-session", "mesh-dns", "doh-reachability", "tun-routing", "peer-path", "gateway-egress", "data-plane-health"], checks.Select(c => c.Id)); // plan leak-guard-desktop: the guard leads the walk — it must never hide behind a lower gate
+        Assert.Equal([DiagLayer.LeakGuard, DiagLayer.Server, DiagLayer.ControlPlane, DiagLayer.Dns, DiagLayer.Dns, DiagLayer.TunRouting, DiagLayer.DataPlane, DiagLayer.GatewayEgress, DiagLayer.Health], checks.Select(c => c.Layer));
+        Assert.Equal([false, true, true, true, false, true, false, false, false], checks.Select(c => c.Gate)); // the leak guard reports without gating; mesh DNS gates everything above it; DoH egress does not; tun-routing gates what rides the iface; peer-path/gateway-egress report without gating
     }
 }
