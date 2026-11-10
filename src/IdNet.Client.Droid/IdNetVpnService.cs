@@ -91,10 +91,17 @@ public sealed class IdNetVpnService : VpnService
 
     /// <summary>The ongoing notification's text, derived from the Engine state machine and worded exactly like the old
     /// bespoke lines: "connecting…" / "connected — ip" / "reconnecting… (attempt N/10)" / "failed — …" /
-    /// "reconnect failed after 10 attempts — press Connect".</summary>
+    /// "reconnect failed after 10 attempts — press Connect". Plan android-leak-guard (#126): while the block stands and
+    /// no session holds, the guard's truth is the notification — the same overlay the desktop /api/state projects, and
+    /// silent while Connected (a guard doing its job says nothing).</summary>
     private void RenderNotification()
     {
         var e = AppHost.App.Engine;
+        if (e.State != TunnelState.Connected && AppHost.App.LeakGuardIntent()?.Armed == true)
+        {
+            PostNotification("idnet: leak guard active — internet blocked, retrying", LogLevel.Warn);
+            return;
+        }
         switch (e.State)
         {
             case TunnelState.Connected:
@@ -185,6 +192,19 @@ public sealed class IdNetVpnService : VpnService
             try { AppHost.App.Engine.DisconnectAsync().GetAwaiter().GetResult(); } catch (Exception ex) { AppLog.Warn($"teardown on destroy: {ex.Message}"); }
         AppHost.Platform.Detach(this);
         base.OnDestroy();
+    }
+
+    /// <summary>System-initiated teardown (plan android-leak-guard, #126): the user flipped the tunnel off in system
+    /// settings or a device policy revoked it — that IS the user intent the guard honors. Clear the desire and remove
+    /// the block through the same disconnect path an explicit press takes; without it the desired-state supervisor
+    /// would burn retries against a re-Establish the framework refuses until fresh consent. The engine teardown rides
+    /// the request — no interface is left half-owned.</summary>
+    public override void OnRevoke()
+    {
+        AppLog.Warn("system revoked the tunnel — clearing the desired connection (reconnecting takes a fresh Connect + consent)");
+        try { if (AppHost.IsStarted) AppHost.App.RequestDisconnect(); } catch (Exception ex) { AppLog.Warn($"revoke teardown: {ex.Message}"); }
+        StopSelf();
+        base.OnRevoke();
     }
 
     private void PostNotification(string text, LogLevel level)

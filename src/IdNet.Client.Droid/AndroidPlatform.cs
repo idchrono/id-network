@@ -42,8 +42,12 @@ namespace IdNet.Client.Droid;
 /// <summary>The Android OS layer of <see cref="Engine"/>: everything kernel-shaped goes through one
 /// <c>VpnService.Builder.Establish()</c> per interface generation, wrapped in <see cref="DeferredTun"/> +
 /// <see cref="TunSelfTest"/>, with sockets exempted via <c>VpnService.Protect</c>. On Android 10+ also the per-flow app gateway
-/// (<see cref="IAppFlowGateways"/>, plan traffic-rules-app-groups): which app group's exit node a new flow's app is pinned to.</summary>
-public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
+/// (<see cref="IAppFlowGateways"/>, plan traffic-rules-app-groups): which app group's exit node a new flow's app is pinned to.
+/// Plan android-leak-guard (#126): also the platform half of the leak guard (<see cref="ILeakGuard"/>) — while the connect
+/// desire stands a BLOCKING tunnel always owns the default route: the live session interface while it lasts, a minimal
+/// black-hole stub in between sessions, so a handover, a dead tunnel or an exhausted budget never hands the phone a plain
+/// physical route (the desktop block translated to VpnService mechanics — no firewall, no root).</summary>
+public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGuard
 {
     private readonly object _gate = new();
     private readonly AppFlowGatewayResolver? _flowGateways; // plan traffic-rules-app-groups step 6.4: Android 10+ only (the owner lookup is API 29) — null = no flow has an app opinion
@@ -59,6 +63,13 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
     private volatile TunDnsResponder? _dns; // direct-doh responder answering on the tunnel fd (only when mode=doh at establish)
     private bool _dnsRedirectInstalled;     // bookkeeping for Setup/TeardownDnsRedirect as Engine sees them
     private CancellationTokenSource? _selfTestCts;
+    private bool _guardArmed;               // leak guard intent (plan android-leak-guard): Install → true, Remove → false; gates the stub and its resurrection
+    private GuardPolicy? _guardPolicy;      // the policy the CURRENT arm was baked from — LAN re-exclusions for a stub re-bake
+    private ParcelFileDescriptor? _guardPfd; // the black-hole stub's fd while it stands (null = no stub; a live session interface is then the block)
+
+    /// <summary>Address for a stub baked before ANY session established (the Connect-press arm on a fresh app): link-local,
+    /// never routable, never collides with the overlay or a LAN — the stub only needs an address to own the default route.</summary>
+    private static readonly IPAddress GuardStubAddress = IPAddress.Parse("169.254.255.1");
 
     /// <summary>A platform built without a service is fully usable until a connect actually reaches Establish —
     /// AppHost constructs it at first activity start; IdNetVpnService.Attach()es before every RequestConnect. On Android 10+ it also
@@ -298,10 +309,14 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
         var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
         AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " mesh-only")}{(dns is not null ? " direct-doh" : "")})");
 
-        var tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)));
+        AndroidTun tun = null!; // declared first so the gone-hook closure below can name it
+        tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)),
+            onGone: () => OnSessionTunGone(tun)); // plan android-leak-guard: when THIS interface dies while the guard stands armed, the gone-hook re-bakes the black-hole stub
         var probe = new TunSelfTest(tun);
         var oldDns = _dns;
+        var replacedStub = _guardPfd; _guardPfd = null; // this session's blocking interface IS the guard now — the stub it replaced is retired below
         _pfd = pfd; _tun = tun; _probe = probe; _establishedIp = ip; _dns = dns; _dnsCarrier = carrier ?? IPAddress.Loopback; // commit BEFORE attach so every closure sees the live device
+        if (replacedStub is not null) try { replacedStub.Close(); } catch { /* the framework replaced it with this Establish already */ }
         if (reattach) deferred.Swap(probe); else deferred.Attach(probe);
         if (oldDns is not null && !ReferenceEquals(oldDns, dns)) DisposeDns(oldDns, "interface re-established");
         RestartSelfTestLocked();
@@ -378,10 +393,120 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
 
     private void DisposeDnsLocked(string why) { var d = _dns; _dns = null; DisposeDns(d, why); }
 
+    // ---- leak guard (plan android-leak-guard, #126) ---------------------------------------------------------------
+    // Android's block is not a firewall but the VpnService itself: while the connect desire stands a BLOCKING tunnel owns
+    // the default route, so user traffic either rides the mesh or black-holes into a tunnel with no reader behind it —
+    // never the physical network. A live session interface IS the block (its Establish bakes SetBlocking(true) already);
+    // between sessions — retry backoff, exhausted budget, a system-side teardown across a handover — a minimal stub holds
+    // the line: /32 address, default route, every policy LAN excluded (LAN stays reachable), NO DNS servers, and idnet's
+    // own dialed sockets escape via Protect() exactly like the desktop guard's process exemption. The DesktopApp lifecycle
+    // (#123, shared) drives the seam: arm at the Connect press, remove only at Disconnect. Like the Linux/macOS block the
+    // stub does NOT survive process death (the interface dies with the app's VPN slot); the always-on restart re-arms.
+
+    /// <summary>Arm the block: from now on a blocking interface must exist until an explicit <see cref="Remove"/> — bake
+    /// the black-hole stub if no session interface stands yet (the Connect press runs before the dial; the session's own
+    /// Establish replaces the stub the moment it comes up). Throws with an actionable message when no service is attached
+    /// or the stub could not be established — the seam contract: an arm that failed must never fake the armed state
+    /// (DesktopApp logs and proceeds; the doctor's gap-report translates here into log lines + the session's blocking
+    /// Establish arriving seconds later).</summary>
+    public void Install(GuardPolicy policy)
+    {
+        lock (_gate)
+        {
+            if (_service is null)
+                throw new InvalidOperationException("no live VpnService instance attached — the Android leak guard can only arm while the foreground service runs");
+            _guardArmed = true;
+            _guardPolicy = policy;
+            EnsureGuardStubLocked(policy);
+        }
+    }
+
+    /// <summary>Re-converge the standing block onto a changed policy: a live session interface carries its truth from
+    /// Establish (nothing to do), only a standing stub is re-baked so a moved LAN set lands on the block too. Never arms:
+    /// a Refresh without a prior Install is the guard-less case, silently skipped (the seam's desktop twin converges —
+    /// here there is nothing installed to converge).</summary>
+    public void Refresh(GuardPolicy policy)
+    {
+        lock (_gate)
+        {
+            if (!_guardArmed) return;
+            _guardPolicy = policy;
+            if (_guardPfd is not null) EnsureGuardStubLocked(policy); // re-bake the stub only; a session interface is self-converged
+        }
+    }
+
+    /// <summary>The one intent that restores plain internet: disarm FIRST (so the gone-hook cannot re-bake the stub after
+    /// the user said stop), then drop the stub. A live session interface is not touched — the engine's teardown closes it
+    /// right after this returns. Best-effort, never throws.</summary>
+    public void Remove()
+    {
+        lock (_gate)
+        {
+            _guardArmed = false;
+            _guardPolicy = null;
+            var stub = _guardPfd;
+            _guardPfd = null;
+            if (stub is not null) try { stub.Close(); } catch { /* already gone */ }
+        }
+    }
+
+    /// <summary>Cheap installed-ness the lifecycle mirrors: a blocking interface owns the default route — the live
+    /// session interface, or the stub while the block stands between sessions. Mutates nothing.</summary>
+    public bool GuardInstalled
+    {
+        get { lock (_gate) return _guardPfd is not null || _pfd is not null; }
+    }
+
+    /// <summary>The gone-hook (fired by the dying session tun's reader, off-thread): the interface behind this exact
+    /// generation stopped delivering — clear its state (its fd is dead; a stale field would mask the stub) — and if the
+    /// guard still stands armed with no newer interface holding the line, immediately re-bake the black-hole stub. This
+    /// is the handover/exhaustion hold that keeps the physical network off the default route between sessions. A dead
+    /// stub or a guard-less teardown is today's plain behavior; a failed re-bake only logs (the engine's own next
+    /// Establish is seconds away and is blocking by construction).</summary>
+    private void OnSessionTunGone(AndroidTun gone)
+    {
+        lock (_gate)
+        {
+            if (ReferenceEquals(_tun, gone)) { _tun = null; _probe = null; _pfd = null; } // THIS generation ended; a superseded one (reattach swap) changes nothing
+            if (_tun is not null) return;             // a newer generation took over — its blocking interface IS the block
+            if (!_guardArmed) return;                 // plain Disconnect / target switch / guard-less session: the interface is honestly gone
+            try { EnsureGuardStubLocked(_guardPolicy ?? EmptyPolicy); }
+            catch (Exception ex) { AppLog.Error($"leak guard: stub re-bake failed ({ex.Message}) — the host may have a plain route until the next session establishes"); }
+        }
+    }
+
+    private static readonly GuardPolicy EmptyPolicy = new(null, [], 0, 0, null, []);
+
+    /// <summary>Bake (or re-bake) the blocking stub — caller holds <c>_gate</c>. Skips when a live session interface
+    /// already guards. Establish-new-BEFORE-releasing-old (the reassignment path's proven ordering): the framework's
+    /// replace keeps the block standing without a gap, and the retired handle is closed only once the new interface is
+    /// UP — a failed (re-)bake leaves any standing stub exactly where it was (leak-safe: the block never dies on the way
+    /// to a better one). Throws when nothing could be established — Install propagates (no fake arm), the gone-hook logs.</summary>
+    private void EnsureGuardStubLocked(GuardPolicy policy)
+    {
+        var service = _service;
+        if (service is null) return;      // Install checked its own; the gone-hook racing a detach cannot establish anyway
+        if (_pfd is not null) return;     // a live session interface already IS the block
+        var builder = new VpnService.Builder(service)!;
+        builder.SetSession("idnet leak guard")
+            .SetBlocking(true)
+            .AddAddress($"{_establishedIp ?? GuardStubAddress}", 32) // last session's overlay IP keeps the stub consistent with the mesh route; else the link-local placeholder
+            .AddRoute("0.0.0.0", 0);
+        foreach (var cidr in policy.LanCidrs)
+            try { builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(cidr.Split('/')[0]).GetAddressBytes()), (short)(cidr.Contains('/') ? int.Parse(cidr.Split('/')[1]) : 32))); }
+            catch (Exception ex) { AppLog.Warn($"leak guard stub: skipping LAN {cidr}: {ex.Message}"); }
+        var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
+        var old = _guardPfd; // a re-bake replaces it: close the retired handle only with the new block standing
+        _guardPfd = pfd;
+        if (old is not null) try { old.Close(); } catch { /* the framework replaced it with the Establish above, or it was already dead */ }
+        AppLog.Info("leak guard stub up: internet blocked, LAN stays reachable — no plain route exists until the tunnel returns or Disconnect");
+    }
+
     // ---- crash recovery + self-update -------------------------------------------------------------------------------
 
     /// <summary>Nothing persists across process death on Android: the tunnel interface dies with our pfd when the kernel
-    /// reaps us, so there is no stale routing to flush — this only releases whatever THIS live process still holds.</summary>
+    /// reaps us, so there is no stale routing to flush — this only releases whatever THIS live process still holds,
+    /// including a standing leak-guard stub (the plan android-leak-guard block is process-bound by construction).</summary>
     public void CleanupRouting()
     {
         lock (_gate)
@@ -389,6 +514,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways
             StopSelfTest();
             DisposeDnsLocked("cleanup-routing");
             try { _pfd?.Close(); } catch { /* already closed */ }
+            var stub = _guardPfd;
+            _guardPfd = null;
+            if (stub is not null) try { stub.Close(); } catch { /* already closed */ }
             _pfd = null; _tun = null; _probe = null; _establishedIp = null;
         }
     }
