@@ -28,10 +28,10 @@ export type Transport = "udp" | "tcp";
 export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
 
 // Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the Routing page's Local
-// subnets / Advertised LANs inputs and the DNS page's mode/provider form. Each card compares its draft against the
+// subnets / Advertised LANs inputs and the DNS card's mode/provider form. Each card compares its draft against the
 // stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
 // the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns: localSubnets/advertisedLans
-// live on Routing, dns on the DNS tab.
+// live on Traffic (the routing id), dns on Connection — where the DNS card sits since plan #124 collapsed the tabs.
 export type DraftDirtyKey = "localSubnets" | "advertisedLans" | "dns";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
@@ -42,6 +42,7 @@ export interface Store {
   gateError: string; // the gate's <p class="error"> — kept across logout like vanilla (showGate() without an arg leaves it)
   page: PageName;
   routingSub: RoutingSub; // the Routing page's visible sub-tab (view-only, mirrored as "#/routing/<sub>") — also gates the capture poll
+  diagSub: DiagSub; // …and the Diagnostics page's (plan #124), mirrored as "#/diagnostics/<sub>" — gates the logs panel's lazy mount
   connLive: "init" | "live" | "down"; // header indicator; empty text until the first SSE event, exactly like vanilla's #conn
 
   profiles: Profile[];
@@ -109,7 +110,24 @@ export interface Store {
   // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
 }
 
-export const PAGES: readonly PageName[] = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"]; // nav order — plan web-ui-dns-updates-pages split DNS and Updates out of Connection; diagnostics added after Updates (plan diagnostics-doctor-page)
+export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "diagnostics"]; // nav order — plan #124 collapsed the eight tabs into four: Traffic keeps the "routing" id, Devices the "firewall" one; DNS/Updates are cards on Connection, Statistics/Logs sub-tabs of Diagnostics
+
+// The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
+// "checks" is the default), plus the retired Statistics and Logs tabs as panels. Mirrored as "#/diagnostics/<sub>",
+// the bare form meaning checks — so an old doctor bookmark lands untouched.
+export type DiagSub = "checks" | "stats" | "logs";
+
+export const DIAG_SUBS: readonly DiagSub[] = ["checks", "stats", "logs"];
+
+// Retired page ids that still parse, so old bookmarks keep landing (plan #124): "#/dns" and "#/updates" moved onto
+// the Connection page, "#/statistics" and "#/logs" became Diagnostics sub-tabs. A Map, not an object literal: the
+// hash segment is user input and "constructor" must not resolve through the prototype.
+const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
+  ["dns", "connection"],
+  ["updates", "connection"],
+  ["statistics", "diagnostics"],
+  ["logs", "diagnostics"],
+]);
 
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules — the Traffic rules sub-tab (plan traffic-rules-app-groups merged the old Rules and Apps sub-tabs
@@ -131,17 +149,24 @@ const routingSubOf = (sub: string): RoutingSub | null =>
 // after the route ("#/logs?q=…") via replaceState, so the matchers below strip a "?…" tail before matching.
 const LEGACY_LOGS_SUB = "search";
 
-// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it), and Routing carries its
-// sub-tab as "#/routing/<sub>". Anything else — no hash, a typo, an old bookmark, a bad or misplaced sub — is null and
-// the caller falls back to the connection page. A trailing "?…" (the console's committed params) is ignored for routing purposes.
+// The tab lives in the URL hash as "#/<page>" (so a reload or Back/Forward lands on it); Routing carries its sub-tab as
+// "#/routing/<sub>" and Diagnostics its "#/diagnostics/<sub>". The retired "#/dns", "#/updates", "#/statistics" and
+// "#/logs" bookmarks still parse — to their new home pages (LEGACY_PAGES, plan #124). Anything else — no hash, a typo,
+// a bad or misplaced sub — is null and the caller falls back to the connection page. A trailing "?…" (the console's
+// committed params) is ignored for routing purposes.
 export function pageFromHash(hash: string): PageName | null {
-  const cut = hash.indexOf("?"); // "#/logs?q=err" routes exactly like "#/logs"
+  const cut = hash.indexOf("?"); // "#/diagnostics/logs?q=err" routes exactly like "#/diagnostics/logs"
   const m = /^(#\/[a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
-  if (!m || !(PAGES as readonly string[]).includes(m[1].slice(2))) return null;
-  const page = m[1].slice(2);
-  const subsOk = m[2] === undefined || (m[1] === "#/routing" && routingSubOf(m[2]) !== null) || (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB);
-  if (!subsOk) return null; // only routing carries subs (plus the retired logs one), and only the known ones parse
-  return page as PageName;
+  if (!m) return null;
+  const seg = m[1].slice(2);
+  const page = (PAGES as readonly string[]).includes(seg) ? (seg as PageName) : LEGACY_PAGES.get(seg) ?? null;
+  if (!page) return null;
+  const subsOk =
+    m[2] === undefined ||
+    (m[1] === "#/routing" && routingSubOf(m[2]) !== null) ||
+    (m[1] === "#/diagnostics" && (DIAG_SUBS as readonly string[]).includes(m[2])) ||
+    (m[1] === "#/logs" && m[2] === LEGACY_LOGS_SUB); // only the four pages carry subs (plus the retired logs one), and only the known ones parse
+  return subsOk ? page : null;
 }
 
 // The sub-tab a hash selects: its explicit "#/routing/<sub>" value when valid (a retired alias maps to its successor — "apps" is
@@ -153,10 +178,29 @@ export function routingSubFromHash(hash: string): RoutingSub {
   return (m && m[1] === "routing" && routingSubOf(m[2])) || "rules";
 }
 
+// The sub-tab a hash selects for Diagnostics (the diagSubFromHash counterpart of routingSubFromHash): its explicit
+// "#/diagnostics/<sub>" value when valid, the retired "#/statistics" → "stats" and "#/logs" (or "#/logs/search") →
+// "logs" — and "checks" for everything else, including a bare "#/diagnostics", so an old doctor bookmark lands on the
+// checklist. Callers pair this with pageFromHash, which already rejected any invalid second segment.
+export function diagSubFromHash(hash: string): DiagSub {
+  const cut = hash.indexOf("?");
+  const m = /^#\/([a-z]+)(?:\/([a-z]+))?$/.exec(cut >= 0 ? hash.slice(0, cut) : hash);
+  if (!m) return "checks";
+  if (m[1] === "diagnostics") return (DIAG_SUBS as readonly string[]).includes(m[2] ?? "") ? (m[2] as DiagSub) : "checks";
+  if (m[1] === "statistics") return "stats";
+  if (m[1] === "logs") return "logs";
+  return "checks";
+}
+
 // The canonical hash for a view: a sub is written only when it differs from its default, so "#/routing/rules", bare
-// "#/routing" round-trip to the same URL instead of rewriting each other.
-export const pageHash = (page: PageName, routingSub?: RoutingSub): string =>
-  page === "routing" && routingSub && routingSub !== "rules" ? `#/routing/${routingSub}` : "#/" + page;
+// "#/routing" (and likewise "#/diagnostics/checks" vs bare "#/diagnostics") round-trip to the same URL instead of
+// rewriting each other.
+export const pageHash = (page: PageName, routingSub?: RoutingSub, diagSub?: DiagSub): string =>
+  page === "routing" && routingSub && routingSub !== "rules"
+    ? `#/routing/${routingSub}`
+    : page === "diagnostics" && diagSub && diagSub !== "checks"
+      ? `#/diagnostics/${diagSub}`
+      : "#/" + page;
 
 export function initStore(): Store {
   return {
@@ -167,6 +211,7 @@ export function initStore(): Store {
     gateError: "",
     page: pageFromHash(location.hash) ?? "connection", // a reload of "#/routing" reopens Routing
     routingSub: routingSubFromHash(location.hash), // …and "#/routing/capture" reopens its Capture sub-tab
+    diagSub: diagSubFromHash(location.hash), // …"#/diagnostics/logs" and the retired "#/logs" its logs panel (plan #124)
     connLive: "init",
     profiles: [],
     activeId: null,
@@ -219,7 +264,7 @@ export type Action =
   | { type: "gate"; message: string } // 401 mid-session: back to the gate, token kept (exactly vanilla's showGate("token rejected …"))
   | { type: "logout" }
   | { type: "clear-gate-error" }
-  | { type: "page"; page: PageName; routingSub?: RoutingSub } // the hash sync passes the parsed sub explicitly; a nav click omits it and keeps the last pick
+  | { type: "page"; page: PageName; routingSub?: RoutingSub; diagSub?: DiagSub } // the hash sync passes the parsed subs explicitly; a nav click omits them and keeps the last picks
   | { type: "conn-live"; live: boolean }
   // live state / stats
   | { type: "state-frame"; st: StateFrame }
@@ -296,9 +341,10 @@ export function reducer(s: Store, a: Action): Store {
     case "clear-gate-error":
       return { ...s, gateError: "" };
     case "page": {
-      // same tab AND sub (e.g. the hashchange echo of our own write) is silent; a nav click without an explicit sub keeps the last pick
+      // same tab AND subs (e.g. the hashchange echo of our own write) is silent; a nav click without explicit subs keeps the last picks
       const routingSub = a.routingSub ?? s.routingSub;
-      return a.page === s.page && routingSub === s.routingSub ? s : { ...s, page: a.page, routingSub };
+      const diagSub = a.diagSub ?? s.diagSub;
+      return a.page === s.page && routingSub === s.routingSub && diagSub === s.diagSub ? s : { ...s, page: a.page, routingSub, diagSub };
     }
     case "conn-live":
       if (s.restarting && !a.live) return { ...s, connLive: "down", restartSawDown: true }; // the old process went away…

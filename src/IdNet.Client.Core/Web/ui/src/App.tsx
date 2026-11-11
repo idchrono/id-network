@@ -10,19 +10,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
-import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
-import StatisticsPage from "./pages/StatisticsPage";
-import UpdatesPage from "./pages/UpdatesPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
-import LogsPage from "./pages/LogsPage";
 import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
 import UpdateBadge from "./components/UpdateBadge";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
-import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
+import { StoreContext, TOKEN_KEY, createStore, diagSubFromHash, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
 import type {
   AccessRule,
   AppAssignment,
@@ -60,18 +56,15 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. The unsaved-changes dot rides on Routing (traffic rules + the Local subnets / Advertised LANs
-// drafts) and on DNS for the DNS drafts (plan #74), the update-available chip on Updates — in both forms. Each badge is its own store
-// subscriber (UnsavedDot / DnsUnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. Plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the
+// firewall one. The unsaved-changes dots ride their cards' page: Connection carries the DNS drafts' dot (plan #74) next to the
+// update-available chip, Traffic the routing drafts' dot — in both forms. Each badge is its own store subscriber
+// (UnsavedDot / DnsUnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection" },
-  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan web-ui-dns-updates-pages: DNS and Updates moved out of Connection onto their own tabs
-  { id: "routing", label: "Routing", badge: <UnsavedDot /> },
-  { id: "firewall", label: "Firewall" },
-  { id: "statistics", label: "Statistics" },
-  { id: "updates", label: "Updates", badge: <UpdateBadge /> }, // plan 71-silent-state-traps task 05: an available update warns from every tab
-  { id: "diagnostics", label: "Diagnostics" }, // plan diagnostics-doctor-page: the doctor checklist next to DNS/Updates
-  { id: "logs", label: "Logs" },
+  { id: "connection", label: "Connection", badge: <><DnsUnsavedDot /> <UpdateBadge /></> }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets / Advertised LANs drafts (plan #74)
+  { id: "firewall", label: "Devices" },
+  { id: "diagnostics", label: "Diagnostics" }, // checks · stats · logs as its sub-tabs (plan #124)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
 
 // GET /api/routing → the working-set shape "routing-settings" carries: rules and app assignments get their client uids, the rules
@@ -111,7 +104,7 @@ export default function App() {
   // The shell subscribes only to what it renders (+ the effect keys authed/page) — never to stats, logs or routing data.
   const s = useStoreOf(
     store,
-    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
+    (x) => ({ authed: x.authed, gateError: x.gateError, page: x.page, routingSub: x.routingSub, diagSub: x.diagSub, connLive: x.connLive, appVersion: x.st.appVersion, serverVersion: x.st.serverVersion, anyDraftDirty: isAnyRoutingDraftDirty(x) }), // anyDraftDirty: a memoized boolean — flips, not every edit, re-render the shell
     shallowEqual,
   );
   const tokenRef = useRef<string | null>(getState().token); // twin of the store's token for api()'s Authorization header, set at the same moments (stays null in native mode → no header is ever sent)
@@ -464,29 +457,31 @@ export default function App() {
     return () => window.removeEventListener("idnet-shell-message", onShellMessage);
   }, [toast, refreshProfiles]);
 
-  // ---- tab (+ Routing sub-tab) <-> location.hash ---------------------------------------------------
-  // A tab switch writes "#/<page>" (or "#/routing/<sub>") as a new history entry, so Back returns to the previous view;
-  // the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The default sub keeps
-  // the bare "#/routing" form — rules never rewrites it into "#/routing/rules".
+  // ---- tab (+ Routing/Diagnostics sub-tab) <-> location.hash ---------------------------------------------------
+  // A tab switch writes "#/<page>" (or "#/routing/<sub>", "#/diagnostics/<sub>") as a new history entry, so Back returns to
+  // the previous view; the very first write replaces instead, so a bare URL doesn't leave a hash-less entry behind. The
+  // default subs keep the bare forms — rules never rewrites "#/routing" and checks never rewrites "#/diagnostics".
   useEffect(() => {
-    const h = pageHash(s.page, s.routingSub);
+    const h = pageHash(s.page, s.routingSub, s.diagSub);
     // A "?…" tail is the console's committed query on this exact view — leave such a hash alone (never strip a live
     // search); every other mismatch writes the canonical form.
     if (location.hash === h || location.hash.split("?")[0] === h) return;
-    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups, #42 —,
-    // an explicit "#/routing/rules") is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
-    // tail (a legacy "#/logs/search?q=…" link's query) is kept, so the console's committed search survives the rewrite.
+    // Another spelling of THIS view (a retired "#/routing/apps" or "#/logs/search" bookmark — plans traffic-rules-app-groups,
+    // #42 —, an explicit "#/routing/rules", or since plan #124 the collapsed tabs' old "#/dns", "#/updates", "#/statistics"
+    // and "#/logs" bookmarks) is rewritten in place: a push would leave a dead Back step landing on the same view. Its "?…"
+    // tail (a legacy "#/logs?q=…" link's query) is kept, so the console's committed search survives the rewrite.
     const parsed = pageFromHash(location.hash);
-    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash)) === h;
+    const sameView = parsed !== null && pageHash(parsed, routingSubFromHash(location.hash), diagSubFromHash(location.hash)) === h;
     const cut = location.hash.indexOf("?");
     if (parsed && !sameView) location.hash = h;
     else history.replaceState(null, "", location.pathname + location.search + h + (sameView && cut >= 0 ? location.hash.slice(cut) : ""));
-  }, [s.page, s.routingSub]);
+  }, [s.page, s.routingSub, s.diagSub]);
 
-  // Back/Forward (or a hand-edited hash) switches the tab and Routing's sub-tab; an unknown hash — including an
-  // unknown sub — falls back to connection like any other unknown page.
+  // Back/Forward (or a hand-edited hash) switches the tab and the Routing/Diagnostics sub-tabs; an unknown hash — including
+  // an unknown sub — falls back to connection like any other unknown page.
   useEffect(() => {
-    const onHash = () => d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash) });
+    const onHash = () =>
+      d({ type: "page", page: pageFromHash(location.hash) ?? "connection", routingSub: routingSubFromHash(location.hash), diagSub: diagSubFromHash(location.hash) });
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, [d]);
@@ -635,13 +630,9 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
-              <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />
-              <StatisticsPage hidden={s.page !== "statistics"} />
-              <UpdatesPage hidden={s.page !== "updates"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />
-              <LogsPage hidden={s.page !== "logs"} />
 
               <Toasts toasts={toasts} onDismiss={dismissToast} />
               <RestartOverlay />

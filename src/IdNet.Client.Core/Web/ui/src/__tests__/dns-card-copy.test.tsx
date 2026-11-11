@@ -1,9 +1,10 @@
-// Plan #102 dedupe (AC3): the DNS tab carries ONE label for its single select — the Field label twin is gone and the
+// Plan #102 dedupe (AC3): the DNS card carries ONE label for its single select — the Field label twin is gone and the
 // explanatory sentence lives once, in the card's subtitle (subtitle XOR field label). The select keeps an accessible
 // name (aria-label) for the hash-a11y sweep; the DoH provider Field keeps its own label — a different control.
-import { act, cleanup } from "@testing-library/react";
+// Plan #124: the card lives on the Connection page, so no tab click is needed to reach it.
+import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderAuthed, settle, stubServer } from "./fakeServer";
+import { renderAuthed, stubServer } from "./fakeServer";
 
 afterEach(() => {
   cleanup();
@@ -16,8 +17,6 @@ describe("DNS card labels (plan #102)", () => {
   it("one label for #dns-mode: no visible Field label, accessible name kept, the sentence once", async () => {
     stubServer();
     const { view } = await renderAuthed();
-    act(() => view.container.querySelector<HTMLButtonElement>('[data-page="dns"]')!.click());
-    await settle();
     const card = view.container.querySelector<HTMLElement>("#dns-card")!;
     expect(card.querySelector('label[for="dns-mode"]')).toBeNull(); // the visible twin is gone
     const mode = card.querySelector<HTMLSelectElement>("#dns-mode")!;

@@ -4,7 +4,7 @@ title: Diagnostics ("doctor")
 description: Layered connectivity check runner in Client.Core — engine, /api/diag API, SPA "Diagnostics" page and `doctor` CLI passthrough; automates the troubleshooting workflow order inside the running client.
 tags: [diagnostics, cli, web-api, ui]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T11:45:00+05:00 }
 sources:
   - id: plan-dl-bridge
     resource: https://github.com/idchrono/id-network/issues/99
@@ -91,7 +91,7 @@ During a run each completed check pushes an SSE frame on `/api/events`: `event: 
 
 ## SPA page
 
-"Diagnostics" tab (`#/diagnostics`) after DNS/Updates in the client web UI ([desktop client](../../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
+"Diagnostics" view (`#/diagnostics`) in the client web UI — one of the four first-level tabs since plan [#124](https://github.com/idchrono/id-network/issues/124), with sub-tabs **Checklist | Statistics | Logs** mirroring `#/diagnostics/<sub>` (a bare `#/diagnostics` opens this checklist, the default sub; Statistics/Logs are its neighbours, not tabs — [desktop client](../../clients/desktop-client.md)). Below, "the page" means the checklist sub-panel ([desktop client](../../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
 
 Since [#99](https://github.com/idchrono/id-network/issues/99) the section head carries a **download report** ghost button (`#diag-download`, rendered whenever a report exists, disabled while a run is in flight): it saves **the report exactly as shown** — the current `DiagRunReport` pretty-printed (`JSON.stringify(report, null, 2)`) — as `idnet-diagnostics-<utc-stamp>.json` (the kit LogManagement's download-stamp shape). The save is bridge-first like every other export: `transport.ts` `downloadBlob` first (the Android WebView silently drops `blob:` anchor clicks, so on the phone the bytes ride the `__idnet/dl-*` bridge into the SAF save dialog — [Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android-99)), object-URL anchor when it resolves false (browsers); a bridge failure toasts once (`download failed: …`) with no anchor retry. The button was the spec's third export surface — before #99 the report existed only on screen.
 

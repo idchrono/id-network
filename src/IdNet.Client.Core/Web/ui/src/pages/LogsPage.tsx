@@ -1,6 +1,6 @@
-// The client Logs page on the kit LogConsole + LogManagement (plan #42; the pair moved into @idnet/ui with plan #66 P6) — in the
-// server admin UI's logs-tab card geometry (plan #49): the
-// page root IS the card (.page.card, mirroring the server's div.card.page) and holds the management strip (level bar, .log / .gz downloads of
+// The logs panel of the Diagnostics page on the kit LogConsole + LogManagement (plan #42; the pair moved into @idnet/ui with
+// plan #66 P6; plan #124 collapsed it from a tab into the "#/diagnostics/logs" sub-tab, keeping the #page-logs id) — in the
+// server admin UI's logs-tab card geometry (plan #49): the card holds the management strip (level bar, .log / .gz downloads of
 // the committed filters, "clean older than 7 days" behind the kit Confirm dialog) above ONE console as its direct children. Every query
 // control, page cursor, highlight, row-click detail pane and the follow poll live in the console; this file only wires
 // auth'd fetchers around useClient().api against the client's own GET /api/logs (task-02 shape).
@@ -8,22 +8,24 @@
 // fetchPage maps PageParams → GET /api/logs?<buildParams output keys> (the console always sends sort=newest, so even an unfiltered load gets
 // the entries-shape answer, never the frozen legacy {lines}). contextFetcher is the same endpoint with from/to around a row's ts. The follow
 // source polls `from=<lastTs>&sort=newest&limit=200` every ~2 s (the interval lives in LogConsole) — the server host's wrapper, verbatim.
-// The console serializes its committed query into "#/logs?q=…" via replaceState (App's router matchers ignore the "?…" tail).
-// The page body lazy-mounts the first time the page is visible (entering the app never fires a logs request nobody asked for), snapshotting
-// location.hash then so a reloaded "#/logs?q=…" link restores, and stays mounted afterwards so drafts and loaded pages survive tab switches.
+// The console serializes its committed query into "#/diagnostics/logs?q=…" via replaceState (App's router matchers ignore the "?…" tail).
+// The panel body lazy-mounts the first time the logs sub-tab is visible (entering the app never fires a logs request nobody asked for),
+// snapshotting location.hash then so a reloaded "#/diagnostics/logs?q=…" — or a legacy "#/logs?q=…" landing through the hash rewrite —
+// restores, and stays mounted afterwards so drafts and loaded pages survive sub-tab switches.
 import { useCallback, useMemo, useState } from "react";
 import { Card, LogConsole, LogManagement } from "@idnet/ui";
 import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { useClient } from "../client";
 import { downloadBlob } from "../transport";
 
-const HASH_BASE = "#/logs"; // route segment the console owns: committed queries serialize under it (replaceState only)
+const HASH_BASE = "#/diagnostics/logs"; // route segment the console owns: committed queries serialize under it (replaceState only) — plan #124
 const FOLLOW_LIMIT = 200; // small newest-first page per ~2 s tick — the interval itself lives inside LogConsole
 
 export default function LogsPage({ hidden }: { hidden: boolean }) {
   const { api, d, getState, toast } = useClient();
 
-  // Lazy-boot latch (derived state): the first visible render snapshots location.hash for the console's mount-time restore.
+  // Lazy-boot latch (derived state): the first render with the logs sub-tab visible snapshots location.hash for the
+  // console's mount-time restore; visibility itself rides on the Diagnostics panel div's .hidden.
   const [bootHash, setBootHash] = useState<string | null>(null);
   if (bootHash === null && !hidden) setBootHash(location.hash || "");
 
@@ -83,7 +85,7 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
   }, [getState, d]);
 
   return (
-    <Card page id="page-logs" className={hidden ? "hidden" : undefined}>
+    <Card id="page-logs">
       {bootHash !== null && (
         <>
           {/* saveBlob (spec #99): in the native shell downloadBlob ships the bytes over the dl-* bridge and resolves true, skipping the strip's

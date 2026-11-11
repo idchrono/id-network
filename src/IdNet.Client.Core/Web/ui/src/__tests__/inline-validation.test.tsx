@@ -91,7 +91,7 @@ describe("custom DoH URL draft", () => {
     const fetchMock = stubServer({
       "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProvider: "cloudflare", exitNodes: { default: "", rules: [] } },
     });
-    history.replaceState(null, "", "/#/dns");
+    history.replaceState(null, "", "/#/connection"); // the DNS form sits on the Connection page (plan #124 collapsed the tabs)
     const { view } = await renderAuthed();
     const c = view.container;
 

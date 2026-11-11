@@ -4,7 +4,7 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-09T10:32:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T11:45:00+05:00 }
 sources:
   - id: plan-106-compact-ts
     resource: https://github.com/idchrono/id-network/issues/106
@@ -110,7 +110,7 @@ sources:
     title: SSE log frame now {line, level, tsUtc}
   - id: logs-page-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/LogsPage.tsx
-    title: Client Logs page (#/logs) — the page root IS the card (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
+    title: Client Logs page — Diagnostics SUB-PANEL, `#/diagnostics/logs` since plan #124 (the page root IS the card — `#page-logs` keeps the card geometry while `.page` is the Diagnostics root; lazy-mounts on the sub-tab's first visibility) (kit Card variant="page" since plan #66 P4, the server tab's geometry, plan #49); kit LogManagement strip + ONE kit LogConsole over the client's own GET /api/logs; follow = pollNewer every ~2 s; lazy-mounts on first visit, stays mounted
   - id: server-ui-modal
     resource: src/IdNet.Server/Web/ui/src/components/LogsPage.tsx
     title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
@@ -406,7 +406,7 @@ nothing searched yet) never claims it; the note reversed #49's blanket hint only
 hosts — the DOM is byte-identical whenever rows render (the server admin Logs tab included); Storybook carries the `NoMatches` story. Sort is not console state: every page request carries
 `sort=newest` (also the only order a cursor is valid with) and rows display in wire order — a stale `sort=` in an old
 hash or stored search is ignored; committed queries persist to localStorage per
-host and are written into the URL hash via replaceState (`#/logs?…`, Back/Forward friendly, shareable links).
+host and are written into the URL hash via replaceState (the hash base the host gives it — `#/logs?…` on the admin tab, `#/diagnostics/logs?…` on the client since plan #124 — Back/Forward friendly, shareable links).
 Row stamps (#106): `.lr-ts` carries the full UTC string (`<span class="lr-ts-full">`, canonical — re-pasteable as
 `from=`/`to=`) **and** a `MM-DD HH:MM:SS` slice (`<span class="lr-ts-compact">`) built from the wire string without
 Date parsing (unparseable stamps render verbatim — a row never loses its time); the kit compact zone (`max-width
@@ -418,8 +418,8 @@ fixed-row-height windowing math is untouched.
 Controls: level facet checkboxes `debug | info | warn | error` (all checked by default — debug is shown unless
 unchecked; all-checked sends no `levels`; empty normalizes back to all; debug rows render dimmed), contains
 input, the exclude input + ci + re toggles behind a collapsed **"advanced"** `<details>` disclosure
-(`.log-console-advanced`, plan #74 — purely visual grouping: draft state, commit-on-submit, the `#/logs?q=…`
-hash serialization and the downloads' committed filters are untouched), time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
+(`.log-console-advanced`, plan #74 — purely visual grouping: draft state, commit-on-submit, the host's
+`…?q=…` hash serialization and the downloads' committed filters are untouched), time-preset chips `15m | 1h | 6h | today | custom` (relative chips resolve against fetch-time
 now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, and — only where the host supplies a
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.
@@ -455,9 +455,10 @@ interval, and after **two consecutive** failures the console renders a dim `tail
 (`.log-console-tailpaused`) — the tail never reads live while frozen; any successful poll drops the line (the kit
 console owns this, so the client page gets it too).
 
-* **Client Logs page** (`pages/LogsPage.tsx`, `#/logs`) — against the client's own `/api/logs`; the page body
-  lazy-mounts on first visit and stays mounted, so drafts and loaded pages survive tab switches. A legacy
-  `#/logs/search` link still opens it (its `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
+* **Client Logs page** (`pages/LogsPage.tsx`, `#/diagnostics/logs` — Diagnostics sub-tab since plan #124) — against the client's
+  own `/api/logs`; the console lazy-mounts on the logs sub-tab's first visibility and stays mounted across sub-tab and page
+  switches, so drafts and loaded pages survive them. The retired `#/logs` / `#/logs/search` bookmarks land here through an
+  in-place `replaceState` rewrite (their `?…` query kept). The Web UI no longer consumes the SSE `log` frames (the
   hosts still emit them).
 * **Server admin SPA Logs tab** (`components/LogsPage.tsx`) — against the admin `/api/logs`; renders the management strip
   + console with no heading or intro copy — the tab is text-identical to the client Logs page (#47). A shared

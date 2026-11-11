@@ -1,8 +1,9 @@
-// The tab in location.hash (parse, initial load, nav writes, Back/Forward — Routing's sub-tabs included), the capture
+// The tab in location.hash (parse, initial load, nav writes, Back/Forward — Routing's and Diagnostics' sub-tabs included;
+// plan #124 collapsed the eight tabs into four and the retired bookmarks rewrite in place), the capture
 // poll's visibility keying, plus the accessibility sweep: every form control on every page and in every modal has a label or aria-label, every <table> sits in a TableWrap, and the active nav button carries aria-current="page".
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { initStore, pageFromHash, routingSubFromHash } from "../store";
+import { diagSubFromHash, initStore, pageFromHash, routingSubFromHash } from "../store";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
@@ -16,21 +17,31 @@ const visiblePage = (root: HTMLElement) => [...root.querySelectorAll(".page")].f
 const nav = (root: HTMLElement, page: string) => root.querySelector(`[data-page="${page}"]`) as HTMLButtonElement;
 
 describe("hash routing", () => {
-  it("parses #/<page> and the optional Routing sub-tab, rejecting anything else", () => {
+  it("parses #/<page> and the Routing/Diagnostics sub-tabs, rejecting anything else (plan #124: four pages)", () => {
     expect(pageFromHash("#/routing")).toBe("routing");
     expect(pageFromHash("#/routing/rules")).toBe("routing"); // the sub form parses to its page…
     expect(pageFromHash("#/routing/capture")).toBe("routing");
-    expect(pageFromHash("#/logs")).toBe("logs");
-    expect(pageFromHash("#/dns")).toBe("dns"); // plan web-ui-dns-updates-pages: the two tabs split out of Connection parse like any page…
-    expect(pageFromHash("#/updates")).toBe("updates");
+    expect(pageFromHash("#/diagnostics")).toBe("diagnostics");
+    expect(pageFromHash("#/diagnostics/checks")).toBe("diagnostics");
+    expect(pageFromHash("#/diagnostics/stats")).toBe("diagnostics");
+    expect(pageFromHash("#/diagnostics/logs")).toBe("diagnostics");
+    expect(pageFromHash("#/diagnostics/logs?q=err")).toBe("diagnostics"); // the "?…" tail never affects routing
+    // plan #124: the retired bookmarks still parse — to their new home
+    expect(pageFromHash("#/dns")).toBe("connection");
+    expect(pageFromHash("#/updates")).toBe("connection");
+    expect(pageFromHash("#/statistics")).toBe("diagnostics");
+    expect(pageFromHash("#/logs")).toBe("diagnostics");
+    expect(pageFromHash("#/logs/search")).toBe("diagnostics"); // the retired logs sub still lands
     expect(pageFromHash("")).toBeNull();
     expect(pageFromHash("#routing")).toBeNull();
     expect(pageFromHash("#/nope")).toBeNull();
     expect(pageFromHash("#/routing/bogus")).toBeNull(); // an unknown sub falls back like an unknown page does…
     expect(routingSubFromHash("#/routing/bogus")).toBe("rules"); // …and the view lands on the defaults
-    expect(pageFromHash("#/connection/rules")).toBeNull(); // subs belong to routing only
-    expect(pageFromHash("#/dns/rules")).toBeNull(); // — and never for dns/updates either (plan web-ui-dns-updates-pages)
-    expect(pageFromHash("#/updates/logs")).toBeNull();
+    expect(pageFromHash("#/diagnostics/bogus")).toBeNull(); // same rule for the Diagnostics subs…
+    expect(diagSubFromHash("#/diagnostics/bogus")).toBe("checks"); // …landing on the checklist
+    expect(pageFromHash("#/connection/rules")).toBeNull(); // subs belong to routing and diagnostics only (plus the retired logs one)
+    expect(pageFromHash("#/dns/rules")).toBeNull(); // retired one-segment bookmarks never grow subs
+    expect(pageFromHash("#/statistics/bogus")).toBeNull();
   });
 
   it("parses Routing's sub-tab; a bare or other hash means rules (Traffic rules)", () => {
@@ -44,7 +55,19 @@ describe("hash routing", () => {
     expect(routingSubFromHash("#/connection")).toBe("rules");
   });
 
-  it("initStore reads the hash (page and sub-tab), falling back to connection", () => {
+  it("parses the Diagnostics sub-tab; bare means checks, retired bookmarks land on their panel (plan #124)", () => {
+    expect(diagSubFromHash("#/diagnostics/logs")).toBe("logs");
+    expect(diagSubFromHash("#/diagnostics/stats")).toBe("stats");
+    expect(diagSubFromHash("#/diagnostics/checks")).toBe("checks");
+    expect(diagSubFromHash("#/diagnostics")).toBe("checks"); // bare → default, no rewrite needed
+    expect(diagSubFromHash("#/statistics")).toBe("stats"); // the retired tabs' bookmarks open their sub-panel…
+    expect(diagSubFromHash("#/logs")).toBe("logs");
+    expect(diagSubFromHash("#/logs?q=err")).toBe("logs"); // …with the console's "?…" tail…
+    expect(diagSubFromHash("#/logs/search?q=err")).toBe("logs"); // …on the retired sub form too
+    expect(diagSubFromHash("#/routing/capture")).toBe("checks"); // other pages leave it at the default
+  });
+
+  it("initStore reads the hash (page and sub-tabs), falling back to connection", () => {
     history.replaceState(null, "", "/#/firewall");
     expect(initStore().page).toBe("firewall");
     history.replaceState(null, "", "/#/bogus");
@@ -55,6 +78,19 @@ describe("hash routing", () => {
     expect(s.routingSub).toBe("capture");
     history.replaceState(null, "", "/#/routing/apps"); // an old Apps bookmark reopens Traffic rules
     expect(initStore()).toMatchObject({ page: "routing", routingSub: "rules" });
+    history.replaceState(null, "", "/#/routing/constructor"); // the regex + the Map never resolve through the prototype
+    expect(initStore().page).toBe("connection");
+    // plan #124: the Diagnostics sub-tab seeds too, legacy bookmarks and all
+    history.replaceState(null, "", "/#/diagnostics");
+    expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "checks" });
+    history.replaceState(null, "", "/#/diagnostics/logs");
+    expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
+    history.replaceState(null, "", "/#/statistics");
+    expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "stats" });
+    history.replaceState(null, "", "/#/logs?q=err");
+    expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
+    history.replaceState(null, "", "/#/dns");
+    expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" });
   });
 
   it("a reload of #/routing opens Routing; nav writes the hash and marks aria-current", async () => {
@@ -66,34 +102,27 @@ describe("hash routing", () => {
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
     expect(nav(root, "connection").hasAttribute("aria-current")).toBe(false);
 
-    act(() => nav(root, "statistics").click());
-    expect(location.hash).toBe("#/statistics");
-    expect(nav(root, "statistics").getAttribute("aria-current")).toBe("page");
+    act(() => nav(root, "routing").click()); // the id is still "routing" under the new Traffic label — nav keeps it
+    expect(location.hash).toBe("#/routing");
+    expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders eight tabs; clicking DNS/Updates switches the page and mirrors #/<page> (plan web-ui-dns-updates-pages)", async () => {
+  it("renders four tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
-    expect([...root.querySelectorAll(".tab-bar button")].map((b) => b.getAttribute("data-page"))).toEqual([
-      "connection",
-      "dns",
-      "routing",
-      "firewall",
-      "statistics",
-      "updates",
-      "diagnostics", // plan diagnostics-doctor-page task 08: the doctor tab next to DNS/Updates
-      "logs",
-    ]);
+    const tabs = [...root.querySelectorAll<HTMLElement>(".tab-bar button")];
+    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "routing", "firewall", "diagnostics"]);
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]);
 
-    act(() => nav(root, "dns").click());
-    expect(location.hash).toBe("#/dns"); // the hash mirrors the new tab…
-    expect(visiblePage(root)).toEqual(["page-dns"]); // …and exactly that page is visible — every other one stays mounted-but-hidden
-    expect(nav(root, "dns").getAttribute("aria-current")).toBe("page");
+    act(() => nav(root, "routing").click());
+    expect(location.hash).toBe("#/routing"); // the id and the hash survived the relabel…
+    expect(visiblePage(root)).toEqual(["page-routing"]); // …and exactly that page is visible — every other one stays mounted-but-hidden
+    expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
 
-    act(() => nav(root, "updates").click());
-    expect(location.hash).toBe("#/updates");
-    expect(visiblePage(root)).toEqual(["page-updates"]);
+    act(() => nav(root, "firewall").click());
+    expect(location.hash).toBe("#/firewall");
+    expect(visiblePage(root)).toEqual(["page-firewall"]);
   });
 
   it("Back/Forward (hashchange) switches the tab; an unknown hash falls back to connection", async () => {
@@ -103,10 +132,10 @@ describe("hash routing", () => {
     expect(location.hash).toBe("#/connection"); // the first write replaces the bare URL
 
     act(() => {
-      history.replaceState(null, "", "/#/logs");
+      history.replaceState(null, "", "/#/diagnostics/logs"); // Back/Forward can reach a Diagnostics sub-tab too (plan #124)
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
-    expect(visiblePage(root)).toEqual(["page-logs"]);
+    expect(visiblePage(root)).toEqual(["page-diagnostics"]);
 
     act(() => {
       history.replaceState(null, "", "/#/nope");
@@ -119,11 +148,11 @@ describe("hash routing", () => {
   it("entry strips ?token= but keeps the #/tab", async () => {
     stubServer();
     localStorage.clear();
-    history.replaceState(null, "", "/?token=abc#/logs");
+    history.replaceState(null, "", "/?token=abc#/diagnostics/logs");
     const { view } = await renderAuthed();
     expect(location.search).toBe("");
-    expect(location.hash).toBe("#/logs");
-    expect(visiblePage(view.container)).toEqual(["page-logs"]);
+    expect(location.hash).toBe("#/diagnostics/logs"); // the query strip rewrites via replaceState — the tab survives untouched
+    expect(visiblePage(view.container)).toEqual(["page-diagnostics"]);
   });
 
   it("re-entry (gate → token) keeps the current tab", async () => {
@@ -137,6 +166,63 @@ describe("hash routing", () => {
     fireEvent.submit(root.querySelector("#gate-form")!);
     await waitFor(() => expect(root.querySelector("#app")).not.toBeNull());
     expect(visiblePage(root)).toEqual(["page-firewall"]);
+  });
+
+  // plan #124: the collapsed tabs' old links land with an in-place replaceState rewrite — the SAME view gets one URL and
+  // no dead Back step lands on the retired hash; a "?…" tail (the logs console's committed search) is carried over.
+  const LEGACY_LINKS: [string, string][] = [
+    ["#/dns", "#/connection"], // the DNS card lives on Connection now
+    ["#/updates", "#/connection"],
+    ["#/statistics", "#/diagnostics/stats"], // the retired tab opens its sub-panel
+    ["#/logs?q=err", "#/diagnostics/logs?q=err"], // …with the console's committed query kept
+  ];
+  for (const [from, to] of LEGACY_LINKS) {
+    it(`opens the retired ${from} bookmark as ${to} — rewritten IN PLACE, no extra Back step (plan #124)`, async () => {
+      stubServer();
+      history.replaceState(null, "", "/" + from);
+      const entries = history.length;
+      await renderAuthed();
+      expect(location.hash).toBe(to);
+      expect(history.length).toBe(entries); // replaced, not pushed: Back steps over the old URL to the page before it
+    });
+  }
+
+  it("Diagnostics sub-tabs: bare #/diagnostics is checks, clicking writes #/diagnostics/<sub>, Back/Forward walks subs (plan #124)", async () => {
+    stubServer();
+    history.replaceState(null, "", "/#/diagnostics"); // bare → checks is the default sub-tab…
+    const { view } = await renderAuthed();
+    const root = view.container;
+    expect(location.hash).toBe("#/diagnostics"); // …and stays canonical (no rewrite to "#/diagnostics/checks")
+    const panel = (sub: string) => root.querySelector(`[data-diag-panel="${sub}"]`) as HTMLElement;
+    const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-diag-sub="${sub}"]`)!;
+    expect([...root.querySelectorAll("[data-diag-sub]")].map((b) => b.textContent)).toEqual(["Checklist", "Statistics", "Logs"]);
+    expect([...root.querySelectorAll("[data-diag-panel]")].map((p) => p.getAttribute("data-diag-panel"))).toEqual(["checks", "stats", "logs"]);
+    expect(panel("checks").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
+    expect(panel("stats").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
+    expect(panel("logs").classList.contains("hidden")).toBe(true);
+    expect(tab("checks").getAttribute("aria-selected")).toBe("true");
+
+    act(() => tab("stats").click());
+    expect(location.hash).toBe("#/diagnostics/stats"); // the hash mirrors the sub-tab (Back can walk it)
+    expect(panel("checks").classList.contains("hidden")).toBe(true);
+    expect(panel("stats").classList.contains("hidden")).toBe(false);
+    expect(tab("stats").getAttribute("aria-selected")).toBe("true"); // segmented control semantics on the active tab
+
+    act(() => tab("checks").click());
+    expect(location.hash).toBe("#/diagnostics"); // back to the default sub restores the bare form
+
+    act(() => {
+      history.replaceState(null, "", "/#/diagnostics/logs"); // Back/Forward (or a hand-edited hash) switches the sub-tab…
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(panel("logs").classList.contains("hidden")).toBe(false);
+    expect(tab("logs").getAttribute("aria-selected")).toBe("true");
+
+    act(() => {
+      history.replaceState(null, "", "/#/diagnostics/bogus"); // …an unknown sub falls back like an unknown page does
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    });
+    expect(visiblePage(root)).toEqual(["page-connection"]);
   });
 
   it("Routing sub-tabs: switching toggles .hidden on the panels, drafts survive, Back/Forward walks subs", async () => {

@@ -4,7 +4,7 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T12:00:00Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-11T11:45:00+05:00 }
 sources:
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
@@ -38,11 +38,11 @@ Retention is fixed at **7 whole UTC days**: rows strictly older than that are de
 
 ## 1. Client side: find the incident and note its window
 
-Open the client's local web UI → **Logs** page (`#/logs`): the management strip (level selector + source badge, **download .log** / **download .gz**, **clean older than 7 days**) above the shared console (see "Using the search console" below).
+Open the client's local web UI → **Diagnostics → Logs** sub-tab (`#/diagnostics/logs`; the old `#/logs` bookmark rewrites in place, plan #124): the management strip (level selector + source badge, **download .log** / **download .gz**, **clean older than 7 days**) above the shared console (see "Using the search console" below).
 
 * Narrow to the problem: uncheck `debug`/`info` in the level facet (or type a *contains* term), pick a preset window (`15m | 1h | 6h | today`) and press **search**; turn **follow** on to watch new lines arrive (~2 s polling).
 * Click the warn/error row (or Tab to it + Enter/Space): a **detail pane** pins below the list with the full message and ±20 context lines from the store, each with its UTC timestamp.
-* Note the **UTC window** around it — the row's `tsUtc` give or take the minutes you care about. The committed query also sits in the URL hash (`#/logs?…`), so a client-side search is shareable as a link.
+* Note the **UTC window** around it — the row's `tsUtc` give or take the minutes you care about. The committed query also sits in the URL hash (`#/diagnostics/logs?…`), so a client-side search is shareable as a link.
 
 ## 2. Server side: search the same window
 
@@ -65,7 +65,7 @@ Diagnostics are the **`debug`** level (the old `[diag]` prefix is gone). While a
 ## Using the search console (both sides share it)
 
 * **Facets & filters**: level checkboxes debug/info/warn/error (all checked by default, debug included and dimmed; all-checked = no filter), a *contains* field (`q`) and an *exclude* field (`qnot`, substring exclusion under the same compare), plus `ci` (case-insensitive) and `re` (*contains* becomes a regex over the message only) toggles.
-* **Preset windows**: chips `15m | 1h | 6h | today | custom` resolve against UTC now; `custom` opens naive-UTC datetime fields. The committed query lands in the URL hash (`#/logs?…`) — copy-pasteable, shareable links.
+* **Preset windows**: chips `15m | 1h | 6h | today | custom` resolve against UTC now; `custom` opens naive-UTC datetime fields. The committed query lands in the URL hash (a `?…` tail on the host's page hash — `#/diagnostics/logs?…` in the client, `#/logs?…` in the admin UI) — copy-pasteable, shareable links.
 * **Highlighting & navigation**: every match of *contains* is marked; a `n/m` counter with prev/next buttons walks matches across loaded pages (Enter / Shift+Enter while the results list has focus does the same). Exclusions never highlight.
 * **Newest-first paging + load older**: every page request carries `sort=newest` and results display newest-first; when more history exists the server hands back an opaque cursor and the console shows **load older**, appending the next older page deduped without disturbing your scroll. Pages are stable snapshots: lines appended to the log after a page was fetched appear above it, never inside already-seen content. Very large scans stop at ~500 000 rows scanned or ~1 s per page and stay resumable via the same button.
 * **Follow toggle** (both pages): polls for newer entries every ~2 s while on, prepending them live; transient poll failures self-recover on the next tick.

@@ -1,6 +1,6 @@
 // The update offer is visible from EVERY tab (plan 71-silent-state-traps task 05), driven through the real App against fakeServer's
-// /api/update mirror: an update-available snapshot puts a "new" badge on the Updates nav item in BOTH NavBar forms — the strip
-// button and the compact ☰ sheet — while up-to-date and error snapshots never do; an SSE "update" frame flips the badge live off the
+// /api/update mirror: an update-available snapshot puts a "new" badge on the Connection nav item — the tab the UpdatesCard
+// sits on since plan #124 — in BOTH NavBar forms: the strip button and the compact ☰ sheet — while up-to-date and error snapshots never do; an SSE "update" frame flips the badge live off the
 // refetch it triggers. And with an offer standing the summary row carries no apply control at all (plan #90 correction —
 // the summary-row CTA is gone); applying goes through the details-head #run-update, which POSTs /api/update/run.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
@@ -22,18 +22,18 @@ const badgeIn = (root: ParentNode, item: string) => root.querySelector<HTMLEleme
 const openSheet = (root: HTMLElement) => act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
 
 describe("update-available: nav badge + the single details-head apply button", () => {
-  it("an update-available snapshot badges the Updates item in the strip AND in the ☰ sheet — no other item badges", async () => {
+  it("an update-available snapshot badges the Connection item in the strip AND in the ☰ sheet — no other item badges", async () => {
     stubServer({ "/api/update": OFFER });
     const { view } = await renderAuthed();
     const root = view.container;
 
-    expect(badgeIn(root, "updates")?.textContent).toBe("new");
-    expect(badgeIn(root, "updates")?.title).toContain("update available");
+    expect(badgeIn(root, "connection")?.textContent).toBe("new");
+    expect(badgeIn(root, "connection")?.title).toContain("update available");
     expect(root.querySelector(".tab-bar .badge:not(.accent)")).toBeNull(); // no other item carries a badge
     expect(badgeIn(root, "routing")).toBeNull();
 
     openSheet(root);
-    expect(root.querySelector('[data-menu-page="updates"] .badge')?.textContent).toBe("new");
+    expect(root.querySelector('[data-menu-page="connection"] .badge')?.textContent).toBe("new");
     expect(root.querySelector('[data-menu-page="routing"] .badge')).toBeNull();
   });
 
@@ -42,9 +42,9 @@ describe("update-available: nav badge + the single details-head apply button", (
     const { view } = await renderAuthed();
     const root = view.container;
 
-    expect(badgeIn(root, "updates")).toBeNull();
+    expect(badgeIn(root, "connection")).toBeNull();
     openSheet(root);
-    expect(root.querySelector('[data-menu-page="updates"] .badge')).toBeNull();
+    expect(root.querySelector('[data-menu-page="connection"] .badge')).toBeNull();
     // plan #90 correction: the summary row is state text only — no button rides it, offer or not
     expect(root.querySelectorAll("#updates-card details summary button").length).toBe(0);
     expect(root.querySelector("#updates-card details summary")?.textContent).toBe("updates: up to date");
@@ -53,7 +53,7 @@ describe("update-available: nav badge + the single details-head apply button", (
   it("an error snapshot (last run failed) does not badge — only an offer stands", async () => {
     stubServer({ "/api/update": FAILED });
     const { view } = await renderAuthed();
-    expect(badgeIn(view.container, "updates")).toBeNull();
+    expect(badgeIn(view.container, "connection")).toBeNull();
   });
 
   it("the SSE update frame flips the badge live: refetch answers offer → badge; answers up-to-date → gone", async () => {
@@ -61,20 +61,20 @@ describe("update-available: nav badge + the single details-head apply button", (
     stubServer({ "/api/update": snapshot });
     const { view, es } = await renderAuthed();
     const root = view.container;
-    expect(badgeIn(root, "updates")).toBeNull();
+    expect(badgeIn(root, "connection")).toBeNull();
 
     act(() => Object.assign(snapshot, { state: "update-available", version: "2.0", latestVersion: "2.0" }));
     act(() => es.emit("update", null)); // plan update-push-on-publish: the frame bumps updateRev — the card refetches now, no 10 s poll wait
     await settle();
-    expect(badgeIn(root, "updates")?.textContent).toBe("new");
+    expect(badgeIn(root, "connection")?.textContent).toBe("new");
     openSheet(root);
-    expect(root.querySelector('[data-menu-page="updates"] .badge')).not.toBeNull();
+    expect(root.querySelector('[data-menu-page="connection"] .badge')).not.toBeNull();
     act(() => (root.querySelector(".page-menu-backdrop") as HTMLElement).click());
 
     act(() => Object.assign(snapshot, { state: "up-to-date" }));
     act(() => es.emit("update", null));
     await settle();
-    expect(badgeIn(root, "updates")).toBeNull(); // a withdrawn offer clears the badge too
+    expect(badgeIn(root, "connection")).toBeNull(); // a withdrawn offer clears the badge too
   });
 
   it("offer + collapsed card: no apply control in the summary row; expanding reveals #run-update, whose click POSTs /api/update/run", async () => {

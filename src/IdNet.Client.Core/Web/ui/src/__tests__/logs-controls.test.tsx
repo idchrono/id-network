@@ -41,7 +41,8 @@ const isoDaysAgo = (days: number): string => new Date(Date.now() - days * 86_400
 async function openLogs(overrides: Record<string, unknown> = {}) {
   const fetchMock = stubServer({ "/api/logs": { lines: "" }, ...overrides });
   const r = await renderAuthed();
-  act(() => (r.view.container.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+  act(() => (r.view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // plan #124: Logs is a Diagnostics sub-panel
+  act(() => (r.view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
   await settle(); // the page's mount-time GETs (/api/logs seed + /api/logs/level) land before assertions run
   return { fetchMock, ...r };
 }

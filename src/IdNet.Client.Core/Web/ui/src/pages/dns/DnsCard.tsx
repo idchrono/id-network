@@ -1,5 +1,5 @@
-// The DNS page's card — moved out of the Connection page onto its own tab (plan web-ui-dns-updates-pages;
-// still stored via /api/routing): machine-wide DNS egress.
+// The DNS card — on the Connection page since plan #124 collapsed the eight tabs into four (it had been its own tab under plan
+// web-ui-dns-updates-pages; still stored via /api/routing): machine-wide DNS egress.
 // Form values are card-local drafts — synced from the store whenever it was re-fetched (routingRev), exactly the moments
 // app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
 // mesh-only-mode) the card stays VISIBLE with an in-card warning: steering is inactive for that session; values are machine-wide and apply at the next full-tunnel connect — controls stay enabled, saving works. The system mode switches DNS handling off entirely — it has no DoH provider, so the box hides.

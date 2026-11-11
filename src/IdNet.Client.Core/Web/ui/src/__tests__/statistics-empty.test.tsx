@@ -25,12 +25,13 @@ function expectNoRates(c: HTMLElement) {
   expect(c.querySelector("#st-tx-rate")).toBeNull();
 }
 
-/** Signs in and opens the Statistics tab — the way a user reaches the page. */
+/** Signs in and opens the Statistics sub-panel of Diagnostics — the way a user reaches it since plan #124. */
 async function openStats(overrides: Record<string, unknown> = {}) {
   stubServer(overrides);
   const { view, es } = await renderAuthed();
   const c = view.container;
-  act(() => (c.querySelector('[data-page="statistics"]') as HTMLButtonElement).click());
+  act(() => (c.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click());
+  act(() => (c.querySelector('[data-diag-sub="stats"]') as HTMLButtonElement).click());
   await settle();
   return { c, es };
 }

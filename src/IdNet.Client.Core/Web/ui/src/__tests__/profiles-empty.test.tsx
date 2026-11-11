@@ -29,7 +29,7 @@ describe("zero profiles: the Connection page's empty state", () => {
     const { page } = await renderEmpty();
     const label = page.querySelector<HTMLElement>("#profile-label")!;
     expect(label.textContent).toBe("no profile yet");
-    expect(page.querySelectorAll("select")).toHaveLength(0); // the rows are the pick: with profiles they are its only form too
+    expect(page.querySelectorAll("#connect-bar select")).toHaveLength(0); // the rows are the pick: with profiles they are its only form too (plan #124: the DNS card's selects ride the page, the bar stays select-free)
   });
 
   it("#toggle is disabled — a click never POSTs /api/connect", async () => {

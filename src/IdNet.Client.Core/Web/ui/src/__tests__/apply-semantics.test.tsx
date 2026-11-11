@@ -218,7 +218,7 @@ describe("in the app", () => {
     act(() => (c.querySelector("#save-dns") as HTMLButtonElement).click());
     await settle();
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("settings changed — reconnect to apply (DNS)");
-    act(() => (c.querySelector('[data-page="logs"]') as HTMLButtonElement).click());
+    act(() => (c.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // any other page — Logs became a Diagnostics sub-panel (plan #124)
     expect(c.querySelector("#reconnect-banner")).not.toBeNull(); // shell-level, not per page
     act(() => es.emit("state", { state: "connecting", status: "connecting", peers: [] }));
     act(() => es.emit("state", { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [] }));

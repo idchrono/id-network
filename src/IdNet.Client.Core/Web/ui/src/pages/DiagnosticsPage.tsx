@@ -1,4 +1,7 @@
-// The Diagnostics page (plan diagnostics-doctor-page task 08): one "Run diagnostics" button over the layer-ordered doctor
+// The Diagnostics page (plan diagnostics-doctor-page task 08): since plan #124 collapsed the eight tabs into four it carries
+// three sub-tabs — Checklist (the doctor), Statistics and Logs — as a segmented strip (the RoutingPage NavBar pattern) over
+// three always-mounted panels, so drafts, the loaded logs pages and the report survive every switch exactly like the pages do.
+// The checklist (the default, bare "#/diagnostics"): one "Run diagnostics" button over the layer-ordered doctor
 // checklist, plus a "download report" action saving the report as shown (spec #99: bridge first, anchor in browsers). On
 // mount it mirrors GET /api/diag/last ({never:true} → an empty-state prompt); clicking Run POSTs /api/diag/run
 // and waits for the full report (the server bounds it at ~20 s). The Connection hero can also start one through
@@ -9,13 +12,15 @@
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
 // (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button, Badge, EmptyState, Hint, Section, SectionHead, Spinner } from "@idnet/ui";
+import { Badge, Button, EmptyState, Hint, NavBar, Section, SectionHead, Spinner } from "@idnet/ui";
 import { useClient } from "../client";
-import { useStore } from "../store";
+import { useStore, type DiagSub } from "../store";
 import { downloadBlob } from "../transport";
 import type { DiagRunReport } from "../types";
 import { fmtTime } from "../utils";
 import CheckList, { diagTone, fmtDiagDuration } from "./diagnostics/CheckList";
+import StatisticsPage from "./StatisticsPage";
+import LogsPage from "./LogsPage";
 
 // GET /api/diag/last answers either the cached report or {"never": true} — layers' presence is what distinguishes them here.
 type LastResponse = Partial<DiagRunReport> & { never?: boolean };
@@ -24,8 +29,15 @@ const POLL_MS = 1000; // how often a foreign run re-checks GET /api/diag/last fo
 const GIVE_UP_MS = 60_000;// well past the runner's ~20 s global cap: if no new report shows up, stop polling (lost run)
 const stamp = (): string => new Date().toISOString().replace(/[:.]/g, "-"); // the kit LogManagement's download-stamp shape
 
+const SUB_TABS: { sub: DiagSub; label: string }[] = [
+  { sub: "checks", label: "Checklist" },
+  { sub: "stats", label: "Statistics" },
+  { sub: "logs", label: "Logs" },
+];
+
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const { d, api, toast } = useClient();
+  const diagSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
   const runRequested = useStore((x) => x.diagRunRequested); // the hero's one-shot "run the doctor" hand-off (plan 72-state-to-action task 01)
@@ -120,54 +132,77 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
-      <Section>
-        <SectionHead
-          title="Diagnostics"
-          actions={
-            <>
-              {report && (
-                <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
-                  download report
+      {/* the sub-tab strip (the RoutingPage pattern): all three panels stay mounted, an inactive one only gets .hidden —
+          the report, the stats drafts and the logs console survive every switch (plan #124) */}
+      <NavBar
+        tag="div"
+        className="subtabs"
+        role="tablist"
+        ariaLabel="diagnostics sections"
+        items={SUB_TABS.map((t) => ({ id: t.sub, label: t.label, attrs: { id: "subtab-" + t.sub, "data-diag-sub": t.sub } }))}
+        current={diagSub}
+        onSelect={(id) => d({ type: "page", page: "diagnostics", diagSub: id as DiagSub })} // the hash effect mirrors it into "#/diagnostics/<sub>" (bare for checks)
+      />
+
+      <div id="diag-panel-checks" role="tabpanel" data-diag-panel="checks" aria-labelledby="subtab-checks" className={diagSub === "checks" ? undefined : " hidden"}>
+        <Section>
+          <SectionHead
+            title="Diagnostics"
+            actions={
+              <>
+                {report && (
+                  <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
+                    download report
+                  </Button>
+                )}
+                <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
+                  {running && <Spinner />}
+                  {running ? "running…" : "Run diagnostics"}
                 </Button>
-              )}
-              <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
-                {running && <Spinner />}
-                {running ? "running…" : "Run diagnostics"}
-              </Button>
+              </>
+            }
+          />
+          {!report && running && Object.keys(live).length > 0 && (
+            // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
+            <ul id="diag-live">
+              {Object.entries(live).map(([id, status]) => (
+                <li key={id}>
+                  <Badge tone={diagTone(status)}>{status}</Badge> <span className="mono dim">{id}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {report && (
+            <>
+              <CheckList layers={report.layers ?? []} live={live} running={running} />
+              <p id="diag-footer" className="dim mono">
+                last run {fmtTime(report.startedUtc)} · total {fmtDiagDuration(report.durationMs)}
+              </p>
             </>
-          }
-        />
-        {!report && running && Object.keys(live).length > 0 && (
-          // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
-          <ul id="diag-live">
-            {Object.entries(live).map(([id, status]) => (
-              <li key={id}>
-                <Badge tone={diagTone(status)}>{status}</Badge> <span className="mono dim">{id}</span>
-              </li>
-            ))}
-          </ul>
-        )}
-        {report && (
-          <>
-            <CheckList layers={report.layers ?? []} live={live} running={running} />
-            <p id="diag-footer" className="dim mono">
-              last run {fmtTime(report.startedUtc)} · total {fmtDiagDuration(report.durationMs)}
-            </p>
-          </>
-        )}
-        {loaded && !report && !running && (
-          <EmptyState id="diag-empty">
-            no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
-          </EmptyState>
-        )}
-        <Hint>
-          Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
-          gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
-          says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
-          half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
-          <span className="mono"> idnet doctor</span>.
-        </Hint>
-      </Section>
+          )}
+          {loaded && !report && !running && (
+            <EmptyState id="diag-empty">
+              no diagnostics have been run yet — press <b>Run diagnostics</b> to walk the connection layer by layer.
+            </EmptyState>
+          )}
+          <Hint>
+            Each run probes the connection from the bottom up — server reachability, control session, DNS, TUN/routing, peer paths,
+            gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
+            says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
+            half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
+            <span className="mono"> idnet doctor</span>.
+          </Hint>
+        </Section>
+      </div>
+
+      <div id="diag-panel-stats" role="tabpanel" data-diag-panel="stats" aria-labelledby="subtab-stats" className={diagSub === "stats" ? undefined : " hidden"}>
+        <StatisticsPage />
+      </div>
+
+      <div id="diag-panel-logs" role="tabpanel" data-diag-panel="logs" aria-labelledby="subtab-logs" className={diagSub === "logs" ? undefined : " hidden"}>
+        {/* the console's lazy-mount latch keys off this panel's first visibility — entering the app never fires a logs request */}
+        <LogsPage hidden={hidden || diagSub !== "logs"} />
+      </div>
     </div>
   );
 }

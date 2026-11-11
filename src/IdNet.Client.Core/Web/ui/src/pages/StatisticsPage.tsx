@@ -1,15 +1,16 @@
-// The Statistics page (old #page-statistics): the session's traffic, the on-disk lifetime totals, and the control-link drop
+// The Statistics panel of the Diagnostics page (old #page-statistics tab — plan #124 collapsed the eight tabs into four; the
+// panel keeps the #page-statistics id): the session's traffic, the on-disk lifetime totals, and the control-link drop
 // history (reason + how long it was up before / down after). Pure derived rendering from the 1 Hz SSE stats frame — app.js's
 // renderStats, minus the DOM poking. Plan #74: no live sparkline here any more (it duplicated the hero's — the hero keeps the
 // one), and the all-time journal renders as a short labelled line stack. Plan #113 D2 (#104 audit): the live ↓/↑ rate is
-// hero-only — the rates pair is gone from this screen; the page opens with totals ("how much"): the session's tiles while a
+// hero-only — the rates pair is gone from this screen; the panel opens with totals ("how much"): the session's tiles while a
 // session is live, the lifetime journal stack while the tunnel is down (four "—" tiles would open with nothing).
 import { Button, EmptyState, Section, SectionHead, StatTile, Table, TableWrap, Td, Tr, fmtBytes, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { useStore } from "../store";
 import { fmtDur, fmtTime } from "../utils";
 
-export default function StatisticsPage({ hidden }: { hidden: boolean }) {
+export default function StatisticsPage() {
   const { api, toast } = useClient();
   const ask = useConfirm();
   const st = useStore((x) => x.stats);
@@ -76,7 +77,7 @@ export default function StatisticsPage({ hidden }: { hidden: boolean }) {
   };
 
   return (
-    <div id="page-statistics" className={"single page" + (hidden ? " hidden" : "")}>
+    <div id="page-statistics">
       <Section>
         {/* plan #113 D5 single-title rule: this single-card page is named once by the nav — the head keeps only its action */}
         <SectionHead
