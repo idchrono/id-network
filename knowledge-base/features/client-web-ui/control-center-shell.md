@@ -1,0 +1,91 @@
+---
+type: Feature
+title: Client web UI control-center shell
+description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, conditional inline updates, and the @idnet/ui primitives behind them.'
+tags: [client, web-ui, react, storybook, design-system]
+status: stable
+generated: { by: agent/deepseek-flash, at: 2026-11-12T02:55:00+05:00 }
+sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA from the Connection Control Center mockup with Storybook primitives'
+  - id: shell
+    resource: src/IdNet.Client.Core/Web/ui/src/App.tsx
+    title: App shell — six NAV items, hash routing, page mounting, token gate
+  - id: connection
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/ConnectionPage.tsx
+    title: Connection composition — hero + primary action, settings left, Profile/DNS/Updates right
+  - id: profiles
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/ProfilesPage.tsx
+    title: Profiles page — import/rename/delete management cards
+  - id: dns
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/DnsPage.tsx
+    title: DNS page — mode, ordered forwarder chain, discard/save
+  - id: update-panel
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/updates/UpdatePanel.tsx
+    title: Conditional inline update offer — Install only while available
+  - id: kit
+    resource: packages/ui/src/index.ts
+    title: '@idnet/ui — Switch, SegmentedControl, PageHeader, InlineNotice, OrderedListEditor, ResultRow, hero StatTile'
+---
+
+# Purpose
+
+The client SPA is one React app shared by Linux, macOS, Windows and the Android WebView. Plan [#144](https://github.com/idchrono/id-network/issues/144) rebuilt its shell around the approved “Connection Control Center” mockup and extracted the reusable pieces into `@idnet/ui` with Storybook stories. Wire, API, stored-shape and platform behavior are unchanged.
+
+# Interface
+
+## Views and routes
+
+| Nav label | `PageName` | Hash | Notes |
+|---|---|---|---|
+| Connection | `connection` | `#/connection` | status hero + primary action, profile dropdown, DNS summary, conditional updates |
+| Profiles | `profiles` | `#/profiles` | import/rename/delete only; selection stays on Connection |
+| DNS | `dns` | `#/dns` | mode, ordered forwarder chain, discard/save |
+| Traffic | `routing` | `#/routing` | Traffic rules + DNS observation; the legacy `#/routing/capture` falls back to rules |
+| Devices | `firewall` | `#/firewall` | peer table, access rules, port forwards |
+| Diagnostics | `diagnostics` | `#/diagnostics` | Checklist / Statistics / Logs sub-tabs (`#/diagnostics/<sub>`) |
+
+The Traffic and Devices ids stay `routing` / `firewall` so old deep links keep working. `#/dns` is a real page again; `#/updates` and `#/statistics` / `#/logs` keep their retired-bookmark redirects.
+
+## Connection layout
+
+- The status hero carries the primary Connect/Disconnect action and the exit target; `Run diagnostics` is a quiet utility next to the traffic route.
+- Below the hero, two equal-width columns (stack below 900 px):
+  - left: **Connection settings** (routing mode, transport, exit-target configuration);
+  - right: **Profile** (one `<select id="profile-select">` plus `Manage profiles →`), **DNS** summary (`Manage DNS →`), **Updates** (only while an offer exists).
+- The four panels all share the same width and do not stretch to the full page. There is no fixed bottom dock.
+
+## Removed UI entry points
+
+Plan #144 intentionally removed these from the SPA; the APIs/data/CLI remain:
+
+- **Capture** sub-tab (`#/routing/capture` now opens Traffic rules); `/api/domains` and `exit-rules add-from-capture` remain.
+- **Advertised LANs** card; `routing.json` `advertisedSubnets` and the API remain.
+- **Top peers by traffic** table on Statistics (the production tree already had none).
+- The Connection nav `new` chip; update availability is represented by the conditional inline panel.
+
+The header `change token` button is deliberately kept; a later pass will redesign it.
+
+## Storybook primitives
+
+New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`, `PageHeader`, `InlineNotice`, `OrderedListEditor`, `ResultRow`; `StatTile` gained the `hero` + `sub` variant. Reused kit primitives: `Section`, `SectionHead`, `Card`, `Button`, `Badge`, `Hint`, `EmptyState`, `Table`, `NavBar`, `Sparkline`, `Select`, `Input`, `Checkbox`, `ApplyBadge`, `Modal`, `Toasts`, `LogConsole`, `RowGrid`/`RowsGrid`. Client composites (`ProfileSelect`, `ConnectionHero`, `DnsSummary`, `UpdatePanel`, `PolicyStrip`, `RuleGroupList`, `PeerTable`, `DiagnosticLayer`) are page-level; `ProfileSelect` has a presentational story.
+
+# Dependencies
+
+- `src/IdNet.Client.Core/Web/ui/src/store.ts` — `PageName`, `PAGES`, hash parsing, page routing.
+- `src/IdNet.Client.Core/Web/ui/src/App.tsx` — nav, page mounting, token gate, SSE.
+- `@idnet/ui` — primitives, themes, Storybook.
+- Existing APIs: `/api/profiles`, `/api/routing`, `/api/update`, `/api/domains`, `/api/access-rules`, `/api/port-forwards`, `/api/diag/*`.
+
+# Examples
+
+- Open `#/profiles`, import a config, rename it, return to Connection and choose it in `#profile-select`.
+- Open `#/dns`, reorder the forwarder chain, discard, then save; the Connection DNS summary reflects the stored mode.
+- With an update offer, Connection shows `Update available — v…` and one `Install`; with no offer the panel is absent.
+- Traffic shows only `Traffic rules` and `DNS observation`; the Local subnets card remains below.
+
+# Verification
+
+- `npm run test --workspace @idnet/client-ui` — 46 files / 451 tests (2026-11-12).
+- `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.

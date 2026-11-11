@@ -1,4 +1,4 @@
-// Plan #102 dedupe (AC2): a CIDR card's collapsed summary names the list once — after opening, NO second identical
+// Plan #102/#144: the Local subnets card summary names the list once — after opening, NO second identical
 // heading sits above the editor (the retired SectionHead title twin), and the card keeps exactly one full explanation:
 // the bottom Hint (the retired headHint restated it). Save stays where it was.
 import { act, cleanup } from "@testing-library/react";
@@ -44,19 +44,5 @@ describe("CIDR card heads (plan #102)", () => {
     expect(card.textContent).toContain("stays on this machine's physical interface even in full-tunnel mode");
   });
 
-  it("advertised LANs: same shape — summary + badge once, save inside, no second title", async () => {
-    stubServer({ "/api/state": STATE, "/api/routing": ROUTING });
-    const c = await openRouting();
-    const card = c.querySelector("#advertised-lans-card")!;
-    const det = card.querySelector("details")!;
-    const summary = det.querySelector("summary")!;
-    expect(summary.textContent).toContain("advertised LANs: 1");
-    expect(summary.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("re-register");
-    act(() => {
-      det.open = true;
-    });
-    for (const h of card.querySelectorAll("h2, h3")) expect(h.textContent, "second heading").not.toMatch(/advertised LANs/i);
-    expect(card.contains(c.querySelector("#save-advertised-subnets"))).toBe(true);
-    expect(card.textContent).not.toContain("other mesh devices route to them through here"); // the retired headHint
-  });
+
 });

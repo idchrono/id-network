@@ -10,11 +10,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createApi } from "./api";
 import { ClientContext, useClient, type ClientCtx } from "./client";
 import ConnectionPage from "./pages/ConnectionPage";
+import ProfilesPage from "./pages/ProfilesPage";
+import DnsPage from "./pages/DnsPage";
 import RoutingPage from "./pages/RoutingPage";
 import FirewallPage from "./pages/FirewallPage";
 import DiagnosticsPage from "./pages/DiagnosticsPage";
 import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
-import UpdateBadge from "./components/UpdateBadge";
 import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
@@ -56,13 +57,15 @@ import {
 } from "./utils";
 
 // ONE items array feeds both NavBar representations (plan #60): the strip buttons get the data-page hook, the compact ☰ sheet renders
-// label + badge and never the attrs. Plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the
-// firewall one. The unsaved-changes dots ride their cards' page: Connection carries the DNS drafts' dot (plan #74) next to the
-// update-available chip, Traffic the routing drafts' dot — in both forms. Each badge is its own store subscriber
-// (UnsavedDot / DnsUnsavedDot / UpdateBadge), so the shell and its selectors never touch those slices.
+// label + badge and never the attrs. Plan #144 rebuilt the shell into six first-level views — Connection, Profiles, DNS,
+// Traffic, Devices, Diagnostics — keeping the routing/firewall ids for deep links. The unsaved-changes dots ride their
+// cards' page: DNS carries the DNS draft dot, Traffic the routing drafts' dot — in both forms. Each badge is its own store
+// subscriber (UnsavedDot / DnsUnsavedDot), so the shell and its selectors never touch those slices.
 const NAV: NavBarItem[] = [
-  { id: "connection", label: "Connection", badge: <><DnsUnsavedDot /> <UpdateBadge /></> }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
-  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets / Advertised LANs drafts (plan #74)
+  { id: "connection", label: "Connection" }, // plan #124: the DNS and Updates cards moved back onto Connection — their badges warn from every page
+  { id: "profiles", label: "Profiles" }, // plan #144: management only; the active profile is picked on Connection
+  { id: "dns", label: "DNS", badge: <DnsUnsavedDot /> }, // plan #144: the DNS form moved off Connection; its draft badge follows
+  { id: "routing", label: "Traffic", badge: <UnsavedDot /> }, // the traffic rules + Local subnets drafts (plan #74/#144)
   { id: "firewall", label: "Devices" },
   { id: "diagnostics", label: "Diagnostics" }, // checks · stats · logs as its sub-tabs (plan #124)
 ].map((n) => ({ ...n, attrs: { "data-page": n.id } }));
@@ -530,15 +533,6 @@ export default function App() {
     return () => clearInterval(t);
   }, [s.authed, refreshAccessRules]);
 
-  // The capture table polls only while its sub-tab is visible (plan exit-node-domain-capture) — ~every 2 s. Routing's
-  // Rules/DNS tabs don't render the table, so they no longer pay for it; drafts survive in the mounted component either way.
-  useEffect(() => {
-    if (!s.authed || s.page !== "routing" || s.routingSub !== "capture") return;
-    void refreshCapturedDomains();
-    const t = setInterval(() => void refreshCapturedDomains(), 2000);
-    return () => clearInterval(t);
-  }, [s.authed, s.page, s.routingSub, refreshCapturedDomains]);
-
   // Built only from stable members (the store's methods, the api/toast singletons, thunks whose deps are all stable) — the
   // value never changes after mount, so no context consumer re-renders through it.
   const ctx = useMemo<ClientCtx>(
@@ -630,6 +624,8 @@ export default function App() {
               <ReconnectBanner />
 
               <ConnectionPage hidden={s.page !== "connection"} />
+              <ProfilesPage hidden={s.page !== "profiles"} />
+              <DnsPage hidden={s.page !== "dns"} />
               <RoutingPage hidden={s.page !== "routing"} />
               <FirewallPage hidden={s.page !== "firewall"} />
               <DiagnosticsPage hidden={s.page !== "diagnostics"} />

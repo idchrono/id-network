@@ -1,0 +1,128 @@
+// Client composite stories (plan #144 AC): the real page compositions rendered with a fixture store and a no-op
+// client context, so the Storybook review covers the shapes the pages actually render — not a second mock markup.
+import type { Meta, StoryObj } from "@storybook/react-vite";
+import type { ReactNode } from "react";
+import { ConfirmProvider } from "@idnet/ui";
+import { createStore, initStore, reducer, StoreContext, type ClientStore } from "../store";
+import { ClientContext, type ClientCtx } from "../client";
+import type { Profile, StateFrame } from "../types";
+import ConnectionPage from "../pages/ConnectionPage";
+import DnsPage from "../pages/DnsPage";
+import FirewallPage from "../pages/FirewallPage";
+import ProfilesPage from "../pages/ProfilesPage";
+import RoutingPage from "../pages/RoutingPage";
+import DiagnosticsPage from "../pages/DiagnosticsPage";
+import UpdatePanel from "../pages/updates/UpdatePanel";
+import "../style.css";
+
+const PROFILES: Profile[] = [
+  { id: "p1", name: "home-network-via-frankfurt-office-gateway-primary", host: "mesh-control.example-company-infrastructure.net", tcpPort: 443, udpPort: 443, serverPubHex: "ab".repeat(32), network: "corp" },
+  { id: "p2", name: "lab", host: "10.0.0.5", tcpPort: 8443, udpPort: 8443 },
+];
+
+const STATE = {
+  state: "connected",
+  status: "connected",
+  peers: [
+    { nodeId: "aa11", name: "peer-a", overlayIp: "10.77.0.2", dnsName: "peer-a.mesh", online: true, gateway: true },
+    { nodeId: "bb22", name: "peer-b", overlayIp: "10.77.0.3", dnsName: "peer-b.mesh", online: false },
+  ],
+  appVersion: "2026.10.26",
+  routeMode: "full",
+  meshOnly: false,
+  overlayIp: "10.77.0.1",
+  profile: "home-network-via-frankfurt-office-gateway-primary",
+  gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.77.0.2" }],
+  activeGateway: "gw1",
+  platform: { name: "Linux", apps: true, localExit: true },
+} satisfies StateFrame & Record<string, unknown>;
+
+const ROUTING = {
+  localSubnets: ["192.168.1.0/24"],
+  dnsMode: "dns-forwarding",
+  dnsProviders: ["cloudflare", "google"],
+  routeMode: "full",
+  exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
+};
+const OFFER = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d" };
+const REPORT = {
+  runId: "r1",
+  startedUtc: "2026-01-01T00:00:00Z",
+  durationMs: 3456,
+  layers: [
+    { layer: "server", checks: [{ id: "server-tcp", layer: "server", title: "Server reachable", status: "pass", detail: "rtt 12 ms", hint: null, durationMs: 12 }] },
+    { layer: "dns", checks: [{ id: "doh", layer: "dns", title: "DNS forwarder reachable", status: "fail", detail: "timed out", hint: "provider blocked via tunnel", durationMs: 5000 }] },
+  ],
+};
+
+function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics"): ClientStore {
+  return createStore(reducer, {
+    ...initStore(),
+    page,
+    profiles: PROFILES,
+    activeId: "p1",
+    st: STATE as never,
+    routeMode: "full",
+    dnsMode: "dns-forwarding",
+    dnsProviders: ["cloudflare", "google"],
+    updateAvailable: true,
+    accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
+    portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
+  });
+}
+
+function Providers({ page, children }: { page: Parameters<typeof makeStore>[0]; children: ReactNode }) {
+  const store = makeStore(page);
+  const api = async (path: string) => {
+    const key = path.split("?")[0];
+    if (key === "/api/update") return OFFER;
+    if (key === "/api/routing") return ROUTING;
+    if (key === "/api/profiles") return { profiles: PROFILES, activeId: "p1" };
+    if (key === "/api/diag/last") return REPORT;
+    if (key === "/api/access-rules") return { rules: store.getState().accessRules };
+    if (key === "/api/port-forwards") return { forwards: store.getState().portForwards };
+    if (key === "/api/apps") return { apps: [] };
+    return {};
+  };
+  const noop = async () => {};
+  const ctx: ClientCtx = {
+    d: store.dispatch,
+    getState: store.getState,
+    api: api as ClientCtx["api"],
+    toast: () => {},
+    refreshProfiles: async () => ({ profiles: PROFILES, activeId: "p1" }),
+    refreshRoutingSettings: noop,
+    refreshAccessRules: noop,
+    refreshPortForwards: noop,
+    refreshCapturedDomains: noop,
+    pushSelection: () => {},
+    doConnect: noop,
+    reconnect: async () => false,
+    selectGateway: noop,
+    saveTrafficRules: async () => true,
+    addSelectedToRules: noop,
+    togglePeerAccess: noop,
+    copyText: async () => {},
+  };
+  return (
+    <StoreContext.Provider value={store}>
+      <ClientContext.Provider value={ctx}>
+        <ConfirmProvider>{children}</ConfirmProvider>
+      </ClientContext.Provider>
+    </StoreContext.Provider>
+  );
+}
+
+const meta = { title: "Client/Composites" } satisfies Meta;
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+export const ConnectionHero: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
+export const UpdatePanelStory: Story = { name: "UpdatePanel", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
+export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
+export const RuleGroupList: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
+export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
+export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
+export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
+export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
+export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };

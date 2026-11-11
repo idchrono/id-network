@@ -116,8 +116,9 @@ describe("useConfirm", () => {
   it("guards delete profile in the real app: cancel sends nothing, confirm sends the DELETE", async () => {
     const fetchMock = stubServer();
     const { view } = await renderAuthed();
+    act(() => (view.container.querySelector('[data-page="profiles"]') as HTMLButtonElement).click());
     const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE");
-    const del = () => view.container.querySelector("#profiles .row-actions button.danger") as HTMLButtonElement;
+    const del = () => view.container.querySelector("#page-profiles .profile-manage-card .pm-actions button.danger") as HTMLButtonElement;
 
     act(() => del().click());
     await act(async () => $("confirm-cancel").click());

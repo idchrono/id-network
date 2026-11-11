@@ -11,8 +11,6 @@
 // are card-local and re-sync from the store on routingRev — exactly the moments app.js re-rendered them from state. Plan
 // full-tunnel-app-domain-rules: everything here acts in Full tunnel and is inert in Mesh only — plan #74: ONE page-level #routing-inert
 // banner carries the why (Mesh only, or a host without per-destination routing), the sections only disable their controls.
-import AdvertisedLansCard from "./routing/AdvertisedLansCard";
-import CaptureTable from "./routing/CaptureTable";
 import DnsObservationPanel from "./routing/DnsObservationPanel";
 import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
@@ -24,7 +22,6 @@ import { type RoutingSub, useStore } from "../store";
 const SUB_TABS: { sub: RoutingSub; label: string }[] = [
   { sub: "rules", label: "Traffic rules" },
   { sub: "dns", label: "DNS observation" },
-  { sub: "capture", label: "Capture" },
 ];
 
 export default function RoutingPage({ hidden }: { hidden: boolean }) {
@@ -64,14 +61,10 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
           <DnsObservationPanel />
         </div>
 
-        <div id="routing-panel-capture" role="tabpanel" data-routing-panel="capture" aria-labelledby="subtab-capture" className={routingSub === "capture" ? undefined : " hidden"}>
-          <CaptureTable />
-        </div>
       </Section>
 
       {/* collapsed sections below the sub-tabs (plan #74 flip): each card is a closed-by-default <details> whose summary shows its current state */}
       <LocalSubnetsCard />
-      <AdvertisedLansCard />
     </div>
   );
 }

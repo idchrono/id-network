@@ -5,6 +5,7 @@
 // its st/profiles slice, so a 1 Hz frame re-renders nothing here unless that fact changed. Since plan 72-state-to-action task 01
 // the hero ends in an action slot: a "Run diagnostics" button while the session is down, and the decoded action for a known
 // refused connect (onImport is the card head's #import-cfg callback, owned by ConnectionPage and passed down here).
+import type { ReactNode } from "react";
 import { Badge, Button, ConnState, CopyButton, fmtRate, Section, Sparkline } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
@@ -121,7 +122,7 @@ export function heroExitLine(st: StateFrame): string {
   return st.state === "connected" && !st.meshOnly ? gatewayStatusLine(st) : "";
 }
 
-export default function StatusHero({ onImport }: { onImport: () => void }) {
+export default function StatusHero({ onImport, children }: { onImport: () => void; children?: ReactNode }) {
   const { d } = useClient();
   const st = useStore((x) => x.st); // the hero body renders only state-derived text; every fact line is its own subscriber below
   const connectError = useStore((x) => x.connectError); // the last refused connect (App.doConnect records it) — tiny slice, never stats
@@ -166,10 +167,10 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
         <TransportChip />
         <ModeChip />
       </div>
-      {(!up || kind === "error") && (
-        <div className="hero-line" id="hero-actions">
-          <Button id="hero-run-diagnostics" variant="ghost" onClick={runDiagnostics}>Run diagnostics</Button>
-        </div>
+      {(!up || kind === "error") && !exitLine && (
+        <p className="hero-line hero-utility">
+          <button id="hero-run-diagnostics" className="btn-link" type="button" onClick={runDiagnostics}>Run diagnostics</button>
+        </p>
       )}
       {/* plan #125 C2: text + action are separate grid cells (.hero-action-line) — the button keeps its right-edge slot whatever the decoded error is */}
       {fix && (
@@ -191,9 +192,13 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
       {exitLine && (
         <p id="hero-exit" className="hero-line dim mono">
           exit: {exitLine}
+          {(!up || kind === "error") && (
+            <button id="hero-run-diagnostics" className="btn-link hero-utility-link" type="button" onClick={runDiagnostics}>Run diagnostics</button>
+          )}
         </p>
       )}
       <HeroSpark />
+      {children}
     </Section>
   );
 }

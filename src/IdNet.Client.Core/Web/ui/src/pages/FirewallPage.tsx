@@ -2,6 +2,7 @@
 // overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
+import { PageHeader } from "@idnet/ui";
 import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
@@ -78,7 +79,16 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
   return (
     <div id="page-firewall" className={"single page" + (hidden ? " hidden" : "")}>
       <Section>
-        <h2>Devices</h2>
+        <PageHeader
+          title="Devices"
+          subtitle="Peers, access rules and port forwards on this mesh."
+          actions={
+            <>
+              <Button id="add-access-rule-page" variant="ghost" onClick={() => setShowAddRule(true)}>+ add access rule</Button>
+              <Button id="add-port-forward-page" variant="primary" onClick={() => setShowAddForward(true)}>+ add port forward</Button>
+            </>
+          }
+        />
         {/* plan #125 C3: kit grid-toolbar — the search fills, the chip groups hold their own tracks */}
         <GridToolbar className="peer-bar">
           <Input

@@ -40,8 +40,8 @@ const footer = (label: string) => {
 
 describe("client modal footers follow the C5 contract (plan #125)", () => {
   it("profile modal: cancel first, primary save last, reserved #m-error line", async () => {
-    const c = await boot("/#/connection");
-    const edit = [...c.querySelectorAll<HTMLButtonElement>("#profiles button")].find((b) => b.getAttribute("aria-label") === "edit")!;
+    const c = await boot("/#/profiles");
+    const edit = [...c.querySelectorAll<HTMLButtonElement>("#page-profiles button")].find((b) => b.getAttribute("aria-label") === "edit this profile")!;
     act(() => edit.click());
     const { box, buttons } = footer("profile modal");
     expect(buttons.map((b) => b.id)).toEqual(["m-cancel", "m-save"]);
@@ -79,8 +79,8 @@ describe("client modal footers follow the C5 contract (plan #125)", () => {
   });
 
   it("useConfirm dialog (kit footer): cancel first, the confirming action LAST", async () => {
-    const c = await boot("/#/connection");
-    const del = [...c.querySelectorAll<HTMLButtonElement>("#profiles button")].find((b) => b.getAttribute("aria-label") === "delete")!;
+    const c = await boot("/#/profiles");
+    const del = [...c.querySelectorAll<HTMLButtonElement>("#page-profiles button")].find((b) => b.getAttribute("aria-label") === "delete this profile")!;
     act(() => del.click());
     const { buttons } = footer("useConfirm dialog");
     expect(buttons.map((b) => b.id)).toEqual(["confirm-cancel", "confirm-ok"]);

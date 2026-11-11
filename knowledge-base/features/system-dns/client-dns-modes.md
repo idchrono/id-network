@@ -6,6 +6,9 @@ tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
 generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T22:20:00+05:00 }
 sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA with Storybook primitives'
   - id: plan-137-degrade-announce
     resource: https://github.com/idchrono/id-network/issues/137
     title: 'Android: degrade to system DNS leaves carrier + responder baked — foreign names SERVFAIL when all DoH providers die (effective DNS shape announced)'
@@ -83,6 +86,8 @@ sources:
 # Purpose
 
 Every full-tunnel desktop session (Linux, macOS, Windows) runs a loopback resolver that answers `*.idnet` from the mesh
+> **#144 UI:** the DNS settings live on their own **DNS** page (`#/dns`, `DnsPage.tsx`): mode, ordered chain, discard/save. Connection shows only a compact `DnsSummary` (mode, chain, DoH warning) with `Manage DNS →`. The description below of a DNS card on Connection is historical.
+
 directory. The machine-wide **DNS mode** — one choice for every profile, configured on the web UI's dedicated **DNS** page (plan web-ui-dns-updates-pages) — decides
 what happens to every other name, and whether system DNS is redirected through that resolver at all:
 

@@ -6,6 +6,9 @@ tags: [diagnostics, cli, web-api, ui]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T23:30:00+05:00 }
 sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA with Storybook primitives'
   - id: doh-probe-fanout-139
     resource: https://github.com/idchrono/id-network/issues/139
     title: 'Doctor "DoH provider reachable" fails "timed out after 5 s" when one provider hangs — passing providers never get a verdict — doh-reachability fans its probes out concurrently: first success passes immediately, stragglers cancelled, detail lists every provider outcome (answered / refused / timed out)'
@@ -100,6 +103,8 @@ During a run each completed check pushes an SSE frame on `/api/events`: `event: 
 "Diagnostics" view (`#/diagnostics`) in the client web UI — one of the four first-level tabs since plan [#124](https://github.com/idchrono/id-network/issues/124), with sub-tabs **Checklist | Statistics | Logs** mirroring `#/diagnostics/<sub>` (a bare `#/diagnostics` opens this checklist, the default sub; Statistics/Logs are its neighbours, not tabs — [desktop client](../../clients/desktop-client.md)). Below, "the page" means the checklist sub-panel ([desktop client](../../clients/desktop-client.md)): loads `GET /api/diag/last` on mount, Run button disabled+spinner while running (also armed remotely when foreign `diag-progress` frames arrive), live per-check flips over SSE, checklist grouped by layer with pass/warn/fail/skip chips, hints only under failures, duration footer.
 
 Since [#99](https://github.com/idchrono/id-network/issues/99) the section head carries a **download report** ghost button (`#diag-download`, rendered whenever a report exists, disabled while a run is in flight): it saves **the report exactly as shown** — the current `DiagRunReport` pretty-printed (`JSON.stringify(report, null, 2)`) — as `idnet-diagnostics-<utc-stamp>.json` (the kit LogManagement's download-stamp shape). The save is bridge-first like every other export: `transport.ts` `downloadBlob` first (the Android WebView silently drops `blob:` anchor clicks, so on the phone the bytes ride the `__idnet/dl-*` bridge into the SAF save dialog — [Android client](../../clients/android-client.md#download-bridge-saving-generated-files-on-android-99)), object-URL anchor when it resolves false (browsers); a bridge failure toasts once (`download failed: …`) with no anchor retry. The button was the spec's third export surface — before #99 the report existed only on screen.
+
+> **#144 UI:** Connection keeps a quiet `Run diagnostics` utility next to the traffic route; the old hero button and the Capture sub-tab are gone. The checklist/Statistics/Logs diagnostics surface is unchanged; Statistics has no Top peers table.
 
 Since plan [#72](https://github.com/idchrono/id-network/issues/72) the suite is reachable **from the point of failure**: while the session is down or its state carries an error, the Connection hero shows a **Run diagnostics** button (`StatusHero`'s `#hero-run-diagnostics`). It navigates to `#/diagnostics` (the App hash effect mirrors the page dispatch) and hands the run over through a one-shot store flag (`diag-run-requested` → `diagRunRequested`) that `DiagnosticsPage` consumes when it becomes visible — cleared FIRST, so re-renders never re-fire it and a second visit only runs when asked; the page then starts its existing `run()` (the `POST /api/diag/run` + SSE progress path is not duplicated).
 

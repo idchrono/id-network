@@ -110,7 +110,7 @@ export interface Store {
   // consumes (clears) it in an effect when it becomes visible and calls its own run() right away
 }
 
-export const PAGES: readonly PageName[] = ["connection", "routing", "firewall", "diagnostics"]; // nav order — plan #124 collapsed the eight tabs into four: Traffic keeps the "routing" id, Devices the "firewall" one; DNS/Updates are cards on Connection, Statistics/Logs sub-tabs of Diagnostics
+export const PAGES: readonly PageName[] = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // nav order — plan #144: six first-level views; Traffic keeps the "routing" id, Devices the "firewall" one, Statistics/Logs remain Diagnostics sub-tabs
 
 // The Diagnostics page's sub-tabs (plan #124): the doctor checklist (the page's body since plan diagnostics-doctor-page —
 // "checks" is the default), plus the retired Statistics and Logs tabs as panels. Mirrored as "#/diagnostics/<sub>",
@@ -119,11 +119,10 @@ export type DiagSub = "checks" | "stats" | "logs";
 
 export const DIAG_SUBS: readonly DiagSub[] = ["checks", "stats", "logs"];
 
-// Retired page ids that still parse, so old bookmarks keep landing (plan #124): "#/dns" and "#/updates" moved onto
-// the Connection page, "#/statistics" and "#/logs" became Diagnostics sub-tabs. A Map, not an object literal: the
+// Retired page ids that still parse, so old bookmarks keep landing: "#/updates" moved onto the Connection page,
+// "#/statistics" and "#/logs" became Diagnostics sub-tabs; "#/dns" is its own page again (plan #144). A Map, not an object literal: the
 // hash segment is user input and "constructor" must not resolve through the prototype.
 const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
-  ["dns", "connection"],
   ["updates", "connection"],
   ["statistics", "diagnostics"],
   ["logs", "diagnostics"],
@@ -132,13 +131,13 @@ const LEGACY_PAGES: ReadonlyMap<string, PageName> = new Map([
 // The Routing page's sub-tabs (plan dashboard redesign): view-only, mirrored into the hash as "#/routing/<sub>".
 // A bare "#/routing" means rules — the Traffic rules sub-tab (plan traffic-rules-app-groups merged the old Rules and Apps sub-tabs
 // into it); an unknown sub is invalid like an unknown page.
-export type RoutingSub = "rules" | "dns" | "capture";
+export type RoutingSub = "rules" | "dns";
 
-export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns", "capture"];
+export const ROUTING_SUBS: readonly RoutingSub[] = ["rules", "dns"];
 
 // Retired sub-tab names that still parse, so an old bookmark keeps landing (plan traffic-rules-app-groups: "#/routing/apps" → Traffic
 // rules). A Map, not an object literal: the hash segment is user input and "constructor" must not resolve through the prototype.
-const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"]]);
+const ROUTING_SUB_ALIASES: ReadonlyMap<string, RoutingSub> = new Map([["apps", "rules"], ["capture", "rules"]]);
 
 // A "#/routing/<sub>" segment → its sub-tab (a current name or a retired alias), else null = not a routing sub at all.
 const routingSubOf = (sub: string): RoutingSub | null =>

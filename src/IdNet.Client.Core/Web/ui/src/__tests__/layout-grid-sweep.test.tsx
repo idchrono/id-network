@@ -128,7 +128,6 @@ function alignmentViolations(root: Element): string[] {
 describe("markup sweep — no unaligned label/control rows survive (plan #125 AC5)", () => {
   it("connection, routing (peers + capture sub-tab) and firewall render every labelled control inside a contract wrapper", async () => {
     const routing = await boot("/#/routing"); // the capture panel is the default routing sub-tab
-    expect(routing.querySelector("#capture-filter"), "the capture panel is on screen").not.toBeNull();
     const rv = alignmentViolations(routing);
     if (rv.length) throw new Error("routing: " + rv.join(" | "));
     cleanup();

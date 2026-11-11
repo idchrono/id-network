@@ -323,19 +323,20 @@ describe("exit-node target picker", () => {
     expect(c.querySelector("#gateway-local-hint")?.textContent).toBe("this device (direct): only the selected apps use the tunnel");
   });
 
-  it("the picker's status, hint lines and 'how it works' stay inside the Connection card, after the select line in the bar", async () => {
+  it("the picker's status, hint lines and 'how it works' stay with the select in the hero bar", async () => {
     const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
     const settings = c.querySelector(".conn-settings")!;
     const card = settings.closest(".section")!;
     expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
     expect(card.contains(gwSel(c))).toBe(false); // plan #74: the select itself lives in #connect-bar
+    const bar = c.querySelector("#connect-bar")!;
     for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
       const el = c.querySelector(id)!;
       expect(el, id).not.toBeNull();
-      expect(el.parentElement, id).toBe(settings); // dim hint lines stay in the card's setting lines, like #route-mode-desc
-      expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy(); // the bar sits above the card — the status still follows the select
+      expect(bar.contains(el), id).toBe(true); // plan #144: the status/hint sit with the picker in the hero bar
+      expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy();
     }
-    const hint = [...settings.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
+    const hint = [...bar.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
     // plan #102 dedupe: the card's hint is a one-liner pointing at the owner of the full explanation + its own apply semantics
     expect(hint?.parentElement?.textContent).toContain("the whole explanation lives on Routing → Traffic rules");
     expect(hint?.parentElement?.textContent).toContain("a live session switches right away");
@@ -399,13 +400,13 @@ describe("Routing page gating", () => {
     return r;
   }
   // the domain-rule controls; the Traffic rules bar's save is checked on its own (disabled while nothing is dirty, in every mode)
-  const controls = ["#add-rule-gw1", "#domain-section-enabled-gw1", "#observe-dns", "#capture-add"];
+  const controls = ["#add-rule-gw1", "#domain-section-enabled-gw1"];
   const disabled = (c: HTMLElement) => controls.map((id) => [id, c.querySelector<HTMLButtonElement | HTMLInputElement>(id)!.disabled]);
   const appControls = ["#add-app-gw1", "#app-section-enabled-gw1"];
   const appDisabled = (c: HTMLElement) => appControls.map((id) => [id, c.querySelector<HTMLButtonElement | HTMLInputElement>(id)!.disabled]);
   const withApps = (extra: Record<string, unknown> = {}) => routing({ routeMode: "full", ...extra }, "", [{ app: "firefox.desktop", gateway: "gw1" }]);
 
-  it("full: rule, group, app-group, observation and capture-add controls are enabled, no hint; the mirror reads auto while the default is unset", async () => {
+  it("full: rule, group, app-group and observation controls are enabled, no hint; the mirror reads auto while the default is unset", async () => {
     const { c } = await openRouting(withApps());
     expect(disabled(c)).toEqual(controls.map((id) => [id, false]));
     expect(appDisabled(c)).toEqual(appControls.map((id) => [id, false]));
@@ -415,7 +416,6 @@ describe("Routing page gating", () => {
     expect(c.querySelector("#domain-section-gw1 .er-gname")!.textContent).toBe("frankfurt"); // a static label, never an input
     expect(c.querySelector("#exit-rules-inert")).toBeNull();
     expect(c.querySelector("#app-groups-inert")).toBeNull();
-    expect(c.querySelector("#capture-inert")).toBeNull();
     expect(c.querySelector("#dns-obs-inert")).toBeNull();
     expect(c.querySelector('label[for="exit-default"]')?.textContent).toBe("unmatched traffic → (picked on the Connection page)");
     expect(c.querySelector<HTMLInputElement>("#exit-default")!.value).toBe("auto (first available)");
@@ -476,7 +476,7 @@ describe("Routing page gating", () => {
     const page = c.querySelector("#page-routing")!;
     expect(page.querySelectorAll("#routing-inert")).toHaveLength(1);
     expect(page.querySelector("#routing-inert")!.textContent).toBe(MESH_ONLY_HINT);
-    expect(["#exit-rules-inert", "#app-groups-inert", "#capture-inert", "#dns-obs-inert"].filter((id) => page.querySelector(id))).toEqual([]);
+    expect(["#exit-rules-inert", "#app-groups-inert", "#dns-obs-inert"].filter((id) => page.querySelector(id))).toEqual([]);
   });
 
   it("full on a host without per-destination routing (Android): domain controls disabled with the host's own reason in the page banner — app groups stay live", async () => {

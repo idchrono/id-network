@@ -15,9 +15,9 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "routing", "firewall", "diagnostics"]; // plan #124: four pages — DNS/Updates ride Connection, stats/logs are Diagnostics sub-tabs
+const PAGES = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // plan #144: six pages
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups", "capture-table"];
+const TABLES = ["peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups"];
 
 const SEED = {
   "/api/state": {
@@ -123,7 +123,7 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
       click(root, "#domain-section-gw1 button[aria-expanded]"); // unfold the gw1 sections so their member rows (and their actions) render
       click(root, "#app-section-gw1 button[aria-expanded]"); // …and the app section (plan static-exit-node-groups)
     }
-    const subs = page === "routing" ? ["rules", "dns", "capture"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
+    const subs = page === "routing" ? ["rules", "dns"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
     for (const sub of subs) {
       click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
       await settle();
@@ -145,7 +145,6 @@ describe("responsive conventions", () => {
 
   it("every icon-only button has a .btn-label or aria-label (c); row-action icons carry a visible-in-compact .btn-label", async () => {
     const root = await sweep(checkButtons);
-    expect([...root.querySelectorAll("#profiles .row-actions .btn-label")].map((l) => l.textContent)).toEqual(["edit", "delete"]);
     expect([...root.querySelectorAll("#exit-rules .row-actions .btn-label")].map((l) => l.textContent)).toEqual(["move rule up", "move rule down", "delete"]);
   });
 
@@ -156,9 +155,7 @@ describe("responsive conventions", () => {
     expect(root.querySelector("#exit-rules tr.er-group")?.classList.contains("rt-section")).toBe(true);
     expect(root.querySelector("#app-groups tr.er-group")?.classList.contains("rt-section")).toBe(true);
     expect(root.querySelectorAll("#app-groups tbody tr:not(.er-group)").length, "app-group member rows").toBeGreaterThan(0);
-    expect(root.querySelector("#capture-table tr.cap-family")?.classList.contains("rt-section")).toBe(true);
     expect(root.querySelectorAll("#exit-rules tbody tr:not(.er-group)").length, "exit-rule member rows").toBeGreaterThan(0);
-    expect(root.querySelectorAll("#capture-table tbody tr.cap-member").length, "capture member rows").toBeGreaterThan(0);
   });
 
   it("the kit .tab-bar rule scrolls horizontally instead of clipping at 600–820 px (plan #74 — jsdom has no layout, so the rule text is pinned; physical sweep: NavBar story OverflowScroll/Default)", () => {

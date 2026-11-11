@@ -28,6 +28,10 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 * [Windows client (idnet-client-win)](clients/windows-client.md) — Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 * [Android client (IdNet.Client.Droid)](clients/android-client.md) — .NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the `/__idnet/dl-*` chunked blob-download bridge (web `downloadBlob` seam → chunked intercepted GETs → SAF save dialog + a plain-http(s) DownloadListener fallback) and the join-link flow.
 
+## Feature: client web UI (`features/client-web-ui/`)
+
+* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, conditional inline updates, Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
+
 ## Feature: exit routing (`features/exit-routing/`)
 
 * [Route modes (Full tunnel / Mesh only)](features/exit-routing/route-modes.md) — The route mode in routing.json (full | mesh) and the Full tunnel rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.

@@ -127,6 +127,6 @@ describe("hero + onboarding action tracks (plan #125 C2)", () => {
     expect(box!.classList.contains("profiles-empty")).toBe(true);
     const btn = c.querySelector("#profiles-empty-import");
     expect(btn!.parentElement).toBe(box); // direct action cell of the wrapper grid
-    expect(box!.children).toHaveLength(2); // copy cell | action cell
+    expect(box!.children).toHaveLength(3); // title | copy | action (plan #144 onboarding block)
   });
 });
