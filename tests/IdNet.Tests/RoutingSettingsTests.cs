@@ -883,6 +883,35 @@ public class RoutingSettingsTests
     }
 
     [Fact]
+    public void Stored_Empty_Dns_Providers_Read_Back_Empty_Across_Reloads() // #138: an explicitly saved empty chain is a configured choice…
+    {
+        // …and BOTH fresh-load paths — the plain load and the retired-key migration — must keep it empty instead of
+        // letting it collapse into the never-set default chain (the engine degrades on it; see ClientDnsModesTests).
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":[]}""");
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+                Assert.Empty(r.DnsProviders); // a fresh process reads the configured zero back as zero…
+            }
+
+            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":[]}"""); // the retired shape: the migration clones it verbatim…
+            using var legacy = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, legacy.DnsMode); // …the alias maps the mode…
+            Assert.Empty(legacy.DnsProviders);                                              // …and the empty list stays empty
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
     public void Hand_Edited_Garbage_Dns_Values_Read_As_Defaults()
     {
         var path = TempPath();

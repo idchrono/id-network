@@ -809,6 +809,67 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Empty_Provider_Chain_At_Connect_Degrades_To_System()
+    {
+        // #138: an explicitly saved empty chain is a configured choice — zero providers, no silent cloudflare.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(),
+            _ => throw new InvalidOperationException("an empty chain pre-resolves nothing"));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, []));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            Assert.Equal("zone-only", st.Mode); // the session ended in system mode exactly like the all-dead case
+            Assert.Null(st.DnsProviders);
+            Assert.False(st.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect")); // nothing pointed at a resolver that cannot forward
+            Assert.Empty(engine.DohProviderAddresses); // no DoH pinning happened — no provider host was ever resolved
+            Assert.Contains("no DoH provider survived pre-resolution — this session falls back to system DNS", AppLog.Snapshot());
+            var (rcode, _) = await QueryAsync(st.Port, "foreign.example");
+            Assert.Equal(DnsWire.RcodeRefused, rcode); // a zone-only resolver refuses — never a plaintext forward
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Null_Provider_Chain_At_Connect_Pins_The_Default_Chain()
+    {
+        // #138: a never-configured (null) list reads DohProviders.DefaultProviders — the cloudflare, google, adguard chain,
+        // the same shape RoutingSettings.DnsProviders returns when never set.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var one = new ScriptedProvider(_ => Ip("198.51.100.1"));
+        var two = new ScriptedProvider(_ => Ip("198.51.100.2"));
+        var three = new ScriptedProvider(_ => Ip("198.51.100.3"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            [DohProviders.CloudflareUrl] = one,
+            [DohProviders.GoogleUrl] = two,
+            [DohProviders.AdGuardUnfilteredUrl] = three,
+        };
+        var engine = NewMultiEngine(platform, providers, _ => [Ip("203.0.113.53")]);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, null));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            Assert.Equal([DohProviders.CloudflareUrl, DohProviders.GoogleUrl, DohProviders.AdGuardUnfilteredUrl], st.DnsProviders);
+            Assert.Equal(3, st.DnsPinned!.Count);
+            // A foreign query rides the FIRST chain entry — cloudflare answered, the rest stay untouched.
+            var (rcode, answers) = await QueryAsync(st.Port, "foreign.example");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(Ip("198.51.100.1"), Assert.Single(answers).A);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task Repin_Moves_The_Healthy_Provider_And_Keeps_The_Dead_Ones_Last_Good_Pin()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -870,7 +931,7 @@ public sealed class ClientDnsModesTests
         return engine;
     }
 
-    private static string? ConnectMulti(Engine engine, MeshServerFixture fx, IReadOnlyList<string> providers)
+    private static string? ConnectMulti(Engine engine, MeshServerFixture fx, IReadOnlyList<string>? providers) // null = never-configured chain (#138)
     {
         var (cfg, _) = fx.Mint(name: "dns-multi");
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-multi",
