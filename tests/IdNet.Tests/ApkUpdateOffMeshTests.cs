@@ -85,14 +85,47 @@ public class ApkUpdateOffMeshTests
     }
 
     [Fact]
-    public void Latest_Marker_Decides_The_Offered_Release_Newest_Stamp_Falls_Back()
+    public void Marker_Takes_No_Part_And_The_Newest_Android_Artifact_Is_Offered()
     {
         const string middle = "2098.01.01.000000";
         var json = Manifest(middle, (middle, [Android(middle, "bb")]), (Newer, [Android(Newer, "cc")]));
-        Assert.Equal("bb", ApkUpdate.SelectOfferFromManifest(json, Base, Current)!.Sha256); // the marked release wins even when a newer stamp sits in the document…
+        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(json, Base, Current)!.Sha256); // plan #132: the marker is inert for offers — this platform's newest artifact wins…
 
         var unmarked = Manifest(null, (middle, [Android(middle, "bb")]), (Newer, [Android(Newer, "cc")]));
-        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(unmarked, Base, Current)!.Sha256); // …and without a marker the newest stamp is offered (shared Core resolution)
+        Assert.Equal("cc", ApkUpdate.SelectOfferFromManifest(unmarked, Base, Current)!.Sha256); // …with or without a marker (shared Core resolution)
+
+        // And the plan #132 case: v2 skipped android, the retained v1 APK no longer hides behind it — the android client is offered v1.
+        var skipped = Manifest(Newer,
+            (Newer, [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = "aa" }]),
+            (middle, [Android(middle, "bb")]));
+        var offer = ApkUpdate.SelectOfferFromManifest(skipped, Base, Current);
+        Assert.NotNull(offer);
+        Assert.Equal(middle, offer.Version);
+        Assert.Equal("bb", offer.Sha256);
+        Assert.Equal($"{Base}/{middle}/idnet-android.apk", offer.Url); // the download URL follows the OFFERED version's dir
+    }
+
+    [Fact]
+    public void A_Retained_Older_Apk_Passes_A_Newer_Announcements_Crosscheck()
+    {
+        // The spec's accepted gap: the announcement cross-check matches on the announcement's version — an offer taken from an older retained entry speaks for itself, verified against its OWN hash at download time.
+        var real = Sha(ApkBytes);
+        const string middle = "2098.01.01.000000";
+        var announcement = new UpdateAnnouncement
+        {
+            Version = Newer, // the announcement names v2…
+            BaseUrl = ServerRoot,
+            Artifacts = new Dictionary<string, string> { ["linux-x64"] = real }, // …whose publish skipped android
+        };
+        var json = Manifest(Newer,
+            (Newer, [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = "ab" }]),
+            (middle, [Android(middle, real)])); // v1 retains this app's APK
+
+        var selected = ServerRoot.TrimEnd('/');
+        var offer = ApkUpdate.SelectOfferFromManifest(json, selected, Current)!;
+        Assert.Equal(middle, offer.Version); // the retained v1 APK is the android client's release
+        Assert.Null(ApkUpdate.AnnouncedHashConflict(announcement, selected, offer)); // announcement (v2) vs offer (v1): different releases — the cross-check does not fire
+        Assert.True(ApkUpdate.Sha256Matches(new MemoryStream(ApkBytes), offer.Sha256)); // bytes verify against the OFFER's (v1's) own hash — the gate that still protects the download
     }
 
     // ---- announcement hash cross-check (the connected server's http source vs its own announcement) -------------------

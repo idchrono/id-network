@@ -276,6 +276,65 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
+    public async Task Per_Platform_Source_Offer_Resolves_Per_Client_And_Downloads_The_Owned_Bytes()
+    {
+        // The plan #132 retention shape over the real /downloads layout: latest v2 (Newer) carries linux-x64 only, v1 (Middle) retains the android APK.
+        const string middle = "2098.12.31.235959"; // v1 — newer than Current, older than Newer
+        var linux = Payload();
+        var apk = new byte[1024];
+        new Random(7).NextBytes(apk);
+        var manifestBytes = System.Text.Encoding.UTF8.GetBytes(new DownloadsManifest
+        {
+            Latest = Newer,
+            Versions =
+            [
+                new DownloadVersionEntry { Version = Newer, Artifacts = [new DownloadArtifact { Platform = "linux-x64", File = "idnet-client-linux-x64", Sha256 = Sha(linux), Size = linux.LongLength }] },
+                new DownloadVersionEntry { Version = middle, Artifacts = [new DownloadArtifact { Platform = "android", File = "idnet-android.apk", Sha256 = Sha(apk), Size = apk.LongLength }] },
+            ],
+        }.ToJson());
+        using var server = new DownloadServer(p => p switch
+        {
+            "/downloads/manifest.json" => (200, manifestBytes),
+            _ when p == $"/downloads/{Newer}/idnet-client-linux-x64" => (200, linux),
+            _ when p == $"/downloads/{middle}/idnet-android.apk" => (200, apk),
+            _ => (404, null),
+        });
+
+        // Desktop (this RID): offered v2 — the newest release, as always.
+        var desktop = new UpdateService(Current) { RidProvider = () => "linux-x64", SourceProvider = () => server.BaseUrl };
+        await desktop.CheckAsync();
+        Assert.Equal(UpdateService.Status.UpdateAvailable, desktop.State);
+        Assert.Equal(Newer, desktop.Update!.Version);
+
+        // Android client (same shared selection + download pipeline the Droid app drives): offered the RETAINED v1 APK,
+        // not "silently up-to-date" behind a v2 that skipped its platform (plan #132).
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
+        try
+        {
+            var android = new UpdateService(Current) { RidProvider = () => "android", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            await android.CheckAsync();
+            Assert.Equal(UpdateService.Status.UpdateAvailable, android.State);
+            Assert.Equal(middle, android.Update!.Version); // the retained v1 entry is the android client's release
+            Assert.Equal($"{server.BaseUrl}{middle}/idnet-android.apk", android.Update.Url); // URL follows the OFFERED version's dir
+
+            var staged = await android.DownloadAsync();
+            try
+            {
+                Assert.True(staged is not null, $"download failed — state={android.State}, error={android.Error}");
+                Assert.Equal(apk, File.ReadAllBytes(staged!)); // bytes verified against the v1 entry's own sha256
+            }
+            finally
+            {
+                if (staged is not null && File.Exists(staged))
+                {
+                    File.Delete(staged);
+                }
+            }
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
     public async Task Auto_Update_On_Lands_From_A_Check_Unattended_To_The_Install_Seam()
     {
         var payload = Payload();

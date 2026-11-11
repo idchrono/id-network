@@ -142,6 +142,8 @@ internal static class DownloadsEndpoints
             }
             catch (PublishRejectedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
             catch (VersionAlreadyPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (VersionOlderThanPublishedException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // plan #132: the fresh publish is the newest stamp, never an older one
+            catch (NothingChangedToPublishException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // plan #132: identical bytes against the retained per-platform latest — nothing to publish
             catch (PublishInProgressException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
             catch (PublishStorageException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status500InternalServerError); } // the OS reason beats a bare 500 (permissions on the dl dir)
         });
