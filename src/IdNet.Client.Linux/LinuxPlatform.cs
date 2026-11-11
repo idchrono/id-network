@@ -362,7 +362,7 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         try { Routing.TeardownAppMode(); } catch (Exception ex) { AppLog.Warn($"app-mode teardown failed: {ex.Message} (cleanup-routing removes the leftovers)"); }
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); LeakGuard.Remove(); } // per-destination routes a killed run left behind (plan local-exit-node) + direct-doh provider routes (plan client-dns-modes) + leak-guard chains a killed guarded run left behind (plan leak-guard-desktop)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); LeakGuard.Remove(); } // per-destination routes a killed run left behind (plan local-exit-node) + dns-forwarding provider routes (plan client-dns-modes) + leak-guard chains a killed guarded run left behind (plan leak-guard-desktop)
 
     // ---- leak guard (plan leak-guard-desktop): the IDNETGUARD filter chain (v4+v6). Install throws with the failing
     // iptables command; Remove is the drain (also called by CleanupRouting); GuardInstalled is the cheap jump probe.

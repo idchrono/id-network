@@ -14,7 +14,7 @@
     "routeMode": "full",
     "transport": "udp",
     "dnsMode": "system",
-    "dohProviders": [
+    "dnsProviders": [
       "cloudflare",
       "google",
       "adguard"

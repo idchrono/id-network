@@ -4,8 +4,11 @@ title: System-DNS redirection on macOS (pf marker block)
 description: The pf twin of the Linux IDNETDNS chain — one rdr rule in a managed /etc/pf.conf block redirecting apps' loopback-bound DNS to the local resolver.
 tags: [core, macos, dns, pf]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-10-17T12:00:00Z }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
+  - id: plan-135-dns-forwarding
+    resource: https://github.com/idchrono/id-network/issues/135
+    title: 'DNS forwarding: mixed DoH + plain DNS forwarder list with a one-time rename migration'
   - id: impl
     resource: src/IdNet.Core/Net/PfDnsRedirect.cs
     title: Rule/block builders (pure data) + install/remove via pfctl
@@ -13,7 +16,12 @@ sources:
 
 # Purpose
 
-Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed ONLY for a session in the `direct-doh` [client DNS mode](client-dns-modes.md); removed on disconnect and by crash recovery (`cleanup-routing`). The resolver forwards nothing to :53 (DoH is 443), so no sender exclusion is needed and the rule works on every host — the old stub-host restriction died with the forwarding resolver. The macOS counterpart of [dns-redirect](dns-redirect.md).
+Make a macOS machine use the local resolver (`127.0.0.1:<port>`) for DNS without resolv.conf surgery — mDNSResponder regenerates that file on network churn, so the rule lives in `/etc/pf.conf` instead (survives it). Installed ONLY for a session in the `dns-forwarding` [client DNS mode](client-dns-modes.md); removed on disconnect and by crash recovery (`cleanup-routing`). With a DoH-only forwarder list the resolver forwards nothing to :53 (DoH is 443),
+so no sender exclusion is needed and the block is the plain one-rule rdr. A list with a PLAIN entry may dial a loopback
+:53 (a resolver on this machine): the rule then gains `from any port ! 53500:53515` — our plain transports bind their
+source port inside that fixed range (`PlainDnsClient`, width 16), so those queries leave the box instead of re-entering
+the redirection, while every ordinary client lookup (ephemeral source port) is still captured. Engine calls
+`SetupDnsRedirectWithPlainEscape` exactly when a plain entry is live (`PfDnsRedirectTests` pins both block shapes). The macOS counterpart of [dns-redirect](dns-redirect.md).
 
 # Design
 

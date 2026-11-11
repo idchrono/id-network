@@ -320,6 +320,53 @@ public sealed class DiagChecksLeakGuardTests
         Assert.Contains("snapshot", noState.Detail);
     }
 
+    [Fact] // plan dns-forwarding #135: drift is transport-aware — both rule kinds must stand for a mixed policy; an old install with only tcp/443 drifts
+    public void Parsers_Require_Plain_Forwarders_On_Both_Transports()
+    {
+        var plainPolicy = Policy("idnet0") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };
+        var output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
+        var both = LinuxChainOk.Replace("-A IDNETGUARD -j DROP",
+            "-A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1 -p udp --dport 5300 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1 -p tcp --dport 5300 -j ACCEPT\n-A IDNETGUARD -j DROP");
+        var ok = LinuxProbe.AssessGuard(both, output, plainPolicy);
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches, ok.Detail);
+
+        var tcp443Only = LinuxChainOk.Replace("-A IDNETGUARD -j DROP",
+            "-A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -j DROP"); // the pre-#135 install
+        var stale = LinuxProbe.AssessGuard(tcp443Only, output, plainPolicy);
+        Assert.True(stale.Installed);
+        Assert.False(stale.AllowListMatches);
+        Assert.Contains("plain 192.168.1.1/udp/5300", stale.Detail);
+        Assert.Contains("plain 192.168.1.1/tcp/5300", stale.Detail);
+
+        var macPolicy = Policy("utun4") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };
+        var block = PfLeakGuard.Block(macPolicy);
+        Assert.True(MacProbe.ParseGuard(block, pfEnabled: true, macPolicy).AllowListMatches);
+        var pfDrift = block.Replace("pass out quick proto { udp, tcp } from any to 192.168.1.1 port 5300 keep state\n", "");
+        var mv = MacProbe.ParseGuard(pfDrift, pfEnabled: true, macPolicy);
+        Assert.True(mv.Installed);
+        Assert.False(mv.AllowListMatches);
+        Assert.Contains("plain 192.168.1.1", mv.Detail);
+
+        Dictionary<string, string?> WinRules(bool withPlain) => new()
+        {
+            ["self"] = "Rule Name:  idnet-guard-self",
+            ["tunnel"] = "Rule Name:  idnet-guard-tunnel\nInterface Alias:  Ethernet 3",
+            ["mesh"] = "Rule Name:  idnet-guard-mesh",
+            ["server-tcp"] = "Rule Name:  idnet-guard-server-tcp\nRemote Addresses:  203.0.113.9",
+            ["server-udp"] = "Rule Name:  idnet-guard-server-udp",
+            ["doh"] = "Rule Name:  idnet-guard-doh",
+            ["lan"] = "Rule Name:  idnet-guard-lan\nRemote Addresses:  192.168.0.0/24",
+            ["plain-udp-192.168.1.1-5300"] = withPlain ? "Rule Name:  idnet-guard-plain-udp-192.168.1.1-5300" : null,
+            ["plain-tcp-192.168.1.1-5300"] = withPlain ? "Rule Name:  idnet-guard-plain-tcp-192.168.1.1-5300" : null,
+        };
+        const string blocked = "Current Profile: Domain\n  Firewall Policy:  BlockInbound,blockoutbound\n";
+        const string state = """{"FirewallPolicy":"BlockInbound,AllowOutbound"}""";
+        var winPolicy = Policy("Ethernet 3") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };
+        Assert.True(WinProbe.ParseGuard(blocked, WinRules(true), state, winPolicy).AllowListMatches);
+        Assert.False(WinProbe.ParseGuard(blocked, WinRules(false), state, winPolicy).AllowListMatches); // missing pair = drift
+    }
+
     [Fact] // plan dns-doh-failover-cache AC12: the provider-route union reaches the guard — exactly one DoH ACCEPT per address, both providers stay reachable under an armed guard
     public void Guard_Commands_Expose_Exactly_One_Accept_Per_Provider_Address()
     {

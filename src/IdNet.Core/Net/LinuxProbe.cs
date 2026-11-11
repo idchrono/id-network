@@ -265,6 +265,19 @@ public static class LinuxProbe
             }
         }
 
+        foreach (var (addr, port) in expected.PlainDnsAddresses ?? []) // plain DNS forwarders (plan dns-forwarding #135): BOTH transports must stand
+        {
+            if (!Allows($"-d {addr} -p udp --dport {port}"))
+            {
+                missing.Add($"plain {addr}/udp/{port}");
+            }
+
+            if (!Allows($"-d {addr} -p tcp --dport {port}"))
+            {
+                missing.Add($"plain {addr}/tcp/{port}");
+            }
+        }
+
         return missing.Count == 0
             ? (true, true, $"{lines.Count} rules, deny in force, allow-list matches")
             : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));

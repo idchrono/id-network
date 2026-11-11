@@ -389,7 +389,7 @@ public class StatsTests : IDisposable
         store.SetDnsSource(() => status);
         Assert.Null(store.Snapshot().Dns); // a session whose resolver is not running reports nothing either
 
-        status = new(15353, "doh", true, 42, 0, 7, 3, [], 9, "direct-doh", ["cloudflare"], [["9.9.9.9", "149.112.112.112"]], // the capture badge rides along too (plan exit-node-domain-capture)
+        status = new(15353, "doh", true, 42, 0, 7, 3, [], 9, "dns-forwarding", ["cloudflare"], [["9.9.9.9", "149.112.112.112"]], // the capture badge rides along too (plan exit-node-domain-capture)
             CacheHits: 7, StaleHits: 2, ProviderForwards: [5, 1]); // plan dns-doh-failover-cache: cache + per-provider counters ride the same source
         var snap = store.Snapshot(); // the verification indicators ride every snapshot (the SSE frame pushes them at 1 Hz)
         Assert.NotNull(snap.Dns);
@@ -397,8 +397,8 @@ public class StatsTests : IDisposable
         Assert.True(snap.Dns.RedirectInstalled);
         Assert.Equal(42, snap.Dns.ForwardedQueries);
         Assert.Equal(9, snap.Dns.CapturedDomainCount); // the UI's "captured domains N" needs no list fetch for it
-        Assert.Equal("direct-doh", snap.Dns.DnsMode);  // the session's effective mode rides along (plan dns-two-mode-unification)
-        Assert.Equal(["9.9.9.9", "149.112.112.112"], Assert.Single(snap.Dns.DohPinned!)); // per-provider pins, equal-length with the provider list
+        Assert.Equal("dns-forwarding", snap.Dns.DnsMode);  // the session's effective mode rides along (plan dns-two-mode-unification)
+        Assert.Equal(["9.9.9.9", "149.112.112.112"], Assert.Single(snap.Dns.DnsPinned!)); // per-provider pins, equal-length with the provider list
         Assert.Equal(7, snap.Dns.CacheHits); // the 1 Hz frame carries the forwarder's cache counters (plan dns-doh-failover-cache)
         Assert.Equal(2, snap.Dns.StaleHits);
         Assert.Equal([5, 1], snap.Dns.ProviderForwards);

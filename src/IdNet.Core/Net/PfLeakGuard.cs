@@ -170,6 +170,11 @@ public static class PfLeakGuard
             lines.Add($"pass out quick proto tcp from any to <{DohTable}> port 443 keep state");
         }
 
+        foreach (var (addr, port) in (policy.PlainDnsAddresses ?? []).Where(x => IsV4(x.Address) || (policy.IncludeIpv6 && IsV6(x.Address))).Distinct())
+        {
+            lines.Add($"pass out quick proto {{ udp, tcp }} from any to {addr} port {port} keep state"); // plain DNS forwarder (plan dns-forwarding #135): udp carries the query, tcp the truncated reply
+        }
+
         lines.Add("block drop out quick all"); // the implicit deny is the real enforcement; this line makes it explicit and grep-able
         lines.Add(MarkerEnd);
         return string.Join('\n', lines) + "\n";

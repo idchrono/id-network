@@ -62,6 +62,16 @@ public class LeakGuardWinTests : IDisposable
         Assert.DoesNotContain("-Direction Inbound", script); // the guard filters egress ONLY
     }
 
+    [Fact] // plan dns-forwarding #135: one rule PAIR (UDP + TCP, entry port) per plain forwarder
+    public void InstallScript_PlainForwarders_GetARulePairEach()
+    {
+        var script = Decode(WinLeakGuard.Encoded(WinLeakGuard.InstallScript(
+            Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300)] }, "idnet")));
+        Assert.Contains("-Name 'idnet-guard-plain-udp-192.168.1.1-5300' -DisplayName 'idnet leak guard: plain-udp-192.168.1.1-5300' -Direction Outbound -Action Allow -Protocol UDP -RemotePort 5300 -RemoteAddress '192.168.1.1'", script);
+        Assert.Contains("-Name 'idnet-guard-plain-tcp-192.168.1.1-5300' -DisplayName 'idnet leak guard: plain-tcp-192.168.1.1-5300' -Direction Outbound -Action Allow -Protocol TCP -RemotePort 5300 -RemoteAddress '192.168.1.1'", script);
+        Assert.Contains("-Name 'idnet-guard-doh' -DisplayName 'idnet leak guard: doh' -Direction Outbound -Action Allow -Protocol TCP -RemotePort 443 -RemoteAddress '185.12.64.1'", script); // DoH unchanged beside it
+    }
+
     [Fact]
     public void InstallScript_WithoutSessionOrAddresses_SkipsTheirRules()
     {

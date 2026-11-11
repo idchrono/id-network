@@ -16,7 +16,7 @@ public class DnsServerTests
     /// <summary>One-provider forwarder around a pre-built client (plan dns-doh-failover-cache): the factory hands
     /// out the scripted client; the forwarder (and through it the DnsServer) owns and disposes it.</summary>
     private static DnsForwarder Single(string url, DohClient client) =>
-        new([new DnsForwarder.Provider(url)], null, (u, pins, d) => client);
+        new([new DnsForwarder.Provider(url)], null, (p, d) => client);
 
     private static (InMemoryNetworkRegistry Reg, DnsServer Dns) StartFixture()
     {

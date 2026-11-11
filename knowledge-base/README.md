@@ -25,7 +25,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Coordination/  CoordinationServer.cs Registry.cs NetworkStore.cs ClientStore.cs ClientConfig.cs JoinLinks.cs TrafficLedger.cs ServerKeyStore.cs   # ServerKeyStore: <data>/server-key.json
   Crypto/        Crypto.cs Noise.cs CipherState.cs Identity.cs NoiseIK.cs Elligator2.cs
                  SessionKeys.cs SessionCipher.cs DatagramPlane.cs ReplayWindow.cs Tai64N.cs   # client ↔ server session layer (core/PROTOCOL.md)
-  Dns/           DnsServer.cs DohClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + DoH stack + the Android in-tunnel responder
+  Dns/           DnsServer.cs DnsForwarder.cs DnsForwarderGrammar.cs DohClient.cs PlainDnsClient.cs DohProviders.cs MeshDeviceDirectory.cs TunDnsResponder.cs   # zone resolver + mixed DoH/plain forwarder stack + the Android in-tunnel responder
   Mesh/          MeshNode.cs AccessControl.cs InboundSourcePolicy.cs TrafficStats.cs DataTransport.cs FlowKey.cs FragmentAffinity.cs   # FlowKey/FragmentAffinity: the per-flow app-gateway hook; InboundSourcePolicy: inbound source-IP anti-spoofing
   Net/           NetConfig.cs MacNetConfig.cs WinNetConfig.cs ExitNode.cs SocketMarking.cs
                  DnsRedirect.cs PfDnsRedirect.cs WinDnsOverride.cs WinResolverBind.cs PfNat.cs PfAppDirect.cs   # system-DNS redirection (Linux chain / macOS pf / Windows adapter override) + macOS exit NAT + the cleanup-only macOS app-direct pf marker pair

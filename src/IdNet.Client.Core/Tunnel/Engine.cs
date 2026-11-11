@@ -19,7 +19,7 @@ public enum TunnelState { Idle, Connecting, Connected }
 /// <summary>Everything needed to join a mesh, resolved from a profile (or a one-time config): the same inputs the
 /// CLI's <c>up</c> takes. <see cref="ServerPub"/> (the server's 32-byte static public key — the control session's handshake
 /// key, plan per-client-keys) is raw bytes; hex parsing/validation happens at the profile/API layer.
-/// <see cref="DnsMode"/> decides where THIS client's foreign-name lookups go (plan dns-two-mode-unification: direct-doh
+/// <see cref="DnsMode"/> decides where THIS client's foreign-name lookups go (plan dns-two-mode-unification: dns-forwarding
 /// | system, default system — don't touch system DNS unless the user opted into DoH).
 /// <see cref="ClientDnsMode.System"/> (plan client-dns-system-mode) leaves system DNS entirely alone: no pin, no redirect.
 /// Every plane rides the per-client session keys (plan per-client-keys) — nothing here can turn sealing off.</summary>
@@ -154,9 +154,11 @@ public sealed class Engine
     /// under <c>_dnsGate</c>.</summary>
     internal sealed class DohProviderState(string url, string host)
     {
-        public string Url { get; } = url;
-        public string Host { get; } = host;
+        public string Url { get; } = url;       // DoH: the resolved endpoint URL; plain (plan dns-forwarding #135): the entry text, e.g. "192.168.1.1:5300"
+        public string Host { get; } = host;     // DoH: the provider hostname (re-pin re-resolves THIS); plain: same as Url — never resolved
         public IPAddress[] Pins = [];
+        public bool IsPlain;                    // plan dns-forwarding #135: a numeric IPv4[:port] entry — pins are its own address, no hostname anywhere
+        public IPEndPoint? PlainEndpoint;
     }
 
     private readonly object _gate = new();
@@ -393,10 +395,33 @@ public sealed class Engine
     /// exists, which is why the guard arms before the dial without it and refreshes at Connected (plan leak-guard-desktop).
     /// Null while idle.</summary>
     internal string? TunInterfaceName => _session?.Tun.Name;
-    /// <summary>The live session's pinned DoH provider addresses in numeric form (direct-doh DNS egress) — the guard's
-    /// exemption table needs them or DNS silently dies under the block (plan leak-guard-desktop). Empty while idle or on
+    /// <summary>The live session's provider addresses in numeric form (dns-forwarding DNS egress) — the guard's exemption
+    /// table needs them or DNS silently dies under the block (plan leak-guard-desktop): the pinned DoH addresses via the
+    /// route table (route platforms; the socket-mark escape covers Linux dials but not the guard's block) UNIONED with the
+    /// plain forwarders' own addresses (plan dns-forwarding #135 — numeric entries have no route-table footprint). Empty
+    /// while idle or on gateway-served DNS.</summary>
+    internal IReadOnlyList<string> DohProviderAddresses
+    {
+        get
+        {
+            var s = _session;
+            if (s is null)
+            {
+                return [];
+            }
+
+            var viaRoutes = s.ProviderRoutes is { } routes ? routes.Applied.Select(a => a.ToString()) : [];
+            var plain = (s.DohProviders ?? []).Where(ps => ps.IsPlain).Select(ps => ps.PlainEndpoint!.Address.ToString());
+            return [.. viaRoutes.Union(plain)];
+        }
+    }
+
+    /// <summary>The live session's plain DNS forwarders as (numeric address, port) pairs (plan dns-forwarding #135) — the
+    /// leak guard exempts each with a udp+tcp rule pair; DoH pins keep the tcp/443 exemption. Empty while idle or on
     /// gateway-served DNS.</summary>
-    internal IReadOnlyList<string> DohProviderAddresses => _session?.ProviderRoutes is { } routes ? [.. routes.Applied.Select(a => a.ToString())] : [];
+    internal IReadOnlyList<(string Address, int Port)> PlainDnsEntries => _session?.DohProviders is { } ps
+        ? [.. ps.Where(x => x.IsPlain).Select(x => (x.PlainEndpoint!.Address.ToString(), x.PlainEndpoint.Port))]
+        : [];
     public string? ServerVersion => _session?.Node.ServerVersion;
     /// <summary>The live session's client-artifact announcement (plan client-auto-update): null when idle or the server publishes none.</summary>
     public UpdateAnnouncement? Update => _session?.Node.Update;
@@ -453,15 +478,15 @@ public sealed class Engine
         int MappedNames, IReadOnlyList<IpDomainMap.Observation> Recent,
         int CapturedDomainCount,
         // Client DNS egress (plan dns-two-mode-unification, widened by dns-doh-failover-cache): the session's EFFECTIVE
-        // mode ("direct-doh" | "system" — a degraded session reports system), the live ordered provider endpoints and their
+        // mode ("dns-forwarding" | "system" — a degraded session reports system), the live ordered provider endpoints and their
         // per-provider pinned addresses (equal-length, same order), and the forwarder's aggregated error-only stats.
-        string DnsMode = ClientDnsModes.System, IReadOnlyList<string>? DohProviders = null, IReadOnlyList<IReadOnlyList<string>>? DohPinned = null, DohStats? DoH = null,
+        string DnsMode = ClientDnsModes.System, IReadOnlyList<string>? DnsProviders = null, IReadOnlyList<IReadOnlyList<string>>? DnsPinned = null, DohStats? DoH = null,
         // Observation health (plan windows-exit-rules-dns-observation): whether resolved names are actually reaching the
         // per-domain exit rules, and — when they are not while rules want them — the very reason the one-per-apply
         // "exit-rules inert" log line quoted. Both optional + defaulted, so the wire shape only ever grows.
         bool ObservationActive = false, string? ObservationInertReason = null,
         // Cache/breaker counters (plan dns-doh-failover-cache): forwarder-level hits and the per-provider forward counts
-        // aligned index-for-index with DohProviders; null outside a DoH session (the frame only ever grows).
+        // aligned index-for-index with DnsProviders; null outside a forwarding session (the frame only ever grows).
         long? CacheHits = null, long? StaleHits = null, IReadOnlyList<long>? ProviderForwards = null);
 
     /// <summary>The live DNS-observation status (null when idle or the resolver is not running) — feeds the 1 Hz stats
@@ -493,8 +518,8 @@ public sealed class Engine
                 Recent: s.Domains?.Recent ?? [],
                 CapturedDomainCount: s.Domains?.CaptureCount ?? 0, // the capture badge (plan exit-node-domain-capture) — no list fetch needed for it
                 DnsMode: s.DnsMode.ToWire(),
-                DohProviders: s.DnsMode.IsDoh() ? (s.DohProviders ?? []).Select(ps => ps.Url).ToList() : null,
-                DohPinned: !s.DnsMode.IsDoh() ? [] : (s.DohProviders ?? []).Select(ps => (IReadOnlyList<string>)ps.Pins.Select(ip => ip.ToString()).ToList()).ToList(),
+                DnsProviders: s.DnsMode.IsForwarding() ? (s.DohProviders ?? []).Select(ps => ps.Url).ToList() : null,
+                DnsPinned: !s.DnsMode.IsForwarding() ? [] : (s.DohProviders ?? []).Select(ps => (IReadOnlyList<string>)ps.Pins.Select(ip => ip.ToString()).ToList()).ToList(),
                 DoH: s.DnsKind == ResolverKind.Doh ? s.Forwarder?.Stats : null,
                 // A DoH resolver behind a LIVE redirection IS observation; a zone-only resolver (nothing to forward to) or
                 // a missing redirection is not. The reason is the one this apply's "exit-rules inert" line quoted — null
@@ -673,7 +698,7 @@ public sealed class Engine
         // system exactly like an exit-node session's, and the pre-resolution below never runs for it.
         var dnsMode = p.ExitNode || p.MeshOnly ? ClientDnsMode.System : p.DnsMode;
         List<DohProviderState>? dohProviders = null;
-        if (dnsMode.IsDoh()) // system pins nothing
+        if (dnsMode.IsForwarding()) // system pins nothing
         {
             // Plan dns-doh-failover-cache: pre-resolve EVERY configured provider's host before anything else; a host
             // that fails is DROPPED from the live list (one dead provider must not sink the session), and only an empty
@@ -682,10 +707,25 @@ public sealed class Engine
             dohProviders = [];
             foreach (var entry in entries)
             {
+                if (DnsForwarderGrammar.TryParseEntry(entry, out var entryKind, out var plainEp) && entryKind == DnsEntryKind.Plain)
+                {
+                    // A plain forwarder (plan dns-forwarding #135): dialed by number — NO hostname resolution anywhere on
+                    // this path (that is the whole point), its pins are its own address, and the re-pin loop skips it.
+                    if (dohProviders.Any(ps => ps.IsPlain && ps.PlainEndpoint!.Equals(plainEp)))
+                    {
+                        continue; // duplicates collapse to the first occurrence — the forwarder order stays meaningful
+                    }
+
+                    var plainText = entry.Trim(); // the entry's own text is its display name — the frame lists what the user configured
+                    dohProviders.Add(new DohProviderState(plainText, plainText) { IsPlain = true, PlainEndpoint = plainEp, Pins = [plainEp.Address] });
+                    AppLog.Info($"dns: {dnsMode.ToWire()} — plain DNS forwarder {plainText} goes out directly (no hostname, no re-pin)");
+                    continue;
+                }
+
                 var url = DohProviders.Resolve(entry);
                 if (url is null)
                 {
-                    AppLog.Warn($"dns: unknown DoH provider '{entry}' — dropped from this session's provider list");
+                    AppLog.Warn($"dns: {DnsForwarderGrammar.Error(entry)} — dropped from this session's provider list");
                     continue;
                 }
 
@@ -956,7 +996,7 @@ public sealed class Engine
     /// <summary>(Re)builds the session's local DNS resolver and its system-DNS redirection — desired state, not steps. The
     /// matrix (plan dns-two-mode-unification):
     /// <list type="bullet">
-    /// <item><b>direct-doh</b> (full-tunnel sessions with a pinned provider): a <see cref="DnsServer.ForwardMode.Doh"/>
+    /// <item><b>dns-forwarding</b> (full-tunnel sessions with a pinned provider): a <see cref="DnsServer.ForwardMode.Doh"/>
     /// resolver with NO plain upstreams — a provider failure is SERVFAIL, never a plaintext fallback — and the platform
     /// redirection installed unconditionally, so :53 never enters the TUN. When the exit-routing policy wishes observation,
     /// its answers also feed <c>s.Domains</c> (decision 4).</item>
@@ -1013,7 +1053,7 @@ public sealed class Engine
         var wished = s.Params.RulesApply && ExitRouting is { WantsObservation: true };
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
-        var useDoh = !s.Params.ExitNode && !s.Params.MeshOnly && s.DnsMode.IsDoh() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
+        var useDoh = !s.Params.ExitNode && !s.Params.MeshOnly && s.DnsMode.IsForwarding() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
         var kind = useDoh ? ResolverKind.Doh : ResolverKind.ZoneOnly;
         var observeOnly = observe && ExitRouting is { RuleCount: 0 }; // capture mode: recording names, none of them steers anything yet
         var wantRedirect = kind != ResolverKind.ZoneOnly;
@@ -1040,7 +1080,7 @@ public sealed class Engine
             return false; // nothing to do — except a redirection that still needs installing or retrying after an earlier failure
         }
 
-        // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (direct-doh), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
+        // Windows' system-DNS redirection is an ADAPTER DNS override — and an interface's DNS server list has no per-server port: apps always ask <server>:53. So whenever the override will be live (dns-forwarding), this resolver must sit at loopback:53 (the elevated client binds it; a busy port fails the build below — a doh session then degrades to system). Every other platform keeps LocalDnsPort. A test-set DnsBindPort wins so the suite never needs port 53.
         var overridePort = OperatingSystem.IsWindows() && wantRedirect && DnsBindPort == LocalDnsPort;
         var dnsPort = overridePort ? WinDnsOverride.OverridePort : DnsBindPort;
         // Loopback :53 is commonly squatted (ICS svchost on 0.0.0.0:53, Win11's dnscache stub on 127.0.0.53:53) — plan
@@ -1081,13 +1121,16 @@ public sealed class Engine
                 if (kind == ResolverKind.Doh)
                 {
                     // Plan dns-two-mode-unification + dns-doh-failover-cache: foreign names through the shared
-                    // forwarder (cache + breaker; one provider this task, an ordered list from 05) — direct-doh escapes the
+                    // forwarder (cache + breaker; one provider this task, an ordered list from 05) — dns-forwarding escapes the
                     // full tunnel (Linux: SO_MARK; macOS/Windows: the provider host routes installed at routing setup).
                     // ForwardQueryAsync has nothing to fall back to: a whole-list failure is SERVFAIL, never plaintext :53 on the WAN.
                     Action<string> dohDiag = m => AppLog.Debug($"[dns] {m}");
                     forwarder = new DnsForwarder(
-                        s.DohProviders!.Select(ps => new DnsForwarder.Provider(ps.Url, ps.Pins)).ToList(), dohDiag,
-                        DohClientFactory is { } f ? (url, pins, d) => f(url, pins ?? [], d) : null);
+                        s.DohProviders!.Select(ps => new DnsForwarder.Provider(ps.Url, ps.Pins, ps.PlainEndpoint)).ToList(), dohDiag,
+                        DohClientFactory is { } f ? (p, d) => p.Endpoint is { } ep
+                            ? new PlainDnsClient(ep, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), d) // plain slot (plan dns-forwarding #135) — task 08 builds these states
+                            : f(p.Entry, p.Pins ?? [], d)
+                            : null);
                     try
                     {
                         dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), DnsServer.ForwardMode.Doh, forwarder: forwarder, bind: dnsBind,
@@ -1140,7 +1183,14 @@ public sealed class Engine
             {
                 try
                 {
-                    _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
+                    if (s.DohProviders?.Any(ps => ps.IsPlain) == true)
+                    {
+                        _platform.SetupDnsRedirectWithPlainEscape(liveDns.Port, s.DnsBindAddress); // mixed list (plan dns-forwarding #135): macOS excludes our plain dials' source range from the rdr
+                    }
+                    else
+                    {
+                        _platform.SetupDnsRedirect(liveDns.Port, s.DnsBindAddress);
+                    }
                     s.DnsRedirectInstalled = true;
                     AppLog.Info(attempt > 1 ? $"dns: system DNS redirection installed on retry (attempt {attempt}) — an earlier attempt failed" : $"dns: system DNS redirected through the local DoH resolver ({s.DnsMode.ToWire()})");
                 }
@@ -1168,7 +1218,7 @@ public sealed class Engine
         }
         else if (!wantRedirect)
         {
-            RemoveRedirect(s, "dns: system DNS redirection removed (direct-doh is not active)");
+            RemoveRedirect(s, "dns: system DNS redirection removed (dns-forwarding is not active)");
         }
 
         NoteObservationInert(s, rulesInert, inertReason);
@@ -1216,7 +1266,7 @@ public sealed class Engine
     /// their IPs back to the local-exit router) and asks the caller to re-run the matrix. Caller holds <c>_dnsGate</c>.</summary>
     private bool DegradeToSystem(Session s, string why)
     {
-        if (!s.DnsMode.IsDoh())
+        if (!s.DnsMode.IsForwarding())
         {
             return false; // system: nothing to degrade from
         }
@@ -1240,7 +1290,7 @@ public sealed class Engine
         while (!ct.IsCancellationRequested)
         {
             try { await Task.Delay(DohRepinInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
-            if (!s.DnsMode.IsDoh())
+            if (!s.DnsMode.IsForwarding())
             {
                 return; // degraded — nothing pinned any more
             }
@@ -1256,6 +1306,11 @@ public sealed class Engine
             // another provider's working one.
             foreach (var ps in providers.ToArray())
             {
+                if (ps.IsPlain)
+                {
+                    continue; // plan dns-forwarding #135: a plain entry's pin IS its endpoint — there is no host to re-resolve and nothing to re-dial
+                }
+
                 IReadOnlyList<IPAddress>? fresh = null;
                 var own = fwd.ProviderClient(ps.Url);
                 if (own is not null)
@@ -1298,7 +1353,7 @@ public sealed class Engine
     {
         lock (_dnsGate)
         {
-            if (s.Cts.IsCancellationRequested || !s.DnsMode.IsDoh() || pins.Count == 0)
+            if (s.Cts.IsCancellationRequested || !s.DnsMode.IsForwarding() || pins.Count == 0)
             {
                 return;
             }
@@ -1462,10 +1517,10 @@ public sealed class Engine
                     }
 
                     // Plan dns-two-mode-unification (decision 7): the DoH provider routes — created BEFORE the local-exit
-                    // router so its exclusion set is live from its first apply. Direct-doh needs host routes only where the
+                    // router so its exclusion set is live from its first apply. Dns-forwarding needs host routes only where the
                     // socket cannot escape by itself (macOS/Windows); Linux needs none (SO_MARK). Installed here — after
                     // routing setup, before the resolver goes live.
-                    if (s.DnsMode == ClientDnsMode.DirectDoh && s.DohProviders is { Count: > 0 } provs && !SocketMarkEscapes)
+                    if (s.DnsMode == ClientDnsMode.DnsForwarding && s.DohProviders is { Count: > 0 } provs && !SocketMarkEscapes)
                     {
                         // One route owner covering EVERY provider host for now (07 turns this into per-provider
                         // instances; the leak-guard union already sees the same set).
@@ -1504,7 +1559,7 @@ public sealed class Engine
             s.DnsRoutingReady = true; // plan client-dns-modes: routing + provider routes exist — the doh resolver and its redirection may go live now
 
             EnsureLocalDns(s);
-            if (s.DnsMode.IsDoh()) // plan mesh-only-mode: a mesh-only session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
+            if (s.DnsMode.IsForwarding()) // plan mesh-only-mode: a mesh-only session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
             {
                 _ = Task.Run(() => RepinLoopAsync(s, ct)); // decision 2: periodic provider re-pin over DoH (ends with the session or a degrade)
             }

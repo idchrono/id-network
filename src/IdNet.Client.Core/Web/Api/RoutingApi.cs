@@ -44,8 +44,8 @@ internal static class RoutingApi
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
             routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | mesh for the next connect — a keyless file reads as full
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
-            dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system) — a pre-move file reads as system (default)
-            dohProviders = app.Routing.DohProviders, // ordered provider chain (plan dns-doh-failover-cache) — never-configured reads as cloudflare, google, adguard
+            dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system) — a pre-move file reads as system (default)
+            dnsProviders = app.Routing.DnsProviders, // ordered forwarder chain (plan dns-doh-failover-cache, renamed by dns-forwarding #135) — never-configured reads as cloudflare, google, adguard
             exitNodes = new
             {
                 @default = app.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain
@@ -190,12 +190,12 @@ internal static class RoutingApi
                     }
                 }
 
-                // DNS egress (plan client-dns-modes, widened by dns-doh-failover-cache): present sets, absent keeps — validated
-                // like the blocks above (unknown mode / unresolvable provider = 400, nothing saved). The RETIRED scalar key
-                // `dohProvider` is refused by name (deliberate deviation from ignore-unknown-keys: it tells an old client its
-                // key died, instead of silently doing nothing).
+                // DNS egress (plan client-dns-modes, widened by dns-doh-failover-cache, renamed by dns-forwarding #135):
+                // present sets, absent keeps — validated like the blocks above (unknown mode / unresolvable entry = 400,
+                // nothing saved). The RETIRED keys `dohProvider` and `dohProviders` are refused by name (deliberate
+                // deviation from ignore-unknown-keys: it tells an old client its key died, instead of silently doing nothing).
                 string? dnsMode = null;
-                IReadOnlyList<string>? dohProviders = null;
+                IReadOnlyList<string>? dnsProviders = null;
                 if (body.TryGetPropertyValue("dnsMode", out var dm) && dm is not null)
                 {
                     dnsMode = dm.GetValue<string>();
@@ -203,21 +203,26 @@ internal static class RoutingApi
 
                 if (body.ContainsKey("dohProvider"))
                 {
-                    return ApiResponse.Err("dohProvider is retired — send dohProviders, an ordered array of provider names or https URLs", ApiStatus.BadRequest);
+                    return ApiResponse.Err("dohProvider is retired — send dnsProviders, an ordered array of DNS server addresses, provider names or https URLs", ApiStatus.BadRequest);
                 }
 
-                if (body.TryGetPropertyValue("dohProviders", out var dps) && dps is not null)
+                if (body.ContainsKey("dohProviders"))
                 {
-                    if (DohListError(dps) is { } psErr)
+                    return ApiResponse.Err("dohProviders is retired — send dnsProviders, an ordered array of DNS server addresses, provider names or https URLs", ApiStatus.BadRequest);
+                }
+
+                if (body.TryGetPropertyValue("dnsProviders", out var dps) && dps is not null)
+                {
+                    if (DnsListError(dps) is { } psErr)
                     {
                         return ApiResponse.Err(psErr, ApiStatus.BadRequest);
                     }
 
-                    dohProviders = DohList(dps);
+                    dnsProviders = DnsList(dps);
                 }
 
-                if ((dnsMode is not null || dohProviders is not null)
-                    && app.Routing.SetDns(dnsMode, dohProviders) is { } derr)
+                if ((dnsMode is not null || dnsProviders is not null)
+                    && app.Routing.SetDns(dnsMode, dnsProviders) is { } derr)
                 {
                     return ApiResponse.Err(derr, ApiStatus.BadRequest);
                 }
@@ -384,28 +389,28 @@ internal static class RoutingApi
         }
     }
 
-    /// <summary>Shape check of a present <c>dohProviders</c> node (plan dns-doh-failover-cache): an array of strings
-    /// passes (an empty array is legal — no providers); any other shape returns the 400 message naming the path/index.
-    /// Values themselves are validated by <c>RoutingSettings.SetDns</c> — one place, one message.</summary>
-    private static string? DohListError(JsonNode node)
+    /// <summary>Shape check of a present <c>dnsProviders</c> node (plan dns-doh-failover-cache, renamed by dns-forwarding #135):
+    /// an array of strings passes (an empty array is legal — no entries); any other shape returns the 400 message naming the
+    /// path/index. Values themselves are validated by <c>RoutingSettings.SetDns</c> — one place, one message.</summary>
+    private static string? DnsListError(JsonNode node)
     {
         if (node is not JsonArray array)
         {
-            return "dohProviders must be an array of provider names or https URLs";
+            return "dnsProviders must be an array of DNS server addresses, provider names or https URLs";
         }
 
         for (var i = 0; i < array.Count; i++)
         {
             if (array[i] is null || array[i]!.GetValueKind() != JsonValueKind.String)
             {
-                return $"dohProviders[{i}] must be a provider name or https URL string";
+                return $"dnsProviders[{i}] must be a DNS server address, provider name or https URL string";
             }
         }
 
         return null;
     }
 
-    private static List<string> DohList(JsonNode node) => [.. ((JsonArray)node).Select(n => n!.GetValue<string>())];
+    private static List<string> DnsList(JsonNode node) => [.. ((JsonArray)node).Select(n => n!.GetValue<string>())];
 
     /// <summary>Shape check of a present <c>domainOff</c>/<c>appOff</c> node (plan static-exit-node-groups): an array of strings passes;
     /// any other shape (non-array, null element, non-string element) returns the 400 message naming the path.</summary>

@@ -13,7 +13,7 @@
 //   SetupFullTunnel      → already baked at establish: default route minus local subnets as disallowed routes, decided
 //                          up-front from AnnounceConnect (full tunnel = !ExitNode && !MeshOnly, Engine's own formula).
 //   Protect              → SocketProtector → MeshNode.Options.ProtectSocket (new OS-neutral hook on IClientPlatform).
-//   Install/RemoveDns    → SetupDnsRedirect/TeardownDnsRedirect: direct-doh is answered ON THE TUNNEL FD by
+//   Install/RemoveDns    → SetupDnsRedirect/TeardownDnsRedirect: dns-forwarding is answered ON THE TUNNEL FD by
 //                          TunDnsResponder exactly like the service does (AddDnsServer("127.0.0.1") baked at
 //                          establish); the platform-side "redirect" is therefore just bookkeeping once established.
 //   self-test watchdog   → mirrors StartTunSelfTest (30 s cadence, 3 s probe, two strikes) INSIDE this class; two
@@ -59,8 +59,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     private AndroidTun? _tun;               // current inner device behind the probe wrapper (responder writes land here)
     private TunSelfTest? _probe;            // attached/swapped into _deferred while a session lives
     private IPAddress? _establishedIp;      // address baked into the CURRENT interface generation (reassignment baseline)
-    private IPAddress? _dnsCarrier;         // address direct-doh pointed the resolver at (loopback, or a carrier IP on loopback-rejecting devices)
-    private volatile TunDnsResponder? _dns; // direct-doh responder answering on the tunnel fd (only when mode=doh at establish)
+    private IPAddress? _dnsCarrier;         // address dns-forwarding pointed the resolver at (loopback, or a carrier IP on loopback-rejecting devices)
+    private volatile TunDnsResponder? _dns; // dns-forwarding responder answering on the tunnel fd (only when mode=doh at establish)
     private bool _dnsRedirectInstalled;     // bookkeeping for Setup/TeardownDnsRedirect as Engine sees them
     private CancellationTokenSource? _selfTestCts;
     private bool _guardArmed;               // leak guard intent (plan android-leak-guard): Install → true, Remove → false; gates the stub and its resurrection
@@ -103,7 +103,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
         catch (Exception ex) { AppLog.Warn($"app groups unreadable ({ex.GetType().Name}: {ex.Message}) — treating the tunnel as unrestricted"); return default; }
     }
 
-    /// <summary>Where the direct-doh resolver gets its mesh directory. The responder answers ON THIS platform's fd but
+    /// <summary>Where the dns-forwarding resolver gets its mesh directory. The responder answers ON THIS platform's fd but
     /// the peer list belongs to Engine's node — AppHost wires the live closure over the engine's peers + own identity.
     /// Null falls back to a peers-only-empty directory (zone resolution dead, DoH still fine).</summary>
     public Func<MeshDeviceDirectory>? DeviceDirectoryFactory { get; set; }
@@ -224,7 +224,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
                 try { builder.ExcludeRoute(new IpPrefix(Java.Net.InetAddress.GetByAddress(IPAddress.Parse(cidr.Split('/')[0]).GetAddressBytes()), (short)(cidr.Contains('/') ? int.Parse(cidr.Split('/')[1]) : 32))); }
                 catch (Exception ex) { AppLog.Warn($"skipping local subnet {cidr}: {ex.Message}"); }
 
-        // direct-doh (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
+        // dns-forwarding (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
         // pointed at 127.0.0.1 and answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
         // providers pinned NOW (after Establish the system resolver IS us — resolving through it would recurse). System
         // mode touches nothing. Engine forces both exit-node and mesh-only sessions to system DNS itself.
@@ -235,15 +235,26 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
         // DohClient protects its own sockets (protect() before connect = direct egress).
         TunDnsResponder? dns = null;
         IPAddress? carrier = null; // which address the resolver was actually pointed at (null = loopback or no doh)
-        if (!p.MeshOnly && !p.ExitNode && p.DnsMode.IsDoh())
+        if (!p.MeshOnly && !p.ExitNode && p.DnsMode.IsForwarding())
         {
-            var urls = new List<string>();
+            // Plan dns-forwarding #135: the list is MIXED — a plain IPv4[:port] entry is dialed by number on its own
+            // protected socket and NEVER pre-resolved (there is no hostname anywhere on that path); DoH presets/URLs keep
+            // the pre-resolution + pin-map shape above.
+            var providers = new List<DnsForwarder.Provider>();
             var hostPins = new Dictionary<string, IReadOnlyList<IPAddress>>();
             foreach (var entry in p.DohProviders is { Count: > 0 } pl ? pl : [DohProviders.DefaultPreset])
             {
+                if (DnsForwarderGrammar.TryParseEntry(entry, out var entryKind, out var plainEp) && entryKind == DnsEntryKind.Plain)
+                {
+                    if (providers.Any(x => x.IsPlain && x.Endpoint!.Equals(plainEp))) { continue; } // duplicates collapse to the first occurrence
+                    providers.Add(new DnsForwarder.Provider(entry.Trim(), [plainEp!.Address], plainEp));
+                    AppLog.Info($"dns: plain DNS forwarder {entry.Trim()} dialed directly on protected sockets (no resolution, no pin map)");
+                    continue;
+                }
+
                 var url = DohProviders.Resolve(entry);
-                if (url is null) { AppLog.Warn($"doh: unknown provider '{entry}' — skipped"); continue; }
-                if (urls.Contains(url)) { continue; } // duplicates collapse to the first occurrence
+                if (url is null) { AppLog.Warn($"dns: {DnsForwarderGrammar.Error(entry)} — skipped"); continue; }
+                if (providers.Any(x => x.Entry == url)) { continue; } // duplicates collapse to the first occurrence
 
                 var host = new Uri(url).Host;
                 IReadOnlyList<IPAddress> pinnedIps = [];
@@ -255,13 +266,13 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
                 }
                 catch (Exception ex) { AppLog.Warn($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
 
-                urls.Add(url);
+                providers.Add(new DnsForwarder.Provider(url, pinnedIps));
                 hostPins[host] = pinnedIps;
             }
 
-            if (urls.Count == 0)
+            if (providers.Count == 0)
             {
-                AppLog.Warn("doh: no DoH provider survived configuration — the session keeps system DNS (no resolver redirection)");
+                AppLog.Warn("dns: no forwarder survived configuration — the session keeps system DNS (no resolver redirection)");
             }
             else
             {
@@ -284,16 +295,18 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
                     // the kernel's local table delivers those in-kernel and they never reach tun (verified on this device).
                     var carrierIp = CarrierAddress(ip, prefix);
                     if (Try($"resolver {carrierIp} (unowned overlay IP carries the resolver)", () => builder.AddDnsServer($"{carrierIp}"))) carrier = carrierIp;
-                    else AppLog.Error("dns carrier: no usable DNS pointing on this device — direct-doh session will have no system resolver");
+                    else AppLog.Error("dns carrier: no usable DNS pointing on this device — dns-forwarding session will have no system resolver");
                 }
 
                 // The shared forwarder (plan dns-doh-failover-cache): the whole ordered provider list, each provider's egress
                 // through its OWN protected-socket client; the responder answers every provider host from the pin map.
                 var forwarder = new DnsForwarder(
-                    urls.Select(u => new DnsForwarder.Provider(u, hostPins[new Uri(u).Host])).ToList(),
-                    m => AppLog.Debug($"[doh] {m}"),
-                    (url, pins, d) => new DohClient(url, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
-                        d, protectSocket: ProtectSocket, pinnedAddresses: pins));
+                    providers,
+                    m => AppLog.Debug($"[dns] {m}"),
+                    (p2, d) => p2.Endpoint is { } ep // BOTH transports leave through protected sockets — plain UDP/TCP included (plan dns-forwarding #135)
+                        ? new PlainDnsClient(ep, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false, d, protectSocket: ProtectSocket)
+                        : new DohClient(p2.Entry, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
+                            d, protectSocket: ProtectSocket, pinnedAddresses: p2.Pins));
                 dns = new TunDnsResponder(
                     DeviceDirectoryFactory?.Invoke() ?? new MeshDeviceDirectory(() => []),
                     forwarder,
@@ -335,7 +348,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
         var swTun = System.Diagnostics.Stopwatch.StartNew();
         var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
-        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " mesh-only")}{(dns is not null ? " direct-doh" : "")})");
+        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " mesh-only")}{(dns is not null ? " dns-forwarding" : "")})");
 
         AndroidTun tun = null!; // declared first so the gone-hook closure below can name it
         tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)),
@@ -395,12 +408,12 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     // ---- DNS modes -------------------------------------------------------------------------------------------------
 
-    /// <summary>direct-doh install point as Engine sees it: on Android the resolver was ALREADY pointed at 127.0.0.1 and
+    /// <summary>dns-forwarding install point as Engine sees it: on Android the resolver was ALREADY pointed at 127.0.0.1 and
     /// answered on the tunnel fd when the mode was baked at establish, so this confirms bookkeeping (and would throw if a
     /// responder we were promised is missing — e.g. establish ran in system mode). Never needs the loopback port.</summary>
     public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null)
     {
-        if (_dns is null) throw new InvalidOperationException("no on-fd DNS responder exists — this session's interface was established without direct-doh");
+        if (_dns is null) throw new InvalidOperationException("no on-fd DNS responder exists — this session's interface was established without dns-forwarding");
         _dnsRedirectInstalled = true;
         AppLog.Info($"dns redirect installed: the phone's resolver points at {_dnsCarrier} and TunDnsResponder answers it on the tunnel fd (engine resolver on :{localPort} stays unpointed)");
     }

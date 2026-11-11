@@ -39,6 +39,8 @@ import {
   wireApps,
   wireOffList,
   wireRules,
+  dnsEntryTransport,
+  validateDnsEntry,
 } from "../utils";
 import { fmtBytes } from "@idnet/ui";
 
@@ -548,5 +550,45 @@ describe("gatewayStatusLine", () => {
     expect(line).toBe("routing via 3f7c1e8a9b2d… (?)");
     expect(line).not.toContain(gone64); // the hero/status lines never emit the 64-char token
     expect(gatewayStatusLine({ activeGateway: "gone", gateways })).toBe("routing via gone… (?)"); // short unknown ids get the same form
+  });
+});
+
+// ---- validateDnsEntry (plan dns-forwarding #135) ------------------------------------------------
+// The mirror of IdNet.Core/Dns/DnsForwarderGrammar — the rejection string must stay the server's 400
+// wording VERBATIM (the same string C# DnsForwarderGrammar.Error produces; kept in sync by this pin).
+const GRAMMAR_400 = (entry: string) =>
+  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)`;
+
+describe("validateDnsEntry (plan dns-forwarding #135)", () => {
+  it("accepts presets (any case), https URLs and IPv4[:port] entries", () => {
+    for (const ok of ["cloudflare", "Google", "ADGUARD", "https://dns.example/dns-query", "192.168.1.1", "192.168.1.1:5300", "8.8.8.8:53"]) {
+      expect(validateDnsEntry(ok)).toBeNull();
+    }
+    expect(validateDnsEntry("   ")).toBeNull(); // empty means nothing entered, not invalid
+  });
+
+  it("rejects hostnames and loopback with the server's 400 wording verbatim", () => {
+    expect(validateDnsEntry("dns.example.com")).toBe(GRAMMAR_400("dns.example.com"));
+    expect(validateDnsEntry("127.0.0.1")).toBe(GRAMMAR_400("127.0.0.1"));
+    expect(validateDnsEntry("127.0.0.1:5353")).toBe(GRAMMAR_400("127.0.0.1:5353"));
+    expect(validateDnsEntry("0.0.0.0")).toBe(GRAMMAR_400("0.0.0.0"));
+    expect(validateDnsEntry("10.1")).toBe(GRAMMAR_400("10.1")); // no abbreviated addresses
+    expect(validateDnsEntry("1.2.3.4:0")).toBe(GRAMMAR_400("1.2.3.4:0"));
+    expect(validateDnsEntry("1.2.3.4:65536")).toBe(GRAMMAR_400("1.2.3.4:65536"));
+    expect(validateDnsEntry("1.2.3.4:")).toBe(GRAMMAR_400("1.2.3.4:"));
+    expect(validateDnsEntry("http://clear.example")).toBe(GRAMMAR_400("http://clear.example"));
+  });
+
+  it("reproduces the exact C# grammar text (pinned here, lives in DnsForwarderGrammar.cs)", () => {
+    expect(validateDnsEntry("dns.example.com")).toBe(
+      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)",
+    );
+  });
+
+  it("dnsEntryTransport classifies the row chip by shape", () => {
+    expect(dnsEntryTransport("cloudflare")).toBe("DoH");
+    expect(dnsEntryTransport("https://dns.google/dns-query")).toBe("DoH");
+    expect(dnsEntryTransport("192.168.1.1")).toBe("DNS");
+    expect(dnsEntryTransport("192.168.1.1:5300")).toBe("DNS");
   });
 });

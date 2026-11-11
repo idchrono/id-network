@@ -57,7 +57,7 @@ public static class AppHost
     /// <summary>The Android-specific wirings Engine/DesktopApp cannot do themselves:</summary>
     private static void WireDroidGlue(DesktopApp app, AndroidPlatform platform, Context context)
     {
-        // The direct-doh responder answers on the PLATFORM's fd but reads the ENGINE's live peer directory + own identity.
+        // The dns-forwarding responder answers on the PLATFORM's fd but reads the ENGINE's live peer directory + own identity.
         platform.DeviceDirectoryFactory = () => new MeshDeviceDirectory(
             () => app.Engine.Peers,
             () => string.IsNullOrEmpty(app.Engine.ProfileLabel) ? null : (app.Engine.ProfileLabel!, app.Engine.OverlayIp));

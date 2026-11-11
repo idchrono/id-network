@@ -574,7 +574,7 @@ public sealed class DesktopApp
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it).
                                                                                                                      // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DohProviders], // plan dns-doh-failover-cache: the ordered settings chain
+            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
                                                                                // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
                                                                                // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or —
                                                                                // plan full-tunnel-app-domain-rules — Android's direct target with no app group using the tunnel), and the EFFECTIVE
@@ -772,7 +772,7 @@ public sealed class DesktopApp
     /// <summary>The policy for one arm/refresh: server addresses resolved NUMERIC (no hostname ever reaches a rule;
     /// resolution failure keeps the guard on its own-socket exemption alone), LAN = directly-connected ∪ configured
     /// LocalSubnets, live session inputs join at refresh time.</summary>
-    private GuardPolicy BuildGuardPolicy(Profile p, string? tunnelInterface, IReadOnlyList<string>? liveDoh)
+    private GuardPolicy BuildGuardPolicy(Profile p, string? tunnelInterface, IReadOnlyList<string>? liveDoh, IReadOnlyList<(string Address, int Port)>? livePlain = null)
     {
         var servers = new List<string>();
         try
@@ -793,7 +793,11 @@ public sealed class DesktopApp
             }
         }
 
-        return new GuardPolicy(tunnelInterface, servers, p.TcpPort, p.UdpPort, liveDoh is { Count: > 0 } ? liveDoh : null, lan);
+        // A plain forwarder's address (plan dns-forwarding #135) rides the transport-aware pair list — NOT the DoH
+        // tcp/443 exemption: a mixed list feeds both shapes, and the union surface must not double-exempt the same IP as https.
+        var plainSet = (livePlain ?? []).Select(x => x.Address).ToHashSet();
+        var dohOnly = liveDoh?.Where(a => !plainSet.Contains(a)).ToList();
+        return new GuardPolicy(tunnelInterface, servers, p.TcpPort, p.UdpPort, dohOnly is { Count: > 0 } ? dohOnly : null, lan, PlainDnsAddresses: livePlain is { Count: > 0 } ? livePlain : null);
     }
 
     /// <summary>The host's directly-connected v4/v6 subnets from its own interface table — the LAN half of the allow-list,

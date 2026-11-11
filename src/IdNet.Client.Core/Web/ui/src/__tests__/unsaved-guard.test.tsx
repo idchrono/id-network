@@ -19,7 +19,7 @@ const ROUTING = {
   localSubnets: ["192.168.1.0/24"],
   advertisedSubnets: ["10.10.0.0/16"],
   dnsMode: "system",
-  dohProviders: ["cloudflare"],
+  dnsProviders: ["cloudflare"],
   routeMode: "full",
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
@@ -81,7 +81,7 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
     const mode = c.querySelector("#dns-mode") as HTMLSelectElement;
     expect(dnsDot(c)).toBeNull();
 
-    fireEvent.change(mode, { target: { value: "direct-doh" } });
+    fireEvent.change(mode, { target: { value: "dns-forwarding" } });
     expect(dnsDot(c)?.getAttribute("aria-label")).toBe("unsaved DNS settings");
     expect(routingDot(c)).toBeNull(); // the routing dot stays away — its own slices are clean
     expect(beforeunloadBlocked()).toBe(true);
@@ -90,9 +90,9 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
     await settle();
     expect(dnsDot(c)).toBeNull();
     expect(beforeunloadBlocked()).toBe(false);
-    expect(getDoc().dnsMode).toBe("direct-doh");
+    expect(getDoc().dnsMode).toBe("dns-forwarding");
     const put = fetchMock.mock.calls.find(([p, init]) => p === "/api/routing" && init?.method === "PUT");
-    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "direct-doh", dohProviders: ["cloudflare"] });
+    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "dns-forwarding", dnsProviders: ["cloudflare"] });
   });
 
   it("re-sync clears an unsaved draft: the shell re-entry bumps routingRev, the dot and the guard go away", async () => {

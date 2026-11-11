@@ -97,7 +97,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported);
 
-    /// <summary>The adapter-DNS override form of the redirection (<see cref="WinDnsOverride"/>): while direct-doh is active,
+    /// <summary>The adapter-DNS override form of the redirection (<see cref="WinDnsOverride"/>): while dns-forwarding is active,
     /// every UP adapter that carries a DNS server list points at this host's local resolver. There is no mDNSResponder
     /// indirection on Windows to escape — apps ask our port directly and DoH goes straight out.
     /// <paramref name="serverAddress"/> is the bind-fallback chain's pick

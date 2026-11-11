@@ -664,9 +664,48 @@ export function validateCidrList(draft: string): string | null {
 // The custom DoH URL draft (DnsCard): blank defers to the server (it resets to the default preset); anything else must
 // be an https URL — the refusal below is SetDns's 400 verbatim. (The server's DohProviders.Resolve also admits http://;
 // the UI deliberately holds custom endpoints to https, so an http draft is flagged with that same wording.)
-export function validateDohUrl(url: string): string | null {
-  const t = url.trim();
-  return !t || t.toLowerCase().startsWith("https://") ? null : `unknown DoH provider '${t}' — use cloudflare, google, adguard or an https URL`;
+// The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
+// preset name, https URL, or IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
+// rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
+// if that string ever changes, this one changes with it and utils.test.ts pins both.
+const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard"];
+const PLAIN_IP_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/;
+
+function plainEntryValid(text: string): boolean {
+  // plain = a dotted IPv4 with an optional :port — same shape rules as the server grammar (no abbreviations,
+  // no loopback, no 0.0.0.0, port 1..65535, no trailing bare colon)
+  const m = PLAIN_IP_PORT.exec(text);
+  if (!m) return false;
+  for (let g = 1; g <= 4; g++) if (Number(m[g]) > 255) return false;
+  if (m[1] === "127" || text.startsWith("0.0.0.0")) return false;
+  if (m[5] !== undefined) {
+    const port = Number(m[5]);
+    if (m[5].length > 5 || port < 1 || port > 65535) return false;
+  }
+  return true;
+}
+
+function httpsUrlEntryValid(text: string): boolean {
+  try {
+    const u = new URL(text);
+    return u.protocol === "https:" && u.hostname !== "";
+  } catch {
+    return false;
+  }
+}
+
+export function dnsEntryTransport(entry: string): "DoH" | "DNS" {
+  const t = String(entry || "").trim();
+  return PLAIN_IP_PORT.test(t) ? "DNS" : "DoH"; // shape-only: what the row chip shows; validity is validateDnsEntry's call
+}
+
+export function validateDnsEntry(entry: string): string | null {
+  const t = String(entry || "").trim();
+  if (!t) return null; // empty means "nothing entered" — the row itself never adds it
+  if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
+  if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
+  if (httpsUrlEntryValid(t)) return null;
+  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)`;
 }
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------

@@ -1,3 +1,4 @@
+using IdNet.Core.Dns;
 using IdNet.Core.Net;
 using Xunit;
 
@@ -11,10 +12,33 @@ public class PfDnsRedirectTests
     public void Rule_Captures_Only_Loopback_Destinations_On_Port_53()
     {
         // udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own
-        // high port and forwards foreign names over DoH (plan dns-two-mode-unification) — nothing of ours re-enters
-        // port 53, so there is no sender exclusion. Darwin pf grammar: explicit interface + family on standalone
-        // rdr ("on lo0 inet") — macOS' pfctl rejects a missing iface.
+        // high port and forwards foreign names over DoH (plan dns-two-mode-unification) — a DoH-only list re-enters
+        // nothing, so this default shape carries no exclusion; the plain-forwarder escape is below (plan #135).
+        // Darwin pf grammar: explicit interface + family on standalone rdr ("on lo0 inet") — macOS' pfctl rejects a missing iface.
         Assert.Equal("rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353", PfDnsRedirect.RuleLine(15353));
+    }
+
+    [Fact] // plan dns-forwarding #135: with plain entries the fixed source-port range escapes the rdr
+    public void Rule_With_PlainEscape_Excludes_The_Fixed_Source_Range()
+    {
+        Assert.Equal(
+            "rdr pass on lo0 inet proto { udp, tcp } from any port ! 53500:53515 to 127.0.0.0/8 port 53 -> 127.0.0.1 port 15353",
+            PfDnsRedirect.RuleLine(15353, excludePlainSourcePorts: true));
+        Assert.Equal(53515, PfDnsRedirect.PlainDnsSourcePortBase + PlainDnsClient.SourceRangeWidth - 1); // the pinned text above moves with the client's width — this pins them together
+        var block = PfDnsRedirect.Block(15353, excludePlainSourcePorts: true);
+        Assert.Contains("port ! 53500:53515", block);
+        var built = PfDnsRedirect.BuildFileContent("set skip on lo0\nscrub in all\npass out all\n", 15353, excludePlainSourcePorts: true);
+        Assert.Contains("port ! 53500:53515", built);
+        Assert.True(built.IndexOf("port ! 53500:53515", StringComparison.Ordinal) < built.IndexOf("pass out all", StringComparison.Ordinal)); // translation section, before filtering
+    }
+
+    [Fact] // regression pin (spec AC): without plain entries the block is byte-identical to the pre-#135 shape
+    public void Without_PlainEntries_The_Block_Is_Byte_Identical()
+    {
+        Assert.Equal(PfDnsRedirect.RuleLine(15353), PfDnsRedirect.RuleLine(15353, excludePlainSourcePorts: false));
+        Assert.Equal(PfDnsRedirect.Block(15353), PfDnsRedirect.Block(15353, excludePlainSourcePorts: false));
+        var apple = "set skip on lo0\nscrub in all\npass out all\n";
+        Assert.Equal(PfDnsRedirect.BuildFileContent(apple, 15353), PfDnsRedirect.BuildFileContent(apple, 15353, excludePlainSourcePorts: false));
     }
 
     [Fact]

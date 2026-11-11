@@ -1477,17 +1477,17 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dohProviders").EnumerateArray().Select(e => e.GetString())); // the ordered chain, always an array (plan dns-doh-failover-cache)
+            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the ordered chain, always an array (plan dns-doh-failover-cache)
         }
 
         // present sets both slots (the Routing page's DNS save shape)… "tunnel-doh" is a removed name now (plan
         // dns-two-mode-unification), so a valid one carries the round trip instead. The list REPLACES in order.
-        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"direct-doh","dohProviders":["google","https://dns.example/dns-query"]}""");
+        var put = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"dns-forwarding","dnsProviders":["google","https://dns.example/dns-query"]}""");
         Assert.Equal(HttpStatusCode.OK, put.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["google", "https://dns.example/dns-query"], doc.RootElement.GetProperty("dohProviders").EnumerateArray().Select(e => e.GetString()));
+            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal(["google", "https://dns.example/dns-query"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
         }
 
         // …an absent slot keeps the stored choice — another section's save cannot wipe it…
@@ -1495,40 +1495,56 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(2, doc.RootElement.GetProperty("dohProviders").GetArrayLength());
+            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString());
+            Assert.Equal(2, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
         }
 
         // …an EMPTY chain is a legal configured choice…
-        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":[]}""");
+        var cleared = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":[]}""");
         Assert.Equal(HttpStatusCode.OK, cleared.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal(0, doc.RootElement.GetProperty("dohProviders").GetArrayLength());
+            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength());
         }
 
         // …and an unknown mode or unresolvable provider is a 400 that leaves nothing half-saved
         var badMode = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"split"}""");
         Assert.Equal(HttpStatusCode.BadRequest, badMode.StatusCode);
         Assert.Contains("unknown DNS mode", await badMode.Content.ReadAsStringAsync());
-        var badProvider = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google","ftp://nope/"]}""");
+        var badProvider = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google","ftp://nope/"]}""");
         Assert.Equal(HttpStatusCode.BadRequest, badProvider.StatusCode);
-        Assert.Contains("unknown DoH provider 'ftp://nope/'", await badProvider.Content.ReadAsStringAsync());
-        var badShape = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":"google"}""");
+        Assert.Contains("unknown DNS forwarder 'ftp://nope/'", await badProvider.Content.ReadAsStringAsync());
+        var badShape = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":"google"}""");
         Assert.Equal(HttpStatusCode.BadRequest, badShape.StatusCode);
-        Assert.Contains("dohProviders must be an array", await badShape.Content.ReadAsStringAsync());
-        var badItem = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google",7]}""");
+        Assert.Contains("dnsProviders must be an array", await badShape.Content.ReadAsStringAsync());
+        var badItem = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["google",7]}""");
         Assert.Equal(HttpStatusCode.BadRequest, badItem.StatusCode);
-        Assert.Contains("dohProviders[1]", await badItem.Content.ReadAsStringAsync());
+        Assert.Contains("dnsProviders[1]", await badItem.Content.ReadAsStringAsync());
         // the RETIRED scalar key is refused BY NAME (deliberate deviation from ignore-unknown-keys, plan dns-doh-failover-cache)
         var retired = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProvider":"google"}""");
         Assert.Equal(HttpStatusCode.BadRequest, retired.StatusCode);
         Assert.Contains("dohProvider is retired", await retired.Content.ReadAsStringAsync());
+        var retiredList = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dohProviders":["google"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, retiredList.StatusCode);
+        Assert.Contains("dohProviders is retired — send dnsProviders", await retiredList.Content.ReadAsStringAsync());
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
-            Assert.Equal("direct-doh", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
-            Assert.Equal(0, doc.RootElement.GetProperty("dohProviders").GetArrayLength()); // …the empty chain from the last good PUT stands
+            Assert.Equal("dns-forwarding", doc.RootElement.GetProperty("dnsMode").GetString()); // the rejected PUTs changed nothing…
+            Assert.Equal(0, doc.RootElement.GetProperty("dnsProviders").GetArrayLength()); // …the empty chain from the last good PUT stands
         }
+
+        // dns-forwarding #135: a plain IPv4 entry is a legal member of the chain…
+        var plainOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["192.168.1.1","cloudflare"]}""");
+        Assert.Equal(HttpStatusCode.OK, plainOk.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(["192.168.1.1", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
+        }
+
+        // …a hostname is not, and the 400 quotes the entry (nothing half-saved — the good chain stands)
+        var hostEntry = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["dns.example.com"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, hostEntry.StatusCode);
+        Assert.Contains("unknown DNS forwarder 'dns.example.com'", await hostEntry.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -1539,7 +1555,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.Equal("system", doc.RootElement.GetProperty("dnsMode").GetString());
-            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dohProviders").EnumerateArray().Select(e => e.GetString())); // the provider slot is untouched
+            Assert.Equal(["cloudflare", "google", "adguard"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString())); // the provider slot is untouched
         }
     }
 
@@ -1553,11 +1569,11 @@ public class DesktopWebApiTests : IAsyncLifetime
 
         var gateway = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"gateway"}""");
         Assert.Equal(HttpStatusCode.BadRequest, gateway.StatusCode);
-        Assert.Contains("unknown DNS mode 'gateway' — use direct-doh or system", await gateway.Content.ReadAsStringAsync());
+        Assert.Contains("unknown DNS mode 'gateway' — use dns-forwarding or system", await gateway.Content.ReadAsStringAsync());
 
         var tunnelDoh = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsMode":"tunnel-doh"}""");
         Assert.Equal(HttpStatusCode.BadRequest, tunnelDoh.StatusCode);
-        Assert.Contains("use direct-doh or system", await tunnelDoh.Content.ReadAsStringAsync());
+        Assert.Contains("use dns-forwarding or system", await tunnelDoh.Content.ReadAsStringAsync());
 
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {

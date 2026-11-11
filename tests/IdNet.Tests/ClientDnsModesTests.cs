@@ -13,7 +13,7 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan dns-two-mode-unification: machine-wide DNS egress (direct-doh | system, default system — a routing
+/// <summary>Plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system, default system — a routing
 /// setting, not a profile field). Settings tolerance, the DohClient pinning seam (recursion guard), no-plaintext-fallback, the
 /// provider-route owner, the local-exit exclusion, and the Engine's two-mode matrix end-to-end against a real
 /// CoordinationServer behind a recording platform (no root needed). The store itself is covered by RoutingSettingsTests.</summary>
@@ -25,7 +25,7 @@ public sealed class ClientDnsModesTests
     /// <summary>One-provider forwarder around a pre-built client (plan dns-doh-failover-cache): the factory hands
     /// out the scripted client; the forwarder (and through it the DnsServer) owns and disposes it.</summary>
     private static DnsForwarder Single(string url, DohClient client) =>
-        new([new DnsForwarder.Provider(url)], null, (u, pins, d) => client);
+        new([new DnsForwarder.Provider(url)], null, (p, d) => client);
 
     // ---- settings -------------------------------------------------------------------------------------------------------
 
@@ -54,7 +54,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Theory]
-    [InlineData("direct-doh", ClientDnsMode.DirectDoh)]
+    [InlineData("dns-forwarding", ClientDnsMode.DnsForwarding)]
     [InlineData("system", ClientDnsMode.System)]
     public void Mode_Names_Round_Trip(string wire, ClientDnsMode mode)
     {
@@ -68,11 +68,26 @@ public sealed class ClientDnsModesTests
         Assert.Null(ClientDnsModes.TryParse("tunnel-doh"));
         Assert.Null(ClientDnsModes.TryParse("gateway"));
         Assert.Null(ClientDnsModes.TryParse("split"));
+        Assert.Null(ClientDnsModes.TryParse("direct-doh")); // the retired name (plan dns-forwarding #135) is unknown to the strict parse…
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("tunnel-doh")); // old stored values read as the new default
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("gateway"));
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("split"));
+        Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault("direct-doh")); // …and reads as system tolerantly — only the migration alias resolves it
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.ParseOrDefault(null));
         Assert.Equal(ClientDnsMode.System, ClientDnsModes.Default);
+    }
+
+    [Fact]
+    public void Migration_Alias_Resolves_The_Retired_Name_Only_Through_Itself()
+    {
+        // The one-time migration reader (plan dns-forwarding #135, deleted with RoutingSettings.MigrateLegacyLocked per #134):
+        // it maps the retired storage name for the settings migration and nothing else.
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.TryParseMigrationAlias("direct-doh"));
+        Assert.Equal(ClientDnsMode.DnsForwarding, ClientDnsModes.TryParseMigrationAlias(" DIRECT-DOH "));
+        Assert.Null(ClientDnsModes.TryParseMigrationAlias("dns-forwarding")); // new names are not the alias's business
+        Assert.Null(ClientDnsModes.TryParseMigrationAlias("system"));
+        Assert.Null(ClientDnsModes.TryParseMigrationAlias("tunnel-doh"));
+        Assert.Null(ClientDnsModes.TryParseMigrationAlias(null));
     }
 
     // ---- DnsServer: no plaintext fallback ---------------------------------------------------------------------------------
@@ -229,7 +244,7 @@ public sealed class ClientDnsModesTests
     // ---- engine matrix ----------------------------------------------------------------------------------------------------
 
     [Fact]
-    public async Task Direct_Doh_Session_Redirects_System_Dns_To_A_Doh_Resolver_With_Provider_Routes()
+    public async Task Dns_Forwarding_Session_Redirects_System_Dns_To_A_Doh_Resolver_With_Provider_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -239,13 +254,13 @@ public sealed class ClientDnsModesTests
         engine.SocketMarkEscapes = false; // the macOS/Windows shape: host routes instead of SO_MARK
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             var st = engine.DnsStatus!;
-            Assert.Equal("direct-doh", st.DnsMode);
-            Assert.Equal([DohProviders.CloudflareUrl], st.DohProviders);
-            Assert.Equal([["203.0.113.53"]], st.DohPinned);
+            Assert.Equal("dns-forwarding", st.DnsMode);
+            Assert.Equal([DohProviders.CloudflareUrl], st.DnsProviders);
+            Assert.Equal([["203.0.113.53"]], st.DnsPinned);
             Assert.Equal(1, platform.Count("add-direct 203.0.113.53")); // the provider leaves outside the /1 split
             Assert.True(File.Exists(routesState));
 
@@ -271,6 +286,49 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
+    public async Task Dns_Forwarding_Mixed_List_Plain_Entry_Resolves_Nothing_And_Is_Never_Re_Pinned() // plan dns-forwarding #135 (spec AC 7)
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var lookups = new List<string>();
+        var engine = new Engine(platform)
+        {
+            CapturedDomainsPath = TempFile(),
+            DnsBindPort = TakeFreeUdpPort(),
+            DohProviderRoutesStatePath = TempFile(),
+            LocalExitStatePath = TempFile(),
+            ProviderHostResolver = host => { lock (lookups) { lookups.Add(host); } return host == "cloudflare-dns.com" ? [Ip("203.0.113.53")] : throw new Exception($"unexpected host lookup: {host}"); },
+            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, new FakeProvider(), pinnedAddresses: pins),
+        };
+        engine.SocketMarkEscapes = false; // the macOS/Windows shape: host routes — a plain entry gets one for its own address
+        engine.DohRepinInterval = TimeSpan.FromMilliseconds(200);
+        try
+        {
+            var (cfg, _) = fx.Mint(name: "dns-mixed");
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-mixed",
+                DnsMode: ClientDnsMode.DnsForwarding, DohProviders: ["192.0.2.1", "cloudflare"], RouteMode: RouteMode.Full))); // the spec's AC 7 list
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
+
+            var st = engine.DnsStatus!;
+            Assert.Equal(["192.0.2.1", DohProviders.CloudflareUrl], st.DnsProviders); // the frame lists the configured order — the plain entry as configured
+            Assert.Equal([["192.0.2.1"], ["203.0.113.53"]], st.DnsPinned);            // its pins are its own address; the DoH slot resolved normally
+            Assert.Equal(1, platform.Count("add-direct 192.0.2.1"));                  // route platforms host-route the plain entry too
+            lock (lookups) { Assert.Equal(["cloudflare-dns.com"], lookups); }         // the plain entry never consumed a hostname resolution
+
+            // The re-pin loop moves the DoH provider's pin (the fake answers every A query — its own host included —
+            // with 198.51.100.7) while the plain entry sits untouched: never re-dialed, never re-resolved, route kept.
+            await WaitUntilAsync(() => engine.DnsStatus is { } st2 && st2.DnsPinned is [["192.0.2.1"], ["198.51.100.7"]], cts.Token, 15_000);
+            Assert.Equal(1, platform.Count("add-direct 198.51.100.7"));
+            Assert.Equal(1, platform.Count("remove-direct 203.0.113.53"));
+            Assert.Equal(0, platform.Count("remove-direct 192.0.2.1"));
+            lock (lookups) { Assert.Equal(["cloudflare-dns.com"], lookups); } // …and system DNS never saw another lookup either
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task Repin_Resolves_The_Provider_Over_Doh_And_Moves_The_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -283,9 +341,9 @@ public sealed class ClientDnsModesTests
         engine.DohRepinInterval = TimeSpan.FromMilliseconds(200);
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             // The fake provider answers every A query — the provider's own host included — with 198.51.100.7: the re-pin moves there.
-            await WaitUntilAsync(() => engine.DnsStatus is { DohPinned: [["198.51.100.7"]] }, cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsPinned: [["198.51.100.7"]] }, cts.Token, 15_000);
             await WaitUntilAsync(() => platform.Count("add-direct 198.51.100.7") == 1 && platform.Count("remove-direct 203.0.113.53") == 1, cts.Token);
             Assert.Equal(1, Volatile.Read(ref systemLookups)); // only the connect-time pre-resolution ever used system DNS
             Assert.True(handler.Requests >= 1);
@@ -295,7 +353,7 @@ public sealed class ClientDnsModesTests
     }
 
     [Fact]
-    public async Task Linux_Direct_Doh_Needs_No_Routes()
+    public async Task Linux_Dns_Forwarding_Needs_No_Routes()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -304,9 +362,9 @@ public sealed class ClientDnsModesTests
         engine.SocketMarkEscapes = true;
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
-            Assert.Equal("direct-doh", engine.DnsStatus!.DnsMode);
+            Assert.Equal("dns-forwarding", engine.DnsStatus!.DnsMode);
             Assert.Equal(0, platform.Count("add-")); // SO_MARK: no per-IP routes
             await engine.DisconnectAsync();
         }
@@ -331,8 +389,8 @@ public sealed class ClientDnsModesTests
             var st = engine.DnsStatus!;
             Assert.Equal("zone-only", st.Mode);
             Assert.Equal("system", st.DnsMode);
-            Assert.Null(st.DohProviders);
-            Assert.Empty(st.DohPinned!);
+            Assert.Null(st.DnsProviders);
+            Assert.Empty(st.DnsPinned!);
             Assert.False(st.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect"));
             Assert.Equal(0, platform.Count("add-direct"));
@@ -433,14 +491,14 @@ public sealed class ClientDnsModesTests
         engine.ProviderHostResolver = _ => throw new SocketException((int)SocketError.HostNotFound);
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh)); // the connect itself never fails on DNS
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding)); // the connect itself never fails on DNS
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
             Assert.Equal("system", engine.DnsStatus!.DnsMode);
             Assert.Equal("zone-only", engine.DnsStatus.Mode);
             Assert.Equal(0, platform.Count("dns-redirect"));
             var log = AppLog.Snapshot();
             Assert.Contains("falls back to system DNS", log);
-            Assert.Contains("reconnect to retry direct-doh", log);
+            Assert.Contains("reconnect to retry dns-forwarding", log);
             Assert.Contains(AppLog.Entries(), e => e.Message.Contains("falls back to system DNS") && e.Level == IdNet.Core.Logging.LogLevel.Warn); // a DNS fallback is a degradation, the tunnel continues
             await engine.DisconnectAsync();
         }
@@ -457,7 +515,7 @@ public sealed class ClientDnsModesTests
         engine.SocketMarkEscapes = false;
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
             Assert.Equal("zone-only", engine.DnsStatus!.Mode);
             Assert.False(engine.DnsStatus.RedirectInstalled);
@@ -480,7 +538,7 @@ public sealed class ClientDnsModesTests
         engine.DnsBindPort = busyPort;
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh)); // the connect itself never fails on DNS
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding)); // the connect itself never fails on DNS
             // The degrade drops the provider routes — observable only AFTER the resolver bind failed (the bind runs first).
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && platform.Count("remove-direct 203.0.113.53") == 1, cts.Token, 15_000);
             Assert.Null(engine.DnsStatus); // no resolver ever came up — the port stayed busy (the system-mode rebuild binds it too)
@@ -506,7 +564,7 @@ public sealed class ClientDnsModesTests
         try
         {
             engine.ExitRouting = settings.Policy; // flag off first: DoH resolves, nothing is captured
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh, routeMode: RouteMode.Full));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding, routeMode: RouteMode.Full));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
             await QueryAsync(engine.DnsStatus!.Port, "unseen.example");
             Assert.Empty(engine.CapturedDomains);
@@ -542,7 +600,7 @@ public sealed class ClientDnsModesTests
         engine.ResolverBindSelector = _ => new Core.Net.WinResolverBind.Selection(marker, IsMarkerAlias: true, ReuseAddress: false);
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             // The chosen address flowed through to SetupDnsRedirect (the override points adapters at it)
@@ -566,7 +624,7 @@ public sealed class ClientDnsModesTests
         engine.ResolverBindSelector = _ => throw new Exception("loopback port 53 is unavailable to the local resolver — tried: 127.0.0.1:53 plain bind (address in use); 127.0.0.1:53 SO_REUSEADDR (refused); 127.0.0.54:53 alias add failed (access denied)");
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
             Assert.Equal("zone-only", engine.DnsStatus!.Mode);
             Assert.False(engine.DnsStatus.RedirectInstalled);
@@ -603,8 +661,8 @@ public sealed class ClientDnsModesTests
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
             var st = engine.DnsStatus!;
             // The dead host dropped from the live list — the session connected on the survivors, in order.
-            Assert.Equal(["https://two.test/dns-query", "https://three.test/dns-query"], st.DohProviders);
-            Assert.Equal(2, st.DohPinned!.Count);
+            Assert.Equal(["https://two.test/dns-query", "https://three.test/dns-query"], st.DnsProviders);
+            Assert.Equal(2, st.DnsPinned!.Count);
             Assert.Contains("could not pre-resolve the DoH provider one.test", AppLog.Snapshot());
             Assert.Equal(0, one.Requests); // dropped before a client for it was ever built
             // A foreign query rides the first SURVIVING provider — 1 is absent from the list entirely.
@@ -670,7 +728,7 @@ public sealed class ClientDnsModesTests
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
             var st = engine.DnsStatus!;
             Assert.Equal("zone-only", st.Mode);
-            Assert.Null(st.DohProviders);
+            Assert.Null(st.DnsProviders);
             Assert.False(st.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect")); // nothing pointed at a resolver that cannot forward
             var log = AppLog.Snapshot();
@@ -704,7 +762,7 @@ public sealed class ClientDnsModesTests
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
             // Provider 2's host re-pins to the answer its own dial returns; provider 1 stays on its connect-time pin
             // (NODATA through itself AND through provider 2's working DoH).
-            await WaitUntilAsync(() => engine.DnsStatus is { DohPinned: [["203.0.113.53"], ["198.51.100.9"]] }, cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.DnsStatus is { DnsPinned: [["203.0.113.53"], ["198.51.100.9"]] }, cts.Token, 15_000);
             Assert.Contains("one.test", two.QueriedNames); // the dead host was retried through the working provider
             Assert.Contains("re-pin got no answer for one.test — keeping 203.0.113.53", AppLog.Snapshot());
             await engine.DisconnectAsync();
@@ -750,7 +808,7 @@ public sealed class ClientDnsModesTests
     {
         var (cfg, _) = fx.Mint(name: "dns-multi");
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-multi",
-            DnsMode: ClientDnsMode.DirectDoh, DohProviders: providers, RouteMode: RouteMode.Full));
+            DnsMode: ClientDnsMode.DnsForwarding, DohProviders: providers, RouteMode: RouteMode.Full));
     }
 
     /// <summary>Scripted DoH endpoint (plan dns-doh-failover-cache): every A query is answered with the rule's IP —

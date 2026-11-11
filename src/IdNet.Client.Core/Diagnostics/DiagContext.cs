@@ -32,6 +32,12 @@ public sealed class DiagContext
     /// connection so probe traffic takes exactly the path under diagnosis; null means "use a default client".</summary>
     public HttpMessageHandler? ProbeHandler { get; init; }
 
+    /// <summary>Probe hook for a plain DNS forwarder entry (plan dns-forwarding #135): hands the entry's endpoint to a sender
+    /// and asks whether a well-formed DNS answer came back. The wiring leaves it null → the check dials the endpoint itself
+    /// on a throwaway UDP socket (the plain entry's address is the path under diagnosis, there is no proxy to ride);
+    /// tests substitute a scripted probe.</summary>
+    public Func<System.Net.IPEndPoint, CancellationToken, Task<bool>>? PlainProbeHandler { get; init; }
+
     /// <summary>The OS platform adapter (<c>Platform/IClientPlatform</c>, later narrowed via <c>is IClientDiagnostics</c>);
     /// null on hosts without one (tests use NoClientPlatform or leave it out → platform probes Skip).</summary>
     public object? Platform { get; init; }

@@ -202,6 +202,14 @@ public static class MacProbe
             }
         }
 
+        foreach (var (addr, port) in expected.PlainDnsAddresses ?? []) // plain forwarders (plan dns-forwarding #135): the udp+tcp pair line per entry
+        {
+            if (!block.Any(l => l.Contains($"to {addr} port {port} ", StringComparison.Ordinal) && l.Contains("proto { udp, tcp }", StringComparison.Ordinal)))
+            {
+                missing.Add($"plain {addr}/udp+tcp/{port}");
+            }
+        }
+
         return missing.Count == 0
             ? (true, true, $"{block.Count} pf lines deny outbound, allow-list matches")
             : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));

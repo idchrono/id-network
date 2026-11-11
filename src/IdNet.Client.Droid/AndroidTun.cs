@@ -20,7 +20,7 @@ public sealed class AndroidTun : ITun
 
     public string Name { get; }
 
-    /// <param name="consume">Optional first look at every incoming packet (plan dns-two-mode-unification, direct-doh
+    /// <param name="consume">Optional first look at every incoming packet (plan dns-two-mode-unification, dns-forwarding
     /// mode): the TunDnsResponder claims the phone's DNS queries (UDP/53 → 127.0.0.1) and answers them itself; true =
     /// the packet was consumed and must NOT be forwarded to the mesh, false = ordinary tunnel traffic. Runs on the
     /// reader thread, so it must not block (the responder answers off-thread).</param>

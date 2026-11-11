@@ -134,4 +134,14 @@ public class LeakGuardMacTests : IDisposable
     {
         try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
     }
+    [Fact] // plan dns-forwarding #135: one udp+tcp pass line per plain forwarder, before the catch-all block
+    public void Block_PlainForwarders_GetBothProtocols()
+    {
+        var block = PfLeakGuard.Block(Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300)] });
+        var pass = "pass out quick proto { udp, tcp } from any to 192.168.1.1 port 5300 keep state";
+        Assert.Contains(pass, block);
+        Assert.True(block.IndexOf(pass, StringComparison.Ordinal) < block.IndexOf("block drop out quick all", StringComparison.Ordinal));
+        Assert.Contains("pass out quick proto tcp from any to <idnetguard_doh> port 443 keep state", block); // the DoH shape is untouched beside it
+    }
+
 }

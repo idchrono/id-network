@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
@@ -254,7 +254,7 @@ wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made
 
 - **`system` (default)** — the client never touches the machine's DNS; `*.idnet` names do not resolve for
   applications (peers stay reachable by overlay IP). Full-tunnel exit egress carries :53 like any other traffic.
-- **`direct-doh`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
+- **`dns-forwarding`** — the client runs a zone-only resolver (`*.idnet` → overlay IP from its live peer list; the
   device-name conventions below still hold) plus DoH forwarding for foreign names from the client's own connection,
   and redirects the machine's system DNS at it (Linux `IDNETDNS` iptables chain, macOS pf block, Windows adapter
   DNS override; Android points the tunnel's resolver at the in-tunnel responder). Failures degrade to `system`

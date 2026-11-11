@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
@@ -60,7 +60,7 @@ outside the tunnel and cannot reach peers at all):
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live
 peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and **system-wide
-resolution requires the `direct-doh` DNS mode** — the mode that redirects system DNS through that resolver (Linux
+resolution requires the `dns-forwarding` DNS mode** — the mode that redirects system DNS through that resolver (Linux
 `IDNETDNS`, macOS pf, Windows adapter override) or points the phone's resolver at the tunnel (`AddDnsServer(127.0.0.1)`).
 In the default `system` mode the system's DNS path is untouched, so `*.idnet` names do NOT resolve for applications by
 design — peers are reachable by their overlay IPs only (a desktop's loopback resolver still answers if you query it
@@ -144,7 +144,7 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    (ping) is dropped by a wildcard *block* even when some ports are allowed — test with an in-range TCP service first
    (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.64.x.y`
-   works but the name doesn't, check that your client's DNS mode is `direct-doh` (system-wide `*.idnet` resolution
+   works but the name doesn't, check that your client's DNS mode is `dns-forwarding` (system-wide `*.idnet` resolution
    needs it — in the default `system` mode names do not resolve for applications), that the redirect is actually
    installed (`iptables -t nat -nL IDNETDNS` on Linux, the marker block in `/etc/pf.conf` on macOS, the adapter DNS
    lists on Windows; on Android the "Resolve names over DoH" checkbox), and that the client is not in

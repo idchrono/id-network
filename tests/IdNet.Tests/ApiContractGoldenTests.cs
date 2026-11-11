@@ -191,7 +191,7 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden()
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"direct-doh","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
+            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"routeMode":"full","transport":"tcp","dnsMode":"dns-forwarding","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
 
     [Fact]
     public async Task Routing_Switches_Golden() // plan traffic-rules-switches + static-exit-node-groups: the section booleans + the per-gateway off-lists of both kinds

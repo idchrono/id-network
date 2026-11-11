@@ -31,10 +31,24 @@ describe("DNS card labels (plan #102)", () => {
 
 // plan dns-doh-failover-cache: the provider control is an ORDERED multi-select — rows in list order with add/remove/↑/↓
 // affordances, and the save PUTs exactly the visible order.
+describe("DNS mode selector (plan dns-forwarding #135)", () => {
+  it("offers exactly the two surviving modes, new names and copy — no direct-doh anywhere", async () => {
+    stubServer({ "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } } });
+    const { view } = await renderAuthed();
+    const card = view.container.querySelector<HTMLElement>("#dns-card")!;
+    const mode = card.querySelector<HTMLSelectElement>("#dns-mode")!;
+    expect([...mode.querySelectorAll("option")].map((o) => o.value)).toEqual(["system", "dns-forwarding"]); // the retired name is gone from the picker
+    expect(mode.value).toBe("dns-forwarding"); // the stored choice lands selected
+    expect(mode.querySelector('option[value="dns-forwarding"]')!.textContent).toContain("Forward DNS through this device's resolver \u2014 list below"); // #135 option copy
+    expect(card.textContent).toContain("DNS forwarders"); // the list title renamed with the mode
+    expect(card.textContent).not.toContain("DoH, direct");
+  });
+});
+
 describe("DNS provider chain (plan dns-doh-failover-cache)", () => {
   it("renders the chain in order, reorders/removes rows, and saves the visible order", async () => {
     const fetchMock = stubServer({
-      "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProviders: ["google", "https://mine.example/dns-query", "cloudflare"], exitNodes: { default: "", rules: [] } },
+      "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["google", "https://mine.example/dns-query", "cloudflare"], exitNodes: { default: "", rules: [] } },
     });
     history.replaceState(null, "", "/#/connection");
     const { view } = await renderAuthed();
@@ -63,12 +77,12 @@ describe("DNS provider chain (plan dns-doh-failover-cache)", () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([p, init]) => p === "/api/routing" && init?.method === "PUT")).toBe(true));
     const put = fetchMock.mock.calls.find(([p, init]) => p === "/api/routing" && init?.method === "PUT");
-    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "direct-doh", dohProviders: ["https://mine.example/dns-query", "google"] });
+    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "dns-forwarding", dnsProviders: ["https://mine.example/dns-query", "google"] });
   });
 
   it("appends a fresh preset last, in order — the save PUTs the appended chain", async () => {
     const fetchMock = stubServer({
-      "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } },
+      "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } },
     });
     history.replaceState(null, "", "/#/connection");
     const { view } = await renderAuthed();
@@ -88,6 +102,35 @@ describe("DNS provider chain (plan dns-doh-failover-cache)", () => {
     await waitFor(() =>
       expect(fetchMock.mock.calls.some(([p, init]) => p === "/api/routing" && init?.method === "PUT")).toBe(true));
     const put = fetchMock.mock.calls.find(([p, init]) => p === "/api/routing" && init?.method === "PUT");
-    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "direct-doh", dohProviders: ["cloudflare", "adguard"] });
+    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "dns-forwarding", dnsProviders: ["cloudflare", "adguard"] });
+  });
+});
+
+describe("mixed forwarder list (plan dns-forwarding #135)", () => {
+  it("shows a DoH/DNS transport chip per saved row and adds a plain IPv4:port entry through the custom field", async () => {
+    const fetchMock = stubServer({
+      "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["cloudflare", "192.168.1.1:5300"], exitNodes: { default: "", rules: [] } },
+    });
+    history.replaceState(null, "", "/#/connection");
+    const { view } = await renderAuthed();
+    const card = view.container.querySelector<HTMLElement>("#dns-card")!;
+    const chips = () => [...card.querySelectorAll<HTMLElement>(".dns-provider-row .dns-entry-chip")].map((x) => x.textContent);
+    expect(chips()).toEqual(["DoH", "DNS"]); // presets/URLs ride DoH, the numeric entry rides plain DNS
+    expect(chips()[1]).toBe("DNS");
+
+    // the add row is a free entry field now — IPv4[:port] validates and joins the chain
+    fireEvent.change(card.querySelector<HTMLSelectElement>("#dns-provider")!, { target: { value: "custom" } });
+    const entry = card.querySelector<HTMLInputElement>("#dns-provider-url")!;
+    fireEvent.change(entry, { target: { value: "192.168.1.53:53" } });
+    expect(card.querySelector("#dns-provider-url-error")).toBeNull();
+    expect(card.querySelector<HTMLButtonElement>("#dns-provider-add")!.disabled).toBe(false);
+    fireEvent.click(card.querySelector<HTMLButtonElement>("#dns-provider-add")!);
+    expect(chips()).toEqual(["DoH", "DNS", "DNS"]);
+
+    fireEvent.click(card.querySelector<HTMLButtonElement>("#save-dns")!);
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([p, init]) => p === "/api/routing" && init?.method === "PUT")).toBe(true));
+    const put = fetchMock.mock.calls.find(([p, init]) => p === "/api/routing" && init?.method === "PUT");
+    expect(JSON.parse(String(put![1]!.body))).toEqual({ dnsMode: "dns-forwarding", dnsProviders: ["cloudflare", "192.168.1.1:5300", "192.168.1.53:53"] }); // the mixed order leaves verbatim
   });
 });

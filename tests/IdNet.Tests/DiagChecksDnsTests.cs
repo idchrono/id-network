@@ -181,11 +181,13 @@ public class DiagChecksDnsTests
 
     // ---- doh-reachability ------------------------------------------------------------------------------------------
 
-    private static DiagContext DohCtx(string configured, string effective, IReadOnlyList<string>? providers, StubHandler handler) => new()
-    {
-        DnsEgressProvider = () => new DiagDnsEgress(configured, effective, providers),
-        ProbeHandler = handler,
-    };
+    private static DiagContext DohCtx(string configured, string effective, IReadOnlyList<string>? providers, StubHandler handler,
+        Func<System.Net.IPEndPoint, CancellationToken, Task<bool>>? plainProbe = null) => new()
+        {
+            DnsEgressProvider = () => new DiagDnsEgress(configured, effective, providers),
+            ProbeHandler = handler,
+            PlainProbeHandler = plainProbe,
+        };
 
     [Fact]
     public async Task Doh_Skip_InSystemMode()
@@ -202,7 +204,7 @@ public class DiagChecksDnsTests
     public async Task Doh_Pass_ProbesResolvedProviderUrl()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["google"], handler);
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["google"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
@@ -215,7 +217,7 @@ public class DiagChecksDnsTests
     public async Task Doh_Fail_OnTransportFailure_HintsWithTunnelPath()
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, null, handler);
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, null, handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
@@ -232,12 +234,12 @@ public class DiagChecksDnsTests
             : req.RequestUri!.Host.Contains("dns.google")
                 ? throw new HttpRequestException("timeout")
                 : new HttpResponseMessage(HttpStatusCode.NoContent));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["cloudflare", "google", "https://unfiltered.adguard-dns.com/dns-query"], handler);
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["cloudflare", "google", "https://unfiltered.adguard-dns.com/dns-query"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status); // one answering provider IS the failover working
-        Assert.Contains("2 of 3 configured providers failed", result.Detail); // the two dead ones are named in the verdict
+        Assert.Contains("2 of 3 configured forwarders failed", result.Detail); // the two dead ones are named in the verdict
         Assert.Contains(DohProviders.CloudflareUrl, result.Detail);
         Assert.Contains(DohProviders.GoogleUrl, result.Detail);
         Assert.Contains("answered", result.Detail);
@@ -248,21 +250,61 @@ public class DiagChecksDnsTests
     public async Task Doh_Fail_Only_When_The_Whole_Chain_Is_Dead()
     {
         var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["cloudflare", "google"], handler);
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["cloudflare", "google"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
         Assert.Equal(DiagStatus.Fail, result.Status);
-        Assert.Contains("no configured DoH provider answered", result.Detail);
+        Assert.Contains("no configured DNS forwarder answered", result.Detail);
         Assert.Contains(DohProviders.CloudflareUrl, result.Detail); // both failures are named
         Assert.Contains(DohProviders.GoogleUrl, result.Detail);
+    }
+
+    [Fact] // plan dns-forwarding #135: mixed list — the plain entry rides a REAL udp exchange, the dead DoH entry is named
+    public async Task Doh_Mixed_List_PlainEntryPassesAndDeadDohIsNamed()
+    {
+        using var server = new FakePlainDnsServer();
+        server.UdpAct = (query, _) => DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out bool _)
+            ? DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 30, System.Net.IPAddress.Loopback)
+            : null;
+        var plainEp = new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, server.Port);
+        // The seam rides a real UDP exchange against the live fake — the entry's own address is what production dials.
+        async Task<bool> LiveProbe(System.Net.IPEndPoint ep, CancellationToken ct)
+        {
+            using var client = new PlainDnsClient(plainEp, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null);
+            return await client.ResolveAsync(DnsWire.BuildQuery(7, "idnet-doctor-probe.invalid", DnsWire.TypeA), ct) is not null;
+        }
+
+        var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["192.168.1.1:5353", "cloudflare"], handler, LiveProbe);
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Pass, result.Status); // one forwarder answering IS the failover working
+        Assert.Contains("192.168.1.1:5353 answered", result.Detail);
+        Assert.Contains("(udp)", result.Detail);
+        Assert.Contains("1 of 2 configured forwarders failed", result.Detail);
+        Assert.Contains(DohProviders.CloudflareUrl, result.Detail); // the dead DoH entry is named in the verdict
+    }
+
+    [Fact] // plan dns-forwarding #135: all dead = Fail listing EVERY entry on both transports
+    public async Task Doh_Mixed_List_AllDead_FailsListingEachEntry()
+    {
+        var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["192.168.1.1:5353", "cloudflare"], handler,
+            (_, _) => Task.FromResult(false));
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("192.168.1.1:5353: no DNS answer", result.Detail);
+        Assert.Contains(DohProviders.CloudflareUrl, result.Detail);
+        Assert.Contains("UDP/TCP DNS", result.Hint);
     }
 
     [Fact]
     public async Task Doh_Warn_WhenSessionDegradedToSystem()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.System, ["cloudflare"], handler);
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.System, ["cloudflare"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
@@ -279,7 +321,7 @@ public class DiagChecksDnsTests
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
         using (var routing = new RoutingSettings(path))
         {
-            Assert.Null(routing.SetDns(ClientDnsModes.DirectDoh, null));
+            Assert.Null(routing.SetDns(ClientDnsModes.DnsForwarding, null));
             result = await new DohReachabilityCheck().RunAsync(
                 new DiagContext { Settings = routing, ProbeHandler = handler }, CancellationToken.None);
         }

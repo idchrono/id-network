@@ -88,7 +88,7 @@ public class TunDnsResponderTests
     {
         var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };
         var directory = new MeshDeviceDirectory(() => peers);
-        var forwarder = doh is null ? null : new DnsForwarder([new DnsForwarder.Provider(DohUrl)], null, (url, pins, d) => doh);
+        var forwarder = doh is null ? null : new DnsForwarder([new DnsForwarder.Provider(DohUrl)], null, (p, d) => doh);
         Dictionary<string, IReadOnlyList<IPAddress>>? pins = null;
         if (pinned is not null || extraPins is not null)
         {
@@ -167,6 +167,56 @@ public class TunDnsResponderTests
 
         var line = Assert.Single(diag); // 20 SERVFAILs inside one 30 s window -> one line; the rest wait for the next emission
         Assert.Contains("SERVFAIL (DoH failed", line);
+    }
+
+    [Fact] // plan dns-forwarding #135: a mixed list answers foreign names on the PLAIN transport, protect() and all
+    public void Mixed_List_Plain_Entry_Answers_On_Protected_Sockets_And_Pins_Stay_Explicit()
+    {
+        using var server = new FakePlainDnsServer();
+        server.UdpAct = (query, _) => DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out bool _)
+            ? DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, true, 45, IPAddress.Parse("198.51.100.9"))
+            : null;
+        var protectedSockets = new List<System.Net.Sockets.Socket>();
+        var plainEp = new IPEndPoint(IPAddress.Loopback, server.Port);
+        var forwarder = new DnsForwarder(
+            [new DnsForwarder.Provider($"127.0.0.1:{server.Port}", [IPAddress.Loopback], plainEp)],
+            null,
+            (p, d) => p.Endpoint is { } ep
+                ? new PlainDnsClient(ep, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, d, protectSocket: s2 => { protectedSockets.Add(s2); return true; })
+                : throw new InvalidOperationException("no DoH client in this shape"));
+
+        var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };
+        var sink = new Sink();
+        var pins = new Dictionary<string, IReadOnlyList<IPAddress>>
+        {
+            ["doh.test"] = [IPAddress.Parse("198.51.100.53")], // a real DoH host: guard name stands
+            ["127.0.0.1:5353"] = [],                            // a plain entry mistakenly offered as a pin key — skipped explicitly
+        };
+        using var r = new TunDnsResponder(new MeshDeviceDirectory(() => peers), forwarder, sink.Write, pins);
+
+        ConsumeAll(r, sink, [
+            DnsWire.BuildQuery(1, "foreign.example", DnsWire.TypeA),   // → plain transport
+            DnsWire.BuildQuery(2, "doh.test", DnsWire.TypeA),          // → pin map, no dial
+            DnsWire.BuildQuery(3, "127.0.0.1", DnsWire.TypeA),         // the plain address is NOT a guard name — forwarded
+        ]);
+
+        var answers = sink.All.Select(ReadFirstA).ToDictionary(x => x.Id, x => x.FirstA); // answers land in completion order — key by query id
+        Assert.Equal("198.51.100.9", answers[1]); // forwarded over the plain socket…
+        Assert.Equal(2, protectedSockets.Count);  // …one per forward, each created on the protect() seam — the DoH transport never ran
+        Assert.All(protectedSockets, s2 => Assert.Equal(System.Net.Sockets.AddressFamily.InterNetwork, s2.AddressFamily)); // UDP sockets, plain transport only
+        Assert.Equal("198.51.100.53", answers[2]); // …while the DoH guard name still answers from the map
+        Assert.Equal("198.51.100.9", answers[3]);  // and a query for the plain address itself rides the forwarder, not the map
+        Assert.Equal(2, server.UdpExchanges);
+    }
+
+    private static (int Id, string FirstA) ReadFirstA(byte[] ipPacket)
+    {
+        // tun IP packet → UDP payload → DNS response → id + first A record.
+        var ihl = (ipPacket[0] & 0x0f) * 4;
+        var dns = new byte[ipPacket.Length - ihl - 8]; // IP header + UDP header, then the DNS message
+        Array.Copy(ipPacket, ihl + 8, dns, 0, dns.Length);
+        Assert.True(DnsWire.TryParseResponse(dns, out var id, out _, out _, out var answers2) && answers2.Count > 0);
+        return (id, answers2[0].A!.ToString());
     }
 
     // ---- TunIp codec ---------------------------------------------------------------
