@@ -34,7 +34,9 @@ public sealed record ConnectParams(
     IReadOnlyList<string>? AdvertisedLanSubnets = null,
     string? PreferredExitNodeId = null,
     // Client DNS egress (plan dns-two-mode-unification, widened by dns-doh-failover-cache): the machine's routing-settings
-    // mode and the ORDERED DoH provider list (preset names or URLs; null/empty = the default Cloudflare). Entries that are
+    // mode and the ORDERED DoH provider list (preset names or URLs; null = never-configured, reads the default chain
+    // DohProviders.DefaultProviders — an explicitly EMPTY list is a configured choice: zero providers, the session degrades
+    // to system DNS, #138). Entries that are
     // garbage or whose host cannot be pre-resolved drop out of the session's live list; only an empty survivor list degrades.
     // System (plan client-dns-system-mode) = don't touch system DNS: the providers are ignored, nothing is pinned or redirected.
     // Ignored for an exit-node session (it never full-tunnels itself — decision 6).
@@ -703,7 +705,9 @@ public sealed class Engine
             // Plan dns-doh-failover-cache: pre-resolve EVERY configured provider's host before anything else; a host
             // that fails is DROPPED from the live list (one dead provider must not sink the session), and only an empty
             // survivor list degrades this session to system DNS.
-            var entries = p.DohProviders is { Count: > 0 } pl ? pl : [DohProviders.DefaultPreset];
+            // #138: only a never-configured (null) list reads the default chain; an explicitly empty one is what the user
+            // saved — it flows into the zero-survivors degrade below, no cloudflare substitution.
+            var entries = p.DohProviders ?? DohProviders.DefaultProviders;
             dohProviders = [];
             foreach (var entry in entries)
             {

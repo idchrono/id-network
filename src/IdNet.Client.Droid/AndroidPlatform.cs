@@ -242,7 +242,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
             // the pre-resolution + pin-map shape above.
             var providers = new List<DnsForwarder.Provider>();
             var hostPins = new Dictionary<string, IReadOnlyList<IPAddress>>();
-            foreach (var entry in p.DohProviders is { Count: > 0 } pl ? pl : [DohProviders.DefaultPreset])
+            // #138: only a never-configured (null) list reads the default chain; an explicitly empty one is what the user
+            // saved — it reaches the zero-survivors path below, which keeps system DNS (no resolver redirection, no carrier).
+            foreach (var entry in p.DohProviders ?? DohProviders.DefaultProviders)
             {
                 if (DnsForwarderGrammar.TryParseEntry(entry, out var entryKind, out var plainEp) && entryKind == DnsEntryKind.Plain)
                 {
