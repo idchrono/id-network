@@ -10,8 +10,9 @@ namespace IdNet.Client.Platform;
 /// <remarks><para>Armed the moment a qualifying connect is requested (full tunnel + tunnel target — mesh-only and the
 /// "this device" target never guard) and re-converged on every session start (the tunnel-interface exemption and the
 /// server-address set follow the live session); removed only by user intent. A platform without an implementation simply
-/// has no leak guard — hosts resolve the seam via <c>platform is ILeakGuard</c> and skip silently (Android's VpnService
-/// owns its own kill semantics; a follow-up plan covers it).</para>
+/// has no leak guard — hosts resolve the seam via <c>platform is ILeakGuard</c> and skip silently (Android implements it
+/// with its own mechanic — the block is a blocking VpnService interface, the live session's or a black-hole stub, plan
+/// android-leak-guard).</para>
 /// <para>Every method is idempotent and converge-style: <see cref="Install"/> over a crashed run's leftovers rewrites them
 /// into exactly the intended state (the OS state outlives this process BY DESIGN — the guard is installed with OS-native
 /// persistence: an iptables chain, a pf config block, persistent firewall rules), and <see cref="Remove"/> is best-effort,

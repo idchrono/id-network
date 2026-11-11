@@ -1,10 +1,10 @@
 ---
 type: Domain
 title: Leak guard (OS internet block while the tunnel is the intended path)
-description: Desktop firewall kill switch — while a full-tunnel connect desire stands, the OS blocks the host's plain internet egress (LAN and the tunnel stay open); armed at the Connect press, released only by an explicit Disconnect, surviving crashes; the doctor's first layer and the hero's blocked wording.
-tags: [client, firewall, leak-guard, linux, macos, windows, kill-switch]
+description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
+tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-10T22:45:00+05:00 }
 sources:
   - id: issue-123
     resource: https://github.com/idchrono/id-network/issues/123
@@ -27,11 +27,20 @@ sources:
   - id: check
     resource: src/IdNet.Client.Core/Diagnostics/Checks/LeakGuardCheck.cs
     title: the leak-guard doctor check — the verdict table
+  - id: issue-126
+    resource: https://github.com/idchrono/id-network/issues/126
+    title: 'Android leak guard: keep a blocking VpnService established across network handovers'
+  - id: android-guard
+    resource: src/IdNet.Client.Droid/AndroidPlatform.cs
+    title: the Android seam — blocking guard-stub bake/re-bake (EnsureGuardStubLocked), the AndroidTun gone-hook hold, disarm-first Remove, stub retire in Establish
+  - id: android-service
+    resource: src/IdNet.Client.Droid/IdNetVpnService.cs
+    title: the guard's Android shell surface — the blocked-state notification line and OnRevoke as user intent
 ---
 
 # Purpose
 
-When the tunnel is the intended internet path, a dead tunnel must NOT silently hand the host its physical route back: the user chose "internet through the mesh", so between sessions the honest state is **no internet, LAN only**. The leak guard enforces exactly that in the OS firewall (never with routing tricks, so it survives the client's own death): while the connect desire stands, plain internet egress is blocked; the tunnel rides an explicit exception; the LAN keeps working; and the machine stays reachable **from** the LAN.
+When the tunnel is the intended internet path, a dead tunnel must NOT silently hand the host its physical route back: the user chose "internet through the mesh", so between sessions the honest state is **no internet, LAN only**. The leak guard enforces exactly that in the OS — on the desktops in the firewall (never with routing tricks, so the block survives the client's own death), on Android as a **blocking VpnService interface** (the tunnel's own default route, a black-hole stub between sessions — process-bound, see [Per-platform mechanics](#per-platform-mechanics)): while the connect desire stands, plain internet egress is blocked; the tunnel rides an explicit exception; the LAN keeps working; and the machine stays reachable **from** the LAN.
 
 This is a leak-prevention feature with a user-visible contract: pressing **Connect** arms the block before the first dial (no window between press and first packet where a plain route would be the honest one), and pressing **Disconnect** is the only intent that restores plain internet.
 
@@ -51,21 +60,23 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 | Live **target/mode switch off the tunnel path** (gateway → "this device", route mode → mesh; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
 | **Disconnect pressed** | **Remove** — the canonical restore-internet action, executed before the async engine teardown. |
 | Session dies / retries / budget exhausted | **Nothing** — the block stands (the `/api/state` overlay says so, see below). |
-| Process killed / crashes | **Nothing in-process** — the OS state persists by design; `cleanup-routing` at the next start drains the leftovers (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. |
+| Process killed / crashes | **Nothing in-process** — the OS state persists by design; `cleanup-routing` at the next start drains the leftovers (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
 
-`GET /api/state` carries `leakGuard` (the lifecycle truth; `false`/absent on guard-less hosts — Android has no seam and never arms) and, while the block stands and no session holds, the status projection replaces the engine's exhausted-budget "press Connect" text with **"leak guard active — internet blocked, retrying"**; the Connection hero shows **"connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"** whenever `leakGuard && state != connected` — and says NOTHING while Connected with the guard working (the guard is silent when it does its job).
+The SAME table drives Android (#126) — its seam implementation translates the actions: Install/Refresh = the blocking guard stub (or the live session interface, which is the block by construction), Remove = drop the stub, and every session-interface death while armed immediately re-bakes the stub (the gone-hook), so handovers and exhausted budgets keep the hold without any DesktopApp change.
+
+`GET /api/state` carries `leakGuard` (the lifecycle truth; `false`/absent only on guard-less hosts — Android has carried the seam since #126 and reports it like the desktops do), and, while the block stands and no session holds, the status projection replaces the engine's exhausted-budget "press Connect" text with **"leak guard active — internet blocked, retrying"**; the Connection hero shows **"connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"** whenever `leakGuard && state != connected` — and says NOTHING while Connected with the guard working (the guard is silent when it does its job). On Android the same wording rides the ongoing notification (see Operator notes).
 
 # Per-platform mechanics
 
-| | Linux | macOS | Windows |
-|---|---|---|---|
-| Where | `iptables` chains `IDNETGUARD` (+ `ip6tables` twin `IDNETGUARD6` when ip6tables exists), attached via `-A OUTPUT -j IDNETGUARD`; built/stored in `IdNet.Core/Net/LeakGuard.cs`, wired through `LinuxPlatform` | a marker block in `/etc/pf.conf` (`PfLeakGuard`), loaded with `pfctl -n` validation first and byte-identical restore on any failure (the #46 rule), wired through `MacPlatform` | current profile's `firewallpolicy` outbound flipped to `blockoutbound` + an `idnet leak guard` rule group of `-Direction Outbound -Action Allow` rules (`WinLeakGuard`), wired through `WinPlatform` |
-| Client exemption | socket fwmark `0x4944` (`MeshNode.SocketMark`) — `-m mark --mark 0x4944/0xffffffff` | no mark/exe match on Darwin → `const` pf tables `<idnetguard>` (server IPs) + `<idnetguard_doh>` (pinned DoH IPs) allow the exact control/443 endpoints | `-Program '<this exe>'` on the group's self rule (WFP process match) |
-| Interface rule | `-o <tun>` ACCEPT (the tunnel path passes) | `pass out quick on <utunN> keep state` | `-InterfaceAlias '<tun>'` allow rule (the spike: `netsh add rule` has no interface parameter — PowerShell `New-NetFirewallRule` does) |
-| Ordering | every allow first, catch-all `-j DROP` last (top-down evaluation) | first-match: `pass in quick all keep state` (INPUT + reply states) → allow-passes → explicit `block drop out quick all` (the implicit deny IS the enforcement; the line names it) | allow rules + the default block is the profile policy itself; mesh belt `100.64.0.0/10` destination-scoped as well |
-| Undo | `-D OUTPUT -j`, `-F`, `-X` per family — converge-first installs, so a crash's half-state is rewritten, never doubled | strip the marker block, reload `pf.conf` only when it owned something | `netsh … firewallpolicy=<snapshot>` restored verbatim (inbound semantics kept as found) + group delete; snapshot = `<config dir>/leak-guard.json` written atomically BEFORE the first mutation, never overwritten once standing |
+| | Linux | macOS | Windows | Android (#126) |
+|---|---|---|---|---|
+| Where | `iptables` chains `IDNETGUARD` (+ `ip6tables` twin `IDNETGUARD6` when ip6tables exists), attached via `-A OUTPUT -j IDNETGUARD`; built/stored in `IdNet.Core/Net/LeakGuard.cs`, wired through `LinuxPlatform` | a marker block in `/etc/pf.conf` (`PfLeakGuard`), loaded with `pfctl -n` validation first and byte-identical restore on any failure (the #46 rule), wired through `MacPlatform` | current profile's `firewallpolicy` outbound flipped to `blockoutbound` + an `idnet leak guard` rule group of `-Direction Outbound -Action Allow` rules (`WinLeakGuard`), wired through `WinPlatform` | the **VpnService interface itself**: every session Establish bakes `SetBlocking(true)` so the tunnel owns the default route — a dead tunnel black-holes instead of falling back; between sessions a **stub** holds the line (`AndroidPlatform.EnsureGuardStubLocked`: `/32` address — last session's overlay IP, else link-local `169.254.255.1` — default route, no DNS servers), wired through `AndroidPlatform : ILeakGuard` |
+| Client exemption | socket fwmark `0x4944` (`MeshNode.SocketMark`) — `-m mark --mark 0x4944/0xffffffff` | no mark/exe match on Darwin → `const` pf tables `<idnetguard>` (server IPs) + `<idnetguard_doh>` (pinned DoH IPs) allow the exact control/443 endpoints | `-Program '<this exe>'` on the group's self rule (WFP process match) | `VpnService.Protect(fd)` — idnet's own control/data sockets (Engine's `ProtectSocket` hook) bypass the tunnel route, so the guard dials the server from behind its own block |
+| Interface rule | `-o <tun>` ACCEPT (the tunnel path passes) | `pass out quick on <utunN> keep state` | `-InterfaceAlias '<tun>'` allow rule (the spike: `netsh add rule` has no interface parameter — PowerShell `New-NetFirewallRule` does) | none needed — the session interface IS the tunnel path; the stub has no reader, so anything aimed at it just drops |
+| Ordering | every allow first, catch-all `-j DROP` last (top-down evaluation) | first-match: `pass in quick all keep state` (INPUT + reply states) → allow-passes → explicit `block drop out quick all` (the implicit deny IS the enforcement; the line names it) | allow rules + the default block is the profile policy itself; mesh belt `100.64.0.0/10` destination-scoped as well | LAN stays via `ExcludeRoute` per policy CIDR (API 33+ `IpPrefix` overload, skipped with a warning below 33; on real devices the call is currently [inert](../../clients/android-client.md#known-issues--platform-limitations) — the stub then over-blocks, LAN included: fail-safe); IPv6 is not covered — the Android session interface never bakes v6 routes either |
+| Undo | `-D OUTPUT -j`, `-F`, `-X` per family — converge-first installs, so a crash's half-state is rewritten, never doubled | strip the marker block, reload `pf.conf` only when it owned something | `netsh … firewallpolicy=<snapshot>` restored verbatim (inbound semantics kept as found) + group delete; snapshot = `<config dir>/leak-guard.json` written atomically BEFORE the first mutation, never overwritten once standing | `Remove()` disarms FIRST then closes the stub fd (the gone-hook is armed-gated, so a later Disconnect can never resurrect it); a session interface is closed by the engine's own teardown; re-bakes establish new before releasing old, and a failed re-bake leaves the standing stub untouched (leak-safe) |
 
-**Reboot semantics (accepted gaps, #123 decision record):** Linux and macOS block in kernel structures that do NOT survive reboot — a machine rebooted mid-guard comes up with plain internet until the service reconnects and the Connect press re-arms (window: boot → service start). Windows flips a persistent profile policy: the block SURVIVES reboot (a guarded machine stays blocked until Disconnect/cleanup-routing) — that is why the snapshot file is written before the first mutation. Killed-client debris on any platform is drained by `cleanup-routing` (the guard's chains/jump/mark lines are in `NetConfig.RoutingLeftoversPresent`, the marker-block detectors and `WinLeakGuard.Remove` ride the same cleanup call).
+**Reboot semantics (accepted gaps, #123 decision record):** Linux and macOS block in kernel structures that do NOT survive reboot — a machine rebooted mid-guard comes up with plain internet until the service reconnects and the Connect press re-arms (window: boot → service start). Windows flips a persistent profile policy: the block SURVIVES reboot (a guarded machine stays blocked until Disconnect/cleanup-routing) — that is why the snapshot file is written before the first mutation. Android's block is interface-bound like the tunnel itself: process death or reboot drops it (a stub cannot outlive the app's VPN slot); the always-on restart / desire restore re-arms on the next service start. Killed-client debris on any desktop platform is drained by `cleanup-routing` (the guard's chains/jump/mark lines are in `NetConfig.RoutingLeftoversPresent`, the marker-block detectors and `WinLeakGuard.Remove` ride the same cleanup call); Android has nothing to drain — its `CleanupRouting` releases this process's standing stub if one exists.
 
 # Doctor (first layer, never a gate)
 
@@ -77,13 +88,16 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 * not armed + standing → **fail** "leak guard debris while disconnected — run cleanup-routing"
 * not armed + quiet → **pass**
 
+Android has the intent seam but no `IClientDiagnostics` probe → the check **Skips** ("no leak-guard probe on this platform") rather than guessing — the notification line and the hero wording are Android's report surface.
+
 Suite probes are deliberately originated BY the client process — the guard's mark/program/table exemption covers exactly that traffic, so a standing guard never blinds the doctor (see [diagnostics-doctor](../observability/diagnostics-doctor.md)).
 
 # Operator notes
 
 * **"Restore internet" = press Disconnect**, not "stop the service": stopping/quitting the client leaves the OS block in place (by design — a stopped guard with a standing desire is the leak). If the client is gone entirely: `idnet cleanup-routing` drains it; on Windows it restores the snapshot policy, on Linux deletes the chains/jump, on macOS strips the pf block (see [deploy-run](../../guides/deploy-run.md)).
 * The hero says it too: *"…press Disconnect to restore"*.
-* Android deliberately has no seam — VpnService already holds the device's routes; the guard is desktop-only.
+* On Android the block IS the always-up tunnel: while it stands without a session the ongoing notification says *"idnet: leak guard active — internet blocked, retrying"* (silent while Connected). A **system revoke** — the VPN flipped off in system settings or an admin policy — is honored as the user intent it is: `OnRevoke` routes through `RequestDisconnect`, clearing the desire and lifting the block (the framework refuses a re-Establish until fresh consent, so no retry loop burns against it). *Always-on VPN* keeps the tunnel itself surviving reboots; the stub's block does not survive process death.
+* Android deliberately had no seam until #126 (VpnService owns the device's routes — the desktop firewall machinery would have nothing to lock; the Android translation above is the VpnService-native follow-up that issue tracked).
 
 # Dependencies
 
