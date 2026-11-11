@@ -149,6 +149,83 @@ public static class DnsWire
         return pkt;
     }
 
+    /// <summary>Full answer builder for forwarded/cached responses (plan dns-doh-failover-cache): echoes the
+    /// querier's exact question bytes (taken verbatim from <paramref name="query"/> — case included), then renders
+    /// the answer records — any number of A records and a CNAME chain — each with its own TTL. The tuple list is
+    /// exactly what <see cref="TryParseResponse"/> surfaces. Record owners are re-rendered, never patched in place:
+    /// the first record points at the question (0xC00C), each further CNAME is owned by the previous CNAME target
+    /// (fully encoded) and the A records follow the chain. Empty <paramref name="answers"/> renders a bare
+    /// NOERROR/NXDOMAIN/SERVFAIL. RD is echoed from the query, RA set, as <see cref="BuildResponse"/> does.</summary>
+    public static byte[] BuildAnswerResponse(ReadOnlySpan<byte> query, int rcode, IReadOnlyList<(ushort Type, int Ttl, IPAddress? A, string? CnameTarget)> answers)
+    {
+        if (!TryParseQuery(query, out var id, out _, out _, out var recursionDesired) ||
+            !TryReadName(query, QuestionOffset, out _, out var afterName) || afterName + 4 > query.Length)
+        {
+            throw new ArgumentException("not a parseable DNS query", nameof(query));
+        }
+
+        var question = query.Slice(QuestionOffset, afterName + 4 - QuestionOffset);
+        var total = HeaderLen + question.Length;
+        string? chainOwner = null; // last CNAME target; null = records are owned by the question pointer
+        foreach (var a in answers)
+        {
+            var rdataLen = a.Type switch
+            {
+                TypeA when a.A is not null => 4,
+                TypeCNAME when a.CnameTarget is { } t => EncodeName(t).Length,
+                _ => throw new ArgumentException($"unsupported answer entry (type {a.Type} or missing data)", nameof(answers)),
+            };
+            total += (chainOwner is null ? 2 : EncodeName(chainOwner).Length) + 10 + rdataLen;
+            if (a.Type == TypeCNAME)
+            {
+                chainOwner = a.CnameTarget;
+            }
+        }
+
+        var pkt = new byte[total];
+        WriteU16(pkt, 0, id);
+        WriteU16(pkt, 2, (ushort)(FlagQR | (recursionDesired ? FlagRD : 0) | FlagRA | (rcode & 0x000F)));
+        WriteU16(pkt, 4, 1); // qdcount
+        WriteU16(pkt, 6, (ushort)answers.Count); // ancount
+        question.CopyTo(pkt.AsSpan(HeaderLen));
+
+        var at = HeaderLen + question.Length;
+        chainOwner = null;
+        foreach (var a in answers)
+        {
+            if (chainOwner is null)
+            {
+                pkt[at] = 0xC0; pkt[at + 1] = 0x0C; // pointer to the question name
+                at += 2;
+            }
+            else
+            {
+                var owner = EncodeName(chainOwner);
+                owner.CopyTo(pkt.AsSpan(at));
+                at += owner.Length;
+            }
+
+            WriteU16(pkt, at, a.Type);
+            WriteU16(pkt, at + 2, 1); // IN class
+            WriteU32(pkt, at + 4, (uint)a.Ttl);
+            if (a.Type == TypeA)
+            {
+                WriteU16(pkt, at + 8, 4);
+                a.A!.GetAddressBytes().CopyTo(pkt.AsSpan(at + 10, 4));
+                at += 14;
+            }
+            else
+            {
+                var target = EncodeName(a.CnameTarget!);
+                WriteU16(pkt, at + 8, (ushort)target.Length);
+                target.CopyTo(pkt.AsSpan(at + 10));
+                at += 10 + target.Length;
+                chainOwner = a.CnameTarget;
+            }
+        }
+        return pkt;
+    }
+
     public const ushort TypeCNAME = 5;
 
     /// <summary>Parses a response header + answer section. A and CNAME records are surfaced; other types are skipped.
@@ -349,7 +426,8 @@ public sealed class DnsServer : IAsyncDisposable
     /// right after it leaves; long because re-resolving on every lookup is pointless.</summary>
     public const int TtlSeconds = 5;
 
-    /// <summary>What foreign-name queries get: <see cref="Doh"/> forwards them over the attached <see cref="DohClient"/>,
+    /// <summary>What foreign-name queries get: <see cref="Doh"/> forwards them through the attached
+    /// <see cref="DnsForwarder"/> (ordered providers + breaker + cache — plan dns-doh-failover-cache),
     /// <see cref="Direct"/> (the default) answers the zone only and REFUSES everything else.</summary>
     public enum ForwardMode { Direct, Doh }
 
@@ -361,7 +439,7 @@ public sealed class DnsServer : IAsyncDisposable
     private int _started;
 
     private readonly ForwardMode _forwardMode;
-    private readonly DohClient? _doh;
+    private readonly DnsForwarder? _forwarder;
     private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer;
 
     // Query accounting for the admin status block (plan server-controlled-dns): the hot path increments, the
@@ -376,15 +454,17 @@ public sealed class DnsServer : IAsyncDisposable
     /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
     /// <see cref="Forwarded"/> = successfully forwarded to an upstream, <see cref="Failed"/> = answered SERVFAIL
     /// (every forward attempt failed). Read any time; written from the resolver thread.</summary>
-    public (long Queries, long AnsweredLocal, long Forwarded, long Failed) Counters =>
-        (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed));
+    public (long Queries, long AnsweredLocal, long Forwarded, long Failed, long CacheHits, long StaleHits) Counters =>
+        (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed),
+         _forwarder?.CacheHits ?? 0, _forwarder?.StaleHits ?? 0); // plan dns-doh-failover-cache: cache hits never reach Forwarded — they ride these
 
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
     /// high port and the client points its resolver at host:port.</param>
     /// <param name="forwardMode">Doh forwards foreign names over the attached client; Direct (default) is zone-only.</param>
-    /// <param name="doh">The DNS-over-HTTPS client (plan dns-over-https) — required for <see cref="ForwardMode.Doh"/>;
-    /// this server disposes it on <see cref="DisposeAsync"/>.</param>
+    /// <param name="forwarder">The shared DoH forwarder (plan dns-doh-failover-cache) — required for
+    /// <see cref="ForwardMode.Doh"/>; this server disposes it on <see cref="DisposeAsync"/>. Cache hits
+    /// short-circuit inside the forwarder, and they feed <paramref name="onForwardedAnswer"/> too.</param>
     /// <param name="bind">Interface to listen on (null = any). Clients pass loopback so the local resolver is not
     /// reachable from the LAN; the server keeps the default.</param>
     /// <param name="onForwardedAnswer">Optional observer for successful DoH forwards that carry A records: question name,
@@ -396,17 +476,17 @@ public sealed class DnsServer : IAsyncDisposable
     /// <see cref="WinResolverBind.Select"/> picked the reuse step: the option changes bind-conflict semantics, and
     /// every other caller keeps the default exclusive-of-conflicts shape.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
-        ForwardMode forwardMode = ForwardMode.Direct, DohClient? doh = null, IPAddress? bind = null,
+        ForwardMode forwardMode = ForwardMode.Direct, DnsForwarder? forwarder = null, IPAddress? bind = null,
         Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
         _forwardMode = forwardMode;
-        _doh = doh;
+        _forwarder = forwarder;
         _onForwardedAnswer = onForwardedAnswer;
-        if (forwardMode == ForwardMode.Doh && doh is null)
+        if (forwardMode == ForwardMode.Doh && forwarder is null)
         {
-            throw new ArgumentNullException(nameof(doh), "ForwardMode.Doh needs a DohClient");
+            throw new ArgumentNullException(nameof(forwarder), "ForwardMode.Doh needs a DnsForwarder");
         }
 
         if (reuseAddress)
@@ -617,16 +697,16 @@ public sealed class DnsServer : IAsyncDisposable
         catch { /* observer fault — reply delivery goes on */ }
     }
 
-    /// <summary>Forward a raw DNS query to the DoH provider (the only forwarding path left — plan
-    /// dns-two-mode-unification). Returns null when the provider fails — caller maps that to SERVFAIL,
-    /// never a plaintext :53 fallback.</summary>
+    /// <summary>Forward a raw DNS query to the shared forwarder (the only forwarding path — plan
+    /// dns-two-mode-unification + dns-doh-failover-cache). Returns null when the whole provider list fails —
+    /// caller maps that to SERVFAIL, never a plaintext :53 fallback.</summary>
     private async Task<byte[]?> ForwardQueryAsync(byte[] query)
     {
-        if (_forwardMode == ForwardMode.Doh && _doh is not null)
+        if (_forwardMode == ForwardMode.Doh && _forwarder is not null)
         {
             try
             {
-                var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
+                var viaDoh = await _forwarder.ForwardAsync(query).ConfigureAwait(false);
                 if (viaDoh is not null)
                 {
                     return viaDoh;
@@ -661,6 +741,6 @@ public sealed class DnsServer : IAsyncDisposable
     {
         await _cts.CancelAsync().ConfigureAwait(false);
         try { _udp.Dispose(); } catch { /* already gone */ }
-        try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
+        try { _forwarder?.Dispose(); } catch { /* already gone — DnsForwarder.Dispose is idempotent */ }
     }
 }

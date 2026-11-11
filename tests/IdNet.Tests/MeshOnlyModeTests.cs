@@ -193,7 +193,7 @@ public sealed class MeshOnlyModeTests
     {
         var (cfg, _) = fx.Mint(name: deviceName);
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, deviceName,
-            DnsMode: mode, DohProvider: "cloudflare", MeshOnly: meshOnly));
+            DnsMode: mode, DohProviders: ["cloudflare"], MeshOnly: meshOnly));
     }
 
     private static IPAddress Ip(string s) => IPAddress.Parse(s);

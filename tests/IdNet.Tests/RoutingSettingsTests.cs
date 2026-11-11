@@ -787,23 +787,23 @@ public class RoutingSettingsTests
         {
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
-            Assert.Equal("cloudflare", r.DohProvider);
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders); // …the never-set chain (plan dns-doh-failover-cache)
             r.SetLocalSubnets(["10.9.8.0/24"]); // …and an unrelated save must not start writing them (old shape kept)
             var shape = File.ReadAllText(path);
             Assert.DoesNotContain("DnsMode", shape);
-            Assert.DoesNotContain("DohProvider", shape);
+            Assert.DoesNotContain("DohProviders", shape);
 
-            Assert.Null(r.SetDns("direct-doh", "google"));
+            Assert.Null(r.SetDns("direct-doh", ["google", "https://dns.example/dns-query"])); // an ORDERED list of presets and URLs
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
-            Assert.Equal("google", r.DohProvider);
+            Assert.Equal(["google", "https://dns.example/dns-query"], r.DohProviders);
             var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
             Assert.Contains("\"DnsMode\":\"direct-doh\"", raw);
-            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.Contains("\"DohProviders\":[\"google\",\"https://dns.example/dns-query\"]", raw);
             Assert.Contains("\"LocalSubnets\":[\"10.9.8.0/24\"]", raw); // …without disturbing the other slots
 
-            using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back
+            using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back — order kept
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, reloaded.DnsMode);
-            Assert.Equal("google", reloaded.DohProvider);
+            Assert.Equal(["google", "https://dns.example/dns-query"], reloaded.DohProviders);
         }
         finally
         {
@@ -821,13 +821,13 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("direct-doh", "google"));
-            Assert.Null(r.SetDns("system", null)); // no provider required — whatever is stored is kept
+            Assert.Null(r.SetDns("direct-doh", ["google"]));
+            Assert.Null(r.SetDns("system", null)); // no providers required — whatever is stored is kept
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal("google", r.DohProvider);
+            Assert.Equal(["google"], r.DohProviders);
             var raw = File.ReadAllText(path);
             Assert.Contains("\"DnsMode\":\"system\"", raw);
-            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.Contains("\"DohProviders\":[\"google\"]", raw);
 
             Assert.Null(r.SetDns(" SYSTEM ", null)); // tolerant input lands canonical
             Assert.Contains("\"DnsMode\":\"system\"", File.ReadAllText(path));
@@ -856,19 +856,22 @@ public class RoutingSettingsTests
             Assert.Contains("unknown DNS mode 'split' — use direct-doh or system", r.SetDns("split", null)); // strict mode parse…
             Assert.Contains("use direct-doh or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
             Assert.Contains("use direct-doh or system", r.SetDns("gateway", null));     // …both of them
-            Assert.Contains("unknown DoH provider", r.SetDns(null, "ftp://nope/")); // …and the shared provider table both reject…
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …and a rejection changes nothing on disk or in memory
-            Assert.Equal("cloudflare", r.DohProvider);
+            Assert.Contains("unknown DoH provider 'ftp://nope/' — use cloudflare, google, adguard or an https URL", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself…
+            Assert.Contains("unknown DoH provider '' — use", r.SetDns(null, [" "]));    // …and a blank entry is a bad entry (no silent default reset any more)
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …a rejection changes nothing on disk or in memory…
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders);  // …the never-set chain stays
 
-            Assert.Null(r.SetDns(" DIRECT-DOH ", "https://dns.example/dns-query")); // a tolerant input lands canonical…
+            Assert.Null(r.SetDns(" DIRECT-DOH ", [" https://dns.example/dns-query ", "google"])); // entries trim, order lands…
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
-            Assert.Equal("https://dns.example/dns-query", r.DohProvider);
+            Assert.Equal(["https://dns.example/dns-query", "google"], r.DohProviders);
             Assert.Contains("\"DnsMode\":\"direct-doh\"", File.ReadAllText(path));
 
-            Assert.Null(r.SetDns(null, "   ")); // an explicit blank provider resets to the default…
-            Assert.Equal("cloudflare", r.DohProvider);
-            Assert.Null(r.SetDns(null, null));  // …and an all-absent write is a persisted no-op that keeps both slots
+            Assert.Null(r.SetDns(null, [])); // an EMPTY list is legal — configured "no providers"…
+            Assert.Empty(r.DohProviders);
+            Assert.Contains("\"DohProviders\":[]", File.ReadAllText(path)); // …and round-trips as empty, not as the defaults
+            Assert.Null(r.SetDns(null, null));  // …an all-absent write is a persisted no-op that keeps both slots
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
+            Assert.Empty(r.DohProviders);
         }
         finally
         {
@@ -885,10 +888,14 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DohProvider":"ftp://x/"}""");
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DohProviders":["ftp://x/"," google "],"DohProvider":"google"}""");
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // unknown → the default, never a crash
-            Assert.Equal("cloudflare", r.DohProvider);                          // unresolvable → the default preset
+            Assert.Equal(["google"], r.DohProviders);                            // per entry: garbage drops out, whitespace trims; the retired scalar key is ignored (#5)
+
+            File.WriteAllText(path, """{"DohProvider":"google"}""");            // a pre-#131 file: its scalar key reads as NOTHING…
+            using var legacy = new RoutingSettings(path);
+            Assert.Equal(["cloudflare", "google", "adguard"], legacy.DohProviders); // …so the default chain applies (no migration)
         }
         finally
         {
@@ -908,17 +915,19 @@ public class RoutingSettingsTests
         try
         {
             // An old routing.json still carrying a removed mode name: it is not parseable, so the stored key reads as
-            // "never set" — the system default applies (with the provider slot untouched)…
+            // "never set" — the system default applies. The retired scalar provider key reads as nothing (#5, no
+            // migration): the default chain stands…
             File.WriteAllText(path, $$"""{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"{{removed}}","DohProvider":"google"}""");
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal("google", r.DohProvider);
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders);
 
-            // …and the next save rewrites the file: the unparseable key is dropped entirely (the store's normalized shape).
+            // …and the next save rewrites the file: the unparseable key is dropped entirely (the store's normalized shape),
+            // the scalar provider key is gone for good.
             r.SetLocalSubnets(["10.9.8.0/24"]);
             var raw = File.ReadAllText(path);
             Assert.DoesNotContain("DnsMode", raw);
-            Assert.Contains("\"DohProvider\":\"google\"", raw);
+            Assert.DoesNotContain("DohProvider", raw);
         }
         finally
         {

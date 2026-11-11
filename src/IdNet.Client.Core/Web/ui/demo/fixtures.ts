@@ -277,7 +277,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       domainRulesEnabled: true,
       observeDns: true,
       dnsMode: "direct-doh",
-      dohProvider: "cloudflare",
+      dohProviders: ["cloudflare", "google", "adguard"],
       routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
       exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
@@ -349,8 +349,11 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
       dnsMode: "direct-doh",
-      dohProvider: "cloudflare",
-      dohPinned: ["1.1.1.1", "1.0.0.1", "2606:4700:4700::1111"],
+      dohProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
+      dohPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
+      cacheHits: 15_882,
+      staleHits: 3,
+      providerForwards: [2_299, 34], // the second provider exists because the first one failed 34 times (plan dns-doh-failover-cache)
       doH: { errorCount: 2, lastErrorMessage: "HTTP 503 from https://cloudflare-dns.com/dns-query (retry-after 2 s)", lastErrorAtUtc: ago(5400) },
       observationActive: true,
     },

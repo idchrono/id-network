@@ -7,6 +7,8 @@ namespace IdNet.Client.Tunnel;
 /// <summary>The one owner of every DoH-provider route a client session installs (plan client-dns-modes, decision 7):
 /// <b>direct-doh</b> on platforms without a per-socket escape (macOS, Windows — no SO_MARK): a host route per pinned
 /// provider IP out the physical interface — the /1 split would otherwise carry the DoH sockets into the TUN.
+/// Plan dns-doh-failover-cache: pins arrive as ordered <b>per-provider groups</b> (one session with N providers) while
+/// <see cref="Owns"/>/<see cref="Applied"/> stay the flat union — the leak guard exempts exactly this set.
 /// Linux needs none (the socket mark escapes), so the engine never creates this helper there.
 /// The pinned IPs are reported to <see cref="LocalExitRouter"/> as an exclusion set (<see cref="Owns"/>) for the whole
 /// session, so the two owners never add or remove the same route. Applied sets are mirrored to a state
@@ -24,6 +26,7 @@ public sealed class DohProviderRoutes : IDisposable
     private readonly object _gate = new();
     private volatile HashSet<IPAddress> _pins = [];    // read lock-free by Owns (LocalExitRouter's apply thread)
     private HashSet<IPAddress> _applied = [];
+    private IReadOnlyList<(string Url, IReadOnlyList<IPAddress> Pins)> _providers = []; // per-provider shape — the state file's form
     private bool _disposed;
 
     public DohProviderRoutes(IClientPlatform platform, string statePath, Action<string> diag)
@@ -39,9 +42,10 @@ public sealed class DohProviderRoutes : IDisposable
     /// <summary>What is installed right now (tests, status).</summary>
     public IReadOnlyList<IPAddress> Applied { get { lock (_gate) { return [.. _applied]; } } }
 
-    /// <summary>Replace the pinned set and remove routes for addresses no longer pinned — but do NOT add the new ones yet:
-    /// the caller first lets LocalExitRouter drop any route of its own for the newly excluded IPs, then calls <see cref="Apply"/>.</summary>
-    public void SetPins(IReadOnlyList<IPAddress> pins)
+    /// <summary>Replace the per-provider pin groups (plan dns-doh-failover-cache) and remove routes for addresses no
+    /// longer pinned by ANY provider — but do NOT add the new ones yet: the caller first lets LocalExitRouter drop any
+    /// route of its own for the newly excluded IPs, then calls <see cref="Apply"/>.</summary>
+    public void SetPins(IReadOnlyList<(string Url, IReadOnlyList<IPAddress> Pins)> providers)
     {
         lock (_gate)
         {
@@ -50,7 +54,8 @@ public sealed class DohProviderRoutes : IDisposable
                 return;
             }
 
-            _pins = [.. pins];
+            _providers = providers;
+            _pins = [.. providers.SelectMany(g => g.Pins)];
             foreach (var ip in _applied.Except(_pins).ToList()) { Remove(ip); _applied.Remove(ip); }
             SaveState();
         }
@@ -112,7 +117,8 @@ public sealed class DohProviderRoutes : IDisposable
         DeleteStateFile(_statePath);
     }
 
-    private sealed record State(IReadOnlyList<string> Direct); // strings for a stable on-disk form (the pre-2-mode shape also carried a Tunnel list — removed names are ignored on read)
+    private sealed record ProviderState(string Url, IReadOnlyList<string> Direct);
+    private sealed record State(IReadOnlyList<ProviderState> Providers); // strings for a stable on-disk form; per-provider attribution (plan dns-doh-failover-cache) — the pre-multi-provider {"Direct":[…]} shape is NOT migrated (#5), cleanup still removes it
 
     private void SaveState() // caller holds _gate
     {
@@ -125,9 +131,9 @@ public sealed class DohProviderRoutes : IDisposable
                 Directory.CreateDirectory(dir);
             }
 
-            var ips = _applied.Select(ip => ip.ToString()).ToList();
+            var shape = new State([.. _providers.Select(g => new ProviderState(g.Url, [.. g.Pins.Select(ip => ip.ToString())]))]);
             var tmp = _statePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(new State(ips)));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(shape));
             File.Move(tmp, _statePath, overwrite: true); // atomic temp+rename like the other stores
         }
         catch (Exception e) { _diag($"could not persist the DoH provider route state: {e.Message}"); } // degrades only crash recovery
@@ -142,14 +148,44 @@ public sealed class DohProviderRoutes : IDisposable
         {
             if (File.Exists(path))
             {
-                State? loaded;
-                try { loaded = JsonSerializer.Deserialize<State>(File.ReadAllText(path)); } catch { loaded = null; } // corrupt → nothing to clean; deleted below
-                foreach (var s in loaded?.Direct ?? [])
+                var ips = new List<IPAddress>();
+                try
                 {
-                    if (IPAddress.TryParse(s, out var ip))
+                    // Both shapes are REMOVED, never migrated (#5): the current per-provider one and the old flat
+                    // {"Direct":[…]} one a pre-#131 run may have left behind — nothing stranded either way.
+                    using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                    var lists = new List<JsonElement>();
+                    if (doc.RootElement.TryGetProperty("Providers", out var providers) && providers.ValueKind == JsonValueKind.Array)
                     {
-                        try { platform.RemoveDirectRoute(ip); } catch { /* best effort */ }
+                        foreach (var provider in providers.EnumerateArray())
+                        {
+                            if (provider.TryGetProperty("Direct", out var direct) && direct.ValueKind == JsonValueKind.Array)
+                            {
+                                lists.Add(direct);
+                            }
+                        }
                     }
+                    else if (doc.RootElement.TryGetProperty("Direct", out var legacy) && legacy.ValueKind == JsonValueKind.Array)
+                    {
+                        lists.Add(legacy);
+                    }
+
+                    foreach (var list in lists)
+                    {
+                        foreach (var entry in list.EnumerateArray())
+                        {
+                            if (entry.ValueKind == JsonValueKind.String && IPAddress.TryParse(entry.GetString(), out var ip))
+                            {
+                                ips.Add(ip);
+                            }
+                        }
+                    }
+                }
+                catch { } // corrupt/foreign → nothing to clean; deleted below
+
+                foreach (var ip in ips)
+                {
+                    try { platform.RemoveDirectRoute(ip); } catch { /* best effort */ }
                 }
             }
         }

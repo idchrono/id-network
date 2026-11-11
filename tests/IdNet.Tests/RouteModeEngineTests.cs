@@ -720,7 +720,7 @@ public sealed class RouteModeEngineTests
     {
         var (cfg, _) = fx.Mint();
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, null,
-            DnsMode: dns, DohProvider: "cloudflare", RouteMode: mode, MeshOnly: meshOnly, AppMode: appMode));
+            DnsMode: dns, DohProviders: ["cloudflare"], RouteMode: mode, MeshOnly: meshOnly, AppMode: appMode));
     }
 
     /// <summary>The <c>/api/state</c> <c>routeMode</c> slot (null while idle — the web serializer then omits it).</summary>
