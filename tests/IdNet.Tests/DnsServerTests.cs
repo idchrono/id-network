@@ -11,6 +11,13 @@ namespace IdNet.Tests;
 /// (port 0 = ephemeral) with the same codec both sides use.</summary>
 public class DnsServerTests
 {
+    private const string DohUrl = "https://doh.test/dns-query";
+
+    /// <summary>One-provider forwarder around a pre-built client (plan dns-doh-failover-cache): the factory hands
+    /// out the scripted client; the forwarder (and through it the DnsServer) owns and disposes it.</summary>
+    private static DnsForwarder Single(string url, DohClient client) =>
+        new([new DnsForwarder.Provider(url)], null, (u, pins, d) => client);
+
     private static (InMemoryNetworkRegistry Reg, DnsServer Dns) StartFixture()
     {
         var reg = new InMemoryNetworkRegistry();
@@ -110,7 +117,7 @@ public class DnsServerTests
         var (reg, dns) = StartFixture();
         await using var _dns = dns;
 
-        Assert.Equal((0L, 0L, 0L, 0L), dns.Counters);
+        Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L), dns.Counters); // the cache counters ride along (plan dns-doh-failover-cache)
         Query(dns, "alice.work.idnet"); // zone hit
         Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
         Query(dns, "example.com");      // no DoH client -> REFUSED: a policy answer, NOT a failure
@@ -176,7 +183,7 @@ public class DnsServerTests
         List<(string Name, IPAddress[] Ips, int Ttl)>? seen = null; // the observer's view — what feeds an IpDomainMap
         var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false,
             diag: null, handler: new ScriptedDohAnswer());
-        var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, doh: doh,
+        var dns = new DnsServer(reg, 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh),
             onForwardedAnswer: (name, ips, ttl) => { lock (gate) { seen ??= []; seen.Add((name, [.. ips], ttl)); } });
         dns.Start();
         await using var _dns = dns;
@@ -214,7 +221,7 @@ public class DnsServerTests
         var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
         var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false,
             diag: null, handler: new ScriptedDohAnswer());
-        var dns = new DnsServer(reg, 0, diag: diag.Enqueue, forwardMode: DnsServer.ForwardMode.Doh, doh: doh);
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh));
         dns.Start();
         await using var _dns = dns;
 

@@ -20,7 +20,7 @@ public sealed record DiagMeshDirectory(
 /// names (<see cref="ClientDnsModes"/>): what routing.json configures vs what the LIVE session actually runs — they differ
 /// exactly when a direct-doh install failed and the engine degraded the session to system DNS mid-connect, which is the
 /// state the check must surface as a Warn instead of silently probing (or skipping) past.</summary>
-public sealed record DiagDnsEgress(string ConfiguredMode, string EffectiveMode, string? DohProvider)
+public sealed record DiagDnsEgress(string ConfiguredMode, string EffectiveMode, IReadOnlyList<string>? DohProviders)
 {
     /// <summary>The degradation signature: direct-doh was configured but the running session answers with system DNS —
     /// the DoH redirection/pin failed at connect time (the engine logs that degrade; this flag is its surfaced form).</summary>

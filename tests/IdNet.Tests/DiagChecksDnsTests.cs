@@ -181,9 +181,9 @@ public class DiagChecksDnsTests
 
     // ---- doh-reachability ------------------------------------------------------------------------------------------
 
-    private static DiagContext DohCtx(string configured, string effective, string? provider, StubHandler handler) => new()
+    private static DiagContext DohCtx(string configured, string effective, IReadOnlyList<string>? providers, StubHandler handler) => new()
     {
-        DnsEgressProvider = () => new DiagDnsEgress(configured, effective, provider),
+        DnsEgressProvider = () => new DiagDnsEgress(configured, effective, providers),
         ProbeHandler = handler,
     };
 
@@ -202,7 +202,7 @@ public class DiagChecksDnsTests
     public async Task Doh_Pass_ProbesResolvedProviderUrl()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, "google", handler);
+        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["google"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
@@ -225,10 +225,44 @@ public class DiagChecksDnsTests
     }
 
     [Fact]
+    public async Task Doh_Pass_When_One_Of_Three_Providers_Answers_Naming_The_Failures() // plan dns-doh-failover-cache AC: the doctor's bar is the chain's own bar
+    {
+        var handler = new StubHandler(req => req.RequestUri!.Host.Contains("cloudflare")
+            ? throw new HttpRequestException("blocked")
+            : req.RequestUri!.Host.Contains("dns.google")
+                ? throw new HttpRequestException("timeout")
+                : new HttpResponseMessage(HttpStatusCode.NoContent));
+        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["cloudflare", "google", "https://unfiltered.adguard-dns.com/dns-query"], handler);
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Pass, result.Status); // one answering provider IS the failover working
+        Assert.Contains("2 of 3 configured providers failed", result.Detail); // the two dead ones are named in the verdict
+        Assert.Contains(DohProviders.CloudflareUrl, result.Detail);
+        Assert.Contains(DohProviders.GoogleUrl, result.Detail);
+        Assert.Contains("answered", result.Detail);
+        Assert.Equal(3, handler.RequestedUrls.Count); // every provider is probed, not just the first
+    }
+
+    [Fact]
+    public async Task Doh_Fail_Only_When_The_Whole_Chain_Is_Dead()
+    {
+        var handler = new StubHandler(_ => throw new HttpRequestException("no route"));
+        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.DirectDoh, ["cloudflare", "google"], handler);
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("no configured DoH provider answered", result.Detail);
+        Assert.Contains(DohProviders.CloudflareUrl, result.Detail); // both failures are named
+        Assert.Contains(DohProviders.GoogleUrl, result.Detail);
+    }
+
+    [Fact]
     public async Task Doh_Warn_WhenSessionDegradedToSystem()
     {
         var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK));
-        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.System, "cloudflare", handler);
+        var ctx = DohCtx(ClientDnsModes.DirectDoh, ClientDnsModes.System, ["cloudflare"], handler);
 
         var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
 
@@ -252,7 +286,8 @@ public class DiagChecksDnsTests
 
         File.Delete(path); // leave no scratch behind beyond the dispose
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Equal([DohProviders.DefaultUrl], handler.RequestedUrls);
+        // never-configured routing.json = the default chain — every provider of it is probed (plan dns-doh-failover-cache)
+        Assert.Equal([DohProviders.CloudflareUrl, DohProviders.GoogleUrl, DohProviders.AdGuardUnfilteredUrl], handler.RequestedUrls);
     }
 
     /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (AGENTS.md convention), located by walking up to the

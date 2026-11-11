@@ -20,6 +20,13 @@ namespace IdNet.Tests;
 [Collection("engine-session")] // runs a real Engine that can log "exit-rules inert" to the process-wide AppLog — serialized with DnsCaptureIntegrationTests, which counts those lines (see its class comment)
 public sealed class ClientDnsModesTests
 {
+    private const string DohUrl = "https://doh.test/dns-query";
+
+    /// <summary>One-provider forwarder around a pre-built client (plan dns-doh-failover-cache): the factory hands
+    /// out the scripted client; the forwarder (and through it the DnsServer) owns and disposes it.</summary>
+    private static DnsForwarder Single(string url, DohClient client) =>
+        new([new DnsForwarder.Provider(url)], null, (u, pins, d) => client);
+
     // ---- settings -------------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -75,7 +82,7 @@ public sealed class ClientDnsModesTests
     {
         var handler = new Scripted(_ => new HttpResponseMessage(HttpStatusCode.BadGateway));
         var doh = new DohClient("https://doh.test/dns-query", TimeSpan.FromSeconds(1), retries: 0, useSocketMark: false, diag: null, handler);
-        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, doh: doh, bind: IPAddress.Loopback);
+        await using var dns = new DnsServer(new InMemoryNetworkRegistry(), port: 0, forwardMode: DnsServer.ForwardMode.Doh, forwarder: Single(DohUrl, doh), bind: IPAddress.Loopback);
         dns.Start();
 
         var (rcode, _) = await QueryAsync(dns.Port, "example.com");
@@ -132,14 +139,14 @@ public sealed class ClientDnsModesTests
         var state = TempFile();
         using (var r = new DohProviderRoutes(p, state, _ => { }))
         {
-            r.SetPins([Ip("192.0.2.1"), Ip("192.0.2.2")]);
+            r.SetPins([("https://a.test/dns-query", new[] { Ip("192.0.2.1"), Ip("192.0.2.2") })]);
             Assert.Equal(0, p.Count("add-direct")); // SetPins never adds — LocalExitRouter must release first
             r.Apply();
             Assert.Equal(2, p.Count("add-direct"));
             Assert.True(File.Exists(state));
             Assert.True(r.Owns(Ip("192.0.2.1")));
 
-            r.SetPins([Ip("192.0.2.2"), Ip("192.0.2.3")]);
+            r.SetPins([("https://a.test/dns-query", new[] { Ip("192.0.2.2"), Ip("192.0.2.3") })]);
             Assert.Equal(1, p.Count("remove-direct 192.0.2.1"));
             r.Apply();
             Assert.Equal(1, p.Count("add-direct 192.0.2.3"));
@@ -156,7 +163,7 @@ public sealed class ClientDnsModesTests
         var p = new RecordingPlatform { FailAdds = true };
         var state = TempFile();
         var r = new DohProviderRoutes(p, state, _ => { });
-        r.SetPins([Ip("192.0.2.5")]);
+        r.SetPins([("https://a.test/dns-query", new[] { Ip("192.0.2.5") })]);
         r.Apply();
         Assert.Empty(r.Applied);
         p.FailAdds = false;
@@ -191,6 +198,34 @@ public sealed class ClientDnsModesTests
         Assert.Equal([false], switches);
     }
 
+    [Fact]
+    public void State_File_Is_Per_Provider_And_Cleans_Old_And_Corrupt_Shapes()
+    {
+        var p = new RecordingPlatform();
+        var state = TempFile();
+        using (var r = new DohProviderRoutes(p, state, _ => { }))
+        {
+            r.SetPins([("https://a.test/dns-query", new[] { Ip("192.0.2.1") }), ("https://b.test/dns-query", new[] { Ip("192.0.2.8"), Ip("192.0.2.9") })]);
+            r.Apply();
+            var shape = JsonDocument.Parse(File.ReadAllText(state));
+            var providers = shape.RootElement.GetProperty("Providers");
+            Assert.Equal(2, providers.GetArrayLength()); // one entry per provider, in order, with its own Direct list
+            Assert.Equal("https://a.test/dns-query", providers[0].GetProperty("Url").GetString());
+            Assert.Equal(2, providers[1].GetProperty("Direct").GetArrayLength());
+        }
+
+        // The pre-#131 flat shape is not migrated — but its routes are still removed, and the file goes away (#5).
+        File.WriteAllText(state, """{"Direct":["192.0.2.7"]}""");
+        var fresh = new RecordingPlatform();
+        DohProviderRoutes.CleanupLeftovers(fresh, state);
+        Assert.Equal(1, fresh.Count("remove-direct 192.0.2.7"));
+        Assert.False(File.Exists(state));
+
+        File.WriteAllText(state, "not json {{{");
+        DohProviderRoutes.CleanupLeftovers(fresh, state); // never throws
+        Assert.False(File.Exists(state));
+    }
+
     // ---- engine matrix ----------------------------------------------------------------------------------------------------
 
     [Fact]
@@ -209,8 +244,8 @@ public sealed class ClientDnsModesTests
 
             var st = engine.DnsStatus!;
             Assert.Equal("direct-doh", st.DnsMode);
-            Assert.Equal(DohProviders.CloudflareUrl, st.DohProvider);
-            Assert.Equal(["203.0.113.53"], st.DohPinned);
+            Assert.Equal([DohProviders.CloudflareUrl], st.DohProviders);
+            Assert.Equal([["203.0.113.53"]], st.DohPinned);
             Assert.Equal(1, platform.Count("add-direct 203.0.113.53")); // the provider leaves outside the /1 split
             Assert.True(File.Exists(routesState));
 
@@ -250,7 +285,7 @@ public sealed class ClientDnsModesTests
         {
             Assert.Null(Connect(engine, fx, ClientDnsMode.DirectDoh));
             // The fake provider answers every A query — the provider's own host included — with 198.51.100.7: the re-pin moves there.
-            await WaitUntilAsync(() => engine.DnsStatus is { DohPinned: ["198.51.100.7"] }, cts.Token, 15_000);
+            await WaitUntilAsync(() => engine.DnsStatus is { DohPinned: [["198.51.100.7"]] }, cts.Token, 15_000);
             await WaitUntilAsync(() => platform.Count("add-direct 198.51.100.7") == 1 && platform.Count("remove-direct 203.0.113.53") == 1, cts.Token);
             Assert.Equal(1, Volatile.Read(ref systemLookups)); // only the connect-time pre-resolution ever used system DNS
             Assert.True(handler.Requests >= 1);
@@ -296,7 +331,7 @@ public sealed class ClientDnsModesTests
             var st = engine.DnsStatus!;
             Assert.Equal("zone-only", st.Mode);
             Assert.Equal("system", st.DnsMode);
-            Assert.Null(st.DohProvider);
+            Assert.Null(st.DohProviders);
             Assert.Empty(st.DohPinned!);
             Assert.False(st.RedirectInstalled);
             Assert.Equal(0, platform.Count("dns-redirect"));
@@ -543,6 +578,140 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- multi-provider (plan dns-doh-failover-cache) ------------------------------------------------------------------
+
+    [Fact]
+    public async Task Dead_Provider_Host_At_Connect_Is_Dropped_The_Session_Lives_On_The_Survivors()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var one = new ScriptedProvider(_ => Ip("198.51.100.1"));
+        var two = new ScriptedProvider(_ => Ip("198.51.100.2"));
+        var three = new ScriptedProvider(_ => Ip("198.51.100.3"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            ["https://one.test/dns-query"] = one,
+            ["https://two.test/dns-query"] = two,
+            ["https://three.test/dns-query"] = three,
+        };
+        var engine = NewMultiEngine(platform, providers,
+            host => host == "one.test" ? throw new SocketException((int)SocketError.HostNotFound) : [Ip("203.0.113.53")]);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "https://two.test/dns-query", "https://three.test/dns-query"]));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            // The dead host dropped from the live list — the session connected on the survivors, in order.
+            Assert.Equal(["https://two.test/dns-query", "https://three.test/dns-query"], st.DohProviders);
+            Assert.Equal(2, st.DohPinned!.Count);
+            Assert.Contains("could not pre-resolve the DoH provider one.test", AppLog.Snapshot());
+            Assert.Equal(0, one.Requests); // dropped before a client for it was ever built
+            // A foreign query rides the first SURVIVING provider — 1 is absent from the list entirely.
+            var (rcode, answers) = await QueryAsync(st.Port, "foreign.example");
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal(Ip("198.51.100.2"), Assert.Single(answers).A);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Provider_Routes_Cover_Every_Provider_And_Follow_Only_Their_Owner()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var one = new ScriptedProvider(name => name == "one.test" ? Ip("192.0.2.1") : Ip("198.51.100.1")); // its re-pin returns the SAME ip — nothing moves
+        var two = new ScriptedProvider(name => name == "two.test" ? Ip("198.51.100.9") : Ip("198.51.100.2"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            ["https://one.test/dns-query"] = one,
+            ["https://two.test/dns-query"] = two,
+        };
+        var engine = NewMultiEngine(platform, providers,
+            host => host == "one.test" ? [Ip("192.0.2.1")] : [Ip("192.0.2.2")], repin: TimeSpan.FromMilliseconds(200));
+        engine.SocketMarkEscapes = false; // the macOS/Windows shape: a direct route per provider IP
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "https://two.test/dns-query"]));
+            await WaitUntilAsync(() => platform.Count("add-direct 192.0.2.1") == 1 && platform.Count("add-direct 192.0.2.2") == 1, cts.Token, 15_000);
+            Assert.Equal(2, engine.DohProviderAddresses.Count); // the guard union covers EVERY provider's pins
+
+            // Provider 2 re-pins over its own working dial; provider 1's route stays untouched.
+            await WaitUntilAsync(() => platform.Count("add-direct 198.51.100.9") == 1 && platform.Count("remove-direct 192.0.2.2") == 1, cts.Token, 15_000);
+            Assert.Equal(0, platform.Count("remove-direct 192.0.2.1"));
+            Assert.Contains("192.0.2.1", engine.DohProviderAddresses); // string-typed like the guard feeds it
+            Assert.Contains("198.51.100.9", engine.DohProviderAddresses);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task All_Provider_Hosts_Dead_At_Connect_Degrades_To_System()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var one = new ScriptedProvider(_ => Ip("198.51.100.1"));
+        var two = new ScriptedProvider(_ => Ip("198.51.100.2"));
+        var three = new ScriptedProvider(_ => Ip("198.51.100.3"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            ["https://one.test/dns-query"] = one,
+            ["https://two.test/dns-query"] = two,
+            ["https://three.test/dns-query"] = three,
+        };
+        var engine = NewMultiEngine(platform, providers, _ => throw new SocketException((int)SocketError.HostNotFound));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "https://two.test/dns-query", "https://three.test/dns-query"]));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "system" }, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            Assert.Equal("zone-only", st.Mode);
+            Assert.Null(st.DohProviders);
+            Assert.False(st.RedirectInstalled);
+            Assert.Equal(0, platform.Count("dns-redirect")); // nothing pointed at a resolver that cannot forward
+            var log = AppLog.Snapshot();
+            Assert.Contains("dropped from this session's provider list", log); // one line per dead host
+            Assert.Contains("no DoH provider survived pre-resolution — this session falls back to system DNS", log);
+            Assert.Equal(0, one.Requests + two.Requests + three.Requests);
+            var (rcode, _) = await QueryAsync(st.Port, "foreign.example");
+            Assert.Equal(DnsWire.RcodeRefused, rcode); // a zone-only resolver refuses — never a plaintext forward
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Repin_Moves_The_Healthy_Provider_And_Keeps_The_Dead_Ones_Last_Good_Pin()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var one = new ScriptedProvider(_ => null); // dead dial: NOERROR/NODATA for everything it is asked
+        var two = new ScriptedProvider(name => name == "two.test" ? Ip("198.51.100.9") : name == "one.test" ? null : Ip("198.51.100.77"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            ["https://one.test/dns-query"] = one,
+            ["https://two.test/dns-query"] = two,
+        };
+        var engine = NewMultiEngine(platform, providers, _ => [Ip("203.0.113.53")], repin: TimeSpan.FromMilliseconds(200));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "https://two.test/dns-query"]));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
+            // Provider 2's host re-pins to the answer its own dial returns; provider 1 stays on its connect-time pin
+            // (NODATA through itself AND through provider 2's working DoH).
+            await WaitUntilAsync(() => engine.DnsStatus is { DohPinned: [["203.0.113.53"], ["198.51.100.9"]] }, cts.Token, 15_000);
+            Assert.Contains("one.test", two.QueriedNames); // the dead host was retried through the working provider
+            Assert.Contains("re-pin got no answer for one.test — keeping 203.0.113.53", AppLog.Snapshot());
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
     private static Engine NewEngine(RecordingPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
@@ -560,11 +729,68 @@ public sealed class ClientDnsModesTests
         };
     }
 
+    private static Engine NewMultiEngine(RecordingPlatform platform, IReadOnlyDictionary<string, System.Net.Http.HttpMessageHandler> providers,
+        Func<string, IReadOnlyList<IPAddress>> resolver, TimeSpan? repin = null)
+    {
+        // plan dns-doh-failover-cache: the multi-provider shape of NewEngine — one scripted endpoint per provider URL.
+        var engine = new Engine(platform)
+        {
+            CapturedDomainsPath = TempFile(),
+            DnsBindPort = TakeFreeUdpPort(),
+            DohProviderRoutesStatePath = TempFile(),
+            LocalExitStatePath = TempFile(),
+            ProviderHostResolver = resolver,
+            DohClientFactory = (url, pins, diag) => new DohClient(url, TimeSpan.FromSeconds(2), 0, false, diag, providers[url], pinnedAddresses: pins),
+        };
+        engine.DohRepinInterval = repin ?? TimeSpan.FromHours(1);
+        return engine;
+    }
+
+    private static string? ConnectMulti(Engine engine, MeshServerFixture fx, IReadOnlyList<string> providers)
+    {
+        var (cfg, _) = fx.Mint(name: "dns-multi");
+        return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-multi",
+            DnsMode: ClientDnsMode.DirectDoh, DohProviders: providers, RouteMode: RouteMode.Full));
+    }
+
+    /// <summary>Scripted DoH endpoint (plan dns-doh-failover-cache): every A query is answered with the rule's IP —
+    /// null means NOERROR/NODATA. Records every name it was asked about.</summary>
+    private sealed class ScriptedProvider(Func<string, IPAddress?> answer) : System.Net.Http.HttpMessageHandler
+    {
+        private readonly List<string> _names = [];
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+        public IReadOnlyList<string> QueriedNames { get { lock (_names) { return [.. _names]; } } }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _requests);
+            var query = await request.Content!.ReadAsByteArrayAsync(ct); // the handler seam carries the raw DNS message as the body
+            if (!DnsWire.TryParseQuery(query, out var id, out var name, out var qtype, out var rd))
+            {
+                return new HttpResponseMessage(HttpStatusCode.BadRequest);
+            }
+
+            lock (_names)
+            {
+                _names.Add(name);
+            }
+
+            var ip = answer(name);
+            var body = ip is null
+                ? DnsWire.BuildAnswerResponse(query, DnsWire.RcodeNoError, [])
+                : DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 60, ip);
+            var msg = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(body) };
+            msg.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/dns-message");
+            return msg;
+        }
+    }
+
     private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null, RouteMode routeMode = RouteMode.Full) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
     {
         var (cfg, _) = fx.Mint(name: deviceName ?? $"dns-{mode}".ToLowerInvariant());
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, deviceName,
-            DnsMode: mode, DohProvider: "cloudflare", RouteMode: routeMode)); // plan full-tunnel-app-domain-rules: rules/observation apply in every full-tunnel session
+            DnsMode: mode, DohProviders: ["cloudflare"], RouteMode: routeMode)); // plan full-tunnel-app-domain-rules: rules/observation apply in every full-tunnel session
     }
 
     private static IPAddress Ip(string s) => IPAddress.Parse(s);

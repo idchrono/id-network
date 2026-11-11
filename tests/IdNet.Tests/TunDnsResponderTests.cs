@@ -84,11 +84,30 @@ public class TunDnsResponderTests
     }
 
     private static TunDnsResponder Responder(Sink sink, DohClient? doh, string? pinned = null, IPAddress[]? pinnedIps = null,
-        Action<string>? diag = null)
+        Action<string>? diag = null, IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? extraPins = null)
     {
         var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };
         var directory = new MeshDeviceDirectory(() => peers);
-        return new TunDnsResponder(directory, doh, sink.Write, pinned, pinnedIps, diag);
+        var forwarder = doh is null ? null : new DnsForwarder([new DnsForwarder.Provider(DohUrl)], null, (url, pins, d) => doh);
+        Dictionary<string, IReadOnlyList<IPAddress>>? pins = null;
+        if (pinned is not null || extraPins is not null)
+        {
+            pins = new Dictionary<string, IReadOnlyList<IPAddress>>();
+            if (pinned is not null)
+            {
+                pins[pinned] = pinnedIps ?? [];
+            }
+
+            if (extraPins is not null)
+            {
+                foreach (var (host, ips) in extraPins)
+                {
+                    pins[host] = ips;
+                }
+            }
+        }
+
+        return new TunDnsResponder(directory, forwarder, sink.Write, pins, diag);
     }
 
     /// <summary>Consumes <paramref name="queries"/> one by one and waits until the responder wrote that many answers.</summary>
@@ -367,6 +386,63 @@ public class TunDnsResponderTests
         Assert.Equal("doh.test", name);
         Assert.Equal(pinned, Assert.Single(answers).A);
         Assert.Empty(requests); // the recursion guard: the provider's own name never goes over DoH
+    }
+
+    [Fact]
+    public void The_Pin_Map_Answers_Every_Provider_Host_Not_Just_One()
+    {
+        // AC (#131): with an ordered multi-provider list the recursion guard must cover EVERY provider host, not
+        // just the first one — each answers from its own pin, none of them touches DoH.
+        var sink = new Sink();
+        using var doh = DohClient(AnswerIp, out var requests);
+        var pin1 = IPAddress.Parse("198.51.100.5");
+        var pin2 = IPAddress.Parse("198.51.100.9");
+        using var r = Responder(sink, doh, extraPins: new Dictionary<string, IReadOnlyList<IPAddress>>
+        {
+            ["dns.test"] = [pin1],
+            ["adguard.test"] = [pin2],
+            ["broken.test"] = [], // this provider failed its pre-resolve
+        });
+
+        // One sink collects everything — read answers BY INDEX (WaitFor returns the last write, which races with
+        // the next answer when one responder handles several queries).
+        byte[] Await(int n)
+        {
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                lock (sink.All)
+                {
+                    if (sink.All.Count >= n)
+                    {
+                        return sink.All[n - 1];
+                    }
+                }
+
+                Assert.True(DateTime.UtcNow < deadline, $"the responder did not write answer #{n} in time");
+                Thread.Sleep(10);
+            }
+        }
+
+        Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 5), DnsWire.BuildQuery(0x16, "dns.test", DnsWire.TypeA))));
+        var (_, rcode, name, answers) = ParseDnsResponse(Await(1));
+        Assert.Equal(DnsWire.RcodeNoError, rcode);
+        Assert.Equal("dns.test", name);
+        Assert.Equal(pin1, Assert.Single(answers).A);
+        Assert.Equal(300, Assert.Single(answers).Ttl);
+
+        Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 6), DnsWire.BuildQuery(0x17, "adguard.test", DnsWire.TypeA))));
+        (_, rcode, name, answers) = ParseDnsResponse(Await(2));
+        Assert.Equal(pin2, Assert.Single(answers).A); // the SECOND provider host — the whole point of the map
+
+        Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 7), DnsWire.BuildQuery(0x18, "broken.test", DnsWire.TypeA))));
+        (_, rcode, _, _) = ParseDnsResponse(Await(3));
+        Assert.Equal(DnsWire.RcodeServFail, rcode); // known host, empty pin: fail fast, never recurse
+
+        Assert.Equal(0, requests.Count); // none of the pin answers went over DoH — and unknown names still would
+        Assert.True(r.Consume(QueryPacket(new IPEndPoint(IPAddress.Parse("192.168.1.50"), 8), DnsWire.BuildQuery(0x19, "www.example.com", DnsWire.TypeA))));
+        (_, rcode, _, answers) = ParseDnsResponse(Await(4));
+        Assert.Equal(AnswerIp, Assert.Single(answers).A); // foreign names keep flowing through the forwarder
     }
 
     [Fact]

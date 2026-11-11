@@ -161,49 +161,55 @@ public static class TunIp
 /// instead of leaking out of the tunnel. <see cref="Consume"/> runs in the tunnel's read loop — true means "that was
 /// ours, the reply is on its way" and the packet must NOT be forwarded to the mesh; false means ordinary tunnel
 /// traffic. Resolution: <c>&lt;device&gt;.&lt;network&gt;.idnet</c> from the live member directory (the same rules as
-/// <see cref="DnsServer"/>), the pinned DoH provider host from a pre-resolved cache (recursion guard), and foreign
-/// names over the <see cref="DohClient"/> — protected sockets, pinned addresses, <b>no plain-UDP fallback</b> (a DoH
-/// failure answers SERVFAIL, the same posture as the desktop resolver; plan dns-two-mode-unification). Each query is
-/// answered off the reader thread so a slow provider never stalls the tunnel.</summary>
+/// <see cref="DnsServer"/>), the pinned DoH provider hosts from a pre-resolved pin map (recursion guard), and foreign
+/// names over the <see cref="DnsForwarder"/> — protected sockets, pinned addresses, <b>no plain-UDP fallback</b> (a
+/// full provider-list failure answers SERVFAIL, the same posture as the desktop resolver; plan dns-two-mode-unification).
+/// Each query is answered off the reader thread so a slow provider never stalls the tunnel.</summary>
 public sealed class TunDnsResponder : IDisposable
 {
     private readonly IDeviceDirectory _directory;
-    private readonly DohClient? _doh;
+    private readonly DnsForwarder? _forwarder;
     private readonly Action<byte[]> _write;
     private readonly Action<string>? _diag;
     private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private readonly IPAddress? _carrier; // resolver-carrier address for loopback-rejecting devices (null = 127.0.0.1 only)
-    private readonly string? _pinnedName;
-    private readonly string _pinnedNameNorm;
-    private readonly IPAddress[]? _pinnedIps;
+    private readonly Dictionary<string, IReadOnlyList<IPAddress>>? _pins; // normalized provider host → pre-resolved ips
 
     /// <param name="directory">Live name→IP source (the client's mesh peer list, plus the own-name seam).</param>
-    /// <param name="doh">The DNS-over-HTTPS client for foreign names (protected-socket egress, pinned provider
-    /// addresses); null answers every foreign name SERVFAIL (this responder serves only in direct-doh mode — a caller
-    /// without a provider builds no responder at all). This responder owns it and disposes it.</param>
+    /// <param name="forwarder">The shared DoH forwarder for foreign names (ordered providers, breaker, cache — plan
+    /// dns-doh-failover-cache; protected-socket egress on Android, pinned provider addresses); null answers every
+    /// foreign name SERVFAIL (this responder serves only in direct-doh mode — a caller without a provider builds no
+    /// responder at all). This responder owns it and disposes it.</param>
     /// <param name="write">Where responses go — the tunnel fd. May be called from worker threads, possibly
     /// concurrently (one in-flight answer per query).</param>
-    /// <param name="pinnedProviderName">The DoH provider's host. Once the phone's resolver points at us, that
-    /// host would otherwise resolve through this very responder (full tunnel: ALL DNS is ours) and recurse into
-    /// the DoH request it serves — so it is answered from <paramref name="pinnedProviderIps"/> instead.</param>
-    /// <param name="pinnedProviderIps">The provider host resolved BEFORE the platform DNS switched (at connect
-    /// time, over the ordinary network). Empty/missing = the pre-resolve failed; the host then answers SERVFAIL
-    /// so the DoH attempt fails fast instead of storming.</param>
+    /// <param name="providerPins">Recursion guard, one entry per configured DoH provider host: once the phone's
+    /// resolver points at us, those hosts would otherwise resolve through this very responder (full tunnel: ALL DNS
+    /// is ours) and recurse into the DoH request they serve — so each is answered from its pre-resolved IPs
+    /// instead. Keys are matched like zone names (<see cref="DnsServer.NormalizeName"/>). An empty IP list = the
+    /// pre-resolve failed; that host answers SERVFAIL so the DoH attempt fails fast instead of storming.</param>
     /// <param name="carrierAddress">Queries aimed at this address are answered like loopback ones (and replied from
     /// it) — for devices whose VpnService refuses a loopback DNS server, where the platform carries the resolver on
     /// an address of its own instead (task-05 spike). Null keeps the canonical 127.0.0.1-only behavior.</param>
-    public TunDnsResponder(IDeviceDirectory directory, DohClient? doh, Action<byte[]> write,
-        string? pinnedProviderName = null, IPAddress[]? pinnedProviderIps = null, Action<string>? diag = null,
+    public TunDnsResponder(IDeviceDirectory directory, DnsForwarder? forwarder, Action<byte[]> write,
+        IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? providerPins = null, Action<string>? diag = null,
         IPAddress? carrierAddress = null)
     {
         _carrier = carrierAddress;
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
-        _doh = doh;
+        _forwarder = forwarder;
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _diag = diag;
-        _pinnedName = string.IsNullOrWhiteSpace(pinnedProviderName) ? null : pinnedProviderName.Trim();
-        _pinnedNameNorm = _pinnedName is null ? "" : DnsServer.NormalizeName(_pinnedName);
-        _pinnedIps = pinnedProviderIps;
+        if (providerPins is not null)
+        {
+            _pins = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
+            foreach (var (host, ips) in providerPins)
+            {
+                if (!string.IsNullOrWhiteSpace(host))
+                {
+                    _pins[DnsServer.NormalizeName(host.Trim())] = ips;
+                }
+            }
+        }
     }
 
     /// <summary>True when the packet is the device's DNS query (IPv4 UDP → 127.0.0.1:53): it is consumed and the
@@ -275,14 +281,14 @@ public sealed class TunDnsResponder : IDisposable
         return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, DnsServer.TtlSeconds, ip);
     }
 
-    /// <summary>Foreign names: the pinned DoH provider host first (recursion guard), then the DoH client — and when
-    /// it fails, SERVFAIL. No plain-UDP fallback anywhere (plan dns-two-mode-unification): the phone's :53 must never
-    /// leak out as plaintext via this responder.</summary>
+    /// <summary>Foreign names: the pinned DoH provider hosts first (recursion guard — every configured provider,
+    /// not just one), then the shared forwarder — and when the whole list fails, SERVFAIL. No plain-UDP fallback
+    /// anywhere (plan dns-two-mode-unification): the phone's :53 must never leak out as plaintext via this responder.</summary>
     private async Task<byte[]> ForwardAsync(byte[] query, ushort id, string name, ushort qtype, bool rd)
     {
-        if (_pinnedName is not null && DnsServer.NormalizeName(name) == _pinnedNameNorm)
+        if (_pins is not null && _pins.TryGetValue(DnsServer.NormalizeName(name), out var ips))
         {
-            if (_pinnedIps is { Length: > 0 } ips)
+            if (ips.Count > 0)
             {
                 return qtype == DnsWire.TypeA
                     ? DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeNoError, rd, 300, ips[0])
@@ -292,11 +298,11 @@ public sealed class TunDnsResponder : IDisposable
             return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
         }
 
-        if (_doh is not null)
+        if (_forwarder is not null)
         {
             try
             {
-                var viaDoh = await _doh.ResolveAsync(query, CancellationToken.None).ConfigureAwait(false);
+                var viaDoh = await _forwarder.ForwardAsync(query).ConfigureAwait(false);
                 if (viaDoh is not null)
                 {
                     return viaDoh;
@@ -320,10 +326,10 @@ public sealed class TunDnsResponder : IDisposable
         return pkt;
     }
 
-    /// <summary>Disposes the DoH client this responder was given (it owns it). In-flight answers finish on their
+    /// <summary>Disposes the forwarder this responder was given (it owns it). In-flight answers finish on their
     /// own; a late write into a dead tunnel is swallowed.</summary>
     public void Dispose()
     {
-        try { _doh?.Dispose(); } catch { /* already gone — DohClient.Dispose is idempotent */ }
+        try { _forwarder?.Dispose(); } catch { /* already gone — DnsForwarder.Dispose is idempotent */ }
     }
 }

@@ -1,0 +1,489 @@
+using System.Net;
+using IdNet.Core.Dns;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>The shared forwarder (plan dns-doh-failover-cache task 02): single-flight join, ordered sequential
+/// failover, per-provider cooldown breaker with half-open probe and doubling backoff, aggregated error only after
+/// the whole list is exhausted. Providers are fake <see cref="HttpMessageHandler"/>s wired through the
+/// <c>clientFactory</c> seam; time runs on an injected clock — no test waits for a real cooldown.</summary>
+public class DnsForwarderTests
+{
+    private sealed class FakeProvider : HttpMessageHandler
+    {
+        public readonly record struct Question(ushort Id, string Name, ushort Qtype, bool Rd);
+
+        public volatile Func<Question, CancellationToken, Task<HttpResponseMessage>>? Act;
+        public int Requests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Requests);
+            var body = await request.Content!.ReadAsByteArrayAsync(ct);
+            if (!DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out var rd))
+            {
+                throw new InvalidOperationException("FakeProvider got a garbage query");
+            }
+
+            return await (Act?.Invoke(new Question(id, name, qtype, rd), ct)
+                ?? Task.FromException<HttpResponseMessage>(new InvalidOperationException("FakeProvider has no Act")));
+        }
+
+        public static HttpResponseMessage Ok(string ip, Question q, int ttl = 60) => new(HttpStatusCode.OK)
+        {
+            Content = new ByteArrayContent(DnsWire.BuildResponse(q.Id, q.Name, q.Qtype, DnsWire.RcodeNoError, q.Rd, ttl, IPAddress.Parse(ip))),
+        };
+    }
+
+    private static void Answer(FakeProvider p, string ip) => p.Act = (q, _) => Task.FromResult(FakeProvider.Ok(ip, q));
+
+    private static void Dead(FakeProvider p, string message = "provider down") =>
+        p.Act = (_, _) => Task.FromException<HttpResponseMessage>(new HttpRequestException(message));
+
+    [Fact]
+    public async Task Breaker_Open_Words_One_Log_Line_And_Skipping_Adds_Nothing()
+    {
+        var clock = new FakeClock();
+        var lines = new List<string>();
+        var (fwd, providers) = Make(2, clock, d => { lock (lines) { lines.Add(d); } });
+        Dead(providers[0]);
+        Answer(providers[1], "192.0.2.1");
+        Assert.NotNull(await fwd.ForwardAsync(Query(1, "d1.test"))); // failure 1 — breaker still closed, no line
+        Assert.NotNull(await fwd.ForwardAsync(Query(2, "d2.test"))); // failure 2 — breaker opens: one cooling-down line
+        lock (lines) { Assert.Equal(1, lines.Count(l => l.Contains("p0.test") && l.Contains("cooling down"))); }
+
+        Assert.NotNull(await fwd.ForwardAsync(Query(3, "d3.test"))); // breaker open: the provider is SKIPPED, never dialed
+        Assert.NotNull(await fwd.ForwardAsync(Query(4, "d4.test"))); // ...and skipping writes no new line
+        lock (lines) { Assert.Equal(1, lines.Count(l => l.Contains("p0.test") && l.Contains("cooling down"))); }
+        Assert.Equal(2, providers[0].Requests); // dialed exactly the two failures that opened the breaker
+
+        // The recovered probe closes the breaker with its own single line.
+        clock.Advance(TimeSpan.FromSeconds(31));
+        Answer(providers[0], "192.0.2.2");
+        Assert.NotNull(await fwd.ForwardAsync(Query(5, "d5.test")));
+        lock (lines) { Assert.Equal(1, lines.Count(l => l.Contains("p0.test") && l.Contains("recovered"))); }
+    }
+
+    private sealed class FakeClock
+    {
+        public DateTime Now = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        public DateTime Get() => Now;
+        public void Advance(TimeSpan by) => Now += by;
+    }
+
+    private static (DnsForwarder Fwd, FakeProvider[] Providers) Make(int providers, FakeClock clock, Action<string>? diag = null, int? lruCapacity = null)
+    {
+        var fakes = Enumerable.Range(0, providers).Select(_ => new FakeProvider()).ToArray();
+        var urls = Enumerable.Range(0, providers).Select(i => $"https://p{i}.test/dns-query").ToList();
+        var byUrl = urls.Zip(fakes).ToDictionary(x => x.First, x => x.Second);
+        var fwd = new DnsForwarder(
+            urls.Select(u => new DnsForwarder.Provider(u)).ToList(), diag,
+            (url, pins, d) => new DohClient(url, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: byUrl[url]),
+            clock.Get, lruCapacity: lruCapacity);
+        return (fwd, fakes);
+    }
+
+    private static byte[] Query(ushort id, string name = "example.com") => DnsWire.BuildQuery(id, name, DnsWire.TypeA);
+
+    [Fact]
+    public async Task Failover_timeout_on_provider_1_answers_from_provider_2_without_an_error_event()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(2, clock);
+        using (fwd)
+        {
+            var events = new List<DnsForwarder.ExhaustedFailure>();
+            fwd.AllProvidersFailed += events.Add;
+            providers[0].Act = async (_, ct) =>
+            {
+                await Task.Delay(Timeout.Infinite, ct); // the client's per-attempt timeout fires
+                throw new InvalidOperationException();
+            };
+            Answer(providers[1], "192.0.2.7");
+
+            var answer = await fwd.ForwardAsync(Query(7));
+
+            Assert.NotNull(answer);
+            Assert.True(DnsWire.TryParseResponse(answer!, out var id, out var rcode, out var name, out var parsed));
+            Assert.Equal((ushort)7, id);
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal("example.com", name);
+            Assert.Equal(IPAddress.Parse("192.0.2.7"), Assert.Single(parsed).A);
+            Assert.Equal(1, providers[0].Requests); // provider 1 WAS dialed (and timed out)
+            Assert.Equal(1, providers[1].Requests);
+            Assert.Empty(events); // a successful failover is a non-event
+            var counters = fwd.ProviderForwards;
+            Assert.Equal((1L, 1L), (counters[0].Forwards, counters[1].Forwards)); // the forward shows on provider 2
+        }
+    }
+
+    [Fact]
+    public async Task Cooldown_two_failures_open_skips_without_dialing_probe_closes_and_resets()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(2, clock);
+        using (fwd)
+        {
+            Dead(providers[0]);
+            Answer(providers[1], "192.0.2.9");
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1, "c1.test"))); // failure 1 — breaker still closed
+            Assert.Equal(1, providers[0].Requests);
+            Assert.NotNull(await fwd.ForwardAsync(Query(2, "c2.test"))); // failure 2 — breaker opens for 30 s
+            Assert.Equal(2, providers[0].Requests);
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            Assert.NotNull(await fwd.ForwardAsync(Query(3, "c3.test")));
+            Assert.Equal(2, providers[0].Requests); // cooling: skipped without dialing
+
+            clock.Advance(TimeSpan.FromSeconds(31)); // window elapsed → exactly one half-open probe
+            Assert.NotNull(await fwd.ForwardAsync(Query(4, "c4.test")));
+            Assert.Equal(3, providers[0].Requests);
+            Assert.NotNull(await fwd.ForwardAsync(Query(5, "c5.test")));
+            Assert.Equal(3, providers[0].Requests); // probe failed → doubled window (60 s): +0 s still cooling
+            clock.Advance(TimeSpan.FromSeconds(30));
+            Assert.NotNull(await fwd.ForwardAsync(Query(6, "c6.test")));
+            Assert.Equal(3, providers[0].Requests); // still inside the 60 s window
+            clock.Advance(TimeSpan.FromSeconds(31)); // 61 s after the failed probe → a second probe
+            Assert.NotNull(await fwd.ForwardAsync(Query(7, "c7.test")));
+            Assert.Equal(4, providers[0].Requests); // its failure doubles again (120 s)
+
+            clock.Advance(TimeSpan.FromSeconds(121)); // that window elapses — and the provider has healed
+            Answer(providers[0], "192.0.2.5"); // the probe succeeds, the breaker closes
+            var healed = await fwd.ForwardAsync(Query(8, "c8.test"));
+            Assert.NotNull(healed);
+            Assert.True(DnsWire.TryParseResponse(healed!, out _, out _, out _, out var parsed));
+            Assert.Equal(IPAddress.Parse("192.0.2.5"), Assert.Single(parsed).A); // provider 1 serves first again
+            Assert.Equal(5, providers[0].Requests);
+
+            Dead(providers[0]); // and the backoff reset: two fresh failures open the FIRST window (30 s), not 60
+            await fwd.ForwardAsync(Query(9, "c9.test")); // fresh failure 1 — dialed
+            await fwd.ForwardAsync(Query(10, "c10.test")); // fresh failure 2 — opens at 30 s again
+            clock.Advance(TimeSpan.FromSeconds(29));
+            await fwd.ForwardAsync(Query(11, "c11.test"));
+            Assert.Equal(7, providers[0].Requests);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await fwd.ForwardAsync(Query(12, "c12.test"));
+            Assert.Equal(8, providers[0].Requests); // probed right on the 30 s mark — the doubling did not persist
+        }
+    }
+
+    [Fact]
+    public async Task Cooldown_failure_doubles_the_window_up_to_the_five_minute_cap()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            Dead(providers[0]);
+
+            Assert.Null(await fwd.ForwardAsync(Query(1))); // failure 1
+            Assert.Null(await fwd.ForwardAsync(Query(2))); // failure 2 → open, window 30 s
+            Assert.Equal(2, providers[0].Requests);
+
+            foreach (var window in new[] { 30, 60, 120, 240, 300, 300 }) // doubling to the 5 min cap, capped stays
+            {
+                clock.Advance(TimeSpan.FromSeconds(window - 1));
+                Assert.Null(await fwd.ForwardAsync(Query(3))); // not yet — still cooling, no dial
+                clock.Advance(TimeSpan.FromSeconds(2));
+                Assert.Null(await fwd.ForwardAsync(Query(4))); // window elapsed → one probe, failed again
+            }
+
+            Assert.Equal(8, providers[0].Requests); // 2 + six probes
+        }
+    }
+
+    [Fact]
+    public async Task SingleFlight_twenty_concurrent_identical_queries_cost_one_upstream_request_and_keep_their_ids()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var ip = IPAddress.Parse("192.0.2.22");
+            providers[0].Act = async (q, ct) =>
+            {
+                await gate.Task.WaitAsync(ct);
+                return FakeProvider.Ok(ip.ToString(), q); // echoes the LEADER's id — joiners must get patched
+            };
+
+            var queries = Enumerable.Range(0, 20).Select(i => Query((ushort)(1000 + i))).ToList();
+            var tasks = queries.Select(q => fwd.ForwardAsync(q)).ToList(); // the first call leads, 19 join synchronously
+            await Task.Delay(50); // let the leader's POST land
+            Assert.Equal(1, providers[0].Requests);
+            gate.SetResult();
+
+            var answers = await Task.WhenAll(tasks);
+            Assert.Equal(1, providers[0].Requests); // exactly one HTTP POST for all twenty
+            for (var i = 0; i < answers.Length; i++)
+            {
+                Assert.NotNull(answers[i]);
+                Assert.True(DnsWire.TryParseResponse(answers[i]!, out var id, out _, out _, out var parsed));
+                Assert.Equal((ushort)(1000 + i), id); // each waiter answers with its own id
+                Assert.Equal(ip, Assert.Single(parsed).A);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task SingleFlight_different_names_do_not_block_each_other()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            providers[0].Act = async (q, ct) =>
+            {
+                if (q.Name == "slow.test")
+                {
+                    await gate.Task.WaitAsync(ct);
+                }
+
+                return FakeProvider.Ok("192.0.2.30", q);
+            };
+
+            var slow = fwd.ForwardAsync(Query(2, "slow.test"));
+            var fast = fwd.ForwardAsync(Query(3, "fast.test"));
+            var winner = await Task.WhenAny(fast, Task.Delay(2000));
+            Assert.Same(fast, winner); // fast answered while slow is still gated
+            Assert.NotNull(await fast);
+
+            gate.SetResult();
+            Assert.NotNull(await slow);
+        }
+    }
+
+    [Fact]
+    public async Task Aggregate_error_fires_once_per_exhausted_query_carrying_the_last_failure()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(2, clock);
+        var events = new List<DnsForwarder.ExhaustedFailure>();
+        fwd.AllProvidersFailed += events.Add;
+        using (fwd)
+        {
+            Dead(providers[0], "p0 boom");
+            Dead(providers[1], "p1 boom");
+
+            Assert.Null(await fwd.ForwardAsync(Query(1)));
+            var ev = Assert.Single(events);
+            Assert.Equal("https://p1.test/dns-query", ev.ProviderUrl); // the LAST provider's failure
+            Assert.Contains("p1 boom", ev.Message);
+            Assert.Equal(1, fwd.Stats.ErrorCount);
+            Assert.NotNull(fwd.Stats.LastErrorMessage);
+
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            foreach (var p in providers)
+            {
+                Dead(p); // "provider down"
+                var dead = p.Act;
+                p.Act = async (q, ct) =>
+                {
+                    await gate.Task.WaitAsync(ct);
+                    return await dead!(q, ct);
+                };
+            }
+
+            var joined = await Task.WhenAll(Enumerable.Range(0, 5).Select(_ => fwd.ForwardAsync(Query(2)))); // ONE joined query
+            gate.SetResult();
+            Assert.All(joined, a => Assert.Null(a));
+            Assert.Equal(2, events.Count); // exhaustion is counted per query, not per waiter
+            Assert.Equal(2, fwd.Stats.ErrorCount);
+        }
+    }
+
+    [Fact]
+    public async Task Garbage_query_is_dropped_without_touching_providers_or_stats()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            Assert.Null(await fwd.ForwardAsync([1, 2, 3]));
+            Assert.Equal(0, providers[0].Requests);
+            Assert.Equal(0, fwd.Stats.ErrorCount); // unparseable input is not a provider failure
+        }
+    }
+
+    // ---- cache (task 03) ------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Cache_second_identical_query_answered_from_cache_with_age_adjusted_ttl()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            Answer(providers[0], "192.0.2.40"); // canned answer carries TTL 60
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1)));
+            clock.Advance(TimeSpan.FromSeconds(20));
+            var second = await fwd.ForwardAsync(Query(2));
+
+            Assert.NotNull(second);
+            Assert.Equal(1, providers[0].Requests); // the fake handler saw exactly ONE HTTP POST
+            Assert.Equal(1, fwd.CacheHits);
+            Assert.True(DnsWire.TryParseResponse(second!, out var id, out var rcode, out var name, out var parsed));
+            Assert.Equal((ushort)2, id); // the cache renders the QUERIER's packet, not the leader's
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal("example.com", name);
+            Assert.Equal(40, Assert.Single(parsed).Ttl); // 60 original minus 20 s elapsed, rewritten in the bytes
+        }
+    }
+
+    [Fact]
+    public async Task Cache_case_of_the_later_querier_is_echoed_from_a_lowercased_entry()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            Answer(providers[0], "192.0.2.44");
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1, "example.com")));
+            var mixed = await fwd.ForwardAsync(Query(2, "ExAmPle.CoM"));
+
+            Assert.Equal(1, providers[0].Requests); // served from the entry created by the lowercase query
+            Assert.True(DnsWire.TryParseResponse(mixed!, out _, out _, out var name, out _));
+            Assert.Equal("ExAmPle.CoM", name);
+        }
+    }
+
+    [Fact]
+    public async Task Cache_stored_ttl_is_capped_at_3600()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(FakeProvider.Ok("192.0.2.41", q, ttl: 99999));
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1)));
+            clock.Advance(TimeSpan.FromSeconds(3599));
+            var second = await fwd.ForwardAsync(Query(2));
+
+            Assert.NotNull(second); // entry lives 3600 s, not 99999
+            Assert.True(DnsWire.TryParseResponse(second!, out _, out _, out _, out var parsed));
+            Assert.Equal(1, Assert.Single(parsed).Ttl); // 3600 - 3599, and never above the cap
+            clock.Advance(TimeSpan.FromSeconds(2));
+            Assert.NotNull(await fwd.ForwardAsync(Query(3))); // now expired → live again
+            Assert.Equal(2, providers[0].Requests);
+        }
+    }
+
+    [Fact]
+    public async Task Cache_nxdomain_negative_cached_for_30s_and_never_stale_served()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(DnsWire.BuildResponse(q.Id, q.Name, q.Qtype, DnsWire.RcodeNxDomain, q.Rd, 0, null)),
+            });
+
+            var first = await fwd.ForwardAsync(Query(1, "gone.test"));
+            Assert.True(DnsWire.TryParseResponse(first!, out _, out var rcode1, out _, out _));
+            Assert.Equal(DnsWire.RcodeNxDomain, rcode1);
+
+            var second = await fwd.ForwardAsync(Query(2, "gone.test")); // the negative is the cache entry
+            Assert.True(DnsWire.TryParseResponse(second!, out _, out var rcode2, out _, out _));
+            Assert.Equal(DnsWire.RcodeNxDomain, rcode2);
+            Assert.Equal(1, providers[0].Requests); // two sequential NXDOMAIN queries hit the provider ONCE
+
+            clock.Advance(TimeSpan.FromSeconds(31)); // the 30 s negative TTL is over
+            Dead(providers[0]);
+            Assert.Null(await fwd.ForwardAsync(Query(3, "gone.test"))); // expired negative: never stale-served
+            Assert.Equal(0, fwd.StaleHits);
+            Assert.Equal(2, providers[0].Requests);
+        }
+    }
+
+    [Fact]
+    public async Task Stale_serves_only_within_grace_after_a_total_failure_and_stays_quiet()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        var events = new List<DnsForwarder.ExhaustedFailure>();
+        fwd.AllProvidersFailed += events.Add;
+        using (fwd)
+        {
+            Answer(providers[0], "192.0.2.42"); // TTL 60 → grace max(30, 60) = 60 s → servable until t+120
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1)));
+            Dead(providers[0]); // every later dial fails
+
+            clock.Advance(TimeSpan.FromSeconds(30)); // still fresh
+            var fresh = await fwd.ForwardAsync(Query(2));
+            Assert.NotNull(fresh);
+            Assert.Equal(1, providers[0].Requests); // fresh cache never dials
+
+            clock.Advance(TimeSpan.FromSeconds(31)); // t+61: expired, inside grace, and the provider fails
+            var stale = await fwd.ForwardAsync(Query(3));
+            Assert.NotNull(stale);
+            Assert.Equal(2, providers[0].Requests); // the stale path dials first — stale only answers TOTAL failure
+            Assert.Equal(1, fwd.StaleHits);
+            Assert.Empty(events); // the whole list failed but stale answered → NO warning event
+            Assert.True(DnsWire.TryParseResponse(stale!, out _, out var rcode, out var name, out var parsed));
+            Assert.Equal(DnsWire.RcodeNoError, rcode);
+            Assert.Equal("example.com", name);
+            Assert.Equal(IPAddress.Parse("192.0.2.42"), Assert.Single(parsed).A);
+
+            clock.Advance(TimeSpan.FromSeconds(120)); // t+181: past TTL 60 + grace 60
+            Assert.Null(await fwd.ForwardAsync(Query(4))); // SERVFAIL
+            Assert.Equal(1, fwd.StaleHits);
+            var ev = Assert.Single(events); // now, and only now, the exhausted-query event
+            Assert.Equal("https://p0.test/dns-query", ev.ProviderUrl);
+        }
+    }
+
+    [Fact]
+    public async Task Servfail_and_nodata_are_not_cached()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock);
+        using (fwd)
+        {
+            providers[0].Act = (q, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(DnsWire.BuildResponse(q.Id, q.Name, q.Qtype, DnsWire.RcodeServFail, q.Rd, 0, null)),
+            });
+
+            Assert.NotNull(await fwd.ForwardAsync(Query(1)));
+            Assert.NotNull(await fwd.ForwardAsync(Query(2))); // SERVFAIL is not cached
+            Assert.Equal(2, providers[0].Requests);
+            Assert.Equal(0, fwd.CacheHits);
+        }
+    }
+
+    [Fact]
+    public async Task Cache_is_an_LRU_bound_by_capacity()
+    {
+        var clock = new FakeClock();
+        var (fwd, providers) = Make(1, clock, lruCapacity: 2);
+        using (fwd)
+        {
+            var hits = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
+            providers[0].Act = (q, _) =>
+            {
+                hits.AddOrUpdate(q.Name, 1, (_, n) => n + 1);
+                return Task.FromResult(FakeProvider.Ok("192.0.2.99", q));
+            };
+
+            await fwd.ForwardAsync(Query(1, "a.test")); // cache: a
+            await fwd.ForwardAsync(Query(2, "b.test")); // cache: b, a (capacity 2)
+            await fwd.ForwardAsync(Query(3, "a.test")); // hit — a becomes most recent
+            Assert.Equal(1, hits["a.test"]);
+            await fwd.ForwardAsync(Query(4, "c.test")); // capacity evicts the least recent: b
+            Assert.NotNull(await fwd.ForwardAsync(Query(5, "b.test"))); // b had to go live again
+            Assert.Equal(2, hits["b.test"]);
+            Assert.NotNull(await fwd.ForwardAsync(Query(6, "c.test"))); // c survived (more recent than the evicted b)
+            Assert.Equal(1, hits["c.test"]);
+            Assert.Equal(2, fwd.CacheHits); // a once, c once
+        }
+    }
+}

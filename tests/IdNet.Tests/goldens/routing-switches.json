@@ -14,7 +14,11 @@
     "routeMode": "full",
     "transport": "udp",
     "dnsMode": "system",
-    "dohProvider": "cloudflare",
+    "dohProviders": [
+      "cloudflare",
+      "google",
+      "adguard"
+    ],
     "exitNodes": {
       "rules": [
         {

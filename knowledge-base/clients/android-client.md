@@ -4,8 +4,11 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T22:50:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T16:40:00+05:00 }
 sources:
+  - id: dns-doh-failover-cache
+    resource: https://github.com/idchrono/id-network/issues/131
+    title: 'Client resolver: DNS response cache + ordered multi-provider DoH failover via DnsForwarder'
   - id: issue-126-android-guard
     resource: https://github.com/idchrono/id-network/issues/126
     title: 'Android leak guard: a blocking VpnService across network handovers — ILeakGuard on AndroidPlatform (black-hole stub + gone-hook hold), the blocked-state notification line, OnRevoke honored as user intent'
@@ -92,7 +95,7 @@ sources:
     title: OS-neutral route table both hosts serve from (Kestrel adapter on desktop, dispatcher on Android)
   - id: responder
     resource: src/IdNet.Core/Dns/TunDnsResponder.cs
-    title: TunDnsResponder + TunIp — the in-tunnel DNS answering (zone, pinned host, protected DoH, carrierAddress)
+    title: TunDnsResponder + TunIp — the in-tunnel DNS answering (zone, the provider-host pin map, protected DnsForwarder, carrierAddress)
   - id: applog
     resource: src/IdNet.Client.Droid/AppLog.cs
     title: AppLog — Debug/Info/Warn/Error ring (500) + Serilog logcat sink (tag idnet), buffer-only
@@ -207,12 +210,12 @@ One deliberate divergence from the old app: when Engine's in-session 10-attempt 
 Unchanged client-side choice, mirroring [client DNS modes](../features/system-dns/client-dns-modes.md); stored in `routing.json` (`DnsMode`, default `system`; unknown values read as system):
 
 - **`system` (default)** — idnet touches nothing; the phone keeps its resolvers and their :53 rides the tunnel as ordinary traffic.
-- **`direct-doh`** — answered ON THE TUNNEL FD by `TunDnsResponder`: provider host pre-resolved over the ordinary network before Establish (on failure that name answers SERVFAIL until reconnect), zone names from the live peer directory, foreign names over DoH on **protected sockets**, no plain-UDP fallback. The responder is disposed before the node at teardown.
+- **`direct-doh`** — answered ON THE TUNNEL FD by `TunDnsResponder`: on EVERY establish, EVERY configured provider host is pre-resolved through the OS DNS (5 s per host, BEFORE the carrier-address ladder — after Establish the system resolver IS us) into the responder's **pin map**; a host that fails pre-resolution gets an EMPTY pin set (the responder SERVFAILs its name while the forwarder's breaker parks it — the rest of the chain keeps answering), garbage config entries are dropped, and with ZERO surviving providers no resolver is built at all and the session warns it keeps system DNS. Zone names come from the live peer directory; foreign names go over DoH on **protected sockets** through `DnsForwarder` — the ordered provider chain with per-provider breakers + response cache (plan [#131](https://github.com/idchrono/id-network/issues/131)), never a plaintext :53 WAN fallback (the whole list failing answers SERVFAIL). The responder is disposed before the node at teardown.
 - **The loopback ladder** (device finding, findings §Task 05): some devices — proven on Samsung One UI — reject a loopback tunnel DNS server outright (`AddDnsServer("127.0.0.1")` throws `IllegalArgumentException("Bad address")` from `VpnService.check`). The platform tries rung 1 (string overload), then the InetAddress overload, then falls back to carrying the resolver on an **unowned address inside the overlay subnet** (second-to-last host of the session's /prefix — our OWN interface IP never works: the kernel delivers it in-kernel and queries never reach the fd). For that, Core gained `TunIp.TryParseDnsQuery(…, alsoAcceptDestination)` + `TunDnsResponder(carrierAddress:)`: claim queries aimed at the carrier and reply FROM that exact address. Loopback stays the default everywhere else.
 
 ## Configuration storage (shared JSON stores)
 
-All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (the `RouteMode` — absent = `full` —, transport, dnsMode/dohProvider, localSubnets, preferred-exit-node default, and the app assignments — `ExitNodes.Apps` (+ `AppGroupsOff`) with package names here, desktop-ids on Linux, which shares them since plan linux-per-app-split-tunnel), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app section sends apps elsewhere.
+All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (the `RouteMode` — absent = `full` —, transport, dnsMode/dohProviders (the ordered DoH provider chain), localSubnets, preferred-exit-node default, and the app assignments — `ExitNodes.Apps` (+ `AppGroupsOff`) with package names here, desktop-ids on Linux, which shares them since plan linux-per-app-split-tunnel), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app section sends apps elsewhere.
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 
