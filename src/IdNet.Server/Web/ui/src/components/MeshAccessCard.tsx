@@ -24,9 +24,13 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                 {/* a poll that failed after a first success keeps the last-known URL (it may well still work) but
                     says out loud the state is stale and why — the dashboard's stale line, same shape. */}
                 {reason != null && <p className="warn" id="mesh-stale">stale — {reason}</p>}
-                <div className="mesh-url-row">
-                    <Text tone="mono">{url}</Text>
-                    <CopyButton id="mesh-copy" text={url} />
+                {/* plan #125 C2: the URL and its copy button are cells of one rows-grid — the kit label/control
+                    pattern the client rows use (no htmlFor: the URL is text, not a control's label). */}
+                <div className="mesh-url-row rows-grid">
+                    <Text tone="mono" className="row-label">{url}</Text>
+                    <div className="row-cell">
+                        <CopyButton id="mesh-copy" text={url} />
+                    </div>
                 </div>
                 {/* task 04's reminder, verbatim: full admin — same token as loopback — joined with the internet-exit
                     role (plan server-embedded-exit-node step 2.3): plan #84 AC3 states the overlay address exactly

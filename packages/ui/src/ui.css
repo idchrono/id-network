@@ -27,18 +27,18 @@ body {
 }
 .hidden { display: none !important; }
 .dim { color: var(--dim); }
-code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 1px 4px; border-radius: 3px; }
+code { font-family: var(--mono); font-size: 12px; background: var(--panel-2); padding: 0 var(--s1); border-radius: 3px; }
 
 h1 { font-size: 17px; margin: 0; font-weight: 600; }
 h1 .dim { font-weight: 400; }
-h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 10px; }
+h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin: 0 0 var(--s3); }
 
 /* ---- token gate — verbatim (byte-identical in both apps; .warn vs .warn-text stay app-side) ---- */
 .gate { min-height: 100%; display: flex; align-items: center; justify-content: center; } /* min-height, not height (plan #92): a card taller than the viewport (640×360 landscape, 2FA + open keyboard) stretches the gate and the document scrolls — the centered top never becomes unreachable */
 .gate .card { width: 340px; }
-.gate input { margin: 12px 0; }
+.gate input { margin: var(--s3) 0; }
 .gate button { width: 100%; }
-.error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: 10px 0 0; }
+.error { color: var(--err); font-size: 12.5px; min-height: 1em; margin: var(--s3) 0 0; }
 
 /* ---- header / section head — client tokens win (plan #66 decisions 4–5): header horizontal
    padding 18 → 16 px, .net-head gap 10 → 12, h2 16 → 15 px on the server ---- */
@@ -52,13 +52,13 @@ header {
 .conn.bad { color: var(--warn); }
 
 /* the one card-head pattern: title left, actions right via .spacer — every section head uses it */
-.net-head { display: flex; align-items: baseline; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; }
+.net-head { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); flex-wrap: wrap; } /* plan #125 C8: center, not baseline — the head mixes an h2, flat chips and BORDERED buttons; on a baseline row the button boxes float off the title line (audit: control offsets 1030…1154 px). `.dim` mono pairings read fine centered. */
 .net-head h2 { font-size: var(--fs-lg); color: var(--text); text-transform: none; letter-spacing: 0; margin: 0; }
 .spacer { flex: 1; }
 
 button {
   font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line);
-  background: var(--panel-2); color: var(--text); padding: 6px 12px;
+  background: var(--panel-2); color: var(--text); padding: var(--s2) var(--s3);
 }
 button:hover { border-color: var(--dim); }
 button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
@@ -69,7 +69,7 @@ button.danger:hover { border-color: var(--err); }
 
 input {
   font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; width: 100%;
+  border: 1px solid var(--line); border-radius: 6px; padding: var(--s2) var(--s3); width: 100%;
 }
 input:focus { outline: none; border-color: var(--accent); }
 input.check { width: auto; }
@@ -79,7 +79,7 @@ input[type="checkbox"], input[type="radio"] { width: auto; flex: none; }
 /* ---- table — the client's frameless look wins (plan #66 decision 3): no table border/background,
    no th background, th,td on the 8/12 spacing tokens (server loses its frame until task 13 gives
    its tabs `card page` wrappers — accepted); .badge flat per decision 2 (server's 1 px border goes) ---- */
-table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+table { width: 100%; border-collapse: collapse; margin-top: var(--s4); }
 /* tables scroll inside their card at medium widths (cells are nowrap) — .table-wrap, plan mobile-responsive-web-ui */
 .table-wrap { overflow-x: auto; max-width: 100%; }
 th, td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -87,7 +87,12 @@ th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: v
 tr:last-child td { border-bottom: none; }
 td.name { font-weight: 600; }
 td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; } /* anywhere (plan #92): raw hex / 64-hex keys / connection strings wrap inside their cell instead of widening it */
-.row-actions { text-align: right; }
+.row-actions { text-align: right; } /* td type: keeps right alignment for text actions too */
+/* plan #125 C4: the action cell is a right-anchored grid — buttons/links share one right-edge track in
+   every row of the column (max-content slots, the group flush to the padding edge). Compact card
+   conversion and the medium pinned column live in the apps' later stylesheets and keep winning by
+   class; the compact wrapping action bar stays responsive.css's. */
+table .row-actions { display: grid; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: end; align-items: center; column-gap: var(--s1); }
 /* calm palette (plan dashboard-redesign): data badges are flat neutral/accent text chips — no borders; --err stays reserved for real problems */
 .badge { font-size: var(--fs-sm); border-radius: 4px; padding: 0 var(--s2); color: var(--dim); }
 
@@ -97,30 +102,34 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: an
   position: fixed; inset: 0; background: var(--backdrop);
   display: flex; align-items: center; justify-content: center; z-index: 40;
 }
-.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: var(--w-card); max-width: calc(100vw - 40px); }
-.card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: 8px; }
-.card p { margin: 6px 0; font-size: 13px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: var(--s5); width: var(--w-card); max-width: calc(100vw - 40px); }
+.card h2 { font-size: 15px; color: var(--text); text-transform: none; letter-spacing: 0; margin-bottom: var(--s2); }
+.card p { margin: var(--s2) 0; font-size: 13px; }
 /* Fields live inside a .card in both apps (modals + the .card.page tab cards), so the hooks keep
    that scope; label.inline is the checkbox/radio row variant Field renders with `inline`. The
    client's .card-block page cards have their own twin rules. */
-.card .field { margin: 12px 0 0; }
-.card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; }
-.card .field label.inline { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 13px; }
-.card .check { margin: 12px 0 0; }
+.card .field { margin: var(--s3) 0 0; }
+.card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: var(--s1); }
+.card .field label.inline { display: flex; align-items: center; gap: var(--s2); color: var(--text); font-size: 13px; }
+.card .check { margin: var(--s3) 0 0; }
 /* page-level card variant (plan #49): the page renders IN the card with the server tab's geometry.
    Modal/overlay cards stay bare .card, so the modal sizing is untouched. */
 .card.page { width: auto; max-width: none; }
 .card.page p { max-width: 70ch; } /* mirrors the server: prose in the strip stays readable on wide screens */
-.card.page .field { max-width: 560px; } /* form controls stay compact inside the full-width panel */
-.btns { display: flex; align-items: center; gap: 10px; margin-top: 16px; }
-.btns .error { flex: 1; margin: 0; }
+.card.page .field { max-width: var(--w-field); } /* form controls stay compact inside the full-width panel (plan #125 C7: token, was 560 raw) */
+.btns { display: flex; align-items: center; gap: var(--s3); margin-top: var(--s4); justify-content: flex-end; }
+/* plan #125 C5 — the ONE footer contract: actions right-aligned with the primary LAST, the reserved
+   error line on the LEFT whatever the markup order (works for ModalFooter and the hand-rolled
+   `buttons + p.error` twins alike). The restart overlay followed this rule since 125 — its old
+   centring is gone. */
+.btns .error { flex: 1; margin: 0; order: -1; }
 
 /* ---- toasts — the shared shell; the client's flex layout / count / close parts stay client-side
    until the P5 component unifies them ---- */
-#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 50; }
+#toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: var(--s2); z-index: 50; }
 .toast {
   background: var(--panel-2); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-  border-radius: 6px; padding: 9px 14px; font-size: 13px; max-width: 380px;
+  border-radius: 6px; padding: var(--s2) var(--s4); font-size: 13px; max-width: 380px;
   animation: slide-in .15s ease-out;
 }
 .toast.err { border-left-color: var(--err); }
@@ -149,7 +158,7 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: an
 
 /* the Routing tab's unsaved-changes dot (UnsavedDot) inside the navbar button — its colour belongs
    where the strip is styled (its compact-menu twin .page-menu-panel .dirty-dot joined below, plan #57 task 04) */
-.tab-bar .dirty-dot { color: var(--warn); margin-left: 4px; }
+.tab-bar .dirty-dot { color: var(--warn); margin-left: var(--s1); }
 
 /* ---- compact page menu (.page-menu*) — plan task 05 — moved verbatim out of @shared/responsive/responsive.css
    (plan #57 task 04): the all-widths display:none line, the ☰ sheet in its media query and the compact rule hiding
@@ -194,8 +203,8 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: an
 .page-menu-panel .dirty-dot { color: var(--warn); } /* the Routing item badge in the compact ☰ menu (task 05); the item's gap spaces it */
 
 /* ---- Sparkline (plan #61) — the two rules byte-identical to the shared declarations in BOTH apps'
-   style.css sparkline blocks; the host-side modifiers (client `margin: 8px 0 12px` + .spark-rx/.spark-tx
-   colours, server `margin-top: 6px` + polyline `stroke`) stay app-side, so the apps' rendering is unchanged ---- */
+   style.css sparkline blocks; the host-side modifiers (client `margin: var(--s2) 0 var(--s3)` + .spark-rx/.spark-tx
+   colours, server `margin-top: var(--s2)` + polyline `stroke`) stay app-side, so the apps' rendering is unchanged ---- */
 .sparkline { display: block; width: 100%; height: 40px; }
 .sparkline polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 
@@ -212,23 +221,23 @@ td .mono, .mono { font-family: var(--mono); font-size: 12.5px; overflow-wrap: an
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 .icon { width: 14px; height: 14px; display: block; flex-shrink: 0; }
-.hint { font-size: 12px; margin: 10px 0 0; }
+.hint { font-size: 12px; margin: var(--s3) 0 0; }
 details.hint summary { cursor: pointer; width: max-content; }
 details.hint summary:hover { color: var(--text); }
-details.hint[open] summary { margin-bottom: 4px; }
+details.hint[open] summary { margin-bottom: var(--s1); }
 .warn { color: var(--warn); }
-.chips { display: inline-flex; gap: 4px; }
+.chips { display: inline-flex; gap: var(--s1); }
 button.chip { font-size: 12px; padding: var(--s1) var(--s3); border-radius: 12px; background: transparent; color: var(--dim); } /* font off the ramp — left as-is */
 button.chip.active { color: var(--accent); border-color: var(--accent-dim); background: var(--panel-2); }
 pre.cfg {
   background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
-  padding: 12px; font-family: var(--mono); font-size: 12px; line-height: 1.5;
-  max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: 12px 0 0;
+  padding: var(--s3); font-family: var(--mono); font-size: 12px; line-height: 1.5;
+  max-height: 300px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin: var(--s3) 0 0;
 }
 .link {
   font-family: var(--mono); font-size: 12px; background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
-  word-break: break-all; user-select: all; margin: 12px 0 0;
+  border: 1px solid var(--line); border-radius: 6px; padding: var(--s3) var(--s3);
+  word-break: break-all; user-select: all; margin: var(--s3) 0 0;
 }
 
 /* ---- forms (plan #66 P2) — the Select / Textarea / Checkbox / FieldRow / SettingLine / ReadOnlyLine
@@ -248,19 +257,23 @@ pre.cfg {
    stay app-side. ---- */
 select {
   font: inherit; color: var(--text); background: var(--bg);
-  border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
-  width: auto; min-width: 220px; max-width: 340px;
+  border: 1px solid var(--line); border-radius: 6px; padding: var(--s2) var(--s3);
+  width: auto; min-width: var(--w-control-min); max-width: var(--w-control); /* plan #125 C7: the inline clamp behind tokens */
 }
+/* plan #125 C7: inside a stacked FORM the control follows the input's look — 100 % of the field, the
+   form's own --w-field cap doing the sizing — so stacked controls of one form end on ONE edge.
+   Inline rows keep the element-level clamp above. */
+.card .field select, .section .field select { width: 100%; min-width: 0; max-width: 100%; }
 select:focus { outline: none; border-color: var(--accent); }
 textarea {
   font-family: var(--mono); font-size: 12px; width: 100%; min-height: 130px;
-  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 10px;
+  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: var(--s3);
 }
 textarea:focus { outline: none; border-color: var(--accent); } /* the kit control's focus look, same as the box rules above */
-.toggle-line { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; } /* a checkbox + its long explanation on one line */
-.card .field-row { display: flex; gap: 10px; }
+.toggle-line { display: flex; align-items: center; gap: var(--s2); margin-bottom: var(--s3); } /* a checkbox + its long explanation on one line */
+.card .field-row { display: flex; gap: var(--s3); }
 .card .field-row > div { flex: 1; }
-.card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 4px; } /* the ReadOnlyLine's span twin of the block label */
+.card .field .field-label { display: block; font-size: 12px; color: var(--dim); margin-bottom: var(--s1); } /* the ReadOnlyLine's span twin of the block label */
 
 /* ---- P3 status (plan #66) — Badge tones, the Dot/ConnState disc, StatTile. ----
    Badge tone classes (.badge.accent/.warn/.err) are the kit's colour vocabulary absorbing the
@@ -295,12 +308,12 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
 .conn-state.idle { color: var(--dim); }
 .conn-state.connected .state-dot { box-shadow: 0 0 0 3px var(--accent-dim); }
 .stat {
-  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
-  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px;
+  display: flex; align-items: baseline; justify-content: space-between; gap: var(--s3);
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: var(--s2) var(--s3);
 }
 .stat span { font-size: 12px; white-space: nowrap; }
 .stat b { font-size: 13.5px; font-weight: 600; }
-.stat.stacked { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 2px; }
+.stat.stacked { flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: var(--s1); }
 
 /* ---- P4 containers (plan #66) — Section. Card, SectionHead and the table family add NO rules:
    Card composes the .card / .card.page rules in the card/modal zone, SectionHead composes
@@ -321,18 +334,39 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
    (P0 zone) and the `.modal-backdrop`/`#modal-card` modal rules already served BOTH hosts. The
    client-only extras (the #toasts bottom-lift over the sticky Connect bar, `.net-head h3`) stay
    app-side per the move rule — they never leave the client. ---- */
-.toast { display: flex; align-items: flex-start; gap: 8px; }
+.toast { display: flex; align-items: flex-start; gap: var(--s2); }
 .toast-msg { flex: 1; }
 .toast-count { font-family: var(--mono); font-size: 12px; color: var(--dim); }
-.toast-close { border: none; background: transparent; color: var(--dim); padding: 0 2px; line-height: 1; font-size: 15px; }
+.toast-close { border: none; background: transparent; color: var(--dim); padding: 0 var(--s1); line-height: 1; font-size: 15px; }
 .toast-close:hover { color: var(--text); }
 .restart-overlay {
   position: fixed; inset: 0; background: var(--backdrop);
   display: flex; align-items: center; justify-content: center; z-index: 60;
 }
 .restart-overlay .card { width: auto; text-align: center; }
-.restart-overlay .btns { justify-content: center; }
+/* plan #125 C5: the overlay's .btns follows the footer contract (was justify-content: center) */
 .reconnect-banner {
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: space-between;
-  padding: 8px 18px; background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
+  display: flex; align-items: center; gap: var(--s3); flex-wrap: wrap; justify-content: space-between;
+  padding: var(--s2) var(--s5); background: var(--panel-2); border-bottom: 1px solid var(--warn-dim); color: var(--warn); font-size: 13px;
 }
+
+/* ---- rows-grid — the layout-grid contract (plan #125 C1/C2) ----
+   A wrapper whose label column is max-content and whose control column is shared: controls of the
+   stacked rows sit on ONE vertical whatever the label text is (the C1 drift class). A row is two items —
+   the .row-label sibling (htmlFor association, never a wrapping label) and the .row-cell. The min/max
+   zero pair on the control track keeps long content inside instead of stretching the label column.
+   Compact (< 600 px) collapse to one column lives in responsive.css (zone contract). */
+.rows-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: center; column-gap: var(--s2); row-gap: var(--s1); }
+.row-label { color: var(--text); min-width: 0; }
+.row-cell { min-width: 0; display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.rows-grid .row-span { grid-column: 1 / -1; min-width: 0; }
+
+/* ---- grid toolbar — plan #125 C3 ----
+   Fixed controls on max-content tracks, ONE stretching cell (.gt-fill) on the 1fr track: a longer
+   input value or a wider selected option never drags the neighbours (the C3 class). `gt-center` is the
+   centered all-auto variant (count + "show more" line). Compact one-per-line collapse: responsive.css. */
+.grid-toolbar { display: grid; grid-template-columns: 1fr; grid-auto-flow: column; grid-auto-columns: max-content; align-items: center; column-gap: var(--s2); min-width: 0; }
+.grid-toolbar > .gt-fill { width: 100%; min-width: 0; }
+.grid-toolbar.gt-center { grid-template-columns: none; justify-content: center; }
+
+

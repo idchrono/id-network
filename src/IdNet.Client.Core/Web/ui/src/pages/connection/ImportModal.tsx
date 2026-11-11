@@ -1,7 +1,7 @@
 // The import modal (app.js's openImportModal): a one-time join link (the credential — fetching it BURNS it) or the raw
 // config JSON fallback (textarea or a .json file picker).
 import { useState } from "react";
-import { Button, Input, Modal, Textarea } from "@idnet/ui";
+import { Button, Input, Modal, ModalFooter, Textarea } from "@idnet/ui";
 import { useClient } from "../../client";
 import type { Profile } from "../../types";
 
@@ -82,17 +82,14 @@ export default function ImportModal({ onClose }: { onClose: () => void }) {
           />
         </div>
       </details>
-      <div className="btns">
-        <Button id="i-ok" variant="primary" disabled={busy} onClick={() => void ok()}>
-          {busy ? "importing…" : "import"}
-        </Button>
+      <ModalFooter error={err} errorId="i-error">
         <Button id="i-cancel" variant="ghost" disabled={busy} onClick={onClose}>
           cancel
         </Button>
-        <p id="i-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="i-ok" variant="primary" disabled={busy} onClick={() => void ok()}>
+          {busy ? "importing…" : "import"}
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

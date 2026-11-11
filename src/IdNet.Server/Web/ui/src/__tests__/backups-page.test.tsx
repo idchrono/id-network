@@ -35,7 +35,7 @@ function fieldInput(label: string): HTMLInputElement {
 
 const pageButton = (text: string): HTMLButtonElement | undefined =>
     [...document.querySelectorAll<HTMLButtonElement>(".btns button")].find((b) => b.textContent?.includes(text));
-const createBtn = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".btns button")!; // first .btns button — "create now"/"creating…"
+const createBtn = (): HTMLButtonElement => document.querySelector<HTMLButtonElement>(".btns button.primary")!; // plan #125 C5: the footer orders primary LAST — the create-now pick is class-based, not position
 const errorLine = (): string => document.querySelector(".btns .error")?.textContent ?? "";
 
 /** Shadows GET/POST /api/backups with a live payload (POST = a snapshot landing, GET = the list after it), delegating

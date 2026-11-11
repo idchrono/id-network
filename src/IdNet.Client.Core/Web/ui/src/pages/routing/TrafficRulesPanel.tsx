@@ -80,10 +80,12 @@ function TrafficRulesBar() {
 function UnmatchedTargetLine() {
   const s = useStore((x) => ({ target: unmatchedTarget(x.exitDefault), gateways: x.st.gateways }), shallowEqual);
   return (
-    <div id="unmatched-target">
-      <label htmlFor="exit-default" className="dim">
+    <div id="unmatched-target" className="rows-grid">
+      {/* plan #125 C2: the mirror line is a kit rows-grid — the label cell and the read-only control cell share the kit tracks */}
+      <label htmlFor="exit-default" className="dim row-label">
         unmatched traffic → <span>(picked on the Connection page)</span>
       </label>
+      <span className="row-cell">
       <Input
         id="exit-default"
         readOnly
@@ -91,6 +93,7 @@ function UnmatchedTargetLine() {
         value={unmatchedTargetLabel(s.target, s.gateways)}
         title={s.target === AUTO_TARGET ? "auto — the first available exit-node" : s.target === LOCAL_EXIT ? "this device's own internet — direct, outside the mesh" : `node ${s.target}`}
       />
+      </span>
     </div>
   );
 }

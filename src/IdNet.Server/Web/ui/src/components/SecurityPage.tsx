@@ -13,7 +13,7 @@
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Field, Input, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead; plan #84 task 06: the 2FA state word on the kit Badge (the ProxyPage password-state idiom)
+import { Badge, Button, Card, Field, Input, ModalFooter, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead; plan #84 task 06: the 2FA state word on the kit Badge (the ProxyPage password-state idiom)
 import { toCanvas } from "qrcode";
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
 import type { SecurityStatus, TotpSetupResponse } from "../api";
@@ -103,11 +103,11 @@ export default function SecurityPage() {
                         <p className="error" id="security-status-error">
                             {errText}
                         </p>
-                        <div className="btns">
+                        <ModalFooter>
                             <Button variant="primary" id="security-retry" disabled={busy} onClick={load}>
                                 Retry
                             </Button>
-                        </div>
+                        </ModalFooter>
                     </>
                 ) : (
                     <p className="dim">loading…</p>
@@ -212,7 +212,7 @@ export default function SecurityPage() {
                 </Section>
             )}
 
-            <div className="btns">
+            <ModalFooter error={errText} errorId="security-error">
                 {!status.enabled && !setup && !status.hasPendingSetup && (
                     <Button variant="primary" id="security-enable" disabled={busy} onClick={openSetup}>
                         Enable two-factor authentication
@@ -220,11 +220,9 @@ export default function SecurityPage() {
                 )}
                 {setup && (
                     <>
-                        <Button variant="primary" id="security-confirm" disabled={busy || confirmCode.trim().length === 0} onClick={confirmEnable}>
-                            Confirm and enable
-                        </Button>
                         {/* plan #82: regenerating from inside the open panel — openSetup re-mints over the pending secret and
-                            the new setup object's identity re-runs the [setup, qrError] effect, redrawing the canvas. */}
+                            the new setup object's identity re-runs the [setup, qrError] effect, redrawing the canvas.
+                            plan #125 C5: ghost actions first, the primary Confirm and enable LAST. */}
                         <Button variant="ghost" id="security-setup-regenerate" disabled={busy} onClick={openSetup}>
                             Generate new QR
                         </Button>
@@ -240,6 +238,9 @@ export default function SecurityPage() {
                         >
                             cancel
                         </Button>
+                        <Button variant="primary" id="security-confirm" disabled={busy || confirmCode.trim().length === 0} onClick={confirmEnable}>
+                            Confirm and enable
+                        </Button>
                     </>
                 )}
                 {status.enabled && !setup && (
@@ -247,10 +248,7 @@ export default function SecurityPage() {
                         Disable
                     </Button>
                 )}
-                <p className="error" id="security-error">
-                    {errText}
-                </p>
-            </div>
+            </ModalFooter>
         </Card>
     );
 }

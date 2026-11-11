@@ -2,7 +2,7 @@
 // overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
-import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, Hint, IconButton, Input, Modal, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
+import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
 import type { AccessRule, PeerInfo, PortForward, PortRange } from "../types";
@@ -79,9 +79,11 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
     <div id="page-firewall" className={"single page" + (hidden ? " hidden" : "")}>
       <Section>
         <h2>Devices</h2>
-        <div className="peer-bar">
+        {/* plan #125 C3: kit grid-toolbar — the search fills, the chip groups hold their own tracks */}
+        <GridToolbar className="peer-bar">
           <Input
             id="peer-search"
+            className="gt-fill"
             type="search"
             aria-label="search devices by name, overlay IP or dns name"
             placeholder="search name / ip / dns…"
@@ -102,7 +104,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             onChange={() => patchView({ onlineFirst: !view.onlineFirst })}
             label="sort"
           />
-        </div>
+        </GridToolbar>
         <TableWrap>
           {/* .wide (plan #100): the nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
               responsive.css turns the table into cards below 840 and pins the actions column above it.
@@ -381,17 +383,14 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
         <Input id="ar-ports" placeholder="optional — e.g. 22, 80-90 · empty = all ports" value={ports} onChange={(e) => setPorts(e.target.value)} />
       </Field>
       <p className="dim hint">Applies to direct traffic from this machine to that peer{allNodes ? " — i.e. every mesh peer, now and later" : ""} only; full-tunnel exit routing is unaffected.</p>
-      <div className="btns">
-        <Button id="ar-save" variant="primary" onClick={() => void save()}>
-          add
-        </Button>
+      <ModalFooter error={err} errorId="ar-error">
         <Button id="ar-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="ar-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="ar-save" variant="primary" onClick={() => void save()}>
+          add
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }
@@ -436,17 +435,14 @@ function PortForwardModal({ onClose }: { onClose: () => void }) {
         <Input id="pf-target-port" placeholder="e.g. 80" spellCheck="false" value={targetPort} onChange={(e) => setTargetPort(e.target.value)} />
       </Field>
       <p className="dim hint">Peers connecting to this device's overlay IP on the listen port are relayed to the target. Mesh peers only; LAN sources are dropped.</p>
-      <div className="btns">
-        <Button id="pf-save" variant="primary" onClick={() => void save()}>
-          add
-        </Button>
+      <ModalFooter error={err} errorId="pf-error">
         <Button id="pf-cancel" variant="ghost" onClick={onClose}>
           cancel
         </Button>
-        <p id="pf-error" className="error">
-          {err}
-        </p>
-      </div>
+        <Button id="pf-save" variant="primary" onClick={() => void save()}>
+          add
+        </Button>
+      </ModalFooter>
     </Modal>
   );
 }

@@ -11,7 +11,7 @@
 // re-rendered them all (the CaptureTable CAPTURE_RENDER_CAP idiom, with its "…and N more" tail line). The cap is on RENDER only:
 // the search query still filters the WHOLE inventory, so refining it surfaces candidates beyond the cap, and a pick adds as before.
 import { useRef, useState } from "react";
-import { Button, EmptyState, Field, Input, Modal } from "@idnet/ui";
+import { Button, EmptyState, Field, GridToolbar, Input, Modal, ModalFooter } from "@idnet/ui";
 import type { AppEntry } from "../../types";
 
 const ADD_APP_RENDER_CAP = 200; // ~1500 <Button>s per keystroke on a full inventory — never build that many at once
@@ -111,10 +111,11 @@ export default function AddAppModal({
           }
           htmlFor="add-app-path"
         >
-          <div className="add-app-path-row">
+          {/* plan #125 C1: the path input fills the toolbar's 1fr track (.gt-fill), the button keeps its own — no flex hack */}
+          <GridToolbar>
             <Input
               id="add-app-path"
-              className="mono"
+              className="mono gt-fill"
               placeholder="/usr/local/bin/tool"
               spellCheck="false"
               autoCapitalize="off"
@@ -133,18 +134,18 @@ export default function AddAppModal({
             >
               add
             </Button>
-          </div>
+          </GridToolbar>
         </Field>
       )}
       <p id="add-app-added" className="dim hint" role="status">
         {added}
       </p>
       <p className="dim hint">A picked app joins the section as an unsaved change — pick more, close, then press Save on the Traffic rules bar.</p>
-      <div className="btns">
+      <ModalFooter>
         <Button id="add-app-close" variant="ghost" onClick={onClose}>
           close
         </Button>
-      </div>
+      </ModalFooter>
     </Modal>
   );
 }

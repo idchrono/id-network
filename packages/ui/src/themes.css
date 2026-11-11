@@ -33,6 +33,8 @@
   --fs-sm: 11px; --fs-md: 13px; --fs-lg: 15px; --fs-xl: 20px;            /* type ramp — today's 11/13/15/20 px usages */
   --r-card: 8px;                                                          /* card corner radius (.card-block) */
   --w-card: 480px;                                                        /* modal/card width (plan #66 P0: the client's 480 wins over the server's 460) */
+  --w-field: 560px;                                                       /* stacked-form cap (plan #125 C7: the client's .card.page .field 560, now a token both apps share) */
+  --w-control-min: 220px; --w-control: 340px;                             /* the INLINE select clamp (plan #125 C7) — form-context selects escape it (ui.css) */
 }
 
 /* the OS-default light theme: only when no explicit data-theme pins :root, so the switcher wins */

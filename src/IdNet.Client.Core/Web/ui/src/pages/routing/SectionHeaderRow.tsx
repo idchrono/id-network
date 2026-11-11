@@ -70,9 +70,11 @@ export default function SectionHeaderRow({
             onChange={(e) => onSwitch(e.target.checked)}
           />
           <span className="er-gname">{label}</span>
-          {off && <Badge className="group-off">off</Badge>}
-          {offline && <Badge className="group-off" title="this node is not advertised right now — its stored members are kept">offline</Badge>}
-          <span className="dim">{memberCount} {memberCount === 1 ? memberNoun.replace(/s$/, "") : memberNoun}</span>
+          <span className="er-gmeta">
+            {off && <Badge className="group-off">off</Badge>}
+            {offline && <Badge className="group-off" title="this node is not advertised right now — its stored members are kept">offline</Badge>}
+            <span className="dim">{memberCount} {memberCount === 1 ? memberNoun.replace(/s$/, "") : memberNoun}</span>
+          </span>
           <Button variant="ghost" id={addId} disabled={inert || addDisabled} title={addDisabled && addDisabledTitle ? addDisabledTitle : undefined} onClick={onAdd}>
             {addLabel}
           </Button>

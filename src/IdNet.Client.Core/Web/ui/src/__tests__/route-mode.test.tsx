@@ -107,7 +107,7 @@ describe("routing mode selector", () => {
     const { c } = await boot(connected(), routing({ routeMode: "full" }));
     const select = sel(c);
     expect(select.tagName).toBe("SELECT");
-    const label = select.closest("label")!;
+    const label = c.querySelector<HTMLLabelElement>('label[for="route-mode"]')!; // plan #125 C1: the label is the row's htmlFor sibling, not a wrapper
     expect(label.classList.contains("conn-setting")).toBe(true); // laid out like the Transport line
     expect(label.htmlFor).toBe("route-mode");
     expect(label.textContent?.startsWith("Routing mode")).toBe(true);
@@ -117,7 +117,7 @@ describe("routing mode selector", () => {
     expect(options.map((o) => o.title)).toEqual([FULL_WORDS, MESH_WORDS]);
     expect(select.value).toBe("full");
     expect(options.every((o) => !o.disabled)).toBe(true);
-    expect([...label.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]);
+    expect([...select.parentElement!.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]); // plan #125 C1: the badge sits with the control in the shared .row-cell
     expect(desc(c)).toBe(FULL_WORDS);
     expect(c.querySelector("#route-mode-desc")!.className).toBe("dim hint");
     expect(describedBy(c)).toEqual(["route-mode-desc"]); // nothing pending

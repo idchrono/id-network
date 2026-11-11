@@ -16,7 +16,7 @@
 // that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
 // toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
+import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
@@ -97,13 +97,15 @@ export default function ClientsTable() {
                 </Table>
             </TableWrap>
             {/* #106: first page + explicit "show more" + honest count — client-side only, the API stays one dashboard call. */}
+            {/* plan #125 C3: the count + "show more" row is the kit centered grid-toolbar — the count cell
+                stretches with its text, the button sits on its own track and never moves when the count changes */}
             {rows.length > PAGE_SIZE && (
-                <p id="clients-page" className="dim">
-                    {`showing ${Math.min(shown, rows.length)} of ${rows.length}`}
+                <GridToolbar center id="clients-page" className="dim">
+                    <span>{`showing ${Math.min(shown, rows.length)} of ${rows.length}`}</span>
                     {rows.length > shown && (
                         <Button variant="ghost" onClick={() => setShown((n) => n + PAGE_SIZE)}>show more</Button>
                     )}
-                </p>
+                </GridToolbar>
             )}
             {/* plan #82 item 2: the textual pointer at the head button became the button itself — clicking runs the
                 exact openModal DevicesPage's head button runs (AddDeviceCard imported from that flow, not duplicated).
@@ -366,11 +368,11 @@ function RenameCard({ c }: { c: ClientRow }) {
                     <Input value={name} placeholder="new device name — a-z, 0-9, '-'" onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); onOk(); } }} />
                 </Field>
                 <ModalFooter error={err}>
-                    <Button variant="primary" disabled={saving}>
-                        {saving ? "renaming…" : "OK"}
-                    </Button>
                     <Button type="button" variant="ghost" onClick={closeModal}>
                         cancel
+                    </Button>
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "renaming…" : "OK"}
                     </Button>
                 </ModalFooter>
             </form>

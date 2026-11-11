@@ -5,6 +5,8 @@ import { Sample } from "../story-support";
 
 // The modal/card footer row: action buttons + the inline-error <p> (`.btns` + `p.error` in ui.css).
 // The error line is reserved even when empty (`.error` min-height) — exactly the apps' initial state.
+// Plan #125 C5 contract: actions sit RIGHT with the primary LAST (ghost first), the error reads on the
+// LEFT (`.btns .error` order) whatever the DOM order.
 const meta = {
   title: "ui/ModalFooter",
   component: ModalFooter,
@@ -17,8 +19,8 @@ export const Buttons: Story = {
   render: () => (
     <Sample card>
       <ModalFooter error={null}>
-        <Button variant="primary">add</Button>
         <Button variant="ghost">cancel</Button>
+        <Button variant="primary">add</Button>
       </ModalFooter>
     </Sample>
   ),
@@ -28,8 +30,8 @@ export const WithError: Story = {
   render: () => (
     <Sample card>
       <ModalFooter error="pattern is required">
-        <Button variant="primary">add</Button>
         <Button variant="ghost">cancel</Button>
+        <Button variant="primary">add</Button>
       </ModalFooter>
     </Sample>
   ),
@@ -40,8 +42,8 @@ export const ErrorLineReserved: Story = {
   render: () => (
     <Sample card>
       <ModalFooter error="">
-        <Button variant="primary">save</Button>
         <Button variant="ghost">cancel</Button>
+        <Button variant="primary">save</Button>
       </ModalFooter>
     </Sample>
   ),
