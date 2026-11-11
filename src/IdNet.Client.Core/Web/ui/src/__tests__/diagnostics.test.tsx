@@ -118,6 +118,57 @@ describe("diagnostics page", () => {
   });
 });
 
+// plan #124 collapsed the tabs: Diagnostics grew a sub-tab strip — checks (the doctor above), statistics and logs panels,
+// all mounted, switched via #/diagnostics/<sub>. These cases pin the panel-side mechanics: the logs console mounts LAZILY
+// on its sub's first visibility (no /api/logs request while checks shows), survives switches without a remount, and the
+// capture poll stays gated to #/routing/capture — Diagnostics never feeds it.
+describe("diagnostics sub-tabs (plan #124)", () => {
+  const logsCalls = (m: ReturnType<typeof stubServer>) => m.mock.calls.map(([u]) => String(u)).filter((u) => u.split("?")[0] === "/api/logs");
+
+  it("the logs console mounts lazily on the logs sub's first visibility and survives sub-tab switches", async () => {
+    const fetchMock = stubServer({ "/api/logs": { lines: "" } });
+    history.replaceState(null, "", "/#/diagnostics"); // the page opens on checks — the console must stay cold
+    const { view } = await renderAuthed();
+    await settle();
+    const root = view.container;
+    expect(logsCalls(fetchMock)).toHaveLength(0); // no boot fetch while checks shows…
+    expect(root.querySelector('[data-diag-panel="logs"] .log-console')).toBeNull(); // …and the console isn't even mounted
+
+    act(() => (root.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    expect(logsCalls(fetchMock)).toHaveLength(1); // first visibility boots exactly one load…
+    expect(root.querySelector('[data-diag-panel="logs"] .log-console')).not.toBeNull();
+    expect(root.querySelector('[data-diag-panel="checks"]')!.classList.contains("hidden")).toBe(true); // exactly one visible panel
+
+    fireEvent.change(root.querySelector(".log-console-q")!, { target: { value: "draft" } }); // a component-local draft…
+    act(() => (root.querySelector('[data-diag-sub="checks"]') as HTMLButtonElement).click());
+    act(() => (root.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    expect(logsCalls(fetchMock)).toHaveLength(1); // switching never remounts or refetches…
+    expect((root.querySelector(".log-console-q") as HTMLInputElement).value).toBe("draft"); // …the state rode through the switches
+  });
+
+  it("the capture poll stays gated to #/routing/capture — the logs sub never feeds it, returning to Capture resumes it", async () => {
+    const fetchMock = stubServer();
+    history.replaceState(null, "", "/#/routing/capture");
+    const { view } = await renderAuthed();
+    await settle();
+    const domains = () => fetchMock.mock.calls.filter(([p]) => p === "/api/domains").length;
+    expect(domains()).toBeGreaterThan(0); // Capture visible → the poll runs
+
+    act(() => (view.container.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click());
+    act(() => (view.container.querySelector('[data-diag-sub="logs"]') as HTMLButtonElement).click());
+    await settle();
+    const at = domains();
+    act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // routing reopens on its rules default…
+    await settle();
+    expect(domains()).toBe(at); // …no fetch while neither Capture nor (obviously) Logs drove it
+    act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click());
+    await settle();
+    expect(domains()).toBeGreaterThan(at); // back on Capture the poll resumes — it never ran while the Logs sub showed
+  });
+});
+
 // The "download report" action (spec #99): the report as shown, saved as JSON — bridge first, and this jsdom run is a
 // browser (no __IDNET_NATIVE__), so downloadBlob resolves false and the anchor path must produce
 // idnet-diagnostics-<stamp>.json carrying exactly the rendered report. Captured the way the capture-export tests

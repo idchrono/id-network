@@ -71,7 +71,9 @@ describe("Connection page hierarchy (plan #74)", () => {
     const page = await renderPage({ "/api/state": IDLE, "/api/profiles": NO_PROFILES });
     expect(page.querySelector("#gateway-select")).toBeNull(); // machine-wide lines wait for the first profile, bar included
     expect(page.querySelector(".conn-settings")).toBeNull();
-    expect(page.querySelector("details")).toBeNull();
+    // plan #124: the DNS + Updates cards ride the page from the start and bring their own details — the sweep is about the settings block
+    const stray = [...page.querySelectorAll("details")].filter((d) => !d.closest("#dns-card, #updates-card"));
+    expect(stray).toEqual([]);
     const ctas = [...page.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "import config");
     expect(ctas.map((b) => b.id)).toEqual(["profiles-empty-import"]);
   });

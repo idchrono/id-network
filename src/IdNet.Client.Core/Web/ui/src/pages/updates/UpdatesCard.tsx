@@ -1,4 +1,5 @@
-// The Updates page's card (plan client-auto-update; moved onto its own tab by plan web-ui-dns-updates-pages): mirrors GET
+// The Updates card (plan client-auto-update; on the Connection page since plan #124 collapsed the eight tabs into four — it had
+// been its own tab under plan web-ui-dns-updates-pages): mirrors GET
 // /api/update — this build's stamp, the server's latest announced one, and a state line. Update runs POST /api/update/run (download → verify against the
 // authenticated announcement hash → replace + restart) and is enabled only while an offer stands; an error toasts, a
 // success hands over to the shell's restart overlay (store `restarting`) until the new build answers the SSE link.

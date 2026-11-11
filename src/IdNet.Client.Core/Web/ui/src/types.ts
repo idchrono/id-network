@@ -1,7 +1,9 @@
 // Wire shapes of the local REST/SSE surface (/api/*) as consumed by this UI. Ported 1:1 from what app.js read;
 // the server (C# anonymous objects) is the source of truth and none of these fields may be renamed here without a reason.
 
-export type PageName = "connection" | "dns" | "routing" | "firewall" | "statistics" | "updates" | "diagnostics" | "logs";
+// The four pages of the shell (plan #124): ids and the "#/routing" / "#/firewall" hashes survived the collapse —
+// only the labels changed (Traffic, Devices); DNS/Updates became cards on Connection, Statistics/Logs sub-tabs of Diagnostics.
+export type PageName = "connection" | "routing" | "firewall" | "diagnostics";
 
 export interface Profile {
   id: string;

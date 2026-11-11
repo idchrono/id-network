@@ -39,12 +39,12 @@ const { renders, ctxSeen, wrap, wrapSelf } = vi.hoisted(() => {
 });
 
 vi.mock("../pages/ConnectionPage", async (orig) => wrap("connection", await orig()));
-vi.mock("../pages/DnsPage", async (orig) => wrap("dns", await orig())); // plan web-ui-dns-updates-pages: the moved cards keep their isolation coverage in their new homes
 vi.mock("../pages/RoutingPage", async (orig) => wrap("routing", await orig()));
 vi.mock("../pages/FirewallPage", async (orig) => wrap("firewall", await orig()));
-vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig()));
-vi.mock("../pages/UpdatesPage", async (orig) => wrap("updates", await orig()));
+vi.mock("../pages/StatisticsPage", async (orig) => wrap("statistics", await orig())); // Diagnostics sub-panels since plan #124 — the wrappers still count their commits
 vi.mock("../pages/LogsPage", async (orig) => wrap("logs", await orig()));
+vi.mock("../pages/dns/DnsCard", async (orig) => wrapSelf("dns", await orig())); // plan #124: the two cards moved back onto Connection — their isolation coverage moved with them
+vi.mock("../pages/updates/UpdatesCard", async (orig) => wrapSelf("updates", await orig()));
 vi.mock("../pages/routing/ExitRulesEditor", async (orig) => wrapSelf("exitRules", await orig()));
 vi.mock("../pages/routing/AppGroupsEditor", async (orig) => wrapSelf("appGroups", await orig())); // plan traffic-rules-app-groups: the Traffic rules sub-tab's other editor
 vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", await orig()));
@@ -80,7 +80,7 @@ describe("render isolation", () => {
     expect(count("statistics")).toBeGreaterThan(0); // sanity: the frame did land
     expect(count("logs")).toBe(0);
     expect(count("firewall")).toBe(0);
-    expect(count("dns")).toBe(0); // plan web-ui-dns-updates-pages: a stats frame must not commit the two new pages either
+    expect(count("dns")).toBe(0); // plan #124: a stats frame must not commit the two cards moved onto Connection either
     expect(count("updates")).toBe(0);
   });
 

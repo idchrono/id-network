@@ -1,4 +1,12 @@
 # Knowledge Base Update Log
+## 2026-11-11
+
+* **Update** (client web UI tab collapse): [desktop-client](clients/desktop-client.md), [file-logging](features/observability/file-logging.md), [diagnostics-doctor](features/observability/diagnostics-doctor.md), [incident-log-analysis](guides/incident-log-analysis.md) — for [#124 Client web UI: collapse 8 tabs into 4 (Connection · Traffic · Devices · Diagnostics)](https://github.com/idchrono/id-network/issues/124):
+  - **Four tabs** (desktop-client): `store.ts` `PAGES` is now `connection` / `routing` / `firewall` / `diagnostics` — Traffic and Devices keep their view ids, so every old deep link stays live; the DNS and Updates cards moved back onto the Connection page (the update "new" chip and the DNS unsaved dot ride its nav item in BOTH NavBar forms), Statistics and Logs became Diagnostics sub-panels; `DnsPage.tsx`/`UpdatesPage.tsx` deleted — a relabel + move, nothing removed.
+  - **Sub-tabs + bookmarks** (desktop-client): Diagnostics mirrors Checklist | Statistics | Logs as `#/diagnostics/<sub>` (store field `diagSub`, bare hash = the checks checklist, the logs console lazy-mounts on its sub-tab's first visibility); the retired bookmarks (`#/dns`, `#/updates` → `#/connection`; `#/statistics` → `#/diagnostics/stats`; `#/logs`, `#/logs/search` → `#/diagnostics/logs`) land via an in-place `replaceState` rewrite — no dead Back step, the console's `?…` query tail carried over.
+  - **Client logs hash** (file-logging, incident-log-analysis): the client console now writes `#/diagnostics/logs?…` (the shared console takes the hash base from its host — the admin SPA keeps `#/logs?…`); the guide's client-side steps open the Diagnostics → Logs sub-tab.
+  - **Diagnostics view** (diagnostics-doctor): the doctor checklist is the DEFAULT sub-panel of the new first-level Diagnostics tab; "the page" in that doc now means the checklist sub-panel.
+  Uncommitted work of the #124 implement run; this is its knowledge-base task.
 ## 2026-11-10
 
 * **Update** (layout grid — web UI alignment): [desktop-client](clients/desktop-client.md), [server](server/server.md), [index](index.md) — for [#125 Web UIs: audit and align both apps to a layout grid](https://github.com/idchrono/id-network/issues/125):

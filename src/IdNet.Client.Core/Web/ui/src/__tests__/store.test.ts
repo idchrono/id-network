@@ -17,8 +17,8 @@ beforeEach(() => localStorage.clear()); // initStore reads the saved token
 
 describe("auth / shell", () => {
   it("auth-ok opens the shell on the CURRENT page and resets liveness + gate error", () => {
-    const s = reducer(store({ gateError: "boom", page: "logs", connLive: "down" }), { type: "auth-ok" });
-    expect(s).toMatchObject({ authed: true, gateError: "", page: "logs", connLive: "init" }); // a re-entry after a 401 keeps the tab
+    const s = reducer(store({ gateError: "boom", page: "diagnostics", connLive: "down" }), { type: "auth-ok" });
+    expect(s).toMatchObject({ authed: true, gateError: "", page: "diagnostics", connLive: "init" }); // a re-entry after a 401 keeps the tab
   });
 
   it("logout forgets the token but keeps the gate error text", () => {
@@ -244,11 +244,42 @@ describe("traffic rules switches (plan traffic-rules-switches + static-exit-node
   });
 });
 
-describe("routing sub-tabs (plan traffic-rules-app-groups)", () => {
+describe("page + sub-tab routing (plan traffic-rules-app-groups; plan #124 adds the Diagnostics sub-tab)", () => {
   it("the retired #/routing/apps lands on Traffic rules; a page switch keeps the picked sub", () => {
     expect(routingSubFromHash("#/routing/apps")).toBe("rules");
     const s = reducer(store({ page: "connection", routingSub: "capture" }), { type: "page", page: "routing" });
     expect(s).toMatchObject({ page: "routing", routingSub: "capture" });
+  });
+
+  it("the page action carries diagSub; an omitted sub keeps the last pick — nav away and back reopens the same panel", () => {
+    let s = reducer(store(), { type: "page", page: "diagnostics", diagSub: "logs" }); // hashchange passes the parsed sub explicitly…
+    expect(s).toMatchObject({ page: "diagnostics", diagSub: "logs" });
+    s = reducer(s, { type: "page", page: "connection" }); // …a nav click omits it…
+    expect(s).toMatchObject({ page: "connection", diagSub: "logs" }); // …and the pick survives the detour…
+    s = reducer(s, { type: "page", page: "diagnostics" });
+    expect(s.diagSub).toBe("logs"); // …so returning lands back on Logs, not on the bare checks default
+  });
+
+  it("the hashchange echo of our own write stays silent — equal page + subs return the same state", () => {
+    const s0 = store({ page: "diagnostics", diagSub: "stats" });
+    expect(reducer(s0, { type: "page", page: "diagnostics", diagSub: "stats", routingSub: s0.routingSub })).toBe(s0); // no rewrite loop
+    const s1 = store({ page: "routing", routingSub: "capture" });
+    expect(reducer(s1, { type: "page", page: "routing", routingSub: "capture", diagSub: "checks" })).toBe(s1); // same rule for the routing sub
+  });
+
+  it("initStore seeds page + diagSub from the hash — sub forms and the retired bookmarks (plan #124)", () => {
+    try {
+      history.replaceState(null, "", "/#/diagnostics/stats");
+      expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "stats" });
+      history.replaceState(null, "", "/#/statistics"); // the retired tab lands on its panel…
+      expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "stats" });
+      history.replaceState(null, "", "/#/logs?q=err"); // …with the console's committed search (the "?…" tail stays in the hash)
+      expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
+      history.replaceState(null, "", "/#/dns"); // the retired DNS tab is Connection now — the sub sits at its default
+      expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" });
+    } finally {
+      history.replaceState(null, "", "/"); // other cases in this file read the hash through initStore too
+    }
   });
 });
 

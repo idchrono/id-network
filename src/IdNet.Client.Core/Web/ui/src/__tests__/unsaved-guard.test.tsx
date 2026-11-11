@@ -2,7 +2,7 @@
 // silently loses — so their "draft differs from the stored truth" comparison rides in the store (draftDirty) and drives
 // the same unsaved-changes dot and the ONE beforeunload registration (UnsavedDot). Driven through the real App wiring,
 // the real cards and a stateful /api/routing (persistRoutingPuts): typing in a card raises the dot on the tab owning it
-// (Routing for the subnets/LANs inputs, the DNS tab for the DNS form), a cancelable beforeunload is prevented while any
+// (Traffic for the subnets/LANs inputs, Connection for the DNS form — plan #124 folded the DNS card onto Connection), a cancelable beforeunload is prevented while any
 // draft stands, and both a save (the store lands the typed value) and a re-sync (routingRev bump — the shell re-entry
 // refetches profiles) clear it. The traffic-rules drafts keep their existing behaviour, exact aria-label included.
 import { act, cleanup, fireEvent } from "@testing-library/react";
@@ -26,18 +26,13 @@ const ROUTING = {
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true, routeMode: "full" }; // an exit-node device — the Advertised LANs card's normal home
 
 const routingDot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
-const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="dns"] .dirty-dot');
+const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="connection"] .dirty-dot'); // the DNS card lives on Connection now (plan #124)
 // The observable the browser keys the leave-prompt off: our handler calls preventDefault on the cancelable event.
 const beforeunloadBlocked = () => {
   const e = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(e);
   return e.defaultPrevented;
 };
-
-async function openTab(c: HTMLElement, tab: string) {
-  act(() => (c.querySelector(`[data-page="${tab}"]`) as HTMLButtonElement).click());
-  await settle();
-}
 
 /** Signs in on the canned routing doc with a stateful /api/routing (PUT stores, the next GET reads back). */
 async function openApp(hash?: string) {
@@ -81,9 +76,8 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
     expect(getDoc().advertisedSubnets).toEqual(["10.10.0.0/16", "192.168.50.0/24"]);
   });
 
-  it("DNS draft: the dot rides on the DNS tab (not Routing), beforeunload fires; the save clears both", async () => {
-    const { c, fetchMock, getDoc } = await openApp();
-    await openTab(c, "dns");
+  it("DNS draft: the dot rides on the Connection item (not Traffic), beforeunload fires; the save clears both", async () => {
+    const { c, fetchMock, getDoc } = await openApp(); // the DNS card is on the default page since plan #124 — no tab to open
     const mode = c.querySelector("#dns-mode") as HTMLSelectElement;
     expect(dnsDot(c)).toBeNull();
 

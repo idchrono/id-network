@@ -1,5 +1,5 @@
 // The mobile markup conventions (plan mobile-responsive-web-ui task 04) that responsive.css's compact card tables rely on, swept over
-// every page (+ Routing's sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
+// every page (+ Routing's and Diagnostics' sub-tabs) with data that gives each table at least one row: (a) every <table> is a card table
 // (`rt`) with explicit ARIA roles — display:block in compact drops native table semantics; (b) every td carries a data-label equal to
 // its column's header text (the card's label; "" for header-less action/checkbox columns; .rt-section group/family rows exempt);
 // (c) a button with no visible text names itself through a .btn-label (shown in compact card action rows) or an aria-label.
@@ -15,7 +15,7 @@ afterEach(() => {
   history.replaceState(null, "", "/");
 });
 
-const PAGES = ["connection", "dns", "routing", "firewall", "statistics", "updates", "diagnostics", "logs"];
+const PAGES = ["connection", "routing", "firewall", "diagnostics"]; // plan #124: four pages — DNS/Updates ride Connection, stats/logs are Diagnostics sub-tabs
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
 const TABLES = ["profiles", "peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups", "capture-table"];
 
@@ -123,9 +123,9 @@ async function sweep(check: (root: HTMLElement, where: string) => void): Promise
       click(root, "#domain-section-gw1 button[aria-expanded]"); // unfold the gw1 sections so their member rows (and their actions) render
       click(root, "#app-section-gw1 button[aria-expanded]"); // …and the app section (plan static-exit-node-groups)
     }
-    const subs = page === "routing" ? ["rules", "dns", "capture"] : [];
+    const subs = page === "routing" ? ["rules", "dns", "capture"] : page === "diagnostics" ? ["checks", "stats", "logs"] : [];
     for (const sub of subs) {
-      click(root, `[data-${page}-sub="${sub}"]`);
+      click(root, `[data-${page === "diagnostics" ? "diag" : "routing"}-sub="${sub}"]`);
       await settle();
       check(root, `${page}/${sub}`);
     }

@@ -1,6 +1,6 @@
 // Page polish: the sparkline's rateHistory ring, the firewall peer search/chips/sort helpers (and their persistence), the
 // gateway-status helper moved out of the exit-node picker (since plan exit-node-picker-in-connection-card a Connection-card setting line), the self-update restart overlay's transitions (reducer, the
-// 60 s fallback, the real App flow), the updates card's collapsed state summary, the DNS page card's mesh-only warning (plan web-ui-dns-updates-pages), profile-row selection by keyboard and mouse,
+// 60 s fallback, the real App flow), the updates card's collapsed state summary, the DNS card's mesh-only warning on the Connection page (plan #124), profile-row selection by keyboard and mouse,
 // and the ConnectionCard row split (primary action vs stacked setting lines: Routing mode, Transport, Exit node).
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
@@ -318,24 +318,31 @@ describe("updates card disclosure", () => {
   });
 });
 
-describe("dns card on its own page", () => {
-  it("stays visible while Mesh Only with a warn-text note, editable and saveable; cards left #page-connection (plan web-ui-dns-updates-pages)", async () => {
+describe("dns + updates cards on the Connection page (plan #124)", () => {
+  it("both cards render inside #page-connection in the pinned order; mesh-only stays visible with an in-card note, editable and saveable", async () => {
     stubServer({ "/api/routing": { routeMode: "mesh", localSubnets: [], exitNodes: { default: "", rules: [] } } });
     const { view } = await renderAuthed();
     const root = view.container;
 
-    // the move itself: neither card renders under #page-connection anymore — both live on their own always-mounted pages
-    expect(root.querySelector("#page-connection #dns-card")).toBeNull();
-    expect(root.querySelector("#page-connection #updates-card")).toBeNull();
-    expect(root.querySelector("#page-dns #dns-card")).not.toBeNull();
-    expect(root.querySelector("#page-updates #updates-card")).not.toBeNull();
-
-    act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click()); // open the DNS tab — mesh-only no longer hides anything…
+    // the move itself: plan #124 put both cards back ON the Connection page — no tab click needed, nothing hides them
+    const conn = root.querySelector<HTMLElement>("#page-connection")!;
     const card = root.querySelector<HTMLElement>("#dns-card")!;
-    expect(card.classList.contains("hidden")).toBe(false); // …the self-hiding .hidden class is gone from the section itself…
-    expect(card.closest(".hidden")).toBeNull(); // …and nothing above it (its page) hides either
+    const updates = root.querySelector<HTMLElement>("#updates-card")!;
+    expect(conn.contains(card)).toBe(true);
+    expect(conn.contains(updates)).toBe(true);
+    // spec AC2 order: hero → connect bar → profiles table (+ settings card) → DNS card → Updates card, pinned in DOM order
+    const follows = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const hero = conn.firstElementChild!;
+    const bar = conn.querySelector("#connect-bar")!;
+    const table = conn.querySelector("#profiles")!;
+    expect([hero, bar, table, card, updates].every(Boolean)).toBe(true);
+    expect(follows(hero, bar) && follows(bar, table) && follows(table, card) && follows(card, updates)).toBe(true);
 
-    const warn = card.querySelector("p.warn-text"); // instead an explicit in-card warning names Mesh Only
+    const dns = conn.querySelector<HTMLElement>("#dns-card")!;
+    expect(dns.classList.contains("hidden")).toBe(false); // mesh-only no longer hides anything — the self-hiding .hidden class is gone…
+    expect(dns.closest(".hidden")).toBeNull(); // …and nothing above it (its page section) hides either
+
+    const warn = dns.querySelector("p.warn-text"); // instead an explicit in-card warning names Mesh Only
     expect(warn?.textContent).toContain("Mesh Only");
     expect((root.querySelector("#save-dns") as HTMLButtonElement).disabled).toBe(false); // controls stay enabled — the values apply at the next full-tunnel connect
   });
