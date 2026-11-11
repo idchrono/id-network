@@ -87,9 +87,9 @@ describe("advertised LANs CIDR draft (exit-node frame)", () => {
 });
 
 describe("custom DoH URL draft", () => {
-  it("mode custom + a non-https URL shows SetDns's 400 wording under the field and disables save; an https URL clears it; empty defers to the server", async () => {
+  it("a non-https custom entry shows SetDns's 400 wording and blocks add AND save; an https URL clears it and joins the chain last", async () => {
     const fetchMock = stubServer({
-      "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProvider: "cloudflare", exitNodes: { default: "", rules: [] } },
+      "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } },
     });
     history.replaceState(null, "", "/#/connection"); // the DNS form sits on the Connection page (plan #124 collapsed the tabs)
     const { view } = await renderAuthed();
@@ -107,19 +107,24 @@ describe("custom DoH URL draft", () => {
       "unknown DoH provider 'dns://x' — use cloudflare, google, adguard or an https URL",
     );
     expect(saveBtn(c, "save-dns").disabled).toBe(true);
+    expect(saveBtn(c, "dns-provider-add").disabled).toBe(true); // the invalid entry cannot even join the list…
     fireEvent.click(saveBtn(c, "save-dns"));
-    expect(routingPuts(fetchMock)).toHaveLength(0);
+    expect(routingPuts(fetchMock)).toHaveLength(0); // …and zero PUTs leave while any entry is invalid
 
-    fireEvent.change(url, { target: { value: "" } }); // an empty custom URL stays server-authority (resets to the default preset)
+    fireEvent.change(url, { target: { value: "" } }); // an empty custom field is simply "nothing to add"
     expect(c.querySelector("#dns-provider-url-error")).toBeNull();
     expect(saveBtn(c, "save-dns").disabled).toBe(false);
 
     fireEvent.change(url, { target: { value: "https://dns.example/dns-query" } });
     expect(c.querySelector("#dns-provider-url-error")).toBeNull();
     expect(url.getAttribute("aria-invalid")).toBeNull();
+    expect(saveBtn(c, "dns-provider-add").disabled).toBe(false);
+    fireEvent.click(saveBtn(c, "dns-provider-add")); // joins the chain as the LAST entry
+    expect(c.textContent).toContain("https://dns.example/dns-query");
+    expect(input(c, "dns-provider-url").value).toBe(""); // the add row resets for the next entry
     expect(saveBtn(c, "save-dns").disabled).toBe(false);
     fireEvent.click(saveBtn(c, "save-dns"));
     await waitFor(() => expect(routingPuts(fetchMock)).toHaveLength(1));
-    expect(routingPuts(fetchMock)[0]).toEqual({ dnsMode: "direct-doh", dohProvider: "https://dns.example/dns-query" });
+    expect(routingPuts(fetchMock)[0]).toEqual({ dnsMode: "direct-doh", dohProviders: ["cloudflare", "https://dns.example/dns-query"] });
   });
 });

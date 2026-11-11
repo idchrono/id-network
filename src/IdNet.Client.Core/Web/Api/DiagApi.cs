@@ -101,7 +101,7 @@ internal static class DiagApi
                 // direct-doh install degraded to system at connect (the signature doh-reachability warns about). No live resolver →
                 // nothing could have degraded, configured stands as effective.
                 var configured = app.Routing.DnsMode.ToWire();
-                return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, app.Routing.DohProvider);
+                return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, [.. app.Routing.DohProviders]);
             },
             PeerPathsProvider = () => [.. engine.Peers.Select(p => new DiagPeerPath(p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc))],
             GatewayProvider = () =>

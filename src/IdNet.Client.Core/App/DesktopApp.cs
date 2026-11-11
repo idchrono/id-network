@@ -574,11 +574,11 @@ public sealed class DesktopApp
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
             ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it).
                                                                                                                      // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
-            DnsMode: Routing.DnsMode, DohProvider: Routing.DohProvider,
-            // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
-            // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or —
-            // plan full-tunnel-app-domain-rules — Android's direct target with no app group using the tunnel), and the EFFECTIVE
-            // mode rides along so the engine gates rules per session.
+            DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DohProviders], // plan dns-doh-failover-cache: the ordered settings chain
+                                                                               // Plan mesh-only-mode: read at connect time — mesh-only sessions skip every platform routing/DNS call (zero host
+                                                                               // footprint) and conflict with the exit-node role. Plan route-mode-selector: derived from the route mode (mesh, or —
+                                                                               // plan full-tunnel-app-domain-rules — Android's direct target with no app group using the tunnel), and the EFFECTIVE
+                                                                               // mode rides along so the engine gates rules per session.
             MeshOnly: meshOnly,
             // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,

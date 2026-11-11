@@ -58,7 +58,7 @@ export interface Store {
   advertisedSubnets: string[]; // plan exit-node-lan-access
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
-  dohProvider: string; // preset name or custom https URL
+  dohProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
   routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
@@ -223,7 +223,7 @@ export function initStore(): Store {
     advertisedSubnets: [],
     observeDns: false,
     dnsMode: "system",
-    dohProvider: "cloudflare",
+    dohProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
     routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
@@ -254,7 +254,7 @@ export function initStore(): Store {
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
 // capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
+export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProviders" | "routeMode" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
 
 export type Action =
   // auth / shell
@@ -275,7 +275,7 @@ export type Action =
   | { type: "active-id"; id: string | null }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProvider" | "routeMode" | "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dohProviders" | "routeMode" | "transport" | "exitDefault">> }
   // exit-rules editor (working set — nothing persists until save; plan static-exit-node-groups: sections are static, a rule IS its gateway)
   | { type: "add-rule"; gateway: string; pattern: string } // "+ add rule" opened from a section: the row inherits its gateway and lands at the end of that block
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

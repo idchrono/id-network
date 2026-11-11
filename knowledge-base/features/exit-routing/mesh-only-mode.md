@@ -4,8 +4,11 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app assignments and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:50:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T16:40:00+05:00 }
 sources:
+  - id: dns-doh-failover-cache
+    resource: https://github.com/idchrono/id-network/issues/131
+    title: 'Client resolver: DNS response cache + ordered multi-provider DoH failover via DnsForwarder'
   - id: route-mode-ui
     resource: src/IdNet.Client.Core/Web/ui/src/pages/connection/ConnectionCard.tsx
     title: '"Routing mode" native select (#route-mode) replacing the "Full tunnel" checkbox'
@@ -78,7 +81,7 @@ Two other ways into a mesh-only session:
 - **MeshNode runs the split data plane.** The node is built with `FullTunnel: false` (the same option value an
   exit-node session uses — see [node-agent](../../core/node-agent.md#exit-node--full-tunnel)): it skips the SO_MARK
   loop-avoidance, and direct sends bypass the TUN. There is no :53 steering anywhere anymore ([node-agent](../../core/node-agent.md)) — DNS rides the tunnel as ordinary packets.
-- **DNS is forced zone-only.** The stored `DnsMode`/`DohProvider` are ignored: the effective mode is forced to
+- **DNS is forced zone-only.** The stored `DnsMode`/`DohProviders` are ignored — the provider LIST is likewise ignored, only stored for the next full-tunnel connect (plan [#131](https://github.com/idchrono/id-network/issues/131)): the effective mode is forced to
   `system` ([client DNS modes](../system-dns/client-dns-modes.md) — no provider pre-resolution at connect, no pin, no
   re-pin loop, reported as `dnsMode: "system"`), the resolver runs zone-only and NO
   [redirection](../system-dns/dns-redirect.md) is ever installed.

@@ -226,52 +226,80 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
         // direct-doh (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
         // pointed at 127.0.0.1 and answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
-        // provider pinned NOW (after Establish the system resolver IS us — resolving through it would recurse). System
+        // providers pinned NOW (after Establish the system resolver IS us — resolving through it would recurse). System
         // mode touches nothing. Engine forces both exit-node and mesh-only sessions to system DNS itself.
+        // Plan dns-doh-failover-cache: EVERY configured provider host is pre-resolved on EVERY establish (first connect
+        // and the reattach after a network handover alike — with #126 the VpnService sticks and this is where DNS gets
+        // re-baked). A host that fails gets an EMPTY pin set: the responder's map answers it SERVFAIL, the forwarder's
+        // breaker parks it after its first two failures — one dead provider never sinks the others. Each provider's
+        // DohClient protects its own sockets (protect() before connect = direct egress).
         TunDnsResponder? dns = null;
         IPAddress? carrier = null; // which address the resolver was actually pointed at (null = loopback or no doh)
-        var dohUrl = DohProviders.Resolve(p.DohProvider) ?? DohProviders.DefaultUrl;
         if (!p.MeshOnly && !p.ExitNode && p.DnsMode.IsDoh())
         {
-            var host = new Uri(dohUrl).Host;
-            var pinnedIps = Array.Empty<IPAddress>();
-            try
+            var urls = new List<string>();
+            var hostPins = new Dictionary<string, IReadOnlyList<IPAddress>>();
+            foreach (var entry in p.DohProviders is { Count: > 0 } pl ? pl : [DohProviders.DefaultPreset])
             {
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                pinnedIps = System.Net.Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cts.Token).GetAwaiter().GetResult();
-                AppLog.Info($"doh: provider {host} pre-resolved -> {string.Join(", ", pinnedIps)}");
-            }
-            catch (Exception ex) { AppLog.Warn($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
+                var url = DohProviders.Resolve(entry);
+                if (url is null) { AppLog.Warn($"doh: unknown provider '{entry}' — skipped"); continue; }
+                if (urls.Contains(url)) { continue; } // duplicates collapse to the first occurrence
 
-            // Device finding (task 05, Samsung SM-A307FN): this phone rejects loopback as a DNS server outright — BOTH
-            // AddDnsServer overloads and addRoute("127.0.0.1",32) throw IllegalArgumentException("Bad address") from
-            // android.net.VpnService.check, whatever order they are attempted in. Fallback ladder: try the canonical
-            // loopback pointings, then carry the resolver on an unowned overlay address — TunDnsResponder was extended
-            // with a carrierAddress so it claims queries aimed at it and replies FROM that exact address.
-            bool Try(string what, Action act)
-            {
-                try { act(); AppLog.Info($"dns carrier: {what} accepted"); return true; }
-                catch (Exception ex) { AppLog.Warn($"dns carrier: {what} rejected ({ex.GetType().Name}: {ex.Message})"); return false; }
-            }
-            Try("route 127.0.0.1/32", () => builder.AddRoute("127.0.0.1", 32)); // best effort either way
-            if (!Try("resolver 127.0.0.1", () => builder.AddDnsServer("127.0.0.1")) &&                 // rung 1: canonical, the phone points at us on the tunnel fd
-                !Try("resolver 127.0.0.1 (InetAddress)", () => builder.AddDnsServer(Java.Net.InetAddress.GetByAddress(new byte[] { 127, 0, 0, 1 })!)))
-            {
-                // Rung 2: carry the resolver on an UNOWNED address inside the overlay (/16 route already covers it):
-                // queries are then ordinary routed packets that land on the fd. Our OWN interface address does NOT work —
-                // the kernel's local table delivers those in-kernel and they never reach tun (verified on this device).
-                var carrierIp = CarrierAddress(ip, prefix);
-                if (Try($"resolver {carrierIp} (unowned overlay IP carries the resolver)", () => builder.AddDnsServer($"{carrierIp}"))) carrier = carrierIp;
-                else AppLog.Error("dns carrier: no usable DNS pointing on this device — direct-doh session will have no system resolver");
+                var host = new Uri(url).Host;
+                IReadOnlyList<IPAddress> pinnedIps = [];
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    pinnedIps = System.Net.Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cts.Token).GetAwaiter().GetResult();
+                    AppLog.Info($"doh: provider {host} pre-resolved -> {string.Join(", ", pinnedIps)}");
+                }
+                catch (Exception ex) { AppLog.Warn($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
+
+                urls.Add(url);
+                hostPins[host] = pinnedIps;
             }
 
-            var dohClient = new DohClient(dohUrl, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
-                m => AppLog.Debug($"[doh] {m}"), protectSocket: ProtectSocket, pinnedAddresses: pinnedIps); // protect() = direct egress before the connect
-            dns = new TunDnsResponder(
-                DeviceDirectoryFactory?.Invoke() ?? new MeshDeviceDirectory(() => []),
-                dohClient,
-                pkt => { var t = _tun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } }, // reads THIS field live so a Swap keeps working
-                pinnedProviderName: host, pinnedProviderIps: pinnedIps, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier);
+            if (urls.Count == 0)
+            {
+                AppLog.Warn("doh: no DoH provider survived configuration — the session keeps system DNS (no resolver redirection)");
+            }
+            else
+            {
+                // Device finding (task 05, Samsung SM-A307FN): this phone rejects loopback as a DNS server outright — BOTH
+                // AddDnsServer overloads and addRoute("127.0.0.1",32) throw IllegalArgumentException("Bad address") from
+                // android.net.VpnService.check, whatever order they are attempted in. Fallback ladder: try the canonical
+                // loopback pointings, then carry the resolver on an unowned overlay address — TunDnsResponder was extended
+                // with a carrierAddress so it claims queries aimed at it and replies FROM that exact address.
+                bool Try(string what, Action act)
+                {
+                    try { act(); AppLog.Info($"dns carrier: {what} accepted"); return true; }
+                    catch (Exception ex) { AppLog.Warn($"dns carrier: {what} rejected ({ex.GetType().Name}: {ex.Message})"); return false; }
+                }
+                Try("route 127.0.0.1/32", () => builder.AddRoute("127.0.0.1", 32)); // best effort either way
+                if (!Try("resolver 127.0.0.1", () => builder.AddDnsServer("127.0.0.1")) &&                 // rung 1: canonical, the phone points at us on the tunnel fd
+                    !Try("resolver 127.0.0.1 (InetAddress)", () => builder.AddDnsServer(Java.Net.InetAddress.GetByAddress(new byte[] { 127, 0, 0, 1 })!)))
+                {
+                    // Rung 2: carry the resolver on an UNOWNED address inside the overlay (/16 route already covers it):
+                    // queries are then ordinary routed packets that land on the fd. Our OWN interface address does NOT work —
+                    // the kernel's local table delivers those in-kernel and they never reach tun (verified on this device).
+                    var carrierIp = CarrierAddress(ip, prefix);
+                    if (Try($"resolver {carrierIp} (unowned overlay IP carries the resolver)", () => builder.AddDnsServer($"{carrierIp}"))) carrier = carrierIp;
+                    else AppLog.Error("dns carrier: no usable DNS pointing on this device — direct-doh session will have no system resolver");
+                }
+
+                // The shared forwarder (plan dns-doh-failover-cache): the whole ordered provider list, each provider's egress
+                // through its OWN protected-socket client; the responder answers every provider host from the pin map.
+                var forwarder = new DnsForwarder(
+                    urls.Select(u => new DnsForwarder.Provider(u, hostPins[new Uri(u).Host])).ToList(),
+                    m => AppLog.Debug($"[doh] {m}"),
+                    (url, pins, d) => new DohClient(url, TimeSpan.FromSeconds(5), retries: 2, useSocketMark: false,
+                        d, protectSocket: ProtectSocket, pinnedAddresses: pins));
+                dns = new TunDnsResponder(
+                    DeviceDirectoryFactory?.Invoke() ?? new MeshDeviceDirectory(() => []),
+                    forwarder,
+                    pkt => { var t = _tun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } }, // reads THIS field live so a Swap keeps working
+                    providerPins: hostPins, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier);
+            }
         }
 
         var (allowedApps, disallowedApps) = VpnMembershipNow(); // fresh per establish — routing.json edits land without needing a service restart
