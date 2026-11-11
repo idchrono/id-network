@@ -203,8 +203,10 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     }
 
     /// <summary>MeshOnly / exit-node sessions never reach the setup paths, so the app groups cannot apply there — say so once per
-    /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.</summary>
-    public void AnnounceConnect(ConnectParams p)
+    /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.
+    /// The plan #137 provider payload is not this platform's business — Linux redirects after the TUN is up and reads the
+    /// live session state, so only the (still effective-mode) announce half lands here.</summary>
+    public void AnnounceConnect(ConnectParams p, IReadOnlyList<IdNet.Core.Dns.DnsForwarder.Provider>? dohProviders = null)
     {
         if (AllowlistIgnoredMessage(p, SafeAppRoutes()) is { } note)
         {

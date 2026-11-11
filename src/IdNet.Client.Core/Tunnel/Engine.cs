@@ -761,7 +761,11 @@ public sealed class Engine
 
         // One-shot platforms (Android) need the whole session shape BEFORE the TUN exists — VpnService.Builder bakes
         // address/routes/DNS at Establish and ConfigureInterface lands too late. Default no-op on every desktop.
-        _platform.AnnounceConnect(p);
+        // Plan degrade-system-dns-at-establish #137: the announce carries what the pre-resolution above actually
+        // SETTLED on — the effective mode (System after a degrade) and the survivors WITH their connect-time pins.
+        // A one-shot platform bakes exactly this and never re-resolves: one pre-resolution policy, one source of
+        // survivors/pins, so a degraded session bakes no carrier and no responder pointing on anything.
+        _platform.AnnounceConnect(p with { DnsMode = dnsMode }, dohProviders?.Select(ps => new DnsForwarder.Provider(ps.Url, ps.Pins, ps.PlainEndpoint)).ToList());
 
         ITun tun;
         try { tun = _platform.CreateTun(); }

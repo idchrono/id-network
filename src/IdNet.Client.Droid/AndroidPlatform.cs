@@ -12,6 +12,9 @@
 //                          rebuild used pre-Engine).
 //   SetupFullTunnel      → already baked at establish: default route minus local subnets as disallowed routes, decided
 //                          up-front from AnnounceConnect (full tunnel = !ExitNode && !MeshOnly, Engine's own formula).
+//   DNS shape            → also decided up-front: AnnounceConnect carries the EFFECTIVE dns mode + the engine's survivor
+//                          list with its connect-time pins (plan degrade-system-dns-at-establish #137) — Establish bakes
+//                          exactly that and pre-resolves nothing itself (one policy; a degraded session bakes no carrier).
 //   Protect              → SocketProtector → MeshNode.Options.ProtectSocket (new OS-neutral hook on IClientPlatform).
 //   Install/RemoveDns    → SetupDnsRedirect/TeardownDnsRedirect: dns-forwarding is answered ON THE TUNNEL FD by
 //                          TunDnsResponder exactly like the service does (AddDnsServer("127.0.0.1") baked at
@@ -54,6 +57,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     private VpnService? _service;               // the LIVE foreground-service instance while the tunnel lives (late-attached: activities may init the app long before any service exists)
 
     private ConnectParams? _announced;      // the session shape announced before CreateTun — what Establish bakes
+    private IReadOnlyList<DnsForwarder.Provider>? _announcedDns; // plan degrade-system-dns-at-establish #137: the engine's survivor list WITH pins (DoH resolved, dead hosts dropped, plain entries carrying their endpoint) — the only DNS shape Establish knows
     private DeferredTun? _deferred;         // this session's TUN stand-in (created by CreateTun)
     private ParcelFileDescriptor? _pfd;     // the live tunnel fd (null between sessions); closing it tears the interface down
     private AndroidTun? _tun;               // current inner device behind the probe wrapper (responder writes land here)
@@ -120,7 +124,19 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     // ---- session announcement + socket protection -------------------------------------------------------------
 
-    public void AnnounceConnect(ConnectParams p) { lock (_gate) _announced = p; }
+    /// <summary>Stores the session shape AND the engine's DoH survivors with their connect-time pins (plan
+    /// degrade-system-dns-at-establish #137): the announced <c>DnsMode</c> is the EFFECTIVE one — a session whose DoH hosts
+    /// all died at pre-resolution is announced as SYSTEM and its Establish bakes no carrier and no responder — and
+    /// <paramref name="dohProviders"/> is the ONE source of the DNS shape this platform bakes: the platform pre-resolves
+    /// nothing itself (the old own-resolve was a second, divergent policy — dead hosts parked with empty pins).</summary>
+    public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)
+    {
+        lock (_gate)
+        {
+            _announced = p;
+            _announcedDns = dohProviders;
+        }
+    }
 
     public Func<Socket, bool>? SocketProtector => ProtectSocket;
 
@@ -225,57 +241,41 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
                 catch (Exception ex) { AppLog.Warn($"skipping local subnet {cidr}: {ex.Message}"); }
 
         // dns-forwarding (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
-        // pointed at 127.0.0.1 and answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
-        // providers pinned NOW (after Establish the system resolver IS us — resolving through it would recurse). System
-        // mode touches nothing. Engine forces both exit-node and mesh-only sessions to system DNS itself.
-        // Plan dns-doh-failover-cache: EVERY configured provider host is pre-resolved on EVERY establish (first connect
-        // and the reattach after a network handover alike — with #126 the VpnService sticks and this is where DNS gets
-        // re-baked). A host that fails gets an EMPTY pin set: the responder's map answers it SERVFAIL, the forwarder's
-        // breaker parks it after its first two failures — one dead provider never sinks the others. Each provider's
-        // DohClient protects its own sockets (protect() before connect = direct egress).
+        // pointed at a resolver answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
+        // providers pinned BEFORE the tunnel existed. System mode touches nothing. Engine forces both exit-node and
+        // mesh-only sessions to system DNS itself.
+        // Plan degrade-system-dns-at-establish #137: what is baked here is exactly what the ENGINE settled on before it
+        // announced — the effective mode (a session whose DoH hosts all failed pre-resolution is announced SYSTEM and
+        // never enters this branch: no carrier, no responder — the old divergence left the phone's resolver pointing at a
+        // zone-only responder and every foreign name SERVFAILed) and the survivor list WITH its connect-time pins. The
+        // platform pre-resolves nothing: the old own-resolve was a second policy (dead hosts kept parked on empty pins)
+        // and its reattach re-resolve ran while the old interface stood — the phone's resolver was our own responder, so
+        // it read the responder's pin map back: the same pins, less truth. A reattach re-bakes the announced shape.
         TunDnsResponder? dns = null;
         IPAddress? carrier = null; // which address the resolver was actually pointed at (null = loopback or no doh)
         if (!p.MeshOnly && !p.ExitNode && p.DnsMode.IsForwarding())
         {
-            // Plan dns-forwarding #135: the list is MIXED — a plain IPv4[:port] entry is dialed by number on its own
-            // protected socket and NEVER pre-resolved (there is no hostname anywhere on that path); DoH presets/URLs keep
-            // the pre-resolution + pin-map shape above.
-            var providers = new List<DnsForwarder.Provider>();
-            var hostPins = new Dictionary<string, IReadOnlyList<IPAddress>>();
-            foreach (var entry in p.DohProviders is { Count: > 0 } pl ? pl : [DohProviders.DefaultPreset])
+            List<DnsForwarder.Provider>? providers = _announcedDns is { Count: > 0 } announced ? [.. announced] : null;
+            if (providers is null)
             {
-                if (DnsForwarderGrammar.TryParseEntry(entry, out var entryKind, out var plainEp) && entryKind == DnsEntryKind.Plain)
-                {
-                    if (providers.Any(x => x.IsPlain && x.Endpoint!.Equals(plainEp))) { continue; } // duplicates collapse to the first occurrence
-                    providers.Add(new DnsForwarder.Provider(entry.Trim(), [plainEp!.Address], plainEp));
-                    AppLog.Info($"dns: plain DNS forwarder {entry.Trim()} dialed directly on protected sockets (no resolution, no pin map)");
-                    continue;
-                }
-
-                var url = DohProviders.Resolve(entry);
-                if (url is null) { AppLog.Warn($"dns: {DnsForwarderGrammar.Error(entry)} — skipped"); continue; }
-                if (providers.Any(x => x.Entry == url)) { continue; } // duplicates collapse to the first occurrence
-
-                var host = new Uri(url).Host;
-                IReadOnlyList<IPAddress> pinnedIps = [];
-                try
-                {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                    pinnedIps = System.Net.Dns.GetHostAddressesAsync(host, AddressFamily.InterNetwork, cts.Token).GetAwaiter().GetResult();
-                    AppLog.Info($"doh: provider {host} pre-resolved -> {string.Join(", ", pinnedIps)}");
-                }
-                catch (Exception ex) { AppLog.Warn($"doh: could not pre-resolve provider '{host}': {ex.Message} — its name answers SERVFAIL until reconnected"); }
-
-                providers.Add(new DnsForwarder.Provider(url, pinnedIps));
-                hostPins[host] = pinnedIps;
-            }
-
-            if (providers.Count == 0)
-            {
-                AppLog.Warn("dns: no forwarder survived configuration — the session keeps system DNS (no resolver redirection)");
+                // Defensive: the engine never announces a forwarding mode with an empty list (that shape degrades to
+                // system before the announce). Should it ever arrive — behave EXACTLY like system: no AddDnsServer,
+                // no carrier, no responder. Nothing may point the phone at a dead chain.
+                AppLog.Warn("dns: no usable provider in the announced list — the session keeps system DNS (no resolver redirection)");
             }
             else
             {
+                // The responder answers provider hostnames from this pin map (recursion guard) — every entry arrived
+                // pre-resolved by the engine; a plain entry carries its endpoint and no hostname, so it takes none.
+                var hostPins = new Dictionary<string, IReadOnlyList<IPAddress>>();
+                foreach (var pr in providers)
+                {
+                    if (pr.Endpoint is null && pr.Pins is { Count: > 0 } pins)
+                    {
+                        hostPins[new Uri(pr.Entry).Host] = pins;
+                    }
+                }
+
                 // Device finding (task 05, Samsung SM-A307FN): this phone rejects loopback as a DNS server outright — BOTH
                 // AddDnsServer overloads and addRoute("127.0.0.1",32) throw IllegalArgumentException("Bad address") from
                 // android.net.VpnService.check, whatever order they are attempted in. Fallback ladder: try the canonical
