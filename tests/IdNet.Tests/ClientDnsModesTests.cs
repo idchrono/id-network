@@ -742,6 +742,72 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- one-shot platform (plan degrade-system-dns-at-establish #137) -----------------------------------------------------
+
+    [Fact]
+    public async Task Degraded_Dns_Mode_Reaches_The_One_Shot_Establish()
+    {
+        // AC1 (#137): the engine degrades BEFORE announcing, so the fake one-shot platform's Establish bakes the
+        // system shape — a real Android Establish could not build a carrier or a responder from what it is given.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform();
+        var engine = NewEngine(platform, TempFile(), out _);
+        engine.ProviderHostResolver = _ => throw new SocketException((int)SocketError.HostNotFound); // every provider host is dead
+        try
+        {
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            var established = platform.Established!;
+            Assert.Equal(ClientDnsMode.System, established.Mode); // the degrade is visible where the kernel bakes
+            Assert.Empty(established.Providers);                  // nothing left to point a responder at
+            Assert.Equal(0, platform.Redirects);                  // and the redirection never ran either
+            Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn
+                && e.Message.Contains("no DoH provider survived pre-resolution — this session falls back to system DNS"));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task One_Shot_Establish_Bakes_The_Engine_Survivors()
+    {
+        // One source of survivors/pins (#137): the announced payload IS the engine's survivor list with its
+        // connect-time pins — the one-shot platform bakes exactly that, in order; the dead host is absent, not
+        // parked with an empty pin set (the divergent policy this issue removed).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform();
+        var one = new ScriptedProvider(_ => Ip("198.51.100.1"));
+        var two = new ScriptedProvider(_ => Ip("198.51.100.2"));
+        var three = new ScriptedProvider(_ => Ip("198.51.100.3"));
+        var providers = new Dictionary<string, System.Net.Http.HttpMessageHandler>
+        {
+            ["https://one.test/dns-query"] = one,
+            ["https://two.test/dns-query"] = two,
+            ["https://three.test/dns-query"] = three,
+        };
+        var engine = NewMultiEngine(platform, providers,
+            host => host == "one.test" ? throw new SocketException((int)SocketError.HostNotFound) : [Ip("203.0.113.53")]);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["https://one.test/dns-query", "https://two.test/dns-query", "https://three.test/dns-query"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            var established = platform.Established!;
+            Assert.Equal(ClientDnsMode.DnsForwarding, established.Mode); // survivors exist — the session stays forwarding
+            Assert.Equal(["https://two.test/dns-query", "https://three.test/dns-query"], established.Providers.Select(p => p.Entry));
+            Assert.All(established.Providers, p =>
+            {
+                Assert.NotNull(p.Pins);
+                Assert.Equal([Ip("203.0.113.53")], p.Pins!); // the engine's connect-time pins rode along — no second resolution
+            });
+
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsMode: "dns-forwarding" }, cts.Token, 15_000); // no degrade — the session lives on the survivors
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     [Fact]
     public async Task Empty_Provider_Chain_At_Connect_Degrades_To_System()
     {
@@ -833,7 +899,7 @@ public sealed class ClientDnsModesTests
 
     // ---- helpers ----------------------------------------------------------------------------------------------------------
 
-    private static Engine NewEngine(RecordingPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
+    private static Engine NewEngine(IClientPlatform platform, string routesState, out FakeProvider handler, string? capturePath = null)
     {
         var provider = new FakeProvider();
         handler = provider;
@@ -848,7 +914,7 @@ public sealed class ClientDnsModesTests
         };
     }
 
-    private static Engine NewMultiEngine(RecordingPlatform platform, IReadOnlyDictionary<string, System.Net.Http.HttpMessageHandler> providers,
+    private static Engine NewMultiEngine(IClientPlatform platform, IReadOnlyDictionary<string, System.Net.Http.HttpMessageHandler> providers,
         Func<string, IReadOnlyList<IPAddress>> resolver, TimeSpan? repin = null)
     {
         // plan dns-doh-failover-cache: the multi-provider shape of NewEngine — one scripted endpoint per provider URL.
@@ -1109,5 +1175,62 @@ public sealed class ClientDnsModesTests
                 })];
             }
         }
+    }
+
+    /// <summary>An Android-shaped one-shot fake (plan degrade-system-dns-at-establish #137): the announce is the ONLY
+    /// source of the session shape and "Establish" (ConfigureInterface) bakes exactly what the announce carried —
+    /// mirrors <c>AndroidPlatform._announced</c> + <c>Establish</c>, so a test asserts what the kernel step sees.</summary>
+    private sealed class OneShotPlatform : IClientPlatform
+    {
+        private readonly object _gate = new();
+        private ConnectParams? _announced;
+        private IReadOnlyList<DnsForwarder.Provider>? _announcedProviders;
+
+        public sealed record EstablishedShape(ClientDnsMode Mode, IReadOnlyList<DnsForwarder.Provider> Providers);
+
+        /// <summary>What the last Establish baked — null until the engine reaches ConfigureInterface.</summary>
+        public EstablishedShape? Established { get; private set; }
+
+        public int Redirects;
+
+        public string Name => "one-shot";
+
+        public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)
+        {
+            lock (_gate)
+            {
+                _announced = p;
+                _announcedProviders = dohProviders;
+            }
+        }
+
+        public ITun CreateTun() => LoopbackTun.CreatePair().A;
+
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet)
+        {
+            lock (_gate)
+            {
+                Established = new EstablishedShape(_announced!.DnsMode, _announcedProviders ?? []); // Establish refuses without an announce — same as the real platform
+            }
+        }
+
+        public void SetupFullTunnel(TunnelRouting r) { }
+        public void TeardownFullTunnel(TunnelRouting r) { }
+        public string? ExitNodeUnsupported => "not needed in this test";
+        public void SetupExitNodeNat() => throw new NotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => Interlocked.Increment(ref Redirects);
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => null;
+        public void SetupLocalExitBase(TunnelRouting r) { }
+        public void InstallGlobalTunnelDefault() { }
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress d) { }
+        public void AddTunnelRoute(IPAddress d) { }
+        public void AddTunnelSubnet(string cidr) { }
+        public void RemoveDirectRoute(IPAddress d) { }
+        public void RemoveTunnelRoute(IPAddress d) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
 }

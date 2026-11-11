@@ -4,8 +4,11 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T22:20:00+05:00 }
 sources:
+  - id: plan-137-degrade-announce
+    resource: https://github.com/idchrono/id-network/issues/137
+    title: 'Android: degrade to system DNS leaves carrier + responder baked — foreign names SERVFAIL when all DoH providers die (effective DNS shape announced)'
   - id: plan-135-dns-forwarding
     resource: https://github.com/idchrono/id-network/issues/135
     title: 'DNS forwarding: mixed DoH + plain DNS forwarder list with a one-time rename migration'
@@ -26,7 +29,7 @@ sources:
     title: Remove all backward-compatibility and migration code
   - id: engine
     resource: src/IdNet.Client.Core/Tunnel/Engine.cs
-    title: Connect-time entry-aware pre-resolution (plain entries skip DNS entirely), EnsureLocalDns mode matrix, DegradeToSystem, per-provider re-pin loop (plain entries skipped), DnsStatus (DnsProviders/DnsPinned, cache/stale/forward counters)
+    title: Connect-time entry-aware pre-resolution (plain entries skip DNS entirely), EnsureLocalDns mode matrix, DegradeToSystem, per-provider re-pin loop (plain entries skipped), DnsStatus (DnsProviders/DnsPinned, cache/stale/forward counters), announce of the EFFECTIVE mode + survivor pins (#137)
   - id: mode
     resource: src/IdNet.Client.Core/Tunnel/ClientDnsMode.cs
     title: ClientDnsMode enum + wire names (ClientDnsModes) — DnsForwarding | System, Default = System; the retired direct-doh name lives ONLY in the one-time load migration (#134)
@@ -71,7 +74,7 @@ sources:
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, DnsForwarder over protected sockets, per-provider pin map — entry hosts only, plain entries never guard names, no UDP fallback)
   - id: droid
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
-    title: Android DNS baking at Establish — entry-aware pre-resolution (plain entries build a Provider straight from the endpoint), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices
+    title: Android DNS baking at Establish from the engine-announced effective mode + survivor pins (#137 — the platform pre-resolves nothing itself), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix, degrade-to-system, multi-provider failover/drop/degrade, per-provider re-pin (settings store covered by RoutingSettingsTests)
@@ -255,18 +258,21 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 - The per-device choice lives in `routing.json` (`dnsMode` = `"dns-forwarding"` | `"system"`, default `system`; the
   retired `"direct-doh"` migrates once on load — #134; a stored `"gateway"` or anything else reads as `system`), with
   the ordered mixed forwarder list (`dnsProviders`, same grammar) — edited on the SPA DNS page like desktops.
-- `dns-forwarding`: **every** configured DoH entry's host is **pre-resolved over the ordinary network before
-  `Establish()`** (the tunnel is not up yet; 5 s per host, bounded before the carrier ladder) — plain entries build
-  their `Provider` straight from the parsed endpoint, no resolution, no pins. The phone's resolver is pointed INTO the
-  tunnel and a `TunDnsResponder`
+- `dns-forwarding`: the DNS shape is the ENGINE's, not the platform's (plan [#137](https://github.com/idchrono/id-network/issues/137)):
+  the engine pre-resolves every configured DoH entry's host over the ordinary network before the tunnel exists (plain
+  entries need nothing — their parsed endpoint IS the provider) and `AnnounceConnect` carries the **effective** mode +
+  the survivors **with their connect-time pins** (`IReadOnlyList<DnsForwarder.Provider>`); `Establish` bakes exactly
+  that and resolves nothing itself. A session whose DoH hosts ALL fail pre-resolution is announced `system` — no
+  `AddDnsServer`, no carrier, no responder, exactly like a user-picked system (the pre-#137 platform-side second
+  policy parked dead hosts on EMPTY pin sets, so a fully dead chain still baked a carrier + zone-only responder and
+  every foreign name SERVFAILed); a forwarding announce with an empty list — a shape the engine never sends — warns
+  and likewise behaves like system. The phone's resolver is pointed INTO the tunnel and a `TunDnsResponder`
   (`src/IdNet.Core/Dns/TunDnsResponder.cs`, with the `TunIp` IPv4/UDP codec) consumes the device's DNS packets off the
   tunnel fd: `<device>.<network>.idnet` from the live member directory, a provider host from its
-  pre-resolved pin set (recursion guard; a host whose pre-resolution failed gets an EMPTY set → that lookup SERVFAILs
-  while the forwarder parks the provider; the pin map never holds plain entries — an endpoint is not a host to guard),
+  pre-resolved pin set (recursion guard; the pin map never holds plain entries — an endpoint is not a host to guard),
   and foreign names over the `DnsForwarder`'s transports — DoH clients and plain UDP clients alike — on
   **protected sockets** (`VpnService.protect` — direct egress outside the tunnel), chain order and breaker included.
   **No plain-UDP fallback** — the whole chain failing answers SERVFAIL, the same posture as the desktop resolver.
-  Zero entries surviving configuration → no resolver is built at all (warn: the session keeps system DNS).
 - **The carrier ladder**: rung 1 is the canonical `AddDnsServer("127.0.0.1")`; some devices (proven on Samsung One UI)
   reject loopback tunnel DNS servers outright from `VpnService.check`, so the platform falls back to carrying the resolver
   on an UNOWNED address inside the overlay subnet (queries then arrive as ordinary routed packets; our own interface IP
@@ -287,6 +293,7 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DohProviderRoutes` | `SetPins(IReadOnlyList<(Url, Pins)>)`, `Apply`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | direct host routes only, grouped by owning provider (a re-pin moves only its owner's routes); `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
 | `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed`, `ProviderUrls` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)` |
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself |
+| `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores the payload) |
 | `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| https URL \| `IPv4[:port]`); `Error` is THE rejection wording shared by `SetDns`, the API and the UI (`validateDnsEntry` mirrors it verbatim) |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport (#135): 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; `SourceRangeWidth = 16` — on macOS sockets bind inside 53500..53515 by default so the pf redirect's exclusion lets their queries escape |
 | `DnsServer` (Core) | `Counters` (6-tuple incl. `CacheHits`, `StaleHits`) | cache hits never counted as forwards; 0 outside a DoH session |
