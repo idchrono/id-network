@@ -60,7 +60,7 @@ public class DnsDohForwardTests
     /// <summary>One-provider forwarder around a pre-built client — the factory ignores the URL and hands out the
     /// scripted client; the forwarder (hence the server) owns and disposes it.</summary>
     private static DnsForwarder Forwarder(DohClient client) =>
-        new([new DnsForwarder.Provider(DohUrl)], null, (url, pins, d) => client);
+        new([new DnsForwarder.Provider(DohUrl)], null, (p, d) => client);
 
     private static InMemoryNetworkRegistry Registry()
     {
@@ -166,7 +166,7 @@ public class DnsDohForwardTests
         });
         var observed = new List<(string Name, int Ttl)>();
         using var fwd = new DnsForwarder([new DnsForwarder.Provider(DohUrl)], null,
-            (url, pins, d) => new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, null, handler),
+            (p, d) => new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, null, handler),
             clock.Now);
         var dns = new DnsServer(reg, 0, null, forwardMode: DnsServer.ForwardMode.Doh, forwarder: fwd, bind: IPAddress.Loopback,
             onForwardedAnswer: (name, ips, ttl) => observed.Add((name, ttl)));

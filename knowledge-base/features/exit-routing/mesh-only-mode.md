@@ -4,7 +4,7 @@ title: Mesh-only mode (the "Mesh only" route mode)
 description: 'The Mesh only route mode: the session joins the mesh with zero host footprint and peers reachable by overlay IP only; exit rules, app assignments and DNS mode are ignored; applied at connect.'
 tags: [client, tunnel, routing, dns, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T16:40:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: dns-doh-failover-cache
     resource: https://github.com/idchrono/id-network/issues/131
@@ -81,7 +81,7 @@ Two other ways into a mesh-only session:
 - **MeshNode runs the split data plane.** The node is built with `FullTunnel: false` (the same option value an
   exit-node session uses — see [node-agent](../../core/node-agent.md#exit-node--full-tunnel)): it skips the SO_MARK
   loop-avoidance, and direct sends bypass the TUN. There is no :53 steering anywhere anymore ([node-agent](../../core/node-agent.md)) — DNS rides the tunnel as ordinary packets.
-- **DNS is forced zone-only.** The stored `DnsMode`/`DohProviders` are ignored — the provider LIST is likewise ignored, only stored for the next full-tunnel connect (plan [#131](https://github.com/idchrono/id-network/issues/131)): the effective mode is forced to
+- **DNS is forced zone-only.** The stored `DnsMode`/`DnsProviders` are ignored — the forwarder LIST is likewise ignored, only stored for the next full-tunnel connect (plan [#131](https://github.com/idchrono/id-network/issues/131)): the effective mode is forced to
   `system` ([client DNS modes](../system-dns/client-dns-modes.md) — no provider pre-resolution at connect, no pin, no
   re-pin loop, reported as `dnsMode: "system"`), the resolver runs zone-only and NO
   [redirection](../system-dns/dns-redirect.md) is ever installed.
@@ -129,7 +129,7 @@ platform check, endpoint resolution and any TUN creation — with exactly `mesh 
 
 Automated (`MeshOnlyModeTests` — recording platform + real `CoordinationServer`, no root): a mesh-only connect makes
 ZERO platform routing/DNS calls beyond create-tun/configure-interface and reports the mode (engine property,
-SessionInfo, connect log); zone-only is forced even with `direct-doh` stored (the provider is never contacted, no pin
+SessionInfo, connect log); zone-only is forced even with `dns-forwarding` stored (no entry is ever contacted, no pin
 exists, foreign names REFUSED, `*.idnet` answers from the directory); exit rules present → no carve-ins, no
 observation, no redirection; the refusal precedes every platform call (exact message, zero calls, state Idle); the
 default connect still installs full tunnel. Settings surface in `RoutingSettingsTests` (default, file shape, unknown value →

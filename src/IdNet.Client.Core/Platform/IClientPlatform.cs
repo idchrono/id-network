@@ -61,7 +61,7 @@ public interface IClientPlatform
     void SetupExitNodeNat();
 
     /// <summary>Redirect this host's own DNS traffic (udp/tcp 53) to the local DoH resolver port, so per-domain exit routing can
-    /// observe what the machine resolves (plan exit-node-domain-rules). Called only while direct-doh is active and a live
+    /// observe what the machine resolves (plan exit-node-domain-rules). Called only while dns-forwarding is active and a live
     /// resolver exists. Throws on failure — the engine degrades the session to system DNS.</summary>
     /// <param name="serverAddress">The loopback address the local resolver ACTUALLY holds (plan
     /// windows-exit-rules-dns-observation): Windows' adapter-DNS override writes server addresses — no ports — so when
@@ -69,6 +69,13 @@ public interface IClientPlatform
     /// adapters at THAT address instead of assuming 127.0.0.1. Null = the platform's default (loopback). Linux/macOS
     /// ignore it: their kernel redirections match udp/tcp 53 whatever address the resolver bound.</param>
     void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null);
+
+    /// <summary><see cref="SetupDnsRedirect"/> with the plain-forwarder loop guard (plan dns-forwarding #135): the redirect
+    /// must NOT touch queries leaving the fixed source-port range a plain client binds (macOS pf: <c>port ! base..base+15</c>),
+    /// so a plain entry aimed at a loopback resolver escapes instead of looping back into the redirection. The default is
+    /// the plain install — Linux (SO_MARK escape) and Windows (per-adapter override) never see this distinction, and
+    /// Android answers on the tunnel fd; only macOS carries an escape-capable redirect.</summary>
+    void SetupDnsRedirectWithPlainEscape(int localPort, IPAddress? serverAddress = null) => SetupDnsRedirect(localPort, serverAddress);
 
     /// <summary>Undo <see cref="SetupDnsRedirect"/> (best effort, never throws) — session teardown; crash recovery goes through
     /// <see cref="CleanupRouting"/>.</summary>

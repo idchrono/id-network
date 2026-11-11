@@ -98,6 +98,10 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// loopback address the resolver bound.</summary>
     public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => PfDnsRedirect.Install(localPort);
 
+    /// <summary>The mixed-list shape (plan dns-forwarding #135): same block with the plain forwarder's fixed source-port
+    /// range excluded from the rdr — plain entries dialing a loopback :53 escape; every other query is redirected as usual.</summary>
+    public void SetupDnsRedirectWithPlainEscape(int localPort, IPAddress? serverAddress = null) => PfDnsRedirect.Install(localPort, excludePlainSourcePorts: true);
+
     public void TeardownDnsRedirect() => PfDnsRedirect.Remove(); // best-effort by contract — never throws (no block → nothing to do)
 
     /// <summary>Per-destination local-exit routing (plan local-exit-node): host routes, the same shape as the server escape route.</summary>

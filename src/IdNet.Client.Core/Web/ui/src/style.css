@@ -28,6 +28,25 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 .conn-setting:not(.rows-grid) { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge — :not(.rows-grid) since plan #125: the card's wrapper carries the class for the stacked-lines selector but keeps the kit grid's display */
 #summary { margin: var(--s1) 0; font-size: 12.5px; }
 #dns-provider-url { margin-top: var(--s2); }
+
+/* transport chip per saved entry (plan dns-forwarding #135): DoH presets/URLs vs plain IPv4 forwarders, same pill shape,
+   tinted by kind — token colors only, like every other status pill on the page. */
+.dns-entry-chip {
+  flex: 0 0 auto;
+  padding: 0 var(--s2);
+  border: 1px solid var(--border-soft, #333);
+  border-radius: 8px;
+  font-size: 11px;
+  line-height: 16px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.dns-entry-chip.doh {
+  color: var(--accent, #7aa2ff);
+}
+.dns-entry-chip.plain {
+  color: var(--ok, #4ec97a);
+}
 .status { font-size: 15px; margin: var(--s1) 0 0; }
 .status.ok { color: var(--accent); }
 .status.err { color: var(--err); }

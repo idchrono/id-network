@@ -4,7 +4,7 @@ title: LAN access through an exit node (advertised subnets)
 description: 'Reach the physical LAN behind a gateway: manual CIDR declaration, LanSubnets directory propagation, subnet-aware exit pick and into-tunnel rules (v1 = Linux desktop full tunnel).'
 tags: [client, server, protocol, routing, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
@@ -77,6 +77,6 @@ The "this device" apps' LAN rules (step 6) sit at 97, ahead of `PrioMarked`, but
 
 # Limitations & deferred work
 
-- **Remote-LAN DNS names are unresolvable** under the `direct-doh` client-DNS mode: a name that only resolves on the gateway's LAN never reaches that resolver from this machine (and in the default `system` mode no machine-wide resolver forwards anything at all). Reach such hosts by IP (or add an explicit per-domain rule pointing at the gateway — [client DNS modes](../system-dns/client-dns-modes.md)).
+- **Remote-LAN DNS names are unresolvable** under the `dns-forwarding` client-DNS mode (any entry transport): a name that only resolves on the gateway's LAN never reaches that resolver from this machine (and in the default `system` mode no machine-wide resolver forwards anything at all). Reach such hosts by IP (or add an explicit per-domain rule pointing at the gateway — [client DNS modes](../system-dns/client-dns-modes.md)).
 - **Capture-at-connect**: editing `advertisedSubnets` mid-session changes nothing until re-registration; the UI says so on save.
 - v2 candidates from the plan: split-mode (per-subnet) routes instead of into-tunnel, macOS/Windows subnet installation, live push of advertisement changes without reconnecting.

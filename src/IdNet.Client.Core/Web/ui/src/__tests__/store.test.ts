@@ -155,7 +155,7 @@ describe("routing-settings + discard (the working set and the snapshot)", () => 
     advertisedSubnets: [],
     observeDns: false,
     dnsMode: "system",
-    dohProviders: ["cloudflare"],
+    dnsProviders: ["cloudflare"],
     routeMode: "full" as const,
     transport: "udp" as const,
     exitDefault: "gwA",
@@ -201,7 +201,7 @@ describe("traffic rules switches (plan traffic-rules-switches + static-exit-node
     reducer(store(), {
       type: "routing-settings",
       settings: {
-        localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dohProviders: ["cloudflare"], routeMode: "full" as const, transport: "udp" as const,
+        localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], routeMode: "full" as const, transport: "udp" as const,
         exitDefault: "", exitRules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true,
       },
     });
@@ -235,7 +235,7 @@ describe("traffic rules switches (plan traffic-rules-switches + static-exit-node
   });
 
   it("an off-listed gateway stays editable: its rules and apps are kept, the off-list only drives the view", () => {
-    let s = reducer(fetched(), { type: "routing-settings", settings: { localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dohProviders: ["cloudflare"], routeMode: "full" as const, transport: "udp" as const, exitDefault: "", exitRules: [rule("a", "gwA", "1", "r1")], apps: [asg("firefox", "gwA", "x1")], domainOff: ["gwA"], appOff: [], appRulesEnabled: true, domainRulesEnabled: true } });
+    let s = reducer(fetched(), { type: "routing-settings", settings: { localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], routeMode: "full" as const, transport: "udp" as const, exitDefault: "", exitRules: [rule("a", "gwA", "1", "r1")], apps: [asg("firefox", "gwA", "x1")], domainOff: ["gwA"], appOff: [], appRulesEnabled: true, domainRulesEnabled: true } });
     s = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b" });
     s = reducer(s, { type: "add-app", gateway: "gwA", app: "mpv" });
     expect(s.exitRules.map((r) => r.pattern)).toEqual(["a", "b"]); // the off section still takes edits

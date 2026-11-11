@@ -276,8 +276,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       appRulesEnabled: true, // plan traffic-rules-switches: both section switches on (id(14)'s sections are off via the lists below)
       domainRulesEnabled: true,
       observeDns: true,
-      dnsMode: "direct-doh",
-      dohProviders: ["cloudflare", "google", "adguard"],
+      dnsMode: "dns-forwarding",
+      dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
       routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
       exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
@@ -348,9 +348,9 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       capturedDomainCount: s.domains.length,
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
-      dnsMode: "direct-doh",
-      dohProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
-      dohPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
+      dnsMode: "dns-forwarding",
+      dnsProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
+      dnsPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
       cacheHits: 15_882,
       staleHits: 3,
       providerForwards: [2_299, 34], // the second provider exists because the first one failed 34 times (plan dns-doh-failover-cache)

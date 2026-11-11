@@ -4,7 +4,7 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T18:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
@@ -503,7 +503,7 @@ with the fresh link (keyed on the new token, so the expiry countdown restarts).
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
 The server no longer serves or configures DNS at all: the mesh's names are resolved client-side (each client
-answers `*.idnet` from its own directory view and, in the `direct-doh` mode, forwards foreign names over DoH from
+answers `*.idnet` from its own directory view and, in the `dns-forwarding` mode, forwards foreign names through the configured forwarder list (DoH or plain) from
 its own connection — [client DNS modes](../features/system-dns/client-dns-modes.md)). Both the former
 listener-management endpoints (`GET/PUT /api/dns`, `<data>/dns.json`) and the successor state are gone — `404`/`405`
 like the networks area; the `Dns` capability bit and every DNS field/push left the wire too.
@@ -964,6 +964,6 @@ on the desktop, in-tunnel responder on Android), with the same name semantics th
   (`dual`, `dual-a1b2c3`) — both stay resolvable, and the web UI shows the resolvable label.
 - **Offline = NXDOMAIN** (the lease may already be reused).
 - Foreign names never touch the server: they are forwarded over DoH by the client's own resolver in the
-  `direct-doh` mode (pinned provider; no plain-UDP upstream) — see
+  `dns-forwarding` mode (mixed DoH/plain list, plan [#135](https://github.com/idchrono/id-network/issues/135); no automatic plaintext fallback) — see
   [client DNS modes](../features/system-dns/client-dns-modes.md) and
   [server.md](server.md#embedded-exit-node-embeddedexitnode).

@@ -84,7 +84,7 @@ function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string 
     advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
-    dohProviders: Array.isArray(data.dohProviders) ? data.dohProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
+    dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
     routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     exitDefault: (data.exitNodes && data.exitNodes.default) || "",

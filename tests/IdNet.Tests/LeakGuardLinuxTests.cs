@@ -41,6 +41,24 @@ public class LeakGuardLinuxTests
         Assert.DoesNotContain(commands, c => c.Contains("2001:db8::9") || c.Contains("fd00:beef::/64"));
     }
 
+    [Fact] // plan dns-forwarding #135: a plain forwarder gets udp AND tcp allows, beside the DoH line and before the DROP
+    public void ChainBody_PlainForwarders_AllowBothTransports()
+    {
+        var policy = Policy() with { PlainDnsAddresses = [("192.168.1.1", 5300), ("2001:db8::5", 53)] };
+        var commands = LeakGuard.InstallCommands(policy);
+        var list = commands.ToList();
+        var i = list.IndexOf("-t filter -A IDNETGUARD -d 192.168.1.1 -p udp --dport 5300 -j ACCEPT");
+        Assert.True(i > 0);
+        Assert.Equal("-t filter -A IDNETGUARD -d 192.168.1.1 -p tcp --dport 5300 -j ACCEPT", list[i + 1]);
+        Assert.Equal("-t filter -A IDNETGUARD -j DROP", commands[^1]); // …and the block still stands last
+        Assert.DoesNotContain(commands, c => c.Contains("2001:db8::5")); // v6 pairs stay out of the v4 chain
+
+        var v6 = LeakGuard.InstallCommandsV6(policy);
+        Assert.Contains("-t filter -A IDNETGUARD6 -d 2001:db8::5 -p udp --dport 53 -j ACCEPT", v6);
+        Assert.Contains("-t filter -A IDNETGUARD6 -d 2001:db8::5 -p tcp --dport 53 -j ACCEPT", v6);
+        Assert.DoesNotContain(v6, c => c.Contains("192.168.1.1"));
+    }
+
     [Fact]
     public void BeforeAnySession_NoTunnelRule_InstallStillEndsInDrop()
     {

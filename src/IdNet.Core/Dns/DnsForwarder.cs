@@ -18,8 +18,13 @@ namespace IdNet.Core.Dns;
 /// failover is a non-event. Owns and disposes its clients.</summary>
 public sealed class DnsForwarder : IDisposable
 {
-    /// <summary>A configured provider: its DoH URL and the session's pins for its host (null = dial by name).</summary>
-    public sealed record Provider(string Url, IReadOnlyList<IPAddress>? Pins = null);
+    /// <summary>A configured list entry (plan dns-forwarding #135): for a DoH slot the resolved endpoint URL (+ the
+    /// session's pins for its host, null = dial by name); for a PLAIN slot the parsed <see cref="Endpoint"/> and the
+    /// entry's text ("192.168.1.1:5300"). <c>Endpoint != null</c> is what makes the slot plain.</summary>
+    public sealed record Provider(string Entry, IReadOnlyList<IPAddress>? Pins = null, IPEndPoint? Endpoint = null)
+    {
+        public bool IsPlain => Endpoint is not null;
+    }
 
     /// <summary>The failure carried by <see cref="AllProvidersFailed"/>: the last provider dialed and its last error.</summary>
     public sealed record ExhaustedFailure(string ProviderUrl, string? Message, DateTime AtUtc);
@@ -50,7 +55,7 @@ public sealed class DnsForwarder : IDisposable
     private sealed class Slot
     {
         public required Provider Config;
-        public required DohClient Client;
+        public required IDnsTransport Client;
         public long Attempts;          // forwards dialed at this provider (skips while cooling down are not counted)
         public int ConsecutiveFailures;
         public TimeSpan Window;        // current cooldown window; zero = breaker closed
@@ -81,12 +86,13 @@ public sealed class DnsForwarder : IDisposable
     /// successful failover. Subscribers map it to the DNS warning line — the "whole query failed" meaning.</summary>
     public event Action<ExhaustedFailure>? AllProvidersFailed;
 
-    /// <param name="clientFactory">(url, pins, diag) → client; the Engine's <c>DohClientFactory</c> seam passes
-    /// straight through. Defaults to the production shape: 5 s per attempt, one retry, socket mark on Linux.</param>
+    /// <param name="transportFactory">(entry, diag) → transport; the Engine's per-platform seam passes straight
+    /// through. Defaults to the production shape: <see cref="DohClient"/> for URL slots, <see cref="PlainDnsClient"/>
+    /// for endpoint slots — 5 s per attempt, one retry, socket mark on Linux.</param>
     public DnsForwarder(
         IReadOnlyList<Provider> providers,
         Action<string>? diag = null,
-        Func<string, IReadOnlyList<IPAddress>?, Action<string>?, DohClient>? clientFactory = null,
+        Func<Provider, Action<string>?, IDnsTransport>? transportFactory = null,
         Func<DateTime>? clock = null,
         TimeSpan? cooldownFirst = null,
         TimeSpan? cooldownCap = null,
@@ -97,16 +103,17 @@ public sealed class DnsForwarder : IDisposable
         _cooldownFirst = cooldownFirst ?? CooldownFirst;
         _cooldownCap = cooldownCap ?? CooldownCap;
         _lruCapacity = lruCapacity ?? LruCapacity;
-        clientFactory ??= (url, pins, d) => new DohClient(url, TimeSpan.FromSeconds(5), retries: 1,
-            useSocketMark: OperatingSystem.IsLinux(), d, pinnedAddresses: pins);
-        _slots = providers.Select(p => new Slot { Config = p, Client = clientFactory(p.Url, p.Pins, diag) }).ToList();
+        transportFactory ??= (p, d) => p.Endpoint is { } ep
+            ? new PlainDnsClient(ep, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), d)
+            : new DohClient(p.Entry, TimeSpan.FromSeconds(5), retries: 1, useSocketMark: OperatingSystem.IsLinux(), d, pinnedAddresses: p.Pins);
+        _slots = providers.Select(p => new Slot { Config = p, Client = transportFactory(p, diag) }).ToList();
     }
 
-    public IReadOnlyList<string> ProviderUrls => _slots.Select(s => s.Config.Url).ToList();
+    public IReadOnlyList<string> ProviderUrls => _slots.Select(s => s.Config.Entry).ToList();
 
     /// <summary>Forwards dialed per provider, in configured order — the per-provider counters of the stats snapshot.</summary>
     public IReadOnlyList<(string Url, long Forwards)> ProviderForwards =>
-        _slots.Select(s => (s.Config.Url, Interlocked.Read(ref s.Attempts))).ToList();
+        _slots.Select(s => (s.Config.Entry, Interlocked.Read(ref s.Attempts))).ToList();
 
     /// <summary>Answers taken from the cache without any provider (fresh entries only), and answers served past
     /// their TTL when the whole list failed — the stats snapshot counters of the spec.</summary>
@@ -153,13 +160,16 @@ public sealed class DnsForwarder : IDisposable
     /// <summary>The client behind a configured provider URL (null for an unknown URL). The Engine's re-pin loop
     /// uses it to re-resolve each provider's own host THROUGH that provider — reading stats or dialing around the
     /// failover pipeline through this handle is on the caller's head.</summary>
-    public DohClient? ProviderClient(string url) => _slots.FirstOrDefault(s => s.Config.Url == url)?.Client;
+    public DohClient? ProviderClient(string url) => _slots.FirstOrDefault(s => s.Config.Entry == url)?.Client as DohClient; // plain slots have no DoH client — null
+
+    /// <summary>The transport behind a configured entry, whatever its kind (test seam; same dialing rules as above).</summary>
+    internal IDnsTransport? ProviderTransport(string entry) => _slots.FirstOrDefault(s => s.Config.Entry == entry)?.Client;
 
     /// <summary>Re-pin a provider's host without rebuilding the forwarder (the Engine's re-pin fan-out).</summary>
     public void UpdatePinnedAddresses(string url, IReadOnlyList<IPAddress> pins)
     {
-        var slot = _slots.FirstOrDefault(s => s.Config.Url == url);
-        slot?.Client.UpdatePinnedAddresses(pins);
+        var slot = _slots.FirstOrDefault(s => s.Config.Entry == url);
+        (slot?.Client as DohClient)?.UpdatePinnedAddresses(pins); // a plain slot's "pin" IS its endpoint — no-op
     }
 
     private async Task<byte[]?> LeadAsync(string key, TaskCompletionSource<byte[]?> tcs, byte[] query, string name, ushort qtype)
@@ -223,7 +233,7 @@ public sealed class DnsForwarder : IDisposable
                 CloseBreaker(slot, probe);
                 if (dialed > 1)
                 {
-                    _diagThrottle.Log(_diag, $"doh-failover:{slot.Config.Url}", $"dns: doh failover — {name} answered by {slot.Config.Url} after {dialed - 1} earlier provider(s) failed");
+                    _diagThrottle.Log(_diag, $"doh-failover:{slot.Config.Entry}", $"dns: doh failover — {name} answered by {slot.Config.Entry} after {dialed - 1} earlier provider(s) failed");
                 }
 
                 if (qtype == DnsWire.TypeA)
@@ -432,7 +442,7 @@ public sealed class DnsForwarder : IDisposable
             slot.ProbeInFlight = false;
             if (wasProbe)
             {
-                _diagThrottle.Log(_diag, $"doh-breaker-close:{slot.Config.Url}", $"dns: doh provider {slot.Config.Url} recovered");
+                _diagThrottle.Log(_diag, $"doh-breaker-close:{slot.Config.Entry}", $"dns: doh provider {slot.Config.Entry} recovered");
             }
         }
     }
@@ -447,7 +457,7 @@ public sealed class DnsForwarder : IDisposable
             {
                 slot.Window = min2(slot.Window * 2, _cooldownCap); // the probe failed: double the window, stay open
                 slot.CooldownUntilUtc = now + slot.Window;
-                _diagThrottle.Log(_diag, $"doh-breaker-open:{slot.Config.Url}", $"dns: doh provider {slot.Config.Url} still failing — cooling down for {slot.Window.TotalSeconds:0} s");
+                _diagThrottle.Log(_diag, $"doh-breaker-open:{slot.Config.Entry}", $"dns: doh provider {slot.Config.Entry} still failing — cooling down for {slot.Window.TotalSeconds:0} s");
                 return;
             }
 
@@ -456,7 +466,7 @@ public sealed class DnsForwarder : IDisposable
             {
                 slot.Window = _cooldownFirst;
                 slot.CooldownUntilUtc = now + slot.Window;
-                _diagThrottle.Log(_diag, $"doh-breaker-open:{slot.Config.Url}", $"dns: doh provider {slot.Config.Url} failing — cooling down for {slot.Window.TotalSeconds:0} s");
+                _diagThrottle.Log(_diag, $"doh-breaker-open:{slot.Config.Entry}", $"dns: doh provider {slot.Config.Entry} failing — cooling down for {slot.Window.TotalSeconds:0} s");
             }
         }
 
@@ -471,7 +481,7 @@ public sealed class DnsForwarder : IDisposable
             _exhaustedCount++;
             _lastErrorAtUtc = _clock();
             _lastErrorMessage = lastFailed?.Client.Stats.LastErrorMessage ?? _lastErrorMessage;
-            var url = lastFailed?.Config.Url ?? _slots.LastOrDefault()?.Config.Url ?? "";
+            var url = lastFailed?.Config.Entry ?? _slots.LastOrDefault()?.Config.Entry ?? "";
             failure = new ExhaustedFailure(url, _lastErrorMessage, _lastErrorAtUtc.Value);
         }
 

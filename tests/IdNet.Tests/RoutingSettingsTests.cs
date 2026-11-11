@@ -787,23 +787,23 @@ public class RoutingSettingsTests
         {
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // a pre-move file has no DNS keys — the defaults apply…
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders); // …the never-set chain (plan dns-doh-failover-cache)
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders); // …the never-set chain (plan dns-doh-failover-cache)
             r.SetLocalSubnets(["10.9.8.0/24"]); // …and an unrelated save must not start writing them (old shape kept)
             var shape = File.ReadAllText(path);
             Assert.DoesNotContain("DnsMode", shape);
-            Assert.DoesNotContain("DohProviders", shape);
+            Assert.DoesNotContain("DnsProviders", shape);
 
-            Assert.Null(r.SetDns("direct-doh", ["google", "https://dns.example/dns-query"])); // an ORDERED list of presets and URLs
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], r.DohProviders);
+            Assert.Null(r.SetDns("dns-forwarding", ["google", "https://dns.example/dns-query"])); // an ORDERED list of presets and URLs
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Equal(["google", "https://dns.example/dns-query"], r.DnsProviders);
             var raw = File.ReadAllText(path); // once set, the keys land in the store's PascalCase shape…
-            Assert.Contains("\"DnsMode\":\"direct-doh\"", raw);
-            Assert.Contains("\"DohProviders\":[\"google\",\"https://dns.example/dns-query\"]", raw);
+            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", raw);
+            Assert.Contains("\"DnsProviders\":[\"google\",\"https://dns.example/dns-query\"]", raw);
             Assert.Contains("\"LocalSubnets\":[\"10.9.8.0/24\"]", raw); // …without disturbing the other slots
 
             using var reloaded = new RoutingSettings(path); // a fresh process reads the same choice back — order kept
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, reloaded.DnsMode);
-            Assert.Equal(["google", "https://dns.example/dns-query"], reloaded.DohProviders);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, reloaded.DnsMode);
+            Assert.Equal(["google", "https://dns.example/dns-query"], reloaded.DnsProviders);
         }
         finally
         {
@@ -821,13 +821,13 @@ public class RoutingSettingsTests
         try
         {
             using var r = new RoutingSettings(path);
-            Assert.Null(r.SetDns("direct-doh", ["google"]));
+            Assert.Null(r.SetDns("dns-forwarding", ["google"]));
             Assert.Null(r.SetDns("system", null)); // no providers required — whatever is stored is kept
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal(["google"], r.DohProviders);
+            Assert.Equal(["google"], r.DnsProviders);
             var raw = File.ReadAllText(path);
             Assert.Contains("\"DnsMode\":\"system\"", raw);
-            Assert.Contains("\"DohProviders\":[\"google\"]", raw);
+            Assert.Contains("\"DnsProviders\":[\"google\"]", raw);
 
             Assert.Null(r.SetDns(" SYSTEM ", null)); // tolerant input lands canonical
             Assert.Contains("\"DnsMode\":\"system\"", File.ReadAllText(path));
@@ -853,25 +853,25 @@ public class RoutingSettingsTests
             using var r = new RoutingSettings(path);
             Assert.Null(r.SetDns("system", null)); // a configured baseline
 
-            Assert.Contains("unknown DNS mode 'split' — use direct-doh or system", r.SetDns("split", null)); // strict mode parse…
-            Assert.Contains("use direct-doh or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
-            Assert.Contains("use direct-doh or system", r.SetDns("gateway", null));     // …both of them
-            Assert.Contains("unknown DoH provider 'ftp://nope/' — use cloudflare, google, adguard or an https URL", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself…
-            Assert.Contains("unknown DoH provider '' — use", r.SetDns(null, [" "]));    // …and a blank entry is a bad entry (no silent default reset any more)
+            Assert.Contains("unknown DNS mode 'split' — use dns-forwarding or system", r.SetDns("split", null)); // strict mode parse…
+            Assert.Contains("use dns-forwarding or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
+            Assert.Contains("use dns-forwarding or system", r.SetDns("gateway", null));     // …both of them
+            Assert.Contains("unknown DNS forwarder 'ftp://nope/' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself, shared #135 wording…
+            Assert.Contains("unknown DNS forwarder '' — use", r.SetDns(null, [" "]));    // …and a blank entry is a bad entry (no silent default reset any more)
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …a rejection changes nothing on disk or in memory…
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders);  // …the never-set chain stays
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);  // …the never-set chain stays
 
-            Assert.Null(r.SetDns(" DIRECT-DOH ", [" https://dns.example/dns-query ", "google"])); // entries trim, order lands…
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
-            Assert.Equal(["https://dns.example/dns-query", "google"], r.DohProviders);
-            Assert.Contains("\"DnsMode\":\"direct-doh\"", File.ReadAllText(path));
+            Assert.Null(r.SetDns(" DNS-Forwarding ", [" https://dns.example/dns-query ", "google"])); // entries trim, order lands…
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Equal(["https://dns.example/dns-query", "google"], r.DnsProviders);
+            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", File.ReadAllText(path));
 
             Assert.Null(r.SetDns(null, [])); // an EMPTY list is legal — configured "no providers"…
-            Assert.Empty(r.DohProviders);
-            Assert.Contains("\"DohProviders\":[]", File.ReadAllText(path)); // …and round-trips as empty, not as the defaults
+            Assert.Empty(r.DnsProviders);
+            Assert.Contains("\"DnsProviders\":[]", File.ReadAllText(path)); // …and round-trips as empty, not as the defaults
             Assert.Null(r.SetDns(null, null));  // …an all-absent write is a persisted no-op that keeps both slots
-            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DirectDoh, r.DnsMode);
-            Assert.Empty(r.DohProviders);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Empty(r.DnsProviders);
         }
         finally
         {
@@ -888,14 +888,14 @@ public class RoutingSettingsTests
         var path = TempPath();
         try
         {
-            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DohProviders":["ftp://x/"," google "],"DohProvider":"google"}""");
+            File.WriteAllText(path, """{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"nonsense","DnsProviders":["ftp://x/"," google "],"DohProvider":"google"}""");
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode); // unknown → the default, never a crash
-            Assert.Equal(["google"], r.DohProviders);                            // per entry: garbage drops out, whitespace trims; the retired scalar key is ignored (#5)
+            Assert.Equal(["google"], r.DnsProviders);                            // per entry: garbage drops out, whitespace trims; the retired scalar key is ignored (#5)
 
             File.WriteAllText(path, """{"DohProvider":"google"}""");            // a pre-#131 file: its scalar key reads as NOTHING…
             using var legacy = new RoutingSettings(path);
-            Assert.Equal(["cloudflare", "google", "adguard"], legacy.DohProviders); // …so the default chain applies (no migration)
+            Assert.Equal(["cloudflare", "google", "adguard"], legacy.DnsProviders); // …so the default chain applies (no migration)
         }
         finally
         {
@@ -920,7 +920,7 @@ public class RoutingSettingsTests
             File.WriteAllText(path, $$"""{"LocalSubnets":["10.9.8.0/24"],"DnsMode":"{{removed}}","DohProvider":"google"}""");
             using var r = new RoutingSettings(path);
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);
-            Assert.Equal(["cloudflare", "google", "adguard"], r.DohProviders);
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);
 
             // …and the next save rewrites the file: the unparseable key is dropped entirely (the store's normalized shape),
             // the scalar provider key is gone for good.
@@ -928,6 +928,122 @@ public class RoutingSettingsTests
             var raw = File.ReadAllText(path);
             Assert.DoesNotContain("DnsMode", raw);
             Assert.DoesNotContain("DohProvider", raw);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Dns_List_Takes_Mixed_Entries_Plain_Presets_And_Urls() // plan dns-forwarding #135
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            Assert.Null(r.SetDns("dns-forwarding", ["192.168.1.1", "192.168.1.1:5300", "cloudflare"])); // the plain form rides beside presets…
+            Assert.Equal(["192.168.1.1", "192.168.1.1:5300", "cloudflare"], r.DnsProviders);
+            Assert.Contains("\"192.168.1.1:5300\"", File.ReadAllText(path)); // …and round-trips verbatim, order kept
+
+            Assert.Contains("unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["dns.example.com"])); // a hostname is refused…
+            Assert.Contains("unknown DNS forwarder '127.0.0.1'", r.SetDns(null, ["127.0.0.1"]));                    // …loopback is…
+            Assert.Contains("unknown DNS forwarder '::1'", r.SetDns(null, ["::1"]));                                // …IPv6 is…
+            Assert.Contains("unknown DNS forwarder '1.2.3.4:99999'", r.SetDns(null, ["1.2.3.4:99999"]));            // …an out-of-range port is…
+            Assert.Contains("unknown DNS forwarder '0.0.0.0'", r.SetDns(null, ["0.0.0.0"]));                        // …and the unspecified address is
+            Assert.Equal(["192.168.1.1", "192.168.1.1:5300", "cloudflare"], r.DnsProviders); // a rejection changed nothing
+
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["192.168.1.1","dns.example.com","cloudflare"]}"""); // a hand edit: the entry filter keeps the good ones…
+            using var reloaded = new RoutingSettings(path);
+            Assert.Equal(["192.168.1.1", "cloudflare"], reloaded.DnsProviders); // …a plain entry SURVIVES, the hostname drops out (plan dns-forwarding #135)
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    // ---- the one-time dns-forwarding migration (plan dns-forwarding #135; #134 deletes it with the alias) -----
+
+    [Fact]
+    public void Legacy_Direct_Doh_File_Migrates_On_First_Load_And_Is_Rewritten_Once()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":["cloudflare","google"],"LocalSubnets":["10.9.8.0/24"]}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode); // the retired name reads through the migration alias…
+            Assert.Equal(["cloudflare", "google"], r.DnsProviders);                   // …and the retired list key rides over verbatim
+            Assert.Equal(["10.9.8.0/24"], r.LocalSubnets);                            // …the other slots survive the rewrite untouched
+
+            var raw = File.ReadAllText(path); // the file is rewritten once, under the new names
+            Assert.Contains("\"DnsMode\":\"dns-forwarding\"", raw);
+            Assert.Contains("\"DnsProviders\":[\"cloudflare\",\"google\"]", raw);
+            Assert.DoesNotContain("direct-doh", raw);
+            Assert.DoesNotContain("\"DohProviders\"", raw);
+
+            using var reloaded = new RoutingSettings(path); // a second load sees only the new shapes — and cannot rewrite again
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, reloaded.DnsMode);
+            Assert.Equal(["cloudflare", "google"], reloaded.DnsProviders);
+            Assert.Equal(raw, File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Migration_Carries_A_Plain_Entry_From_The_Legacy_List_Verbatim() // the spec's AC 1 exact case, with the #135 grammar in place
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"DnsMode":"direct-doh","DohProviders":["cloudflare","192.168.1.1"]}""");
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Equal(["cloudflare", "192.168.1.1"], r.DnsProviders); // the plain entry survives migration AND the load filter
+            var raw = File.ReadAllText(path);
+            Assert.Contains("\"DnsProviders\":[\"cloudflare\",\"192.168.1.1\"]", raw); // rewritten once, new key, entry kept
+            Assert.DoesNotContain("direct-doh", raw);
+            Assert.DoesNotContain("\"DohProviders\"", raw);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void Migration_Covers_Mode_Without_List_And_Skips_Files_Without_Old_Names()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"DnsMode":"direct-doh"}"""); // the retired mode alone migrates; the list stays never-set (= defaults)
+            using var r = new RoutingSettings(path);
+            Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
+            Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);
+            Assert.DoesNotContain("direct-doh", File.ReadAllText(path));
+
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["google"]}"""); // a current file: bytes stay byte-identical — no rewrite
+            var before = File.ReadAllText(path);
+            using var fresh = new RoutingSettings(path);
+            Assert.Equal(["google"], fresh.DnsProviders);
+            Assert.Equal(before, File.ReadAllText(path));
         }
         finally
         {

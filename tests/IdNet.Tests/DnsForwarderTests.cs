@@ -79,9 +79,90 @@ public class DnsForwarderTests
         var byUrl = urls.Zip(fakes).ToDictionary(x => x.First, x => x.Second);
         var fwd = new DnsForwarder(
             urls.Select(u => new DnsForwarder.Provider(u)).ToList(), diag,
-            (url, pins, d) => new DohClient(url, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: byUrl[url]),
+            (p, d) => new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: byUrl[p.Entry]),
             clock.Get, lruCapacity: lruCapacity);
         return (fwd, fakes);
+    }
+
+    // ---- mixed plain + DoH lists (plan dns-forwarding #135) ------------------------------------------------
+
+    private static (DnsForwarder Fwd, FakeProvider Doh) MakeMixed(FakePlainDnsServer server, FakeClock clock, int plainRetries = 0)
+    {
+        var doh = new FakeProvider();
+        var fwd = new DnsForwarder(
+            [new DnsForwarder.Provider($"127.0.0.1:{server.Port}", null, new IPEndPoint(IPAddress.Loopback, server.Port)),
+             new DnsForwarder.Provider("https://doh.test/dns-query")],
+            null,
+            (p, d) => p.Endpoint is { } ep
+                ? new PlainDnsClient(ep, TimeSpan.FromMilliseconds(250), retries: plainRetries, useSocketMark: false, d)
+                : new DohClient(p.Entry, TimeSpan.FromMilliseconds(120), retries: 0, useSocketMark: false, d, handler: doh),
+            clock.Get);
+        return (fwd, doh);
+    }
+
+    [Fact]
+    public async Task Mixed_list_plain_slot_answers_first_the_DoH_slot_stays_idle()
+    {
+        using var server = new FakePlainDnsServer();
+        server.UdpAct = (_, _) => DnsWire.BuildResponse(1, "example.com", DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, IPAddress.Parse("192.0.2.41"));
+        var clock = new FakeClock();
+        var (fwd, doh) = MakeMixed(server, clock);
+        using (fwd)
+        {
+            Answer(doh, "192.0.2.99"); // would answer too — must not be dialed
+            var answer = await fwd.ForwardAsync(Query(1));
+            Assert.True(DnsWire.TryParseResponse(answer!, out _, out _, out _, out var parsed));
+            Assert.Equal(IPAddress.Parse("192.0.2.41"), Assert.Single(parsed).A); // the answer came from the plain server
+            Assert.Equal(1, server.UdpExchanges);
+            Assert.Equal(0, doh.Requests);
+            Assert.Equal(1L, fwd.ProviderForwards[0].Forwards); // the forward counted on the plain slot
+            Assert.Equal(0L, fwd.ProviderForwards[1].Forwards);
+        }
+    }
+
+    [Fact]
+    public async Task Mixed_list_plain_timeout_fails_the_same_query_over_to_DoH_without_an_error_event()
+    {
+        using var server = new FakePlainDnsServer(); // silence — the plain slot times out
+        var clock = new FakeClock();
+        var (fwd, doh) = MakeMixed(server, clock);
+        using (fwd)
+        {
+            var events = new List<DnsForwarder.ExhaustedFailure>();
+            fwd.AllProvidersFailed += events.Add;
+            Answer(doh, "192.0.2.7");
+            var answer = await fwd.ForwardAsync(Query(3));
+            Assert.NotNull(answer); // failover answered
+            Assert.Equal(1, server.UdpExchanges); // the plain slot WAS dialed (and timed out)
+            Assert.Equal(1, doh.Requests);
+            Assert.Empty(events); // a mid-list failover stays the non-event it is for DoH pairs
+        }
+    }
+
+    [Fact]
+    public async Task Mixed_list_two_plain_failures_open_the_plain_breaker_exactly_like_a_DoH_one()
+    {
+        using var server = new FakePlainDnsServer(); // silence
+        var clock = new FakeClock();
+        var (fwd, doh) = MakeMixed(server, clock);
+        using (fwd)
+        {
+            Answer(doh, "192.0.2.7");
+            Assert.NotNull(await fwd.ForwardAsync(Query(11, "b1.test"))); // failure 1 — breaker closed… (distinct names: the shared cache must not short-circuit)
+            Assert.NotNull(await fwd.ForwardAsync(Query(12, "b2.test"))); // failure 2 — breaker opens: the plain slot cools down…
+            Assert.Equal(2, server.UdpExchanges);
+            Assert.NotNull(await fwd.ForwardAsync(Query(13, "b3.test"))); // …the third query SKIPS it — dialed anyway would be 3
+            Assert.Equal(2, server.UdpExchanges);
+            Assert.Equal(2L, fwd.ProviderForwards[0].Forwards); // attempts counted only for real dials
+
+            clock.Advance(TimeSpan.FromSeconds(31)); // window elapsed: the half-open probe gets its chance
+            server.UdpAct = (q, _) => DnsWire.BuildResponse((ushort)(q[0] << 8 | q[1]), "b4.test", DnsWire.TypeA, DnsWire.RcodeNoError, true, 60, IPAddress.Parse("192.0.2.42"));
+            var answer = await fwd.ForwardAsync(Query(14, "b4.test"));
+            Assert.True(DnsWire.TryParseResponse(answer!, out _, out _, out _, out var parsed));
+            Assert.Equal(IPAddress.Parse("192.0.2.42"), Assert.Single(parsed).A); // recovered — the probe's answer wins
+            Assert.Equal(3L, fwd.ProviderForwards[0].Forwards);
+            Assert.Equal(3, server.UdpExchanges);
+        }
     }
 
     private static byte[] Query(ushort id, string name = "example.com") => DnsWire.BuildQuery(id, name, DnsWire.TypeA);

@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
@@ -68,7 +68,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely; teardown matches routes by destination and never throws |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
-| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and DoH provider-route leftovers |
+| `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and provider-route leftovers |
 
 Refusals are **by name**, not silent no-ops: the reason string reaches `/api/state` as
 `platform.exitNodeReason`, so the shared SPA can explain itself instead of silently doing nothing. `WinPlatform.SetupFullTunnel`
@@ -118,9 +118,9 @@ unicast row=80 (LUID@32), forward row 2=104, interface row=**168**. Two traps th
 
 Same shared Engine resolver as Linux/macOS on `127.0.0.1:15353`: it answers `*.idnet` from live mesh peers; foreign names
 are the machine-wide [DNS mode](../features/system-dns/client-dns-modes.md) — `system` (default) leaves the host's DNS
-untouched, `direct-doh` forwards them over DoH from this machine's own connection. System-DNS redirection exists on
+untouched, `dns-forwarding` forwards them through the configured forwarder list (DoH or plain, plan [#135](https://github.com/idchrono/id-network/issues/135)) from this machine's own connection. System-DNS redirection exists on
 Windows as an **adapter-DNS override**, not a packet filter
-([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `direct-doh` mode gets EVERY UP adapter
+([win-dns-override](../features/system-dns/win-dns-override.md)): a session in the `dns-forwarding` mode gets EVERY UP adapter
 that carries a DNS server list pointed at the resolver, written
 via powershell's `Set-DnsClientServerAddress` (the v1 undocumented iphlpapi export is gone — it does not exist on Windows 11
 24H2+) with exact per-adapter snapshot/restore through `dns-override.json`. Adapter DNS entries carry no port, so the

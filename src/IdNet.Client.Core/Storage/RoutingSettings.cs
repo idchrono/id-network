@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using IdNet.Client.Tunnel;
@@ -12,7 +13,7 @@ namespace IdNet.Client.Storage;
 /// server-side meaning — so it is deliberately NOT part of a profile (a saved *server* configuration) and can only be
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
 /// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
-/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DohProviders"/>, plan dns-two-mode-unification widened by dns-doh-failover-cache —
+/// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DnsProviders"/>, plan dns-two-mode-unification widened by dns-doh-failover-cache and renamed by dns-forwarding #135 —
 /// one for every profile, applied at connect time), the route mode (<see cref="RouteMode"/>, plan route-mode-selector —
 /// full/mesh since plan full-tunnel-app-domain-rules, applied at connect time; <see cref="MeshOnly"/> is derived from it) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
 /// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules; the app assignments <see cref="AppGroups"/> ride in it since plan
@@ -28,7 +29,7 @@ public sealed class RoutingSettings : IDisposable
     private List<string> _advertisedSubnets; // LAN CIDRs this device advertises as reachable through its exit node (plan exit-node-lan-access) — sent at registration only while the exit role is active
     private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
     private string? _dnsMode;     // null = never set (pre-move file) — reads as system; wire name, normalized on load/save (plan dns-two-mode-unification)
-    private List<string>? _dohProviders; // null = never set — reads as DohProviders.DefaultProviders; ordered preset names / http(s) URLs, each validated on load/save (plan dns-doh-failover-cache)
+    private List<string>? _dnsProviders; // null = never set — reads as DohProviders.DefaultProviders; ordered preset names / http(s) URLs, each validated on load/save (plan dns-doh-failover-cache)
     private string? _defaultExitNode;
     private List<ExitNodeRule> _exitRules;
     private List<string> _domainGroupsOff; // plan static-exit-node-groups: gateways whose DOMAIN rules are switched off (["&lt;nodeId&gt;", "local", …]); a rule whose gateway is listed here stays stored but never compiles into the policy
@@ -66,7 +67,8 @@ public sealed class RoutingSettings : IDisposable
             try { Directory.CreateDirectory(dir); } catch { /* unwritable home — memory still works */ }
         }
 
-        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dohProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _routeMode, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
+        MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
+        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _routeMode, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -129,13 +131,13 @@ public sealed class RoutingSettings : IDisposable
     /// machine-wide choice for every profile, applied at connect time (no mid-session hot-swap — a live session keeps
     /// the mode it connected with). A never-set key reads as the default (<see cref="ClientDnsModes.Default"/>, system);
     /// an unparseable hand edit — and a stored removed name (tunnel-doh/gateway) — reads as the default too. Wire
-    /// names: direct-doh | system (the provider is not required for system; whatever is stored is kept).</summary>
+    /// names: dns-forwarding | system (the provider is not required for system; whatever is stored is kept).</summary>
     public ClientDnsMode DnsMode { get { lock (_gate) { return ClientDnsModes.ParseOrDefault(_dnsMode); } } }
 
-    /// <summary>The ordered DoH provider chain for the doh modes (plan dns-doh-failover-cache): preset names
-    /// (<see cref="DohProviders.PresetNames"/>) or http(s) URLs, tried in order. A never-set key (or a file still
+    /// <summary>The ordered forwarder chain for the dns-forwarding mode (plan dns-doh-failover-cache, renamed by dns-forwarding
+    /// #135): preset names (<see cref="DohProviders.PresetNames"/>) or http(s) URLs, tried in order. A never-set key (or a file still
     /// carrying the retired scalar) reads as <see cref="DohProviders.DefaultProviders"/>.</summary>
-    public IReadOnlyList<string> DohProviders { get { lock (_gate) { return _dohProviders ?? IdNet.Core.Dns.DohProviders.DefaultProviders; } } }
+    public IReadOnlyList<string> DnsProviders { get { lock (_gate) { return _dnsProviders ?? IdNet.Core.Dns.DohProviders.DefaultProviders; } } }
 
     /// <summary>Merges one DNS-egress write (the web PUT's path): each non-null argument replaces its slot, a null keeps
     /// what is stored; a present-but-blank provider resets to the default preset. BOTH values are validated before
@@ -149,7 +151,7 @@ public sealed class RoutingSettings : IDisposable
             mode = ClientDnsModes.TryParse(dnsMode);
             if (mode is null)
             {
-                return $"unknown DNS mode '{dnsMode.Trim()}' — use direct-doh or system";
+                return $"unknown DNS mode '{dnsMode.Trim()}' — use dns-forwarding or system";
             }
         }
         List<string>? list = null;
@@ -159,9 +161,9 @@ public sealed class RoutingSettings : IDisposable
             foreach (var raw in providers) // each entry trimmed + resolvable; the FIRST bad entry rejects the whole write (nothing half-applied)
             {
                 var entry = (raw ?? "").Trim();
-                if (IdNet.Core.Dns.DohProviders.Resolve(entry) is null)
+                if (!IdNet.Core.Dns.DnsForwarderGrammar.TryParseEntry(entry, out _, out _))
                 {
-                    return $"unknown DoH provider '{entry}' — use {string.Join(", ", IdNet.Core.Dns.DohProviders.PresetNames)} or an https URL";
+                    return IdNet.Core.Dns.DnsForwarderGrammar.Error(entry); // the shared wording — every door says it verbatim (plan dns-forwarding #135)
                 }
 
                 list.Add(entry);
@@ -177,7 +179,7 @@ public sealed class RoutingSettings : IDisposable
 
             if (list is not null)
             {
-                _dohProviders = list; // an empty list is legal — the engine degrades when no provider survives connect
+                _dnsProviders = list; // an empty list is legal — the engine degrades when no provider survives connect
             }
 
             PersistLocked();
@@ -402,7 +404,7 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
         // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DohProviders,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? DnsProviders,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
@@ -686,6 +688,7 @@ public sealed class RoutingSettings : IDisposable
     {
         lock (_gate)
         {
+            MigrateLegacy(_path); // a hand edit can re-land the retired names — the migration rewrites them the same one-time way
             var fresh = TryLoadAll(_path, WarnUnknownRouteMode);
             if (fresh is null)
             {
@@ -696,7 +699,7 @@ public sealed class RoutingSettings : IDisposable
             _advertisedSubnets = fresh.Value.Advertised; // a hand edit / CLI write that drops the key clears it — same last-good-state rule as subnets themselves
             _observeDns = fresh.Value.Observe;
             _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
-            _dohProviders = fresh.Value.Providers;
+            _dnsProviders = fresh.Value.Providers;
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
             _appGroups = fresh.Value.AppGroups;     // a hand edit that drops ExitNodes.Apps clears the app assignments (no app assigned)
             _routeMode = fresh.Value.RouteMode;     // a hand edit that drops the key resets to full at the next connect; a garbled one reads as mesh (warned once)
@@ -708,6 +711,56 @@ public sealed class RoutingSettings : IDisposable
             _domainRulesEnabled = fresh.Value.DomainRulesEnabled; // likewise — re-applied into the policy just below
             ApplyPolicyLocked();
         }
+    }
+
+    /// <summary>The one-time dns-forwarding migration (plan dns-forwarding #135; issue #134 tracks deleting this method and
+    /// <see cref="ClientDnsModes.TryParseMigrationAlias"/> — together they are the whole old-key tolerance): a routing.json
+    /// still carrying <c>"DnsMode": "direct-doh"</c> and/or a <c>DohProviders</c> key is rewritten once with the new names —
+    /// the mode through the migration alias, the list under its new key, entries verbatim — atomically (tmp + move, the
+    /// <see cref="WriteFile"/> shape) before any parse reads it, so the first load sees the new shapes and every later load
+    /// sees a file with no old names. A file without either marker is never touched; a corrupt/unreadable file migrates
+    /// nothing (the load keeps its last-good rules), a failed rewrite leaves the old names to read as unknown (= defaults),
+    /// exactly like any removed name would.</summary>
+    private static void MigrateLegacy(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            if (JsonNode.Parse(File.ReadAllText(path))?.AsObject() is not { } root)
+            {
+                return;
+            }
+
+            var legacyMode = root["DnsMode"] is JsonValue mv && mv.TryGetValue<string>(out var m) ? m : null;
+            ClientDnsMode? mapped = ClientDnsModes.TryParseMigrationAlias(legacyMode);
+            var needsMode = mapped is not null;
+            var needsList = root["DohProviders"] is not null;
+            if (!needsMode && !needsList)
+            {
+                return;
+            }
+
+            if (needsList)
+            {
+                root["DnsProviders"] = root["DohProviders"]!.DeepClone(); // key rename only — entries survive verbatim for the load filter
+                root.Remove("DohProviders");
+            }
+
+            if (needsMode)
+            {
+                root["DnsMode"] = mapped!.Value.ToWire();
+            }
+
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, root.ToJsonString());
+            File.Move(tmp, path, overwrite: true);
+            AppLog.Info("routing.json migrated to dns-forwarding names (#134 tracks removing the migration)");
+        }
+        catch (Exception) { /* corrupt or unwritable — nothing to migrate; the caller's load applies its last-good rules */ }
     }
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. Absent or
@@ -731,8 +784,8 @@ public sealed class RoutingSettings : IDisposable
                 shape?.AdvertisedSubnets is { } adv ? [.. adv.Select(s => s.Trim()).Where(s => s.Length > 0)] : [],
                 shape?.ObserveDns,
                 ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
-                shape?.DohProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults, like the old scalar did); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
-                    ? [.. dpl.Select(x => (x ?? "").Trim()).Where(x => IdNet.Core.Dns.DohProviders.Resolve(x) is not null)]
+                shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults, like the old scalar did); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
+                    ? [.. dpl.Select(x => (x ?? "").Trim()).Where(x => IdNet.Core.Dns.DnsForwarderGrammar.IsEntry(x))] // presets, https URLs and plain IPv4[:port] survive; a hostname does not (plan dns-forwarding #135)
                     : null,
                 CleanId(shape?.ExitNodes?.Default),
                 // Every stored rule is read — a rule names its gateway directly (plan static-exit-node-groups); a legacy `Group` key on a row is an unknown key, ignored.
@@ -826,7 +879,7 @@ public sealed class RoutingSettings : IDisposable
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
                 var routeMode = RouteModeForFileLocked();
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dohProviders is { Count: > 0 } dp ? [.. dp] : _dohProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, routeMode,
+                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, routeMode,
                     _appRulesEnabled, _domainRulesEnabled);
             }
 

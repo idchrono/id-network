@@ -118,12 +118,12 @@ export interface DnsObsFrame {
   capturedDomainCount?: number | null; // badge without a list fetch (plan exit-node-domain-capture)
   upstreams?: string[] | null;
   recent?: DnsRecent[] | null;
-  dnsMode?: "direct-doh" | "system" | string | null; // the session's EFFECTIVE mode (a degraded one says system)
-  dohProviders?: string[] | null; // plan dns-doh-failover-cache: the live ordered provider endpoints (empty when degraded)
-  dohPinned?: string[][] | null; // per-provider pins, equal length and order with dohProviders
+  dnsMode?: "dns-forwarding" | "system" | string | null; // the session's EFFECTIVE mode (a degraded one says system)
+  dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the live ordered provider endpoints (empty when degraded)
+  dnsPinned?: string[][] | null; // per-provider pins, equal length and order with dnsProviders
   cacheHits?: number | null; // forwarder counters (plan dns-doh-failover-cache) — served from the TTL cache…
   staleHits?: number | null; // …and from serve-stale after the whole list failed
-  providerForwards?: number[] | null; // forwarded queries per provider, aligned with dohProviders
+  providerForwards?: number[] | null; // forwarded queries per provider, aligned with dnsProviders
   doH?: { errorCount?: number | null; lastErrorMessage?: string | null; lastErrorAtUtc?: string | null } | null;
   // Observation health (plan windows-exit-rules-dns-observation): false while resolved names cannot reach the per-domain
   // rules, and — when rules want them — the engine's own reason (the same words its "exit-rules inert" log line quotes).
@@ -230,8 +230,8 @@ export interface RoutingResponse {
   appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing reads as on
   domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch; missing = on
   observeDns?: boolean | null; // missing key reads as off
-  dnsMode?: "direct-doh" | "system" | string | null; // missing key reads as "system"
-  dohProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
+  dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
+  dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
   routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored mode for the next connect
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   exitNodes?: {

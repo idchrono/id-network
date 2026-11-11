@@ -178,11 +178,14 @@ public sealed class TunDnsResponder : IDisposable
     /// <param name="directory">Live name→IP source (the client's mesh peer list, plus the own-name seam).</param>
     /// <param name="forwarder">The shared DoH forwarder for foreign names (ordered providers, breaker, cache — plan
     /// dns-doh-failover-cache; protected-socket egress on Android, pinned provider addresses); null answers every
-    /// foreign name SERVFAIL (this responder serves only in direct-doh mode — a caller without a provider builds no
+    /// foreign name SERVFAIL (this responder serves only in dns-forwarding mode — a caller without a provider builds no
     /// responder at all). This responder owns it and disposes it.</param>
     /// <param name="write">Where responses go — the tunnel fd. May be called from worker threads, possibly
     /// concurrently (one in-flight answer per query).</param>
-    /// <param name="providerPins">Recursion guard, one entry per configured DoH provider host: once the phone's
+    /// <param name="providerPins">Recursion guard, one entry per configured DoH provider HOSTNAME — plain DNS forwarders
+    /// (plan dns-forwarding #135) are numeric destinations, never guard names, and entries shaped like one are skipped
+    /// here explicitly so a future guard-name widening can never catch a plain entry (a pinned "192.168.1.1" would
+    /// otherwise answer its own name from the map instead of riding the forwarder).
     /// resolver points at us, those hosts would otherwise resolve through this very responder (full tunnel: ALL DNS
     /// is ours) and recurse into the DoH request they serve — so each is answered from its pre-resolved IPs
     /// instead. Keys are matched like zone names (<see cref="DnsServer.NormalizeName"/>). An empty IP list = the
@@ -204,10 +207,12 @@ public sealed class TunDnsResponder : IDisposable
             _pins = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
             foreach (var (host, ips) in providerPins)
             {
-                if (!string.IsNullOrWhiteSpace(host))
+                if (string.IsNullOrWhiteSpace(host) || DnsForwarderGrammar.IsEntry(host))
                 {
-                    _pins[DnsServer.NormalizeName(host.Trim())] = ips;
+                    continue; // whitespace, or a plain forwarder entry (numeric/URL/preset text) — never a recursion-guard name
                 }
+
+                _pins[DnsServer.NormalizeName(host.Trim())] = ips;
             }
         }
     }

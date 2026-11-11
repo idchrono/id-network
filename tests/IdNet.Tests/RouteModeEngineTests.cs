@@ -46,7 +46,7 @@ public sealed class RouteModeEngineTests
         engine.ExitRouting = policy;
         try
         {
-            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             Assert.Equal(RouteMode.Full, engine.RouteMode);
@@ -90,7 +90,7 @@ public sealed class RouteModeEngineTests
         engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
         try
         {
-            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             Assert.True(engine.RuleHooksWired);
@@ -505,7 +505,7 @@ public sealed class RouteModeEngineTests
         try
         {
             Assert.False(engine.AppMode); // idle
-            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh, appMode: true));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DnsForwarding, appMode: true));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             Assert.True(engine.AppMode);
@@ -577,7 +577,7 @@ public sealed class RouteModeEngineTests
         engine.ExitRouting = new ExitRoutingPolicy(Gateway.Local, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]);
         try
         {
-            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DirectDoh, appMode: which != NoAppModeCase.NoAppRoutes));
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.DnsForwarding, appMode: which != NoAppModeCase.NoAppRoutes));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
 
             Assert.False(engine.AppMode);

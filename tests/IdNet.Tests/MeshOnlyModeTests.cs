@@ -32,7 +32,7 @@ public sealed class MeshOnlyModeTests
         engine.SessionStarted += i => info = i; // fires synchronously inside Connect — set before it returns
         try
         {
-            Assert.Null(Connect(engine, fx, meshOnly: true, ClientDnsMode.DirectDoh));
+            Assert.Null(Connect(engine, fx, meshOnly: true, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
 
             // The live-session mode reporting: MeshOnly true, ExitNode untouched…
@@ -67,7 +67,36 @@ public sealed class MeshOnlyModeTests
     }
 
     [Fact]
-    public async Task Mesh_Only_Forces_Zone_Only_Dns_Even_With_Direct_Doh_Stored()
+    public async Task Mesh_Only_Ignores_A_Plain_Entry_Too_No_Address_Ever_Used() // plan dns-forwarding #135: the plain kind rides the same ignore-path
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform();
+        var resolverCalls = 0;
+        var engine = NewEngine(platform, TempFile(), out var handler);
+        engine.SocketMarkEscapes = false; // the route-platform shape: even the plain entry WOULD install a host route here
+        engine.ProviderHostResolver = _ => { resolverCalls++; return [Ip("203.0.113.53")]; };
+        try
+        {
+            var (cfg, _) = fx.Mint(name: "mesh-plain");
+            Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "mesh-plain",
+                DnsMode: ClientDnsMode.DnsForwarding, DohProviders: ["192.0.2.1"], MeshOnly: true)));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
+            var st = engine.DnsStatus!;
+            Assert.Equal("zone-only", st.Mode);
+            Assert.Equal("system", st.DnsMode);
+            Assert.Empty(st.DnsPinned!); // the plain entry never pins either — the mode is not asked to
+            Assert.Equal(0, platform.Count("dns-redirect"));
+            Assert.Equal(0, platform.Count("add-direct"));
+            Assert.Equal(0, resolverCalls);
+            Assert.Equal(0, handler.Requests);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Mesh_Only_Forces_Zone_Only_Dns_Even_With_Dns_Forwarding_Stored()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         await using var fx = MeshServerFixture.Create();
@@ -79,16 +108,16 @@ public sealed class MeshOnlyModeTests
         engine.ProviderHostResolver = _ => { resolverCalls++; return [Ip("203.0.113.53")]; };
         try
         {
-            Assert.Null(Connect(engine, fx, meshOnly: true, ClientDnsMode.DirectDoh, deviceName));
+            Assert.Null(Connect(engine, fx, meshOnly: true, ClientDnsMode.DnsForwarding, deviceName));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is not null, cts.Token, 15_000);
 
-            // The stored direct-doh mode is IGNORED: the resolver runs zone-only, nothing was redirected at it, and the
+            // The stored dns-forwarding mode is IGNORED: the resolver runs zone-only, nothing was redirected at it, and the
             // provider was never even pre-resolved — no pin exists in this mode, so nothing DoH ever left this process.
             var st = engine.DnsStatus!;
             Assert.Equal("zone-only", st.Mode);
             Assert.False(st.RedirectInstalled);
             Assert.Equal("system", st.DnsMode); // the EFFECTIVE mode reports the truth, not the stored wish
-            Assert.Empty(st.DohPinned!);
+            Assert.Empty(st.DnsPinned!);
             Assert.Equal(0, platform.Count("dns-redirect"));
             Assert.Equal(0, platform.Count("add-direct"));
             Assert.Equal(0, resolverCalls);

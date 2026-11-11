@@ -86,16 +86,16 @@ describe("advertised LANs CIDR draft (exit-node frame)", () => {
   });
 });
 
-describe("custom DoH URL draft", () => {
+describe("custom forwarder entry draft (plan dns-forwarding #135)", () => {
   it("a non-https custom entry shows SetDns's 400 wording and blocks add AND save; an https URL clears it and joins the chain last", async () => {
     const fetchMock = stubServer({
-      "/api/routing": { localSubnets: [], dnsMode: "direct-doh", dohProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } },
+      "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["cloudflare"], exitNodes: { default: "", rules: [] } },
     });
     history.replaceState(null, "", "/#/connection"); // the DNS form sits on the Connection page (plan #124 collapsed the tabs)
     const { view } = await renderAuthed();
     const c = view.container;
 
-    fireEvent.change(c.querySelector("#dns-mode")!, { target: { value: "direct-doh" } });
+    fireEvent.change(c.querySelector("#dns-mode")!, { target: { value: "dns-forwarding" } });
     fireEvent.change(c.querySelector("#dns-provider")!, { target: { value: "custom" } });
     const url = input(c, "dns-provider-url");
     expect(url.classList.contains("hidden")).toBe(false);
@@ -104,7 +104,7 @@ describe("custom DoH URL draft", () => {
     expect(url.getAttribute("aria-invalid")).toBe("true");
     expect(url.classList.contains("input-error")).toBe(true);
     expect(c.querySelector("#dns-provider-url-error")?.textContent).toBe(
-      "unknown DoH provider 'dns://x' — use cloudflare, google, adguard or an https URL",
+      "unknown DNS forwarder 'dns://x' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)",
     );
     expect(saveBtn(c, "save-dns").disabled).toBe(true);
     expect(saveBtn(c, "dns-provider-add").disabled).toBe(true); // the invalid entry cannot even join the list…
@@ -125,6 +125,6 @@ describe("custom DoH URL draft", () => {
     expect(saveBtn(c, "save-dns").disabled).toBe(false);
     fireEvent.click(saveBtn(c, "save-dns"));
     await waitFor(() => expect(routingPuts(fetchMock)).toHaveLength(1));
-    expect(routingPuts(fetchMock)[0]).toEqual({ dnsMode: "direct-doh", dohProviders: ["cloudflare", "https://dns.example/dns-query"] });
+    expect(routingPuts(fetchMock)[0]).toEqual({ dnsMode: "dns-forwarding", dnsProviders: ["cloudflare", "https://dns.example/dns-query"] });
   });
 });

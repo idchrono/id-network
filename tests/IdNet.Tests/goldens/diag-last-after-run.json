@@ -62,7 +62,7 @@
           {
             "id": "doh-reachability",
             "layer": "dns",
-            "title": "DoH provider reachable",
+            "title": "DNS forwarder reachable",
             "status": "skip",
             "detail": "skipped — blocked by failed gate 'control-session'",
             "durationMs": -1

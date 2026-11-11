@@ -4,7 +4,7 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-101-connection-dedupe
     resource: https://github.com/idchrono/id-network/issues/101
@@ -284,7 +284,7 @@ A platform that can do only part of the order applies that part:
   lack that call — the per-node sections are hidden from the picker there, and an app is kept or saved in the
   "follow the Connection page target" bucket, the one way to put apps into the tunnel.
 
-The DNS mode (`system` / `direct-doh`, [client DNS modes](../system-dns/client-dns-modes.md)) stays independent of the
+The DNS mode (`system` / `dns-forwarding`, [client DNS modes](../system-dns/client-dns-modes.md)) stays independent of the
 route mode; Mesh only still forces zone-only DNS.
 
 # Storage

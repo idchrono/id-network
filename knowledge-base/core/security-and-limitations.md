@@ -4,7 +4,7 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
@@ -150,7 +150,7 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
   service ([client DNS modes](../features/system-dns/client-dns-modes.md)).
 - Foreign-name resolution is the client's own choice: the default `system` mode leaves the OS resolver alone (plain
   DNS to the network's normal servers, which in full tunnel rides the tunnel and is visible to the exit — same
-  trust level as the exit traffic itself); `direct-doh` moves it to DoH over TLS from the client's own connection,
+  trust level as the exit traffic itself); `dns-forwarding` moves it to DoH over TLS (or to a plain server the user configured, [#135](https://github.com/idchrono/id-network/issues/135)) from the client's own connection,
   invisible to the exit node. Either way the server no longer sees every member's queries in plaintext — only what
   tunneling itself necessarily carries.
 

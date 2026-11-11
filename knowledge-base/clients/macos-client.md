@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T03:40:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
@@ -113,7 +113,7 @@ shared host.
 | `IAppFlowGateways` | `GatewayFor(flow)` — the socket-owner lookup → the app's assigned node; `AppExitNodesUnsupported` null |
 | `AppLocalUnsupported` / `AppPaths` / `NormalizeAppId` | `AppLocalPendingReason` ("this device for app groups on macOS is awaiting verification on macOS 26") / true / the real path of a `/…` id |
 | `IAppLocalEgress` | `InstallAppDirect` / `RemoveAppDirect` / `Reflect` — the userspace `MacLocalRelay` (terminated TCP flows + UDP/ICMP over one raw-BPF egress; installs **no pf rule**; implemented; not reached while `AppLocalUnsupported` is set) |
-| `CleanupRouting()` | flushes the `/1` defaults, strips the pf marker blocks (DNS redirect, exit NAT, plus a **stale** app-direct pair an older run left), the per-destination host routes and DoH provider routes a killed run left |
+| `CleanupRouting()` | flushes the `/1` defaults, strips the pf marker blocks (DNS redirect, exit NAT, plus a **stale** app-direct pair an older run left), the per-destination host routes and provider routes a killed run left |
 | `RoutingProbe` (doctor) | the server escape route must leave through a physical interface; an app-direct pf block is **expected never** — a surviving pair is a stale run ("run cleanup-routing", `MacProbe.AppDirectVerdict`) |
 
 Refusals are **by name**, not silent no-ops: the reason strings reach `/api/state.platform` (`exitNodeReason`,
@@ -186,7 +186,7 @@ The shared engine runs a local resolver (`DnsServer` on `127.0.0.1:15353`, `Engi
 
 - **`system` (default)** — the resolver stays zone-only and the host's DNS is untouched; `*.idnet` answers only if
   you query the loopback resolver directly.
-- **`direct-doh`** — the resolver forwards foreign names over DoH from this machine's own connection (pinned
+- **`dns-forwarding`** — the resolver forwards foreign names out of this machine's own connection (pinned DoH entries
   provider, no plain-UDP fallback), and macOS has no iptables, so the client manages a marker-delimited block in
   **`/etc/pf.conf`** (`PfDnsRedirect`) — the pf twin of the Linux `IDNETDNS` chain — to point apps' DNS at it:
 
@@ -198,7 +198,9 @@ rdr pass on lo0 inet proto { udp, tcp } to 127.0.0.0/8 port 53 -> 127.0.0.1 port
   mDNSResponder at `127.0.0.53`) and redirects it to the local resolver, with no resolv.conf surgery (mDNSResponder
   regenerates that file on network churn; a pf rule survives it). Loop avoidance needs no clause at all now: the
   resolver sends nothing to udp/53 (its only egress is DoH on 443), so nothing of ours can match the rule and loop
-  back, so the rule needs no sender exclusion and works on any host. Every direct-doh failure degrades the session to
+  back, so the rule needs no sender exclusion and works on any host — UNLESS the list carries a plain entry, in which
+  case the rdr gains the plain source-port exclusion (`from any port ! 53500:53515`,
+  [pf-dns-redirect](../features/system-dns/pf-dns-redirect.md)). Every dns-forwarding failure degrades the session to
   `system` with a loud log line. The block is removed on disconnect and by `cleanup-routing`. The client writes no
   `/etc/resolver` file; the pf block is the only DNS redirection.
 
@@ -210,7 +212,7 @@ by `cleanup-routing`; pf is enabled through the shared `PfDnsRedirect.EnsurePfEn
 
 | block | markers | when | content |
 |---|---|---|---|
-| `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `direct-doh` | one `rdr` in the translation section ([DNS](#dns-pf-rdr-block)) |
+| `PfDnsRedirect` | `# idnet dns redirect begin/end` | DNS mode `dns-forwarding` | one `rdr` in the translation section — plus the plain source-port exclusion with a plain entry live ([DNS](#dns-pf-rdr-block)) |
 | `PfNat` | `# idnet exit node begin/end` | `--exit-node` | `nat on {wan} … from 100.64.0.0/10` + `pass quick`, the pair inserted in the translation section ([pf-nat](../features/exit-routing/pf-nat.md)) |
 | `PfAppDirect` | `# idnet app direct begin/end` | never installed any more — cleanup only | the userspace termination relay (issue #19) needs **no pf rule**; what survives of this block is its marker pair plus `StripBlock`/`Remove`, so a pair an older version wrote (its two halves: a `no rdr` + `rdr on lo0 … -> 127.0.0.1 port <relay>` translation half + a `pass … route-to (lo0 127.0.0.1)` filter half) is stripped by app-mode teardown and `cleanup-routing` byte-for-byte; a surviving pair is a **stale run** the doctor reports, never a live session ([below](#app-groups-app-identity-and-the-local-relay)) |
 
@@ -389,4 +391,4 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
   relay, issue [#19](https://github.com/idchrono/id-network/issues/19)) and waits for the macOS 26 host acceptance before
   the `AppLocalUnsupported` gate flips.
 - No menu-bar status item; management is the web UI.
-- The pf DNS redirect is installed only while the DNS mode is `direct-doh` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).
+- The pf DNS redirect is installed only while the DNS mode is `dns-forwarding` (removed on degrade/disconnect); no host-shape restriction remains — see [DNS](#dns-pf-rdr-block).

@@ -5,7 +5,7 @@ using IdNet.Client.Platform;
 namespace IdNet.Client.Tunnel;
 
 /// <summary>The one owner of every DoH-provider route a client session installs (plan client-dns-modes, decision 7):
-/// <b>direct-doh</b> on platforms without a per-socket escape (macOS, Windows — no SO_MARK): a host route per pinned
+/// <b>dns-forwarding</b> on platforms without a per-socket escape (macOS, Windows — no SO_MARK): a host route per pinned
 /// provider IP out the physical interface — the /1 split would otherwise carry the DoH sockets into the TUN.
 /// Plan dns-doh-failover-cache: pins arrive as ordered <b>per-provider groups</b> (one session with N providers) while
 /// <see cref="Owns"/>/<see cref="Applied"/> stay the flat union — the leak guard exempts exactly this set.

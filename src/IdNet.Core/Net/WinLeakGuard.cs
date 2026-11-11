@@ -179,6 +179,12 @@ public static class WinLeakGuard
             Rule(s, "doh", $"-Protocol TCP -RemotePort 443 -RemoteAddress '{doh}'");
         }
 
+        foreach (var (addr, port) in (policy.PlainDnsAddresses ?? []).Distinct()) // plain DNS forwarders (plan dns-forwarding #135): both transports, one rule pair per entry
+        {
+            Rule(s, $"plain-udp-{addr}-{port}", $"-Protocol UDP -RemotePort {port} -RemoteAddress '{PsQuote(addr)}'");
+            Rule(s, $"plain-tcp-{addr}-{port}", $"-Protocol TCP -RemotePort {port} -RemoteAddress '{PsQuote(addr)}'");
+        }
+
         var lan = string.Join(",", policy.LanCidrs.Where(c => c.Contains(':') || c.Contains('.')).Distinct());
         if (lan.Length > 0)
         {

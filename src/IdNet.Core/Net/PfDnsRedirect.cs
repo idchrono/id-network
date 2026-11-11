@@ -7,7 +7,7 @@ namespace IdNet.Core.Net;
 /// asking the OS stub resolver (<c>127.0.0.53</c>, what macOS always fronts) — to the local resolver instead, without any
 /// resolv.conf surgery (mDNSResponder regenerates that file on network churn; a pf rule survives it).
 /// <para/>
-/// Installed while direct-doh is active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
+/// Installed while dns-forwarding is active; removed on disconnect and by crash recovery (<c>cleanup-routing</c>).
 /// The rule/block builders are pure data (testable off-macOS); execution needs root and shells out to <c>pfctl</c>, reusing
 /// <see cref="MacNetConfig"/>'s run helpers.</summary>
 public static class PfDnsRedirect
@@ -15,19 +15,31 @@ public static class PfDnsRedirect
     /// <summary>The pf configuration file the block is managed in (a literal Darwin path, not <c>Path.Combine</c> — tests read it on other hosts).</summary>
     public const string PfConfPath = "/etc/pf.conf";
 
+    /// <summary>Bottom of the fixed 16-port source range (<see cref="Dns.PlainDnsClient.SourceRangeWidth"/>) plain DNS
+    /// forwarder (plan dns-forwarding #135) sockets bind to on macOS. The rdr rule excludes it (<see cref="RuleLine"/>) so a
+    /// plain forwarder query aimed at a loopback :53 (a resolver on this very machine) leaves the box instead of re-entering
+    /// the redirection — the only thing that may ever originate :53 traffic from inside the tunnel under dns-forwarding.</summary>
+    public const int PlainDnsSourcePortBase = 53500;
+
     internal const string MarkerBegin = "# idnet dns redirect begin — managed by the idnet client; do not edit between markers";
     internal const string MarkerEnd = "# idnet dns redirect end";
 
     /// <summary>The single rdr line for a local resolver on <paramref name="localPort"/> (exposed for tests). Captures exactly:
     /// udp/tcp 53, destination in the loopback space (apps → stub). The local resolver answers from its own (high, redirected-rule-own)
-    /// port and forwards foreign names over DoH — nothing of ours ever re-enters port 53, so no sender exclusion is needed.
+    /// port. DoH egress never touches :53; a MIXED list's plain forwarders (plan dns-forwarding #135) may target a loopback :53
+    /// themselves, so with <paramref name="excludePlainSourcePorts"/> the rule additionally lets every packet LEAVING our fixed
+    /// 16-port source range (<see cref="PlainDnsSourcePortBase"/>…+width−1, bound by <see cref="Dns.PlainDnsClient"/>) pass
+    /// untranslated — those queries escape to the real forwarder instead of looping back into the redirection.
     /// Darwin's pf parser demands an explicit interface and family on standalone rdr rules (<c>on lo0 inet</c>) — a bare
     /// "rdr pass out proto …" is a syntax error there.</summary>
-    internal static string RuleLine(int localPort) =>
-        $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
+    internal static string RuleLine(int localPort, bool excludePlainSourcePorts = false) =>
+        excludePlainSourcePorts
+            ? $"rdr pass on lo0 inet proto {{ udp, tcp }} from any port ! {PlainDnsSourcePortBase}:{PlainDnsSourcePortBase + Dns.PlainDnsClient.SourceRangeWidth - 1} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}"
+            : $"rdr pass on lo0 inet proto {{ udp, tcp }} to 127.0.0.0/8 port 53 -> 127.0.0.1 port {localPort}";
 
     /// <summary>The marker-delimited block as written into the pf config (exposed for tests).</summary>
-    internal static string Block(int localPort) => $"{MarkerBegin}\n{RuleLine(localPort)}\n{MarkerEnd}\n";
+    internal static string Block(int localPort, bool excludePlainSourcePorts = false) =>
+        $"{MarkerBegin}\n{RuleLine(localPort, excludePlainSourcePorts)}\n{MarkerEnd}\n";
 
     /// <summary>Removes any existing idnet block from a pf-config body, leaving everything else byte-for-byte (pure; testable).
     /// A missing or partial block is the expected case and yields the input unchanged.</summary>
@@ -55,7 +67,7 @@ public static class PfDnsRedirect
 
     /// <summary>The full pf-config body after install: the user's rules (any stale idnet block stripped first) plus our block in the
     /// translation section — so re-installing over a crashed run converges, and removal restores exactly what was there before us.</summary>
-    internal static string BuildFileContent(string existing, int localPort)
+    internal static string BuildFileContent(string existing, int localPort, bool excludePlainSourcePorts = false)
     {
         var pristine = StripBlock(existing);
         if (pristine.Length > 0 && !pristine.EndsWith('\n'))
@@ -63,7 +75,7 @@ public static class PfDnsRedirect
             pristine += "\n";
         }
 
-        return InsertInTranslationSection(pristine, Block(localPort));
+        return InsertInTranslationSection(pristine, Block(localPort, excludePlainSourcePorts));
     }
 
     /// <summary>pf enforces rule order — options, normalization, queueing, translation (nat/rdr), filtering: an rdr appended at EOF lands AFTER the filter anchors of macOS' default /etc/pf.conf and pfctl refuses the whole file ("Rules must be in order"). Insert before the first top-level filter statement instead; a config without one keeps the append-at-EOF behavior. Once shared with <see cref="PfAppDirect"/>' translation half — since issue #19 terminated the local relay in userspace and nothing installs that block, this placement is the DNS block's own (the marker-pair walk below still never splits a stale pair).</summary>
@@ -112,7 +124,7 @@ public static class PfDnsRedirect
 
     /// <summary>Install the redirection (macOS, needs root). Throws with the failing command's stderr or message — the caller
     /// degrades the session to system DNS, exactly like <see cref="DnsRedirect.Install"/>.</summary>
-    public static void Install(int localPort)
+    public static void Install(int localPort, bool excludePlainSourcePorts = false)
     {
         if (!OperatingSystem.IsMacOS())
         {
@@ -120,7 +132,7 @@ public static class PfDnsRedirect
         }
 
         var existing = File.Exists(PfConfPath) ? File.ReadAllText(PfConfPath) : "";
-        File.WriteAllText(PfConfPath, BuildFileContent(existing, localPort)); // strip-first: converges over a stale/crashed run
+        File.WriteAllText(PfConfPath, BuildFileContent(existing, localPort, excludePlainSourcePorts)); // strip-first: converges over a stale/crashed run
         EnsurePfEnabled();
         MacNetConfig.RunIpc("pfctl", $"-f {PfConfPath}"); // validates the WHOLE config — a user's own syntax error fails us here (logged upstream)
     }

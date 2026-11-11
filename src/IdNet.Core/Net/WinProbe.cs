@@ -177,6 +177,12 @@ public static class WinProbe
             required.Add("doh");
         }
 
+        foreach (var (addr, port) in expected.PlainDnsAddresses ?? []) // plain forwarders (plan dns-forwarding #135): both rule names per entry
+        {
+            required.Add($"plain-udp-{addr}-{port}");
+            required.Add($"plain-tcp-{addr}-{port}");
+        }
+
         if (expected.LanCidrs.Count > 0)
         {
             required.Add("lan");

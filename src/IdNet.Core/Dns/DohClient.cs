@@ -20,7 +20,7 @@ public sealed record DohStats(DateTime? LastErrorAtUtc, long ErrorCount, string?
 /// steers per-socket (Android) — handed to <paramref name="protectSocket"/> BEFORE it connects. <see cref="UpdateUrl"/>
 /// and <see cref="UpdatePinnedAddresses"/> hot-swap the endpoint/pin by rebuilding the pooled handler, because pooled
 /// connections would otherwise keep carrying the old path.</summary>
-public sealed class DohClient : IDisposable
+public sealed class DohClient : IDnsTransport
 {
     private const string DnsMediaType = "application/dns-message";
 

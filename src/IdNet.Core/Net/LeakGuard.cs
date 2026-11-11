@@ -130,6 +130,12 @@ public static class LeakGuard
             rules.Add($"-t filter -A {Chain} -d {ip} -p tcp --dport 443 -j ACCEPT"); // pinned DoH egress stays reachable
         }
 
+        foreach (var (addr, port) in (policy.PlainDnsAddresses ?? []).Where(x => IsV4(x.Address)).Distinct())
+        {
+            rules.Add($"-t filter -A {Chain} -d {addr} -p udp --dport {port} -j ACCEPT"); // plain DNS forwarder (plan dns-forwarding #135): the query rides UDP…
+            rules.Add($"-t filter -A {Chain} -d {addr} -p tcp --dport {port} -j ACCEPT"); // …and TCP answers the truncated ones
+        }
+
         rules.Add($"-t filter -A {Chain} -j DROP"); // everything else: the internet is NOT reachable while the guard stands
         return rules;
     }
@@ -168,6 +174,12 @@ public static class LeakGuard
         foreach (var ip in doh)
         {
             rules.Add($"-t filter -A {ChainV6} -d {ip} -p tcp --dport 443 -j ACCEPT");
+        }
+
+        foreach (var (addr, port) in (policy.PlainDnsAddresses ?? []).Where(x => IsV6(x.Address)).Distinct())
+        {
+            rules.Add($"-t filter -A {ChainV6} -d {addr} -p udp --dport {port} -j ACCEPT"); // plain forwarder, both transports (plan dns-forwarding #135)
+            rules.Add($"-t filter -A {ChainV6} -d {addr} -p tcp --dport {port} -j ACCEPT");
         }
 
         rules.Add($"-t filter -A {ChainV6} -j DROP");
@@ -246,7 +258,7 @@ public static class LeakGuard
 /// too as belt-and-braces alongside their own-socket exemption.</param>
 /// <param name="ControlTcpPort">The profile's control TCP port (the server address + this port stays reachable).</param>
 /// <param name="ControlUdpPort">The profile's data-plane UDP port.</param>
-/// <param name="DoHAddresses">Pinned DoH provider addresses (numeric) when the session runs direct-doh DNS — they must
+/// <param name="DoHAddresses">Pinned DoH provider addresses (numeric) when the session runs dns-forwarding DNS — they must
 /// stay reachable for DNS resolution, or the guard silently degrades DNS. Null/empty = nothing to exempt.</param>
 /// <param name="LanCidrs">LAN prefixes (v4 and/or v6 strings) that must keep passing: directly-connected subnets ∪
 /// routing.json <c>LocalSubnets</c>.</param>
@@ -258,4 +270,7 @@ public sealed record GuardPolicy(
     int ControlUdpPort,
     IReadOnlyList<string>? DoHAddresses,
     IReadOnlyList<string> LanCidrs,
-    bool IncludeIpv6 = true);
+    bool IncludeIpv6 = true,
+    // The plain DNS forwarders of a mixed list (plan dns-forwarding #135): numeric entry + its port, each needing BOTH
+    // the udp (the query) and the tcp (the truncated reply) allow beside the DoH tcp/443 exemptions.
+    IReadOnlyList<(string Address, int Port)>? PlainDnsAddresses = null);

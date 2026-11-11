@@ -240,7 +240,7 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector('[data-page="connection"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
     expect(root.querySelector('[data-page="routing"] .badge')).toBeNull(); // Traffic carries only its unsaved dot, when drafts stand
 
-    fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "direct-doh" } });
+    fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "dns-forwarding" } });
     expect(root.querySelector('[data-page="connection"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS settings");
 
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
