@@ -20,14 +20,14 @@ describe("hash routing", () => {
   it("parses #/<page> and the Routing/Diagnostics sub-tabs, rejecting anything else (plan #124: four pages)", () => {
     expect(pageFromHash("#/routing")).toBe("routing");
     expect(pageFromHash("#/routing/rules")).toBe("routing"); // the sub form parses to its page…
-    expect(pageFromHash("#/routing/capture")).toBe("routing");
+    expect(pageFromHash("#/routing/capture")).toBe("routing"); // retired sub still parses to Traffic rules
     expect(pageFromHash("#/diagnostics")).toBe("diagnostics");
     expect(pageFromHash("#/diagnostics/checks")).toBe("diagnostics");
     expect(pageFromHash("#/diagnostics/stats")).toBe("diagnostics");
     expect(pageFromHash("#/diagnostics/logs")).toBe("diagnostics");
     expect(pageFromHash("#/diagnostics/logs?q=err")).toBe("diagnostics"); // the "?…" tail never affects routing
     // plan #124: the retired bookmarks still parse — to their new home
-    expect(pageFromHash("#/dns")).toBe("connection");
+    expect(pageFromHash("#/dns")).toBe("dns");
     expect(pageFromHash("#/updates")).toBe("connection");
     expect(pageFromHash("#/statistics")).toBe("diagnostics");
     expect(pageFromHash("#/logs")).toBe("diagnostics");
@@ -45,7 +45,7 @@ describe("hash routing", () => {
   });
 
   it("parses Routing's sub-tab; a bare or other hash means rules (Traffic rules)", () => {
-    expect(routingSubFromHash("#/routing/capture")).toBe("capture");
+    expect(routingSubFromHash("#/routing/capture")).toBe("rules");
     expect(routingSubFromHash("#/routing/dns")).toBe("dns");
     expect(routingSubFromHash("#/routing/apps")).toBe("rules"); // plan traffic-rules-app-groups: the retired Apps sub-tab lands on Traffic rules…
     expect(pageFromHash("#/routing/apps")).toBe("routing"); // …so an old bookmark still parses
@@ -72,10 +72,10 @@ describe("hash routing", () => {
     expect(initStore().page).toBe("firewall");
     history.replaceState(null, "", "/#/bogus");
     expect(initStore().page).toBe("connection");
-    history.replaceState(null, "", "/#/routing/capture"); // a reload of the sub-tab URL reopens it (AC: Back/Forward + reload)
+    history.replaceState(null, "", "/#/routing/capture"); // the retired sub URL now falls back to Traffic rules
     const s = initStore();
     expect(s.page).toBe("routing");
-    expect(s.routingSub).toBe("capture");
+    expect(s.routingSub).toBe("rules");
     history.replaceState(null, "", "/#/routing/apps"); // an old Apps bookmark reopens Traffic rules
     expect(initStore()).toMatchObject({ page: "routing", routingSub: "rules" });
     history.replaceState(null, "", "/#/routing/constructor"); // the regex + the Map never resolve through the prototype
@@ -90,7 +90,7 @@ describe("hash routing", () => {
     history.replaceState(null, "", "/#/logs?q=err");
     expect(initStore()).toMatchObject({ page: "diagnostics", diagSub: "logs" });
     history.replaceState(null, "", "/#/dns");
-    expect(initStore()).toMatchObject({ page: "connection", diagSub: "checks" });
+    expect(initStore()).toMatchObject({ page: "dns", diagSub: "checks" });
   });
 
   it("a reload of #/routing opens Routing; nav writes the hash and marks aria-current", async () => {
@@ -107,13 +107,13 @@ describe("hash routing", () => {
     expect(nav(root, "routing").getAttribute("aria-current")).toBe("page");
   });
 
-  it("renders four tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124)", async () => {
+  it("renders six tabs; clicking Traffic/Devices switches the page and keeps #/routing / #/firewall (plan #124)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
     const tabs = [...root.querySelectorAll<HTMLElement>(".tab-bar button")];
-    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "routing", "firewall", "diagnostics"]);
-    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]);
+    expect(tabs.map((b) => b.getAttribute("data-page"))).toEqual(["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]);
+    expect(tabs.map((b) => b.textContent?.trim())).toEqual(["Connection", "Profiles", "DNS", "Traffic", "Devices", "Diagnostics"]);
 
     act(() => nav(root, "routing").click());
     expect(location.hash).toBe("#/routing"); // the id and the hash survived the relabel…
@@ -171,7 +171,6 @@ describe("hash routing", () => {
   // plan #124: the collapsed tabs' old links land with an in-place replaceState rewrite — the SAME view gets one URL and
   // no dead Back step lands on the retired hash; a "?…" tail (the logs console's committed search) is carried over.
   const LEGACY_LINKS: [string, string][] = [
-    ["#/dns", "#/connection"], // the DNS card lives on Connection now
     ["#/updates", "#/connection"],
     ["#/statistics", "#/diagnostics/stats"], // the retired tab opens its sub-panel
     ["#/logs?q=err", "#/diagnostics/logs?q=err"], // …with the console's committed query kept
@@ -234,26 +233,19 @@ describe("hash routing", () => {
     const panel = (sub: string) => root.querySelector(`[data-routing-panel="${sub}"]`) as HTMLElement;
     const tab = (sub: string) => root.querySelector<HTMLButtonElement>(`[data-routing-sub="${sub}"]`)!;
     // plan traffic-rules-app-groups: Rules + Apps merged into ONE Traffic rules sub-tab (internal key "rules")
-    expect([...root.querySelectorAll("[data-routing-sub]")].map((b) => b.textContent)).toEqual(["Traffic rules", "DNS observation", "Capture"]);
-    expect([...root.querySelectorAll("[data-routing-panel]")].map((p) => p.getAttribute("data-routing-panel"))).toEqual(["rules", "dns", "capture"]); // no Apps panel remains
+    expect([...root.querySelectorAll("[data-routing-sub]")].map((b) => b.textContent)).toEqual(["Traffic rules", "DNS observation"]);
+    expect([...root.querySelectorAll("[data-routing-panel]")].map((p) => p.getAttribute("data-routing-panel"))).toEqual(["rules", "dns"]); // no Capture panel remains
     expect(panel("rules").classList.contains("hidden")).toBe(false); // exactly one visible surface at a time…
     expect(panel("dns").classList.contains("hidden")).toBe(true); // …the others mounted-but-hidden, ids queryable
-    expect(panel("capture").classList.contains("hidden")).toBe(true);
     expect(tab("rules").getAttribute("aria-selected")).toBe("true");
 
-    act(() => tab("capture").click());
-    expect(location.hash).toBe("#/routing/capture"); // the hash mirrors the sub-tab (Back can walk it)
+    act(() => tab("dns").click());
+    expect(location.hash).toBe("#/routing/dns"); // the hash mirrors the sub-tab (Back can walk it)
     expect(panel("rules").classList.contains("hidden")).toBe(true);
-    expect(panel("dns").classList.contains("hidden")).toBe(true);
-    expect(panel("capture").classList.contains("hidden")).toBe(false);
-    expect(tab("capture").getAttribute("aria-selected")).toBe("true"); // segmented control semantics on the active tab
-
-    fireEvent.change(root.querySelector("#capture-filter")!, { target: { value: "example" } }); // a component-local draft…
+    expect(panel("dns").classList.contains("hidden")).toBe(false);
+    expect(tab("dns").getAttribute("aria-selected")).toBe("true"); // segmented control semantics on the active tab
     act(() => tab("rules").click());
     expect(location.hash).toBe("#/routing"); // leaving back to the default sub restores the bare form
-    act(() => (root.querySelector('[data-page="connection"]') as HTMLButtonElement).click()); // …and survives even a page switch — nothing unmounts
-    act(() => nav(root, "routing").click());
-    expect((root.querySelector("#capture-filter") as HTMLInputElement).value).toBe("example");
 
     act(() => {
       history.replaceState(null, "", "/#/routing/dns"); // Back/Forward (or a hand-edited hash) switches the sub-tab…
@@ -287,57 +279,6 @@ describe("hash routing", () => {
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
   });
 
-  it("a reload of #/routing/capture reopens Capture", async () => {
-    stubServer();
-    history.replaceState(null, "", "/#/routing/capture"); // initStore seeds page+routingSub from the hash…
-    const { view } = await renderAuthed();
-    expect(location.hash).toBe("#/routing/capture"); // …and the write-back effect agrees — no rewrite to rules
-    expect(view.container.querySelector('[data-routing-panel="capture"]')!.classList.contains("hidden")).toBe(false);
-  });
-
-  it("polls /api/domains only while routing+capture is visible", async () => {
-    const fetchMock = stubServer();
-    // timer bookkeeping so "stops when hidden" is proven without waiting for a real ~2 s tick: the poll's interval must
-    // be created on activation and cleared by the effect cleanup on leaving — call counts alone can't see that. The spy
-    // goes on globalThis (where module code resolves setInterval/clearInterval) so creation and clearing share handles.
-    const delays: Record<string, number> = {};
-    const cleared: string[] = [];
-    const realSet = setInterval; // captured before the spy — passthrough to the genuine timer for observation only
-    const realClear = clearInterval;
-    vi.spyOn(globalThis, "setInterval").mockImplementation(((fn: TimerHandler, ms?: number): number => {
-      const h = realSet(fn, ms);
-      delays[String(h)] = ms ?? 0;
-      return h;
-    }) as typeof globalThis.setInterval);
-    vi.spyOn(globalThis, "clearInterval").mockImplementation(((h?: ReturnType<typeof setInterval>) => {
-      if (h !== undefined) cleared.push(String(h));
-      realClear(h);
-    }) as typeof globalThis.clearInterval);
-
-    history.replaceState(null, "", "/#/routing"); // the rules sub-tab: capture is mounted but hidden…
-    const { view } = await renderAuthed();
-    const root = view.container;
-    const domainsCalls = () => fetchMock.mock.calls.filter(([path]) => path === "/api/domains").length;
-    const active2s = () => Object.keys(delays).filter((h) => delays[h] === 2000 && !cleared.includes(h));
-
-    expect(domainsCalls()).toBe(0); // …no fetch…
-    expect(active2s()).toEqual([]); // …and no interval armed either (the perf win of the re-keying)
-
-    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
-    await settle();
-    expect(domainsCalls()).toBeGreaterThan(0); // Capture visible → immediate poll…
-    const handles = active2s();
-    expect(handles).toHaveLength(1); // …plus exactly one running ~2 s interval
-
-    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click());
-    await settle();
-    for (const h of handles) expect(cleared).toContain(h); // leaving clears exactly that interval — no background polling
-
-    const before = domainsCalls();
-    act(() => nav(root, "connection").click());
-    await settle();
-    expect(domainsCalls()).toBe(before); // other pages fetch nothing either
-  });
 });
 
 describe("accessibility sweep", () => {
@@ -358,10 +299,6 @@ describe("accessibility sweep", () => {
     const root = view.container;
     act(() => nav(root, "routing").click()); // Traffic rules is the default sub-tab — its first show fetches the inventory for the add-app modal
     await settle();
-    // the capture poll now keys off the Capture sub-tab (not just Routing), so open it to feed #capture-table — every id
-    // stays queryable regardless because all three panels remain mounted under .hidden
-    act(() => root.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
-    await settle();
     // sanity: the dynamic rows exist, so their controls are part of the sweep — member rows are folded by default now, unfold G and the app
     // group first
     act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
@@ -369,18 +306,17 @@ describe("accessibility sweep", () => {
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
     expect(root.querySelectorAll("#app-groups tr[data-app]").length).toBe(1);
     expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(2); // the static sections: "this device (direct)" + gw1
-    expect(root.querySelectorAll("#capture-table .cap-check").length).toBe(1);
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
 
-    for (const opener of ['#profiles button[aria-label="edit"]', "#import-cfg", "#add-access-rule"]) { // the profile row's edit = the rename modal (plan import-only-profiles: its one input is the name). The group/add modals retired with plan static-exit-node-groups — the only modal left on Traffic rules is add-app, opened from a section header and covered by app-groups.test.tsx
-      act(() => (root.querySelector(opener) as HTMLButtonElement).click());
-      const dlg = document.querySelector('[role="dialog"]')!;
-      expect(dlg).not.toBeNull();
-      expect(unlabelled(dlg)).toEqual([]);
-      act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
-      expect(document.querySelector('[role="dialog"]')).toBeNull();
-    }
+    // profile management moved to #/profiles; the dialogs opened from the page heads are swept there.
+    act(() => nav(root, "connection").click());
+    act(() => (root.querySelector("#import-cfg") as HTMLButtonElement).click());
+    expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
+    act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));
+    act(() => nav(root, "firewall").click());
+    act(() => (root.querySelector("#add-access-rule") as HTMLButtonElement).click());
+    expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
 
     const tables = [...root.querySelectorAll("table")];
     expect(tables.length).toBeGreaterThanOrEqual(6);

@@ -6,6 +6,9 @@ tags: [linux, desktop, client]
 status: stable
 generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA from the Connection Control Center mockup with Storybook primitives'
   - id: dns-doh-failover-cache
     resource: https://github.com/idchrono/id-network/issues/131
     title: 'Client resolver: DNS response cache + ordered multi-provider DoH failover via DnsForwarder'
@@ -519,6 +522,8 @@ visible word), the section add buttons say **"+ add rule"** / **"+ add app"** (n
 **"Sign in"** (the gate authenticates, it connects nothing — the kit `TokenGate`, so in both SPAs).
 
 ### SPA architecture (`Web/ui/src`)
+
+> **Current shell (#144):** six first-level views — Connection, Profiles, DNS, Traffic, Devices, Diagnostics — with a two-column Connection page (settings left; Profile/DNS/Updates right), dedicated Profiles/DNS pages, conditional inline Updates and no Capture/Advertised-LANs UI. The per-plan narrative below predates #144 where it says four tabs, a profiles table, DNS/Updates cards on Connection, Capture/Advertised LANs, or a fixed connect dock; the current structure is documented in [control-center-shell](../features/client-web-ui/control-center-shell.md).
 
 - **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57) + [#60](https://github.com/idchrono/id-network/issues/60); full adoption [#66](https://github.com/idchrono/id-network/issues/66)).** The app is one of three
   npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo

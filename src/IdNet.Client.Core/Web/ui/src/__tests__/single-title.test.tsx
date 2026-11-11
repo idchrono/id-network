@@ -36,23 +36,24 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     expect(c.querySelector('[data-page="diagnostics"]')?.textContent).toContain("Diagnostics"); // …and the nav names the page once
   });
 
-  it("DNS card on Connection: no inner title; the apply badge rides the head with save", async () => {
-    const c = await open("connection");
-    const card = c.querySelector("#dns-card")!;
-    expect(c.querySelector("#page-connection")!.contains(card)).toBe(true); // plan #124: the card rides the Connection page
-    expect(headings(card)).not.toContain("DNS"); // the dim subtitle sentence still mentions DNS in prose — that is not a heading
-    const head = card.querySelector(":scope > .net-head")!;
-    expect(head.querySelector('[data-apply="next-connect"]')).not.toBeNull(); // the badge left the title, it did not leave the head
-    expect(head.querySelector("#save-dns")).not.toBeNull();
+  it("DNS page: one page title, the apply badge and save in its head", async () => {
+    stubServer({ "/api/routing": { localSubnets: [], dnsMode: "dns-forwarding", dnsProviders: ["google"] } });
+    const { view } = await renderAuthed();
+    const c = view.container;
+    act(() => (c.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
+    const page = c.querySelector("#page-dns")!;
+    expect(page.querySelector("h2")?.textContent).toBe("DNS");
+    expect(page.querySelector('[data-apply="next-connect"]')).not.toBeNull();
+    expect(page.querySelector("#save-dns")).not.toBeNull();
   });
 
-  it("Updates card on Connection: the title-only head is gone; the summary state line and the inner head survive", async () => {
-    const c = await open("connection");
-    const card = c.querySelector("#updates-card")!;
-    expect(card.querySelector(":scope > .net-head")).toBeNull();
-    expect(headings(card)).not.toContain("Updates");
-    expect(card.querySelector("summary")).not.toBeNull(); // "updates: …" state summary opens the card
-    expect(card.querySelector("#run-update")).not.toBeNull(); // the inner title-less head with check/update kept
+  it("Updates panel on Connection: one inline Install, no disclosure/summary and no modal", async () => {
+    stubServer({ "/api/update": { state: "update-available", version: "2.0", latestVersion: "2.0" } });
+    const { view } = await renderAuthed();
+    const card = view.container.querySelector("#updates-card")!;
+    expect(card.querySelector("summary")).toBeNull();
+    expect(headings(card)).toContain("Updates");
+    expect(card.querySelector("#run-update")?.textContent).toBe("Install");
   });
 
   it("Logs sub-tab: the card carries no title heading — the sub-tab strip names it once", async () => {
@@ -61,10 +62,10 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     expect(headings(c.querySelector("#page-logs")!)).not.toContain("Logs");
   });
 
-  it("four-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
+  it("six-tab nav: each screen names itself once in the strip — Traffic and Devices included", async () => {
     const c = await open("connection");
     const labels = [...c.querySelectorAll(".tab-bar button")].map((b) => b.textContent?.replace(/•|new/g, "").trim());
-    expect(labels).toEqual(["Connection", "Traffic", "Devices", "Diagnostics"]); // no "DNS"/"Updates"/"Statistics"/"Logs" tab remains
+    expect(labels).toEqual(["Connection", "Profiles", "DNS", "Traffic", "Devices", "Diagnostics"]);
     expect(c.querySelector("#page-connection .tab-bar")).toBeNull(); // the strip is the shell's, not a page's — the page's own anchor is its card title
     expect(headings(c.querySelector("#page-connection")!)).toContain("Connection"); // multi-card sanity: the card head still titles
   });

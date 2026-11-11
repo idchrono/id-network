@@ -57,3 +57,15 @@ export const WithDetailLine: Story = {
     </Sample>
   ),
 };
+
+export const ConnectionMetric: Story = {
+  // plan #144: the Connection hero tile — label, large value and a sub-line
+  render: () => (
+    <Sample>
+      <div style={GRID}>
+        <StatTile hero label="Download" value="2.0 MB/s" sub="peak 4.8 MB/s" />
+        <StatTile hero label="Ping" value="43 ms" sub="avg 41 ms · ±3 ms" />
+      </div>
+    </Sample>
+  ),
+};

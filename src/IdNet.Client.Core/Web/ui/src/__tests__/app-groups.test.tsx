@@ -157,11 +157,8 @@ describe("Traffic rules → app rules: capability gating", () => {
   });
 
   it("/api/apps is fetched once, only when the Traffic rules sub-tab is first shown", async () => {
-    const { c, fetchMock } = await openTraffic(LINUX, routing(), { hash: "#/routing/capture" });
-    expect(appsFetches(fetchMock)).toHaveLength(0); // Routing is open, but on Capture — the editor is mounted-but-hidden
-    act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click());
-    await settle();
-    expect(appsFetches(fetchMock)).toHaveLength(1);
+    const { c, fetchMock } = await openTraffic(LINUX, routing(), { hash: "#/routing" });
+    expect(appsFetches(fetchMock)).toHaveLength(1); // Traffic rules is the default and its editor is visible
     act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="dns"]')!.click());
     act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click());
     await settle();
@@ -486,34 +483,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(dot(c)).not.toBeNull();
   });
 
-  it("the Capture tab's 'add selected to rules' persists only the added rule, leaving pending app edits unsaved", async () => {
-    const fetchMock = stubServer({
-      "/api/state": state(LINUX),
-      "/api/routing": routing(),
-      "/api/apps": { apps: INVENTORY },
-      "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "(?:^|\\.)x\\.example\\.com$", domainGroup: "example.com", groupSuggestedPattern: "(?:^|\\.)example\\.com$" }] },
-    });
-    persistRoutingPuts(fetchMock, routing());
-    history.replaceState(null, "", "/#/routing");
-    const { view } = await renderAuthed();
-    const c = view.container;
-    pickApp(c, "gw1", "chromium.desktop"); // a pending app edit…
-    act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="capture"]')!.click());
-    await settle();
-    act(() => c.querySelector<HTMLInputElement>(".cap-gcheck")!.click());
-    await act(async () => c.querySelector<HTMLButtonElement>("#capture-add")!.click());
-    await settle();
-    const body = puts(fetchMock);
-    expect(body).toHaveLength(1); // ONE request for the add…
-    expect(body[0].exitNodes.rules.map((r: { pattern: string }) => r.pattern)).toEqual(["a\\.com", "(?:^|\\.)example\\.com$"]); // the SAVED rules + the added one…
-    expect(body[0].exitNodes.apps).toBeUndefined(); // …and no apps key — absent = kept server-side, so the app edit neither rides along nor is lost (plan 71-silent-state-traps)
-    expect(body[0].exitNodes.appOff).toBeUndefined();
-    act(() => c.querySelector<HTMLButtonElement>('[data-routing-sub="rules"]')!.click()); // back on Traffic rules: the pending app edit survived…
-    await settle();
-    expect(row(c, "gw1").textContent).toContain("2 app"); // …frankfurt still counts its stored app plus the unsaved one…
-    expect(saveBtn(c).classList.contains("dirty")).toBe(true); // …and the bar still says unsaved
-    expect(dot(c)).not.toBeNull();
-  });
+
 });
 
 describe("Traffic rules → app rules on macOS (plan macos-app-groups)", () => {

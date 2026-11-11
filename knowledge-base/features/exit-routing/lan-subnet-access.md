@@ -6,6 +6,9 @@ tags: [client, server, protocol, routing, exit-node]
 status: stable
 generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA with Storybook primitives'
   - id: plan-state-to-action
     resource: https://github.com/idchrono/id-network/issues/72
     title: 'Client UX 2/4: from state to action — doctor entry, actionable errors, empty states, inline validation'
@@ -45,6 +48,8 @@ A mesh device behind an exit node can already reach the *mesh* and (via NAT thro
 v1 scope: **Linux desktop full-tunnel clients** (the only platform with a working local-exit router). macOS/Windows refuse subnet installation by name and degrade cleanly; split-mode routes and other platforms are deferred to v2.
 
 # How it works, end to end
+
+> **#144 UI:** the **Advertised LANs** card was removed from the Traffic page. The `advertisedSubnets` field, API, validation and connect-time behavior remain; edit it via `routing.json` / `PUT /api/routing`.
 
 1. **Declaration.** The gateway operator lists CIDRs in `routing.json` (`advertisedSubnets`, Routing page → "Advertised LANs" card — visible only while this device is an exit node). Saved via the same tri-state PUT as every other routing slot (absent = keep, present replaces/clears) and validated by [LanCidr](#lancidr-policy) before anything reaches disk. The card mirrors that acceptance into the draft as you type (plan #72): `validateCidrList` in the web UI re-checks each comma-separated segment through LanCidr's parse + policy gates and quotes the server's refusal verbatim under the field (bad form, prefix broader than /8, overlap of the mesh overlay — canonical masked form), flags the input (`input-error` + `aria-invalid`) and keeps the save button disabled until every segment passes; an empty segment is skipped, clearing stays legal.
 2. **Capture at connect.** The list rides `ConnectParams.AdvertisedLanSubnets` → `MeshNode.Options.LanSubnets`. It is captured once per connection, so an edit takes effect on the next re-registration (no live push in v1).

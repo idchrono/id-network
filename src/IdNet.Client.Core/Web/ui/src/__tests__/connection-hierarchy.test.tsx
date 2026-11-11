@@ -33,28 +33,28 @@ describe("Connection page hierarchy (plan #74)", () => {
     const settings = page.querySelector(".conn-settings")!;
     const card = settings.closest(".section")!;
     expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
-    // plan #92 dedupe: the live auto-pick line rides the hero once — the card's #gateway-status copy is absent here
+    // plan #92/#144: the hero line is the live auto-pick render, so the status mirror stays silent here
     expect(page.querySelector("#gateway-status")).toBeNull();
     expect(page.querySelector("#hero-exit")?.textContent).toContain("auto-selecting from 1 exit-node(s)");
     const hint = [...card.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
     expect(hint).not.toBeNull(); // the explanatory Hint stayed with the status lines
   });
 
-  it("Routing mode + Transport sit in a closed 'Advanced · applies at the next connect' details; the profiles table precedes it", async () => {
+  it("Routing mode + Transport sit in an open 'Advanced · applies at the next connect' details; the profile dropdown follows it", async () => {
     const page = await renderPage();
     const bar = page.querySelector("#connect-bar")!;
     const adv = page.querySelector("#route-mode")!.closest("details")!;
     expect(adv).not.toBeNull();
-    expect(adv.open).toBe(false); // collapsed by default
-    expect(adv.hasAttribute("open")).toBe(false);
+    expect(adv.open).toBe(true); // plan #144: settings are visible on first paint
+    expect(adv.hasAttribute("open")).toBe(true);
     const summary = adv.querySelector("summary")!;
     expect(summary).not.toBeNull();
     expect(summary.textContent).toContain("Advanced");
     expect(summary.textContent).toContain("applies at the next connect");
     for (const id of ["#route-mode", "#route-mode-desc", "#transport-select"]) expect(adv.querySelector(id), id).not.toBeNull();
-    const table = page.querySelector("#profiles")!; // plan #74: the list comes first after the connect bar
-    expect(bar.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(table.compareDocumentPosition(adv) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const pick = page.querySelector("#profile-select-card")!; // plan #144: one dropdown on the right; settings stay left
+    expect(bar.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(adv.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("the pending mode line renders inside the same collapsed block", async () => {

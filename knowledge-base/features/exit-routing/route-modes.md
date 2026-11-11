@@ -6,6 +6,9 @@ tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
 generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
 sources:
+  - id: plan-144
+    resource: https://github.com/idchrono/id-network/issues/144
+    title: 'Client web UI: rebuild the SPA with Storybook primitives'
   - id: plan-101-connection-dedupe
     resource: https://github.com/idchrono/id-network/issues/101
     title: 'Client web UI: Connection screen renders facts once — the ExitNodeSetting mirror defers to the exported heroExitLine rule, so an explicit target is named by the hero sentence + the bar control only'
@@ -718,6 +721,8 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     switched-off gateways and the `sections off:` line;
   - the CLI never edits app assignments or the App rules switch, and switches no single section (`exit-rules` edits the domain
     rules and the Domain rules switch only).
+> **#144 UI:** Connection is a two-column page — Connection settings left; Profile dropdown, DNS summary and conditional Updates right. The primary action stays in the hero. Profiles management moved to `#/profiles`; DNS settings to `#/dns`. The per-plan details below that mention a profiles table, a DNS/Updates card, a fixed connect dock or Capture/Advertised LANs predate #144.
+
 - **Web UI — Connection page** (shared SPA):
   - "Routing mode": a native `<select id="route-mode">` inside `label.conn-setting` with a next-connect badge and two
     options, "Full tunnel" and "Mesh only" (`ROUTE_MODES`). A pick is saved optimistically with `PUT {routeMode}` and
@@ -740,7 +745,7 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
     the selected apps use the tunnel". A pick does `PUT /api/routing { exitNodes: { default } }` (auto = null), then —
     only while a Full session is live — `POST /api/gateway/select`; an `appliesAtNextConnect` answer or an idle/mesh
     session toasts "applies at the next connect".
-- **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation | Capture**
+- **Web UI — Routing page** (`#/routing/<sub>`): sub-tabs **Traffic rules | DNS observation** (the Capture sub-tab was removed in #144; `#/routing/capture` falls back to rules)
   (`RoutingSub = "rules" | "dns" | "capture"`; bare `#/routing` is Traffic rules; an old `#/routing/apps` link opens
   Traffic rules and is rewritten to `#/routing` in place, without a dead Back step). The sub-tab section renders ABOVE the two collapsed LAN cards (order flipped by plan #74), and an inert state states its reason ONCE in a page-level `#routing-inert` banner at the top of the page (plan #74; the per-section hint copies are gone).
   - **Traffic rules** (`TrafficRulesPanel`): ONE bar `#traffic-rules-bar` (no subtitle since plan [#102](https://github.com/idchrono/id-network/issues/102) — the priority sentence lives once in the sub-tab's Hint below, and where the default

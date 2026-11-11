@@ -193,16 +193,13 @@ describe("in the app", () => {
     const c = view.container;
     const badgesIn = (el: Element | null | undefined) => [...(el?.querySelectorAll(".apply-badge") ?? [])].map((b) => b.getAttribute("data-apply"));
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
-    expect(badgesIn(c.querySelector("#save-dns")?.closest("section"))).toEqual(["next-connect"]); // DNS card
+    expect(badgesIn(c.querySelector("#page-dns"))).toEqual(["next-connect"]); // DNS page head
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
     expect(badgesIn(c.querySelector("#route-mode")?.parentElement)).toEqual(["next-connect"]); // Routing mode — plan #125 C1: control + badge share the rows-grid .row-cell (was the wrapping label)
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
-    expect(badgesIn(c.querySelector("#observe-dns")?.closest("label"))).toEqual(["live"]); // observe-DNS
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
-    expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs
-    expect(badgesIn(c.querySelector("#auto-update-toggle")?.closest("label"))).toEqual(["live"]); // auto-update
     expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest("label"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(9); // nothing else carries one (the retired exit-routing master switch stays gone)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(7); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip

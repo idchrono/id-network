@@ -19,7 +19,7 @@ const PLATFORM_ALL = { name: "Linux", apps: true, localExit: true };
 const ANDROID = { name: "Android", apps: true, localExit: false, localExitReason: "VpnService routes are fixed at connect" };
 const ANDROID_WHY = "domain rules are not available on Android — VpnService routes are fixed at connect; rules are kept, not applied";
 const MESH_SAVE_REASON = "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them";
-const OLD_IDS = ["#app-groups-inert", "#exit-rules-inert", "#capture-inert", "#dns-obs-inert"];
+const OLD_IDS = ["#app-groups-inert", "#exit-rules-inert", "#dns-obs-inert"];
 
 const connected = (extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM_ALL, gateways: GATEWAYS, routeMode: "full", ...extra });
 const routing = (extra: Record<string, unknown> = {}) => ({
@@ -48,7 +48,7 @@ describe("Routing page: one inert banner (plan #74)", () => {
       expect((page.textContent || "").split(MESH_ONLY_HINT).length - 1).toBe(1);
     };
     check(); // Traffic rules, the default sub
-    for (const sub of ["dns", "capture", "rules"]) {
+    for (const sub of ["dns", "rules"]) {
       act(() => (c.querySelector(`#subtab-${sub}`) as HTMLButtonElement).click()); // the panels stay mounted — sweep every view
       await settle();
       check();
@@ -99,12 +99,12 @@ describe("Routing page: one inert banner (plan #74)", () => {
     expect(OLD_IDS.filter((id) => page.querySelector(id))).toEqual([]);
   });
 
-  it("the sub-tab Section renders above the collapsed Local subnets / Advertised LANs cards", async () => {
+  it("the sub-tab Section renders above the collapsed Local subnets card", async () => {
     const c = await openRouting(connected({ exitNode: true }), routing({ routeMode: "full" }));
     const page = c.querySelector("#page-routing")!;
     const subtabs = c.querySelector("#subtab-rules")!.closest("section")!;
     const cards = [...page.querySelectorAll(":scope > section > details")];
-    expect(cards).toHaveLength(2); // Local subnets + Advertised LANs, each a closed-by-default <details>
+    expect(cards).toHaveLength(1); // Local subnets (Advertised LANs left the UI in #144)
     for (const card of cards) expect(subtabs.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

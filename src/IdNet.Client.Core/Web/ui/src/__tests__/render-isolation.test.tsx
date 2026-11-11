@@ -84,22 +84,18 @@ describe("render isolation", () => {
     expect(count("updates")).toBe(0);
   });
 
-  it("a stats frame re-renders neither the exit-rules editor, the app groups editor nor the capture table", async () => {
+  it("a stats frame re-renders neither the exit-rules editor nor the app groups editor", async () => {
     const { view, es } = await renderAuthed();
-    act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click()); // the poll needs Routing's Capture sub-tab now…
-    act(() => (view.container.querySelector('[data-routing-sub="capture"]') as HTMLButtonElement).click()); // …which starts it
+    act(() => (view.container.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
     act(() => (view.container.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the gw1 section — member rows are hidden by default now…
     expect(view.container.querySelectorAll("#exit-rules .er-pattern")).toHaveLength(1); // …sanity: the cards have content
-    expect(view.container.querySelectorAll("#capture-table .cap-member")).toHaveLength(1);
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, dns: { mode: "doh", forwardedQueries: 5, capturedDomainCount: 1 } }));
     expect(count("statistics")).toBeGreaterThan(0); // allowed: it renders stats
     expect(count("dnsObs")).toBeGreaterThan(0); // allowed — and proves the card counters do see card renders
     expect(count("exitRules")).toBe(0);
     expect(count("appGroups")).toBe(0); // plan traffic-rules-app-groups: the app groups editor ignores stats frames too
-    expect(count("capture")).toBe(0);
-    expect(view.container.querySelector("#capture-count")?.textContent).toBe("1"); // the badge did update, outside the table
   });
 
   it("a live stats frame re-renders the hero's rates + spark, not the hero itself or the profile table", async () => {
@@ -154,8 +150,7 @@ describe("render isolation", () => {
     act(() => es.emit("stats", { rxBps: 1, dns: { doH: { errorCount: 1, lastErrorMessage: "refused" } } }));
     reset();
     act(() => es.emit("stats", { rxBps: 2, dns: { doH: { errorCount: 3, lastErrorMessage: "timeout" } } })); // plan #102: the line is the DoH warning — an error frame moves it…
-    expect(view.container.querySelector("#dns-mode-line")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the line did change…
-    expect(count("connCard")).toBeGreaterThan(0); // …so the card re-rendered (the counters are live)
+    expect(view.container.querySelector("#dns-summary .warn-text")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the summary line did change…
     expect(count("exitNode")).toBe(0);
   });
 

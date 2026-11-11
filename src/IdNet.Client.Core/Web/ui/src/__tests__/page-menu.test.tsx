@@ -191,12 +191,16 @@ describe("NavBar in the client App", () => {
     // plan #124 collapsed the eight tabs into four — Traffic keeps the routing id, Devices the firewall one
     expect([...root.querySelectorAll("#page-menu [data-menu-page]")].map((b) => b.getAttribute("data-menu-page"))).toEqual([
       "connection",
+      "profiles",
+      "dns",
       "routing",
       "firewall",
       "diagnostics",
     ]);
     expect([...root.querySelectorAll("#page-menu li > button")].map((b) => b.textContent?.replace(/•|new/g, "").trim())).toEqual([
       "Connection",
+      "Profiles",
+      "DNS",
       "Traffic",
       "Devices",
       "Diagnostics",
@@ -220,32 +224,31 @@ describe("NavBar in the client App", () => {
     expect(root.querySelector("#app")).toBeNull(); // change token → back to the gate, like #logout
   });
 
-  it("the desktop strip renders the same four items with their labels (plan #124)", async () => {
+  it("the desktop strip renders the same six items with their labels (plan #124)", async () => {
     stubServer();
     const { view } = await renderAuthed();
     const strip = view.container.querySelector(".tab-bar") as HTMLElement;
     expect([...strip.querySelectorAll("button")].map((b) => [b.getAttribute("data-page"), b.textContent?.replace(/•|new/g, "").trim()])).toEqual([
       ["connection", "Connection"],
+      ["profiles", "Profiles"],
+      ["dns", "DNS"],
       ["routing", "Traffic"],
       ["firewall", "Devices"],
       ["diagnostics", "Diagnostics"],
     ]);
   });
 
-  it("badges ride the page their card lives on: update chip + DNS draft dot on Connection, in both nav forms (plan #124)", async () => {
-    stubServer({ "/api/update": { state: "update-available", version: "2.0", currentVersion: "1.0", latestVersion: "2.0", autoUpdate: false } });
+  it("badges ride the page their card lives on: DNS draft dot on DNS, no new chip on Connection", async () => {
+    stubServer();
     const { view } = await renderAuthed();
     const root = view.container;
-    expect(root.querySelector('[data-page="connection"] .badge')?.textContent).toBe("new");
-    expect(root.querySelector('[data-page="connection"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
-    expect(root.querySelector('[data-page="routing"] .badge')).toBeNull(); // Traffic carries only its unsaved dot, when drafts stand
-
+    expect(root.querySelector('[data-page="connection"] .badge')).toBeNull(); // plan #144: no "new" chip
+    expect(root.querySelector('[data-page="dns"] .dirty-dot')).toBeNull(); // clean until a DNS draft stands
+    act(() => (root.querySelector('[data-page="dns"]') as HTMLButtonElement).click());
     fireEvent.change(root.querySelector("#dns-mode") as HTMLSelectElement, { target: { value: "dns-forwarding" } });
-    expect(root.querySelector('[data-page="connection"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS settings");
-
+    expect(root.querySelector('[data-page="dns"] .dirty-dot')?.getAttribute("aria-label")).toBe("unsaved DNS settings");
     act(() => (root.querySelector("header .page-menu-toggle") as HTMLButtonElement).click());
-    expect(root.querySelector('[data-menu-page="connection"] .badge')?.textContent).toBe("new"); // the ☰ sheet carries the same badges
-    expect(root.querySelector('[data-menu-page="connection"] .dirty-dot')).not.toBeNull();
+    expect(root.querySelector('[data-menu-page="dns"] .dirty-dot')).not.toBeNull();
   });
 
   it("unsaved Traffic edits: the Traffic item carries the dot; the toggle shows it only while another page is open", async () => {

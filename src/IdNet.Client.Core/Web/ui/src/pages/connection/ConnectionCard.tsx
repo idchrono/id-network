@@ -13,24 +13,18 @@
 // profile table; ExitNodeSetting keeps its own store subscription and is mounted memo()'d, so that line never re-renders the picker either
 // and a state frame the picker follows never re-renders this card. With zero profiles (first run, plan state-to-action #72) the setting lines
 // and the head's import button stay hidden — the card is then just ProfilesTable's single #profiles-empty onboarding block.
-import { memo } from "react";
 import { ApplyBadge, Button, RowGrid, RowsGrid, RowSpan, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
-import { ROUTE_MODES, dnsModeLineView, nextConnectRouteMode, routeModeLabel, routeModePending } from "../../utils";
-import ExitNodeSetting from "./ExitNodeSetting";
+import { ROUTE_MODES, nextConnectRouteMode, routeModeLabel, routeModePending } from "../../utils";
 
 // What each mode does — its option tooltip, the #route-mode-desc line (plan route-mode-combobox), and (with "applies at the next connect") the success toast.
 const MODE_WORDS: Record<RouteMode, string> = {
   full: "full tunnel — selected apps and domain rules first, the rest to the target below",
   mesh: "mesh only — peers reachable by overlay IP, nothing else on this machine is touched",
 };
-
-// plan exit-node-picker-in-connection-card, split by plan #74: a stable-prop memo of the card's half — this card's own re-renders
-// (the DNS line, a routing patch) never reach it; its own store subscription still re-renders it on a state frame
-const ExitNodeLine = memo(ExitNodeSetting);
 
 export default function ConnectionCard({ onImport }: { onImport: () => void }) {
   const { d, api, toast, getState } = useClient();
@@ -46,7 +40,6 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
     shallowEqual,
   );
   // stats contributes just the DoH-warning line (plan #102 dedupe: the DNS tab owns the mode words) — selected as its rendered {text,warn}, so an unchanged line skips the render
-  const dnsLine = useStore((x) => dnsModeLineView(x.stats?.dns), shallowEqual);
   // plan #113 D4: while the hero decodes the last refusal into its own import action (#hero-import-cfg inside #hero-connect-error),
   // this card head's CTA renders secondary — dimmed, never hidden — so the error leads with exactly one CTA. A boolean selector on
   // the same condition the hero gates on: frames that don't change the decoded fix never re-render the head.
@@ -114,7 +107,7 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
         <div className="conn-settings">
           {/* plan #74: both lines apply at the next connect, so they collapse behind one closed summary — the primary controls stay
               above the fold; every id (#route-mode, #route-mode-desc, #route-mode-pending, #transport-select) lives inside */}
-          <details className="conn-advanced">
+          <details className="conn-advanced" open>
             <summary>Advanced · applies at the next connect</summary>
             {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
                 both modes run on every host (plan full-tunnel-app-domain-rules: what a host cannot do inside Full tunnel is explained where
@@ -160,14 +153,9 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
               </RowGrid>
             </RowsGrid>
           </details>
-          {/* plan #74: the picker row itself moved to #connect-bar; its status/hint lines and the "how it works" Hint stay in the card */}
-          <ExitNodeLine part="status" />
         </div>
       )}
 
-      <p id="dns-mode-line" className={"dim mono" + (dnsLine ? "" : " hidden") + (dnsLine?.warn ? " warn-text" : "")}>
-        {dnsLine?.text || ""}
-      </p>
     </>
   );
 }

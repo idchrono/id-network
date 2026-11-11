@@ -58,7 +58,7 @@ export default function ConnectBar() {
       </Button>
       {/* plan #74: the Exit-node select line joins the bar (hidden with the other machine-wide lines until the first profile exists);
           its status/hint lines stay in the Connection card. Sticky-bar geometry on touch pointers is a manual check. */}
-      {!none && <ExitNodePicker part="picker" />}
+      {!none && <><ExitNodePicker part="picker" /><ExitNodePicker part="status" /></>}
     </div>
   );
 }

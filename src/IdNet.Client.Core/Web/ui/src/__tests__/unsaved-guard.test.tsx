@@ -26,7 +26,7 @@ const ROUTING = {
 const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true, routeMode: "full" }; // an exit-node device — the Advertised LANs card's normal home
 
 const routingDot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
-const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="connection"] .dirty-dot'); // the DNS card lives on Connection now (plan #124)
+const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="dns"] .dirty-dot'); // plan #144: the DNS form is its own page
 // The observable the browser keys the leave-prompt off: our handler calls preventDefault on the cancelable event.
 const beforeunloadBlocked = () => {
   const e = new Event("beforeunload", { cancelable: true });
@@ -62,22 +62,8 @@ describe("unsaved guard over the card-local drafts (plan #74)", () => {
     expect(getDoc().localSubnets).toEqual(["192.168.1.0/24", "10.7.0.0/16"]); // the real PUT round trip stored it
   });
 
-  it("Advertised LANs draft: the Routing dot names it and beforeunload fires; the save clears both", async () => {
-    const { c, getDoc } = await openApp("#/routing");
-    const input = c.querySelector("#advertised-subnets") as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "10.10.0.0/16, 192.168.50.0/24" } });
-    expect(routingDot(c)?.getAttribute("aria-label")).toBe("unsaved advertised LANs");
-    expect(beforeunloadBlocked()).toBe(true);
-
-    await act(async () => (c.querySelector("#save-advertised-subnets") as HTMLButtonElement).click());
-    await settle();
-    expect(routingDot(c)).toBeNull();
-    expect(beforeunloadBlocked()).toBe(false);
-    expect(getDoc().advertisedSubnets).toEqual(["10.10.0.0/16", "192.168.50.0/24"]);
-  });
-
   it("DNS draft: the dot rides on the Connection item (not Traffic), beforeunload fires; the save clears both", async () => {
-    const { c, fetchMock, getDoc } = await openApp(); // the DNS card is on the default page since plan #124 — no tab to open
+    const { c, fetchMock, getDoc } = await openApp("#/dns");
     const mode = c.querySelector("#dns-mode") as HTMLSelectElement;
     expect(dnsDot(c)).toBeNull();
 
