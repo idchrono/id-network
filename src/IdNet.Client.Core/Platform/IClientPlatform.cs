@@ -1,4 +1,5 @@
 using System.Net;
+using IdNet.Core.Dns;
 using IdNet.Core.Tun;
 
 namespace IdNet.Client.Platform;
@@ -32,8 +33,13 @@ public interface IClientPlatform
     /// <c>Establish()</c>) read this to decide everything they must bake when the TUN finally materializes in
     /// <see cref="ConfigureInterface"/>.<br/>Plan android-web-ui-parity task 05: added because Engine derived
     /// full-tunnel-ness (<c>!ExitNode &amp;&amp; !MeshOnly</c>) and the effective DNS mode internally while a one-shot
-    /// platform had no way to learn them before its single establish.</summary>
-    void AnnounceConnect(IdNet.Client.Tunnel.ConnectParams p) { }
+    /// platform had no way to learn them before its single establish.<br/>Plan degrade-system-dns-at-establish #137:
+    /// <paramref name="p"/> carries the EFFECTIVE (post-degrade) DNS mode and <paramref name="dohProviders"/> is the
+    /// engine's survivor list WITH its connect-time pins — DoH entries resolved, dead hosts already dropped, plain
+    /// entries carrying their endpoint; null whenever the effective mode is not forwarding. This is the ONE source of
+    /// survivors/pins: a one-shot platform bakes exactly this and never pre-resolves providers itself, so a session
+    /// the engine degraded to system (every DoH host dead at pre-resolution) bakes no DNS server and no responder.</summary>
+    void AnnounceConnect(IdNet.Client.Tunnel.ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null) { }
 
     /// <summary>The hook Engine hands to <c>MeshNode.Options.ProtectSocket</c>: exempt one of THIS session's own sockets
     /// from the tunnel it just created, called before each control/data connect (Android: <c>VpnService.protect(fd)</c>
