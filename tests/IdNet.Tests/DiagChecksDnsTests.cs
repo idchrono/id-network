@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -61,18 +62,28 @@ public class DiagChecksDnsTests
     }
 
     /// <summary>Handler stub for the DoH probe: records every requested URL and answers per scripted function (throwing
-    /// functions surface as transport failures). Nothing ever reaches the network.</summary>
+    /// functions surface as transport failures; async scripts can hang on the probe token). Nothing ever reaches the
+    /// network. Recording is lock-guarded — since #139 concurrent probes share one handler.</summary>
     private sealed class StubHandler : HttpMessageHandler
     {
-        private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
-        public List<string> RequestedUrls { get; } = [];
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _respond;
 
-        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) => _respond = respond;
+        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : this((req, _) => Task.FromResult(respond(req)))
+        {
+        }
+
+        public StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) => _respond = respond;
+
+        public List<string> RequestedUrls { get; } = [];
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            RequestedUrls.Add(request.RequestUri!.ToString());
-            try { return Task.FromResult(_respond(request)); }
+            lock (RequestedUrls)
+            {
+                RequestedUrls.Add(request.RequestUri!.ToString());
+            }
+
+            try { return _respond(request, ct); }
             catch (Exception e) { return Task.FromException<HttpResponseMessage>(e); }
         }
     }
@@ -300,6 +311,81 @@ public class DiagChecksDnsTests
         Assert.Contains("UDP/TCP DNS", result.Hint);
     }
 
+    [Fact] // #139 AC1: a hanging provider must not swallow the verdict a later provider earns
+    public async Task Doh_Pass_HangingProviderDoesNotMaskAnsweringOne()
+    {
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            if (req.RequestUri!.Host.Contains("adguard"))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(10), ct); // hangs until the check ends it — must never decide the verdict
+                throw new InvalidOperationException("unreachable");
+            }
+
+            await Task.Delay(50, ct);
+            return new HttpResponseMessage(HttpStatusCode.BadRequest); // a provider-side 4xx still means reachable
+        });
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(5)); // the runner's per-check budget
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding,
+            ["https://unfiltered.adguard-dns.com/dns-query", "cloudflare"], handler);
+
+        var started = Stopwatch.StartNew();
+        var result = await new DohReachabilityCheck().RunAsync(ctx, budget.Token);
+        var elapsed = started.Elapsed;
+
+        Assert.Equal(DiagStatus.Pass, result.Status); // the verdict lands when the 400 answers, not when the hang's budget expires
+        Assert.True(elapsed < TimeSpan.FromSeconds(2), $"pass took {elapsed.TotalSeconds:F1} s");
+        Assert.Contains($"{DohProviders.AdGuardUnfilteredUrl}: timed out", result.Detail); // the hanging provider named, with its outcome
+        Assert.Contains("answered HTTP 400", result.Detail); // …and the answering one with its
+    }
+
+    [Fact] // #139 AC2: all hang → Fail only after the budget, every provider's timeout named (not a bare generic timeout)
+    public async Task Doh_Fail_AllProvidersHang_PerProviderTimeoutsInDetail()
+    {
+        var handler = new StubHandler(async (_, ct) =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(30), ct);
+            throw new InvalidOperationException("unreachable");
+        });
+        using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["cloudflare", "google"], handler);
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, budget.Token);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("no configured DNS forwarder answered", result.Detail);
+        Assert.Contains($"{DohProviders.CloudflareUrl}: timed out", result.Detail);
+        Assert.Contains($"{DohProviders.GoogleUrl}: timed out", result.Detail);
+    }
+
+    [Fact] // #139 AC3: the first answer passes without waiting for the rest — pending probes are cancelled, not leaked
+    public async Task Doh_Pass_FirstAnswerCancelsPendingProbes()
+    {
+        var hangToken = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new StubHandler(async (req, ct) =>
+        {
+            if (req.RequestUri!.Host.Contains("adguard"))
+            {
+                hangToken.SetResult(ct);
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
+                throw new InvalidOperationException("unreachable");
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding,
+            ["https://unfiltered.adguard-dns.com/dns-query", "cloudflare"], handler);
+
+        var started = Stopwatch.StartNew();
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None); // no budget — the check itself must end the probe
+        var elapsed = started.Elapsed;
+
+        Assert.Equal(DiagStatus.Pass, result.Status);
+        Assert.True(elapsed < TimeSpan.FromSeconds(2), $"pass took {elapsed.TotalSeconds:F1} s");
+        var token = await hangToken.Task;
+        Assert.True(token.IsCancellationRequested); // the pending probe was cancelled before the check returned
+    }
+
     [Fact]
     public async Task Doh_Warn_WhenSessionDegradedToSystem()
     {
@@ -328,8 +414,12 @@ public class DiagChecksDnsTests
 
         File.Delete(path); // leave no scratch behind beyond the dispose
         Assert.Equal(DiagStatus.Pass, result.Status);
-        // never-configured routing.json = the default chain — every provider of it is probed (plan dns-doh-failover-cache)
-        Assert.Equal([DohProviders.CloudflareUrl, DohProviders.GoogleUrl, DohProviders.AdGuardUnfilteredUrl], handler.RequestedUrls);
+        // never-configured routing.json = the default chain — every provider of it is probed (plan dns-doh-failover-cache;
+        // #139 fans the probes out concurrently, so only the SET of dialled providers is guaranteed, not the order)
+        Assert.Equal(3, handler.RequestedUrls.Count);
+        Assert.Contains(DohProviders.CloudflareUrl, handler.RequestedUrls);
+        Assert.Contains(DohProviders.GoogleUrl, handler.RequestedUrls);
+        Assert.Contains(DohProviders.AdGuardUnfilteredUrl, handler.RequestedUrls);
     }
 
     /// <summary>A scratch path under the repo's gitignored <c>.tmp/</c> (AGENTS.md convention), located by walking up to the

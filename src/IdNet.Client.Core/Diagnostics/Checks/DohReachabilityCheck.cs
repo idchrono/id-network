@@ -7,12 +7,16 @@ namespace IdNet.Client.Diagnostics.Checks;
 
 /// <summary>DNS-layer probe for foreign-name egress (plan diagnostics-doctor-page check #4): in <c>dns-forwarding</c> mode the
 /// machine's lookups ride the configured forwarder list — plan dns-forwarding #135 made it MIXED, so the doctor probes
-/// each entry ON ITS OWN TRANSPORT: DoH presets/URLs get a plain GET through <see cref="DiagContext.ProbeHandler"/>,
+/// every entry ON ITS OWN TRANSPORT: DoH presets/URLs get a plain GET through <see cref="DiagContext.ProbeHandler"/>,
 /// plain IPv4[:port] entries a real UDP ping-query (any well-formed DNS answer counts) through
-/// <see cref="DiagContext.PlainProbeHandler"/>. Both seams in production ride the very routing under diagnosis.
+/// <see cref="DiagContext.PlainProbeHandler"/>. Both seams in production ride the very routing under diagnosis — and the
+/// fan-out is concurrent WITHIN one run (#139), so a hanging provider can never eat the check budget before the others
+/// are even dialled (the runner's single-flight invariant stands: probes still ride the connection they diagnose, one
+/// run at a time).
 /// Any HTTP response proves TLS+HTTP got through (a provider-side 4xx still means reachable); the verdict
-/// PASSES when at least ONE provider answers — that is exactly the chain's own failover bar — and names every provider
-/// that failed; NOTHING answering is the plan-table FM:
+/// PASSES when at least ONE provider answers — that is exactly the chain's own failover bar — and reaching it does NOT
+/// wait for a straggler: once a Pass is reachable the outstanding probes are cancelled and the detail names EVERY entry's
+/// outcome (answered / refused / timed out); NOTHING answering is the plan-table FM:
 /// the provider blocked via the tunnel. Mode-gated like the engine itself: effective system DNS never touches DoH → Skip.
 /// The one thing worth saying even without probing is degradation — dns-forwarding configured but the session running on system
 /// DNS means the install failed at connect time, so it reports Warn from <see cref="DiagDnsEgress.DegradedToSystem"/>.</summary>
@@ -25,6 +29,10 @@ public sealed class DohReachabilityCheck : IDiagCheck
     public string Title => "DNS forwarder reachable"; // id stays doh-reachability — doctor ids are a contract (#135 decision)
 
     public bool Gate => false; // foreign-name egress says nothing about peers/egress above it, and mesh DNS works without it
+
+    /// <summary>Beat granted to stragglers to observe the verdict-time cancellation (#139) — the check never waits longer;
+    /// slots still unresolved then simply compose as timed out.</summary>
+    private static readonly TimeSpan SettleGrace = TimeSpan.FromMilliseconds(500);
 
     public async Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct)
     {
@@ -50,67 +58,107 @@ public sealed class DohReachabilityCheck : IDiagCheck
 
         var entries = (egress.DnsProviders is { Count: > 0 } list ? list : [DohProviders.DefaultPreset]).Distinct().ToList();
         using var http = ctx.ProbeHandler is { } handler ? new HttpClient(handler, disposeHandler: false) : new HttpClient();
-        var answered = new List<string>();
-        var failed = new List<string>();
-        foreach (var entry in entries)
+
+        // Verdict slots, index == entry order: the label names the entry, detail is null until its probe settles. Every
+        // probe task writes ONLY its own slot and never throws — joining the tasks publishes those writes. A probe that
+        // ignores cancellation may write after the settle grace: a benign late write nobody reads, the runner's own
+        // abandonment contract applied one level down.
+        var labels = new string[entries.Count];
+        var details = new string?[entries.Count];
+        var answeredSlot = new bool[entries.Count];
+        var firstAnswer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var probes = CancellationTokenSource.CreateLinkedTokenSource(ct); // cancelling it ends the stragglers at the verdict
+        var token = probes.Token;
+        var running = new List<Task>();
+
+        for (var i = 0; i < entries.Count; i++)
         {
+            var slot = i; // per-iteration capture: the shared for-loop variable is still Count by the time awaits resume
+            var entry = entries[slot];
             var kind = DnsForwarderGrammar.TryParseEntry(entry, out var parsedKind, out var endpoint) ? parsedKind : (DnsEntryKind?)null;
-            string label;
             if (kind == DnsEntryKind.Plain)
             {
-                label = $"{endpoint!.Address}:{endpoint.Port}"; // the plain entry: dial it by number, a well-formed answer in any rcode is reachable
-                var started = Stopwatch.GetTimestamp();
-                try
+                labels[slot] = $"{endpoint!.Address}:{endpoint.Port}"; // the plain entry: dial it by number, a well-formed answer in any rcode is reachable
+                running.Add(ProbeAsync(slot, async () =>
                 {
+                    var started = Stopwatch.GetTimestamp();
                     bool ok = ctx.PlainProbeHandler is { } probe
-                        ? await probe(endpoint!, ct).ConfigureAwait(false)
-                        : await ProbePlainEntry(endpoint!, ct).ConfigureAwait(false);
+                        ? await probe(endpoint!, token).ConfigureAwait(false)
+                        : await ProbePlainEntry(endpoint!, token).ConfigureAwait(false);
                     var ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-                    if (ok)
-                    {
-                        answered.Add($"{label} answered in {ms:F0} ms (udp)");
-                    }
-                    else
-                    {
-                        failed.Add($"{label}: no DNS answer");
-                    }
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw; // the runner attributes its own timeouts/cancellations — do not mask them as a verdict
-                }
-                catch (Exception e)
-                {
-                    failed.Add($"{label}: {e.Message}");
-                }
-
+                    return ok
+                        ? (true, $"{labels[slot]} answered in {ms:F0} ms (udp)")
+                        : (false, $"{labels[slot]}: no DNS answer");
+                }));
                 continue;
             }
 
             var url = kind is null ? null : DohProviders.Resolve(entry);
             if (url is null)
             {
-                failed.Add($"{entry}: not a usable forwarder entry — set it again"); // stored text the grammar no longer accepts
+                labels[slot] = entry;
+                details[slot] = $"{entry}: not a usable forwarder entry — set it again"; // stored text the grammar no longer accepts
                 continue;
             }
 
-            label = url;
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/dns-json"));
-            var startedHttp = Stopwatch.GetTimestamp();
+            labels[slot] = url;
+            running.Add(ProbeAsync(slot, async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/dns-json"));
+                var started = Stopwatch.GetTimestamp();
+                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                var ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                return (true, $"{labels[slot]} answered HTTP {(int)response.StatusCode} in {ms:F0} ms"); // any answer counts — 4xx still proves TLS+HTTP got through
+            }));
+        }
+
+        // Fan-out (#139): every entry is dialled at once and the first answer is all the verdict bar needs. The runner's
+        // budget arrives as ct — when it trips, the probes observe it and their slots stay unresolved, composing as
+        // timeouts below instead of the runner's generic "timed out" masking who answered and who hung.
+        var allSettled = Task.WhenAll(running);
+        _ = await Task.WhenAny(firstAnswer.Task, allSettled).ConfigureAwait(false);
+        probes.Cancel(); // a Pass is reachable or nothing will answer: end the stragglers, leak no probe task past the check
+        await Task.WhenAny(allSettled, Task.Delay(SettleGrace)).ConfigureAwait(false); // a beat to observe it — never longer
+
+        async Task ProbeAsync(int slot, Func<Task<(bool Ok, string Detail)>> dial)
+        {
             try
             {
-                using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-                var ms = Stopwatch.GetElapsedTime(startedHttp).TotalMilliseconds;
-                answered.Add($"{label} answered HTTP {(int)response.StatusCode} in {ms:F0} ms");
+                var (ok, detail) = await dial().ConfigureAwait(false);
+                answeredSlot[slot] = ok;
+                details[slot] = detail;
+                if (ok)
+                {
+                    firstAnswer.TrySetResult();
+                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                throw;
+                // Cancelled — by the verdict-time cancellation or the check budget; the slot stays unresolved → "timed out"
             }
             catch (Exception e)
             {
-                failed.Add($"{label}: {e.Message}");
+                details[slot] = $"{labels[slot]}: {e.Message}";
+            }
+        }
+
+        var answered = new List<string>();
+        var failed = new List<string>();
+        for (var i = 0; i < entries.Count; i++)
+        {
+            var detail = details[i];
+            if (detail is null)
+            {
+                failed.Add($"{labels[i]}: timed out");
+            }
+            else if (answeredSlot[i])
+            {
+                answered.Add(detail);
+            }
+            else
+            {
+                failed.Add(detail);
             }
         }
 
