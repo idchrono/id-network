@@ -654,7 +654,7 @@ public sealed class DesktopApp
     // press, refreshed at every session start (the TUN interface and DoH pins materialize there), removed only by an
     // explicit Disconnect or a live switch of the effective target off the tunnel — NEVER by a session failure (a dead
     // tunnel with a standing desire must leave the block, not a physical route) and never by process death. Platforms
-    // without the seam (Android, CI fakes) skip every line silently.
+    // without the seam (the CI fakes) skip every line silently.
 
     private ILeakGuard? Guard => Engine.Platform as ILeakGuard;
     private Profile? _guardProfile; // what the current arm was dialed against — the session-refresh rebuilds its policy from it
@@ -678,7 +678,7 @@ public sealed class DesktopApp
 
     /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
     /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
-    /// guard-less hosts (Android, the CI fake): the check Skips rather than guessing.</summary>
+    /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
     public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy);
 
     /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between
