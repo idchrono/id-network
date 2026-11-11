@@ -4,7 +4,7 @@ title: Coordination server (CoordinationServer)
 description: 'VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (Overview · Logs · Access · Maintenance), the embedded exit node, SQLite logging/metrics and data-dir backups.'
 tags: [server, coordination, registry, backups, exit-node]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:30:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T04:30:00+05:00 }
 sources:
   - id: issue-120-four-tabs
     resource: https://github.com/idchrono/id-network/issues/120
@@ -162,6 +162,9 @@ sources:
   - id: storage
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: IdNet.Storage — SqliteLogStore / MetricsStore / HostSampleStore sharing <data>/idnet.db in WAL
+  - id: plan-125-layout-grid
+    resource: https://github.com/idchrono/id-network/issues/125
+    title: 'Web UIs: layout-grid alignment of the admin SPA — mesh URL + proxy-once rows as .rows-grid, #clients-page as a centered GridToolbar, tables on the shared td.row-actions track, every modal footer via kit ModalFooter (primary last, error first), raw-px rhythm sweep with an empty allow-list + rule pins'
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -223,7 +226,7 @@ tabs show an icon instead of a silent 404 on every open. Since
 [#66](https://github.com/idchrono/id-network/issues/66) every reusable part of them renders through
 [`@idnet/ui`](../../packages/ui/README.md) (atoms, forms, status, containers, overlays, shell, the LogConsole family and
 the `fmtBytes`/`fmtRate`/`relTime` helpers); `ui/src` keeps pages and page-level composition only, and the root
-Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 42 titles, every state under both
+Storybook (`npm run storybook`) exposes one `ui/<Name>` entry per primitive — 44 titles, every state under both
 themes. C# no longer substitutes templates:
 the join route serves its bytes verbatim for **any** token — dead links included, the page itself probes
 `GET /join/<token>/status` (non-consuming) and renders the reason instead of the old bare 404 (plan #81; the route
@@ -254,7 +257,7 @@ the stack is `aria-live`); the nav strip + compact ☰ menu CSS (#57, unified #6
 live there too. The entry imports `themes.css` → `ui.css` → `responsive.css` → `style.css` (the LogConsole family brings
 its own component-local sheet in through the components), and `style.css` is **page layout only** — since #66 there is
 no `button.wide` and no `.card .field` twin, and the surviving same-selector rules are the documented host
-margins/gaps (`.sparkline`, `.row-actions button`). The join-link QR stays a literal white square in both themes
+margins/gaps (`.sparkline`, `.row-actions button`). Plan [#125](https://github.com/idchrono/id-network/issues/125) added the width scale next to `--w-card`: `--w-field: 560px` caps a stacked form, and the inline-control clamp pair `--w-control-min: 220px` … `--w-control: 340px` bounds inline selects — together with the admin SPA riding the **layout-grid contract** (kit `RowsGrid`/`GridToolbar`/`ModalFooter`, the shared `td.row-actions` track, `--s1…--s6` as the only spacing rhythm, the raw-px rhythm sweep with an empty allow-list in `src/IdNet.Server/Web/ui/src/__tests__/layout-grid-sweep.test.tsx`; the full contract is written once in [desktop-client](../clients/desktop-client.md)). The join-link QR stays a literal white square in both themes
 so phones can scan it. The join and downloads pages import `themes.css` from their `.tsx` entries (#66 P7), so their
 inline sheets keep layout with **no palette** and both pages follow the OS into light; the public downloads index stays
 free of the kit components — no `ui.css`, no `table.rt` compact contract, its table keeping the roomy public-page shape

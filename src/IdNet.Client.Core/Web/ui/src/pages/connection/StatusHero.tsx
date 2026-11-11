@@ -171,17 +171,18 @@ export default function StatusHero({ onImport }: { onImport: () => void }) {
           <Button id="hero-run-diagnostics" variant="ghost" onClick={runDiagnostics}>Run diagnostics</Button>
         </div>
       )}
+      {/* plan #125 C2: text + action are separate grid cells (.hero-action-line) — the button keeps its right-edge slot whatever the decoded error is */}
       {fix && (
-        <p className="hero-line" id="hero-connect-error">
-          <span>{fix.decoded}</span>{" "}
+        <p className="hero-line hero-action-line" id="hero-connect-error">
+          <span>{fix.decoded}</span>
           <Button id="hero-import-cfg" variant="ghost" onClick={onImport}>
             Import config
           </Button>
         </p>
       )}
       {up && st.overlayIp && (
-        <p className="hero-line">
-          <span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b>{" "}
+        <p className="hero-line hero-action-line">
+          <span><span className="dim">overlay IP</span> <b id="hero-ip" className="mono">{st.overlayIp}</b></span>
           <CopyButton id="hero-ip-copy" className="small" text={st.overlayIp!} title="copy overlay IP">
             copy
           </CopyButton>

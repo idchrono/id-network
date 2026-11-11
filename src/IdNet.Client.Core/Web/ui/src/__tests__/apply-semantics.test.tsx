@@ -195,8 +195,8 @@ describe("in the app", () => {
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#save-dns")?.closest("section"))).toEqual(["next-connect"]); // DNS card
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
-    expect(badgesIn(c.querySelector("#route-mode")?.closest("label"))).toEqual(["next-connect"]); // Routing mode (plan route-mode-selector, was the Full tunnel box; a select in its label since plan route-mode-combobox)
-    expect(badgesIn(c.querySelector('label[for="transport-select"]'))).toEqual(["next-connect"]); // Transport (plan tcp-data-transport)
+    expect(badgesIn(c.querySelector("#route-mode")?.parentElement)).toEqual(["next-connect"]); // Routing mode — plan #125 C1: control + badge share the rows-grid .row-cell (was the wrapping label)
+    expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(c.querySelector("#observe-dns")?.closest("label"))).toEqual(["live"]); // observe-DNS
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
     expect(badgesIn(c.querySelector("#advertised-lans-card"))).toEqual(["re-register"]); // Advertised LANs

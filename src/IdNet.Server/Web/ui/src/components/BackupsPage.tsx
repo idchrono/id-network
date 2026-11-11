@@ -3,7 +3,7 @@
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
 import type { BackupsResponse, CreateBackupResult } from "../types";
-import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, ModalFooter, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { useAdmin } from "../store";
 
 // Plan #81 item 10: the form seeds once, on the first payload; a later store.backupsData refresh (backup SSE frame,
@@ -103,31 +103,8 @@ export default function BackupsPage() {
             <Field label="directory (optional)">
                 <Input placeholder="absolute path — default: a backups/ subdir of the data dir" value={form.directory} onChange={(e) => setForm({ ...form, directory: e.target.value })} />
             </Field>
-            <div className="btns">
-                <Button
-                    variant="primary"
-                    disabled={creating}
-                    title="snapshot the data dir now" // plan #103: the full credential-dump warning lives once, in the intro — a tooltip says only the action
-                    onClick={() => {
-                        setErr("");
-                        setCreating(true);
-                        void api<CreateBackupResult>("/api/backups", { method: "POST" }).then(
-                            (res) => {
-                                toast(`backup created: ${res.backup.fileName}`);
-                                void loadBackups();
-                            },
-                            (e: Error) => {
-                                setErr(e.message);
-                                // A 409 "a backup is already running" says a backup IS running — keep the button disabled
-                                // through it; the next running:false payload (a loadBackups() refresh, a completed SSE
-                                // frame) clears it. Any other failure may re-enable the button.
-                                if (!e.message.includes("already running")) setCreating(false);
-                            },
-                        );
-                    }}
-                >
-                    {creating ? "creating…" : "create now"}
-                </Button>
+            <ModalFooter error={errText}>
+                {/* plan #125 C5: primary LAST — save settings / discard read first, the create-now primary closes the row */}
                 <Button
                     variant="ghost"
                     disabled={saving}
@@ -163,8 +140,31 @@ export default function BackupsPage() {
                         discard
                     </Button>
                 )}
-                <p className="error">{errText}</p>
-            </div>
+                <Button
+                    variant="primary"
+                    disabled={creating}
+                    title="snapshot the data dir now" // plan #103: the full credential-dump warning lives once, in the intro — a tooltip says only the action
+                    onClick={() => {
+                        setErr("");
+                        setCreating(true);
+                        void api<CreateBackupResult>("/api/backups", { method: "POST" }).then(
+                            (res) => {
+                                toast(`backup created: ${res.backup.fileName}`);
+                                void loadBackups();
+                            },
+                            (e: Error) => {
+                                setErr(e.message);
+                                // A 409 "a backup is already running" says a backup IS running — keep the button disabled
+                                // through it; the next running:false payload (a loadBackups() refresh, a completed SSE
+                                // frame) clears it. Any other failure may re-enable the button.
+                                if (!e.message.includes("already running")) setCreating(false);
+                            },
+                        );
+                    }}
+                >
+                    {creating ? "creating…" : "create now"}
+                </Button>
+            </ModalFooter>
             <h3>archives</h3>
             {data.backups.length === 0 ? (
                 <EmptyState>{"nothing yet — use \"create now\"."}</EmptyState>

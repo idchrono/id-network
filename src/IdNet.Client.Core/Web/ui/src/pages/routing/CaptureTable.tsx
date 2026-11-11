@@ -3,7 +3,7 @@
 // poll. Its local UI state survives polls and page switches (the page stays mounted, just .hidden). A family/member whose
 // suggested pattern is already a rule in the working set carries a "ruled" badge; the sort choice lives in localStorage.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, Badge, Button, EmptyState, Hint, Input, Section, SectionHead, Select, SettingLine, Table, TableWrap, Td, Th, Tr, TrSection } from "@idnet/ui";
+import { ApplyBadge, Badge, Button, EmptyState, GridToolbar, Hint, Input, Section, SectionHead, Select, SettingLine, Table, TableWrap, Td, Th, Tr, TrSection } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
@@ -221,8 +221,9 @@ export default function CaptureTable() {
         <ApplyBadge kind="live" />
       </SettingLine>
 
-      <div className="capture-bar">
-        <Input id="capture-filter" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      {/* plan #125 C3: kit grid-toolbar — the filter fills the 1fr track, the selects/note/button keep their own max-content tracks */}
+      <GridToolbar className="capture-bar">
+        <Input id="capture-filter" className="gt-fill" aria-label="filter captured domains" placeholder="filter…" spellCheck="false" value={filter} onChange={(e) => setFilter(e.target.value)} />
         <Select id="capture-sort" aria-label="sort captured domains" title="sort families and their members" value={sort} onChange={(e) => pickSort(e.target.value as CaptureSort)}>
           <option value="last">last seen ↓</option>
           <option value="count">count ↓</option>
@@ -247,7 +248,7 @@ export default function CaptureTable() {
         >
           add selected to rules
         </Button>
-      </div>
+      </GridToolbar>
 
       <TableWrap>
         <Table

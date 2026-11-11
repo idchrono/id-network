@@ -14,7 +14,7 @@
 // and a state frame the picker follows never re-renders this card. With zero profiles (first run, plan state-to-action #72) the setting lines
 // and the head's import button stay hidden — the card is then just ProfilesTable's single #profiles-empty onboarding block.
 import { memo } from "react";
-import { ApplyBadge, Button, SectionHead, Select } from "@idnet/ui";
+import { ApplyBadge, Button, RowGrid, RowsGrid, RowSpan, SectionHead, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore, type Transport } from "../../store";
@@ -118,39 +118,47 @@ export default function ConnectionCard({ onImport }: { onImport: () => void }) {
             <summary>Advanced · applies at the next connect</summary>
             {/* plan route-mode-combobox (was plan route-mode-selector's radio group): one native select shaped like the Transport line;
                 both modes run on every host (plan full-tunnel-app-domain-rules: what a host cannot do inside Full tunnel is explained where
-                it is configured); #route-mode-desc spells out the stored mode — via aria-describedby */}
-            <label htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
-              Routing mode{" "}
-              <Select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
-                {ROUTE_MODES.map(({ mode, label }) => (
-                  <option key={mode} value={mode} title={MODE_WORDS[mode]}>
-                    {label}
-                  </option>
-                ))}
-              </Select>{" "}
-              <ApplyBadge kind="next-connect" />
-            </label>
-            <p id="route-mode-desc" className="dim hint">
-              {MODE_WORDS[s.routeMode]}
-            </p>
-            {s.pending && s.liveMode && (
-              <p id="route-mode-pending" className="dim hint">
-                this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
-                {s.next !== s.routeMode && " (unmatched traffic goes direct and no app uses the tunnel)"} applies at the next connect
-              </p>
-            )}
-            <label
-              htmlFor="transport-select"
-              className="conn-setting"
-              title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
-            >
-              Transport{" "}
-              <Select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
-                <option value="udp">UDP</option>
-                <option value="tcp">TCP</option>
-              </Select>{" "}
-              <ApplyBadge kind="next-connect" />
-            </label>
+                it is configured); #route-mode-desc spells out the stored mode — via aria-describedby.
+                plan #125 C1: the two lines became one rows-grid — label siblings with htmlFor, controls (+ ApplyBadges) in shared cells,
+                the hint lines RowSpans; every id (#route-mode, #route-mode-desc, #route-mode-pending, #transport-select) lives inside.
+                The wrapper keeps class conn-setting so the stacked-lines selector and the compact rules read it as before. */}
+            <RowsGrid className="conn-setting">
+              <RowGrid label="Routing mode" htmlFor="route-mode" className="conn-setting" title="machine-wide, stored in routing.json — applies at the next connect">
+                <Select id="route-mode" value={s.routeMode} aria-describedby={describedBy} onChange={(e) => void setRouteMode(e.target.value as RouteMode)}>
+                  {ROUTE_MODES.map(({ mode, label }) => (
+                    <option key={mode} value={mode} title={MODE_WORDS[mode]}>
+                      {label}
+                    </option>
+                  ))}
+                </Select>
+                <ApplyBadge kind="next-connect" />
+              </RowGrid>
+              <RowSpan>
+                <p id="route-mode-desc" className="dim hint">
+                  {MODE_WORDS[s.routeMode]}
+                </p>
+              </RowSpan>
+              {s.pending && s.liveMode && (
+                <RowSpan>
+                  <p id="route-mode-pending" className="dim hint">
+                    this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
+                    {s.next !== s.routeMode && " (unmatched traffic goes direct and no app uses the tunnel)"} applies at the next connect
+                  </p>
+                </RowSpan>
+              )}
+              <RowGrid
+                label="Transport"
+                htmlFor="transport-select"
+                className="conn-setting"
+                title="machine-wide, stored in routing.json — applies at the next connect. TCP sends all mesh traffic through the server over one TCP link: for networks where UDP is lossy or blocked (can be slower on generally lossy links)."
+              >
+                <Select id="transport-select" value={s.transport} onChange={(e) => void setTransport(e.target.value as Transport)}>
+                  <option value="udp">UDP</option>
+                  <option value="tcp">TCP</option>
+                </Select>
+                <ApplyBadge kind="next-connect" />
+              </RowGrid>
+            </RowsGrid>
           </details>
           {/* plan #74: the picker row itself moved to #connect-bar; its status/hint lines and the "how it works" Hint stay in the card */}
           <ExitNodeLine part="status" />

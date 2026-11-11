@@ -15,7 +15,7 @@
 // guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field — off-section rules ride along for validation but the server never matches them.
 import { useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
@@ -178,10 +178,11 @@ export default function ExitRulesEditor() {
         </EmptyState>
       )}
 
-      <div className="er-test">
+      {/* plan #125 C3: kit grid-toolbar — the test input fills its track, the mono result lines sit on auto tracks */}
+      <GridToolbar className="er-test">
         <Input
           id="exit-test-domain"
-          className="mono"
+          className="mono gt-fill"
           aria-label="test domain"
           placeholder="test a domain, e.g. www.youtube.com"
           spellCheck="false"
@@ -199,7 +200,7 @@ export default function ExitRulesEditor() {
             candidates: {test.match.candidates.map((c) => gatewayLabel(c, gateways)).join(", ")}
           </span>
         )}
-      </div>
+      </GridToolbar>
     </>
   );
 }

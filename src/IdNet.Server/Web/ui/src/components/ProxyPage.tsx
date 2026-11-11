@@ -16,7 +16,7 @@
 // Plan #103 finished that sweep on the intro: the stale "on the server's mesh IP" fragment (#84 moved the fact) and the
 // Basic-auth half-sentence (#220's line owns it) are gone — one sentence, one owner.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Checkbox, EmptyState, Field, Input, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
+import {Badge, Button, Card, Checkbox, EmptyState, Field, Input, ModalFooter, Section, SectionHead, Text} from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
 import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
@@ -241,14 +241,16 @@ export default function ProxyPage() {
                 // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
                 <Section inset id="proxy-once">
                     <SectionHead title="new credentials — shown once" />
-                    <div className="mesh-url-row">
-                        <span className="mono" id="proxy-once-url">{once}</span>
-                        <Button variant="ghost" onClick={() => void navigator.clipboard.writeText(once).then(() => toast("connection string copied"))}>
-                            copy
-                        </Button>
-                        <Button variant="ghost" onClick={() => setOnce(null)}>
-                            dismiss
-                        </Button>
+                    <div className="mesh-url-row rows-grid">
+                        <span className="mono row-label" id="proxy-once-url">{once}</span>
+                        <div className="row-cell">
+                            <Button variant="ghost" onClick={() => void navigator.clipboard.writeText(once).then(() => toast("connection string copied"))}>
+                                copy
+                            </Button>
+                            <Button variant="ghost" onClick={() => setOnce(null)}>
+                                dismiss
+                            </Button>
+                        </div>
                     </div>
                     <p className="dim">{"The server keeps only a hash — this string cannot be shown again."}</p>
                 </Section>
@@ -329,12 +331,11 @@ export default function ProxyPage() {
                     )}
                 </div>
             )}
-            <div className="btns">
+            <ModalFooter error={errText}>
                 <Button variant="primary" id="proxy-save" disabled={saving} onClick={save}>
                     {saving ? "saving…" : "save"}
                 </Button>
-                <p className="error">{errText}</p>
-            </div>
+            </ModalFooter>
         </Card>
     );
 }

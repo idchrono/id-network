@@ -1,6 +1,7 @@
 import type { Decorator, Preview } from "@storybook/react-vite";
 import "@idnet/ui/themes.css"; // the token home renders every story themed (dark default, light via OS or data-theme)
 import "@idnet/ui/ui.css"; // the shared component rules the ui/* stories exercise
+import "@idnet/ui/responsive.css"; // the zone contract too (plan #125): stories can be resized below 600 px and show the compact collapse
 
 // Stylesheet order in Storybook mirrors the apps' entries: @idnet/ui/themes.css → @idnet/ui/ui.css →
 // each app's own stylesheet. Today's stories are @idnet/ui primitives, so the two imports above are

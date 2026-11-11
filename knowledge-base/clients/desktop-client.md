@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-11T04:30:00+05:00 }
 sources:
   - id: plan-dl-bridge
     resource: https://github.com/idchrono/id-network/issues/99
@@ -291,6 +291,18 @@ sources:
   - id: leak-guard-123
     resource: https://github.com/idchrono/id-network/issues/123
     title: 'Leak guard: OS-firewall internet block while the tunnel is the intended path (desktop) — arm at Connect press, release only on Disconnect, LAN and INPUT untouched; Linux chain+fwmark, macOS pf block+tables, Windows policy flip+exe rules; /api/state leakGuard + hero wording; leak-guard doctor layer first'
+  - id: plan-125-layout-grid
+    resource: https://github.com/idchrono/id-network/issues/125
+    title: 'Web UIs: audit and align both apps to a layout grid — raw-px rhythm tokenized to --s1…--s6 with both sweep allow-lists empty, kit RowsGrid/GridToolbar/ModalFooter primitives + shared td.row-actions track, --w-field/--w-control-min/--w-control width scale, centered .net-head, markup sweep + rule pins'
+  - id: rows-grid-kit
+    resource: packages/ui/src/components/RowsGrid.tsx
+    title: kit RowsGrid/RowGrid/RowSpan — the .rows-grid label/control row (row-label + row-cell, row-span full lines), story ui/RowsGrid
+  - id: grid-toolbar-kit
+    resource: packages/ui/src/components/GridToolbar.tsx
+    title: kit GridToolbar — the .grid-toolbar control-row (one .gt-fill stretch cell, gt-center count rows), story ui/GridToolbar
+  - id: layout-grid-sweep
+    resource: src/IdNet.Client.Core/Web/ui/src/__tests__/layout-grid-sweep.test.tsx
+    title: 'the raw-px rhythm sweep (empty allow-list both apps) + rendered-screen markup walk + kit rule pins — server twin src/IdNet.Server/Web/ui/src/__tests__/layout-grid-sweep.test.tsx'
 ---
 
 # Linux desktop client (`idnet-client-linux`) — architecture
@@ -523,7 +535,7 @@ visible word), the section add buttons say **"+ add rule"** / **"+ add app"** (n
   flat with the `neutral|accent|warn|err` tones, `ApplyBadge`, `Dot` + `ConnState` CSS discs, `StatTile`),
   **containers** (`Card` — with the `page` variant and `element="form"`, `Section`/`Section.inset`, `SectionHead`, and
   the table family `Table`/`Th`/`Tr`/`Td`/`TrSection`, which **emit the compact-card contract themselves** —
-  `class="rt"`, the ARIA roles and `td[data-label]` — so no app file writes those attributes by hand), **overlays**
+  `class="rt"`, the ARIA roles and `td[data-label]` — so no app file writes those attributes by hand), plus — since plan [#125](https://github.com/idchrono/id-network/issues/125) — **`RowsGrid`/`RowGrid`/`RowSpan`** and **`GridToolbar`** (the layout grid, see its contract below), **overlays**
   (the canonical `Modal` with the client's a11y set, `ConfirmProvider` + `useConfirm`, `Toasts` + `useToasts`,
   `Overlay`, `Banner`) and **shell** (`AppHeader`, `TokenGate`) — plus `NavBar`, `Button`/`Input`/`Field` and
   `Sparkline`, which both apps' own rate and history charts now render through (#66 P3; the client's store-bound
@@ -543,11 +555,12 @@ visible word), the section add buttons say **"+ add rule"** / **"+ add app"** (n
   margins/gaps (`.sparkline`, `.row-actions button`). `@shared` (`src/IdNet.WebShared`) is **gone**: its folder, its
   Vite/tsconfig alias and its wiring test were deleted when the LogConsole family moved into the kit (#66 P6). One
   **local Storybook** renders the kit at the repo root (`npm run storybook`, :6006) with **exactly one `ui/<Name>` entry
-  per primitive — 42 titles**, every state checked under both toolbar themes, no Client/Server twin entries — not
+  per primitive — 44 titles**, every state checked under both toolbar themes, no Client/Server twin entries — not
   published, no CI. The rule that keeps it that way (and the migration recipe) is in `packages/ui/README.md`: one
   primitive renders one look, a difference is a variant in `ui.css` or it does not exist, app-side geometry overrides of
   a kit component are forbidden, and the shared class hooks (`btns`, `rt`, `btn-label`, `data-label`, `.chips`/`.chip`,
   `#modal`/`#modal-card`, `#confirm-*`) rename only together with `responsive.css` and both sweep tests.
+- **Layout-grid contract — one rhythm, one row grid, one footer (plan [#125](https://github.com/idchrono/id-network/issues/125)).** Both apps were audited control-by-control and every labelled row, control toolbar, table action column and modal footer now rides a kit contract. **Rhythm:** the only spacing is the type scale's sibling `--s1…--s6` (4/8/12/16/20/24 px) — each app's `__tests__/layout-grid-sweep.test.tsx` fails on any raw-px `margin`/`padding`/`gap` in `ui.css`/`responsive.css`/app `style.css` unless the value is `calc()`-documented; the audit's ~93 raw values are tokenized and **both allow-lists are empty** (the array stays so a future one-off is a named, reviewable entry), and the rules the migration rests on are pinned by text (jsdom has no layout). **Width scale** (`themes.css`): `--w-field: 560px` caps a stacked form, `--w-control-min: 220px` … `--w-control: 340px` bound an inline control via the kit `width: clamp(min, 100%, max)` rule — form-context controls (inside `.field`, a `.check` line) escape it, and the grid tracks it sat in were tightened to `minmax(0, 1fr)` so the clamp resolves against the track, not the viewport. **Labelled rows:** the kit `RowsGrid`/`RowGrid`/`RowSpan` render `.rows-grid` — a `max-content minmax(0, 1fr)` label/control pair (cells `row-label`/`row-cell`, `row-span` for full-width notes) collapsing to stacked lines in the compact zone; a raw `<label>`+control pairing OUTSIDE a contract wrapper (`.rows-grid`, kit `.field`/`.check`, `.grid-toolbar`, or the compact connect bar's `.conn-setting` line) is a sweep failure — the client sweep walks the rendered Connection/Routing/Firewall screens for exactly this. **Control toolbars** (a filter + fixed controls, a count + pager): kit `GridToolbar` — one stretching cell marked `.gt-fill` on the single 1fr track, every fixed control its own `max-content` cell, `.gt-center` for centered count rows — so a longer input value or wider option never drags the neighbours (the drift class). **Table action columns:** `td.row-actions` is the kit's right-anchored `grid-auto-flow: column; grid-auto-columns: max-content` track — buttons AND row-level `<a>`s direct cells, no per-app spacing; compact converts it to the card action bar. **Modal footers:** kit `ModalFooter` renders the `.btns` contract — the PRIMARY action is the last button, the error `<p>` (props `error`/`errorId`, paired with `aria-describedby` on the action that owns it) is pinned to the row's left via `order: -1` though it is written last — enforced across the proxy/security/backups/downloads/add-device/rename footers. `.net-head` centers (`align-items: center`, not baseline) so bordered button boxes share the title's line. The server twin of the sweep pins the same rule texts plus the `MeshStatusView` URL row and the `#clients-page` toolbar markup.
 - **Nav strips (`NavBar`, #57 + #60).** One dumb presentational component, `App.tsx` rendering the single
   `<NavBar items={NAV} … menu menuInto={headerEl}>` whose canonical strip is
   `nav.tab-bar > button.tab[.active][aria-current=page]` (the old `nav#navbar` markup and the `TabBar` vocabulary props

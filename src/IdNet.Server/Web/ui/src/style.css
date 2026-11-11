@@ -9,7 +9,7 @@
 /* ---- layout ---- */
 /* minmax(0, …), not 1fr (= minmax(auto, 1fr)): the track must never grow to a card's min-content — nowrap log lines or a wide table
    would widen the whole page at every width; they scroll inside their own .log-console-list / .table-wrap instead (task 08 scan) */
-main { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 18px; align-items: start; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s5); padding: var(--s5); align-items: start; }
 
 section { min-width: 0; }
 .net-head .dim { font-family: var(--mono); font-size: 12px; }
@@ -20,40 +20,40 @@ section { min-width: 0; }
 tr.revoked td { opacity: .5; }
 tr.revoked td.name { text-decoration: line-through; }
 .row-actions button { font-size: 12px; }
-#clients-empty { font-size: 13px; padding: 18px; text-align: center; }
+#clients-empty { font-size: 13px; padding: var(--s5); text-align: center; }
 /* plan #84 task 01: the expandable row detail — the exit-traffic/created fields that left the column set read as a
    full-width line under their device row (the compact zone already makes the spanning cell its own card line). */
 #clients tr.client-detail td { white-space: normal; padding-top: 0; }
-#clients tr.client-detail .detail-field { margin-right: 20px; }
+#clients tr.client-detail .detail-field { margin-right: var(--s5); }
 /* #106: the page-size line under the clients table — count + "show more", centred below the cards/table */
-#clients-page { display: flex; align-items: center; justify-content: center; gap: 10px; font-size: 13px; margin: 4px 0 0; }
+#clients-page { font-size: 13px; margin: var(--s1) 0 0; } /* plan #125 C3: the row is the kit centered grid-toolbar; only its type + rhythm stay here (tokens) */
 
 /* ---- mesh access card (plan server-mesh-web-ui task 04) — compact panel under the clients table ----
    Plan #66 P4: the .mesh-card chrome retired with the markup — the panel is the kit Section (page/inset) and its
    head the kit SectionHead (ui.css P4 zone). Only the flow gap under the clients card stays app-side. ---- */
-#mesh-access { margin-top: 18px; }
-.mesh-url-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.mesh-url-row button { font-size: 12px; padding: 3px 10px; }
+#mesh-access { margin-top: var(--s4); } /* plan #125 C6: off-scale 18 px → the 16 px token */
+/* plan #125 C2: the mesh URL rows are kit .rows-grid label/control groups (the flex row + its 10 px gap retire) */
+.mesh-url-row button { font-size: 12px; padding: var(--s1) var(--s2); } /* the copy/dismiss keep the compact box, on the spacing scale */
 
 /* ---- dashboard tab (plan sqlite-storage-and-server-dashboard task 10) — host stat cards + inline-SVG sparklines ----
    The cards are kit StatTiles since plan #66 P3 (decision 7): the .dash-card/.dash-val rules retired, the tile's
    .stat.stacked look (ui.css) took them, and Sparkline passes its accent stroke inline — the local polyline rule went. */
-.dash-grid { display: flex; flex-wrap: wrap; gap: 12px; }
-.dash-detail { margin: 2px 0 0; font-size: 12px; } /* StatTile's detail line (the old .dash-card p twin) */
+.dash-grid { display: flex; flex-wrap: wrap; gap: var(--s3); } /* plan #125 C6: 12 px is exactly --s3 */
+.dash-detail { margin: var(--s1) 0 0; font-size: 12px; } /* StatTile's detail line (the old .dash-card p twin) */
 .dash-grid .stat { flex: 1 1 190px; min-width: 190px; } /* the card row's sizing stays app-side — the kit tile is layout-agnostic */
-.sparkline { margin-top: 6px; } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry) */
-.dash-traffic-head { margin-top: 18px; } /* plan #84 task 07: the traffic section moved from .dashboard to Devices — the class alone addresses it in both places */
-.dash-range { gap: 6px; align-self: center; } /* app-side extras on the kit ChipGroup's .chips (plan #66 P1): wider gap, centred in .net-head */
-#traffic-empty { font-size: 13px; padding: 18px; text-align: center; }
+.sparkline { margin-top: var(--s2); } /* host-side margin over @idnet/ui's ui.css .sparkline (kept per plan: app-side sparkline geometry) */
+.dash-traffic-head { margin-top: var(--s4); } /* plan #125 C6: 18 → 16 px token (the sibling head matches #mesh-access) */ /* plan #84 task 07: the traffic section moved from .dashboard to Devices — the class alone addresses it in both places */
+.dash-range { gap: var(--s2); align-self: center; } /* app-side extras on the kit ChipGroup's .chips (plan #66 P1): wider gap, centred in .net-head */
+#traffic-empty { font-size: 13px; padding: var(--s5); text-align: center; }
 .dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
 /* the <tfoot> sum of all device rows: bold like the device names, set off from them by a heavier rule */
 #traffic tr.dash-total td { font-weight: 600; border-top: 2px solid var(--line); }
 
 /* Plan #66 P3: the .gw/.tcp/.latest colour went with kit Badge (tone="accent" / neutral); the modifier
    classes stay app-side through Badge's className carrying only the spacing these rows keep. */
-.badge.gw { margin-left: 8px; }
-.badge.tcp { margin-left: 8px; }
-.badge.latest { margin-left: 6px; }
+.badge.gw { margin-left: var(--s2); }
+.badge.tcp { margin-left: var(--s2); }
+.badge.latest { margin-left: var(--s2); }
 
 /* downloads tab (plan #81 task 09): per-artifact-row release-version line. Desktop reads the version from the rowSpan
    version cell, so this stays hidden; the shared card-table zone drops that span in compact cards, so the line shows
@@ -67,9 +67,9 @@ tr.revoked td.name { text-decoration: line-through; }
    the same box/focus as in the client SPA, with the accepted 340 px clamp (task 05's early merge). */
 
 /* the join-link QR: a literal white square in both themes (not a token) — phones scan it straight off the screen */
-.qr-wrap { display: flex; justify-content: center; margin: 14px 0 4px; }
+.qr-wrap { display: flex; justify-content: center; margin: var(--s4) 0 var(--s1); }
 canvas.qr {
-  background: #fff; border-radius: 8px; padding: 8px;
+  background: #fff; border-radius: 8px; padding: var(--s2);
   width: 216px; height: 216px; image-rendering: pixelated;
 }
 
@@ -96,7 +96,7 @@ canvas.qr {
    The card conversion itself is the kit's (.wide mirror, responsive.css) and starts below 840, so this grid moves with it;
    minmax(0, 1fr) lets a long label ("regenerate join link") wrap inside its cell instead of stretching the card. */
 @media (max-width: 839.98px) {
-  #clients td.row-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #clients td.row-actions { display: grid; grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); } /* plan #125 C4: the kit action grid turns auto-flow column — under the card grid row-fill is what plan #106 meant */
 }
 
 /* Touch sizing (plan mobile-responsive-web-ui) had its server half in the deleted `#logs-level` block — that id rule's

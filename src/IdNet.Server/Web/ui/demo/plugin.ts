@@ -120,6 +120,10 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             return [200, s.address];
         case "GET server/mesh":
             return [200, s.mesh];
+        // plan #125 task 12: the Overview screenshot pass needs the dashboard page to render (the mesh card rides it,
+        // plan #120 merged them). A minimal healthy payload — no host samples yet, empty traffic table.
+        case "GET dashboard":
+            return [200, { generatedAtUtc: new Date().toISOString(), traffic: { currentMonth: "2026-11", previousMonth: "2026-10", rows: [] } }];
         case "GET backups":
             return [200, s.backups];
         case "POST backups": {

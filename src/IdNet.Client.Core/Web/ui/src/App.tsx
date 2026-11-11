@@ -19,7 +19,7 @@ import DiagnosticsPage from "./pages/DiagnosticsPage";
 import LogsPage from "./pages/LogsPage";
 import UnsavedDot, { DnsUnsavedDot } from "./components/UnsavedDot";
 import UpdateBadge from "./components/UpdateBadge";
-import { AppHeader, Banner, Button, ConfirmProvider, NavBar, Overlay, Toasts, TokenGate, copyText as copyToClipboard, useToasts, type NavBarItem } from "@idnet/ui";
+import { AppHeader, Banner, Button, ConfirmProvider, copyText as copyToClipboard, ModalFooter, NavBar, Overlay, Toasts, TokenGate, type NavBarItem, useToasts } from "@idnet/ui";
 import { runReconnect } from "./reconnect";
 import { isNativeMode, openEventStream } from "./transport";
 import { StoreContext, TOKEN_KEY, createStore, initStore, pageFromHash, pageHash, reducer, routingSubFromHash, shallowEqual, useStore, useStoreOf, type RoutingSettings } from "./store";
@@ -712,11 +712,11 @@ function RestartOverlayBody({ version }: { version: string }) {
       {stale ? (
         <>
           <p>still restarting — reload the page if this persists</p>
-          <div className="btns">
+          <ModalFooter>
             <Button id="restart-dismiss" variant="ghost" onClick={() => d({ type: "restart-dismiss" })}>
               dismiss
             </Button>
-          </div>
+          </ModalFooter>
         </>
       ) : (
         <p>restarting into v{version}…</p>

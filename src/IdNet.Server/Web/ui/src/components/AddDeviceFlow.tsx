@@ -97,11 +97,11 @@ export function AddDeviceCard() {
                     {/* plan #82 task 02: no onClick — OK is the form's submit button (default type=submit inside
                         a <form>), one path through onSubmit; disabled while saving it blocks the click AND the
                         native Enter submission, and onOk's saving flag stays the belt behind both. */}
-                    <Button variant="primary" disabled={saving}>
-                        {saving ? "creating…" : "OK"}
-                    </Button>
                     <Button type="button" variant="ghost" onClick={closeModal}>
                         cancel
+                    </Button>
+                    <Button variant="primary" disabled={saving}>
+                        {saving ? "creating…" : "OK"}
                     </Button>
                 </ModalFooter>
             </form>
@@ -220,16 +220,17 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
             <ModalFooter>
                 {/* app.js:438-441's copy button on the kit CopyButton (see CopyLinkProps above for why its click is passed through the spread) */}
                 <CopyButton {...copyBtn}>copy link</CopyButton>
+                <Button variant="ghost" onClick={guardedClose}>
+                    close
+                </Button>
                 {countdown.expired && resp.client?.clientId != null && (
                     // plan #82 task 02: the expired link's real CTA — the dead hint above, this button beside copy.
                     // A live card keeps its buttons untouched; the close gate on a live link still guards the only copy.
+                    // plan #125 C5: the primary regenerate closes the row (last).
                     <Button variant="primary" title="regenerate this device's join link — the old link stops working" onClick={() => void regenerate()}>
                         regenerate join link
                     </Button>
                 )}
-                <Button variant="ghost" onClick={guardedClose}>
-                    close
-                </Button>
             </ModalFooter>
         </Modal>
     );

@@ -3,7 +3,7 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, ModalFooter, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { getDownloadsSource, putDownloadsSource } from "../api";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
@@ -104,18 +104,18 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
                         : "plain http: the manifest and the artifacts travel unencrypted, so clients could install binaries an attacker swapped on the way — prefer an https address."}
                 </p>
             )}
-            <div className="btns">
+            {/* plan #125 C5: ModalFooter contract — primary save LAST, error through the prop (its id kept) */}
+            <ModalFooter error={errText} errorId="dl-source-error">
                 <Button variant="ghost" disabled={off} onClick={() => setUrl(`${window.location.origin}/downloads/`)}>
                     use this page's address
-                </Button>
-                <Button variant="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
-                    save
                 </Button>
                 <Button variant="ghost" disabled={off} onClick={() => put(null, "update source cleared")}>
                     clear
                 </Button>
-                <p className="error" id="dl-source-error">{errText}</p>
-            </div>
+                <Button variant="primary" disabled={off} onClick={() => put(url.trim() || null, url.trim() ? "update source saved" : "update source cleared")}>
+                    save
+                </Button>
+            </ModalFooter>
         </div>
     );
 }
@@ -255,7 +255,7 @@ function UploadSection() {
                 </div>
             )}
             {/* app.js:677 btns order — publish, err */}
-            <div className="btns">
+            <ModalFooter error={errText}>
                 <Button
                     variant="primary" // :617-618 disabled until a valid pick; one run in flight (:653)
                     disabled={review === null || running}
@@ -305,8 +305,7 @@ function UploadSection() {
                 >
                     upload &amp; publish {/* app.js:617 label */}
                 </Button>
-                <p className="error">{errText}</p>
-            </div>
+            </ModalFooter>
         </div>
     );
 }
