@@ -24,6 +24,14 @@ public sealed class PublishRejectedException(string message) : ArgumentException
 public sealed class VersionAlreadyPublishedException(string version)
     : InvalidOperationException($"version {version} is already published");
 
+/// <summary>409-style: a publish whose stamp is older than the newest published version dir (plan #132) — retention replaces only what a NEWER publish carries, so an old stamp would walk newest-first under a newer dir's claims and could never keep its own bytes.</summary>
+public sealed class VersionOlderThanPublishedException(string version, string newestPublished)
+    : InvalidOperationException($"version {version} is older than the newest published release {newestPublished}");
+
+/// <summary>409-style: every staged artifact is byte-identical (SHA-256) to the retained latest artifact of its platform (plan #132) — publishing would mint a fresh stamp without changing one byte and re-offer the same builds, so it is nothing changed → no publish.</summary>
+public sealed class NothingChangedToPublishException()
+    : InvalidOperationException("staged artifacts are identical to the published ones — nothing to publish");
+
 /// <summary>404-style: no such version dir on disk (plan release-upload-web-ui).</summary>
 public sealed class ReleaseNotFoundException(string version)
     : KeyNotFoundException($"version {version} is not published");
@@ -47,8 +55,9 @@ public sealed class PublishStorageException(string message, Exception inner) : I
 /// The release-publishing kernel (plan release-upload-web-ui, Approach 1): what <c>deploy-server.sh publish_clients</c>
 /// does with rsync + jq + a bash prune, done in-process from an admin upload. Staging (<see cref="Stage"/>) streams an
 /// artifact into <c>&lt;dl-dir&gt;/.staging-&lt;version&gt;/&lt;name&gt;</c> computing SHA-256 on the fly; <see cref="Publish"/>
-/// moves the staging dir atomically into <c>&lt;dl-dir&gt;/&lt;version&gt;/</c>, prunes the version dirs to the newest 3
-/// (never the fresh one), and rewrites the root <c>manifest.json</c> 1:1 with the script's jq merge. <see cref="Delete"/>
+/// moves the staging dir atomically into <c>&lt;dl-dir&gt;/&lt;version&gt;/</c>, retains one latest copy per platform across
+/// the version dirs (plan #132 — a publish replaces, platform by platform, every older copy it carries), and rewrites the
+/// root <c>manifest.json</c> merged with the trimmed older entries. <see cref="Delete"/>
 /// is the rollback: drop the dir and the manifest entry, leaving <c>latest</c> for the catalog's fallback to re-announce.
 /// </summary>
 /// <remarks>Deliberately free of ASP.NET so tests drive it directly from a temp dir (the <see cref="DownloadsCatalog"/>
@@ -79,9 +88,8 @@ public class ReleasePublisher
 
     private static readonly Regex ReleaseStampPattern = new(@"^\d{4}\.\d{2}\.\d{2}\.\d{6}$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private const string StagingPrefix = ".staging-"; // a staging dir lives INSIDE the dl dir (so Directory.Move stays same-filesystem) and the prefix keeps it out of the version-dir scans (the catalog checks manifest names; pruning only counts release stamps)
+    private const string StagingPrefix = ".staging-"; // a staging dir lives INSIDE the dl dir (so Directory.Move stays same-filesystem) and the prefix keeps it out of the version-dir scans (the catalog checks manifest names; retention only counts release stamps)
     private const string ManifestFileName = "manifest.json";
-    private const int KeepVersions = 3; // the rollback window, same as prune_sh's `tail -n +4`
     private const int StreamBufferSize = 81920;
 
     /// <summary>The interrupted-upload debris window (plan #83 item 7): one artifact upload is a single streamed PUT, so a <c>.staging-*</c> dir untouched for longer than this at construction can only be debris — the upload that made it died with the old process (its in-memory integrity table with it). Pruned on startup; anything fresher may still be streaming.</summary>
@@ -168,10 +176,12 @@ public class ReleasePublisher
 
     // ---- publish -------------------------------------------------------------------------
 
-    /// <summary>Finalize a staged release (single-flight): move <c>.staging-&lt;version&gt;/</c> atomically into <c>&lt;dl-dir&gt;/&lt;version&gt;/</c>, prune the version dirs to the newest 3 by ordinal stamp sort (never the fresh one — the <c>prune_sh</c> port), then rewrite the root manifest 1:1 with the script's jq merge: this release's entry (staged sha256/size + platform mapping) PLUS retained older entries whose dirs survived pruning, <c>latest</c> = the published version, sorted newest-first, written atomically (temp + <c>File.Move(overwrite)</c>). When <paramref name="expectedManifestJson"/> is the staged folder's own manifest.json, every staged artifact is cross-checked against it BEFORE the move; any mismatch aborts with nothing on disk touched and the staging cleaned.</summary>
+    /// <summary>Finalize a staged release (single-flight): move <c>.staging-&lt;version&gt;/</c> atomically into <c>&lt;dl-dir&gt;/&lt;version&gt;/</c>, retain one latest copy per platform across the version dirs (plan #132 — older copies of every artifact this publish carries are deleted, emptied dirs removed), then rewrite the root manifest: this release's entry (staged sha256/size + platform mapping) PLUS retained older entries trimmed to their surviving artifacts (entries that lost all of them drop), <c>latest</c> = the published version, sorted newest-first, written atomically (temp + <c>File.Move(overwrite)</c>). When <paramref name="expectedManifestJson"/> is the staged folder's own manifest.json, every staged artifact is cross-checked against it BEFORE the move; any mismatch aborts with nothing on disk touched and the staging cleaned.</summary>
     /// <returns>The merged manifest as written (the endpoints surface its entry for the published version as the artifact table).</returns>
     /// <exception cref="PublishRejectedException">bad stamp, nothing staged, unreadable expected manifest, or a cross-check mismatch (the message names the offending artifact).</exception>
     /// <exception cref="VersionAlreadyPublishedException">the version is already on disk — re-publishing is rejected, the endpoints map to 409.</exception>
+    /// <exception cref="VersionOlderThanPublishedException">the stamp is older than the newest published dir — 409 (plan #132), the staging stays for a retry under a fresh stamp.</exception>
+    /// <exception cref="NothingChangedToPublishException">every staged artifact equals the retained latest of its platform (SHA-256) — 409, nothing to publish (plan #132).</exception>
     /// <exception cref="PublishInProgressException">another publish holds the gate — 409.</exception>
     /// <exception cref="PublishStorageException">a disk failure during the move or the manifest rewrite; the staging dir is left in place so the upload can be retried once the cause is fixed.</exception>
     public DownloadsManifest Publish(string version, string? expectedManifestJson = null)
@@ -202,10 +212,23 @@ public class ReleasePublisher
             throw new VersionAlreadyPublishedException(version); // BEFORE the staged-table check: a successful publish clears the table, so "re-publish" always looks like "nothing staged" — it must 409, not 400
         }
 
+        // Stale stamps are rejected before anything else (plan #132): the newest stamp on disk anchors the retention walk, and a publish that sorts older could never retain its own bytes.
+        var newestPublished = VersionDirsOnDisk().Max(StringComparer.Ordinal);
+        if (newestPublished is not null && string.CompareOrdinal(version, newestPublished) < 0)
+        {
+            throw new VersionOlderThanPublishedException(version, newestPublished);
+        }
+
         var staged = TakeStagedSnapshot(version);
         if (staged is null || staged.Count == 0)
         {
             throw new PublishRejectedException($"nothing staged for version {version}");
+        }
+
+        // Nothing changed → no publish (plan #132): identical bytes against the retained per-platform latest mint a stamp and re-offer the same builds for no reason. The staging stays in place like the other pre-move rejects.
+        if (NothingChanged(staged))
+        {
+            throw new NothingChangedToPublishException();
         }
 
         // Cross-check BEFORE any move: an abort here leaves <dl-dir> exactly as it was — staging is cleaned so the stray bytes cannot linger either.
@@ -231,7 +254,7 @@ public class ReleasePublisher
             throw StorageFailure(e, $"could not move staged release {version} into place");
         }
 
-        var retained = Prune(version);
+        var retained = RetainPerPlatform();
         var merged = WriteMergedManifest(version, staged, retained);
 
         lock (_stageGate)
@@ -281,6 +304,24 @@ public class ReleasePublisher
                 throw new PublishRejectedException($"staged artifact '{name}' is not in the expected manifest");
             }
         }
+    }
+
+    /// <summary>The nothing-changed gate (plan #132): true when every staged artifact's SHA-256 equals the currently retained latest artifact of its platform AND every staged platform already has one. The retained view is the pre-publish one — root manifest cross-checked against disk, same resolution as <see cref="DownloadsCatalog"/> (newest surviving release first, first artifact per platform wins). A manifest hash is only comparable to the bytes it describes, so this is also the moment the staged hashes (computed on the fly at Stage) are worth trusting. The first-ever publish can never trigger it.</summary>
+    private bool NothingChanged(Dictionary<string, StagedArtifact> staged)
+    {
+        var retained = new Dictionary<string, string>(StringComparer.Ordinal); // platform key -> lowercase hex sha256
+        foreach (var entry in DownloadsCatalog.Load(_downloadsDir).Versions) // already newest-first, disk cross-checked, names validated
+        {
+            foreach (var a in entry.Artifacts)
+            {
+                retained.TryAdd(a.Platform, a.Sha256);
+            }
+        }
+
+        return retained.Count > 0
+            && staged.All(kv => PlatformOf(kv.Key) is { } platform
+                && retained.TryGetValue(platform, out var sha)
+                && string.Equals(sha, kv.Value.Sha256, StringComparison.OrdinalIgnoreCase));
     }
 
     // ---- delete --------------------------------------------------------------------------
@@ -415,24 +456,53 @@ public class ReleasePublisher
 
     // ---- manifest merge (the deploy-server.sh jq port) -------------------------------------
 
-    /// <summary>Port of prune_sh: drop version dirs beyond the newest 3 by ordinal stamp sort, NEVER the freshly published one. A fresh stamp that is not among the newest 3 by name (re-deploy of an old stamp) still survives, exactly like the script. Returns the surviving version dir names.</summary>
-    private List<string> Prune(string keep)
+    /// <summary>Per-platform retention (plan #132, replaces the keep-newest-3 dirs prune): stamps sort chronologically, so a newest→oldest walk with first-claim on every whitelisted artifact file name IS the one-latest-copy-per-platform rule — the newest dir carrying a name keeps it, older copies of that name are deleted, and a version dir left without files is removed. Names outside the whitelist (release evidence, strays) are never named for deletion; they keep their dir alive, and the merged manifest drops whatever entries lose all their artifacts anyway. The freshly published dir always sorts newest once stale stamps are rejected before the move (plan #132), so a publish never loses its own bytes.</summary>
+    /// <returns>The surviving version dir names.</returns>
+    private List<string> RetainPerPlatform()
     {
-        var sorted = VersionDirsOnDisk().OrderByDescending(v => v, StringComparer.Ordinal).ToList();
-        for (var i = KeepVersions; i < sorted.Count; i++)
+        var claimed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var version in VersionDirsOnDisk().OrderByDescending(v => v, StringComparer.Ordinal))
         {
-            if (sorted[i] == keep)
+            var dir = Path.Combine(_downloadsDir, version);
+            foreach (var name in ArtifactNames)
             {
-                continue;
+                var path = Path.Combine(dir, name);
+                if (!File.Exists(path))
+                {
+                    continue; // this dir carries no copy of that platform — nothing to claim or delete
+                }
+
+                if (claimed.Add(name))
+                {
+                    continue; // the newest claimant of this artifact name — the copy clients get
+                }
+
+                TryDeleteFile(path); // superseded by the newer dir that claimed this platform
             }
 
-            TryDeleteDir(Path.Combine(_downloadsDir, sorted[i]));
+            if (!DirHasFiles(dir))
+            {
+                TryDeleteDir(dir); // every file was a superseded copy — the dir collapses with them
+            }
         }
 
         return VersionDirsOnDisk();
     }
 
-    /// <summary>The jq merge, 1:1: <c>{latest: $VERSION, versions: ([new] + [old | select(.version != $VERSION and in $retained)]) | sort_by(.version) | reverse}</c>. A missing/corrupt old manifest degrades to just the new entry (the script's "unreadable/corrupt — replacing" note). Entry artifacts keep the whitelist order.</summary>
+    /// <summary>Any file anywhere under the version dir (recursively — strays included)? An unreadable dir counts as having content: never delete what cannot be read.</summary>
+    private static bool DirHasFiles(string dir)
+    {
+        try
+        {
+            return Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).Any();
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>The jq merge (plan #132 trim): <c>{latest: $VERSION, versions: ([new] + [old | select(.version != $VERSION and in $retained) | trim to surviving artifacts]) | sort_by(.version) | reverse}</c>. Retained older entries keep only the artifacts whose files the retention pass left in their dirs (entries trimmed to nothing drop out) — the manifest stays the truth of what is served. A missing/corrupt old manifest degrades to just the new entry (the script's "unreadable/corrupt — replacing" note). Entry artifacts keep the whitelist order.</summary>
     private DownloadsManifest WriteMergedManifest(string version, Dictionary<string, StagedArtifact> staged, List<string> retained)
     {
         var old = LoadManifestOrNull(); // null (absent/corrupt) → merge starts from empty, same degradation as `old_json='{"versions":[]}'`
@@ -446,7 +516,27 @@ public class ReleasePublisher
         };
 
         var versions = new List<DownloadVersionEntry> { entry };
-        versions.AddRange(old?.Versions.Where(e => e.Version != version && retained.Contains(e.Version)) ?? []);
+        if (old?.Versions is { } oldVersions)
+        {
+            foreach (var older in oldVersions)
+            {
+                if (older is null || older.Version == version || !retained.Contains(older.Version))
+                {
+                    continue; // replaced by this publish, or its dir is gone from disk
+                }
+
+                var surviving = (older.Artifacts ?? [])
+                    .Where(a => a is not null && DownloadsCatalog.IsSafeName(a.File) && File.Exists(Path.Combine(_downloadsDir, older.Version, a.File)))
+                    .ToList();
+                if (surviving.Count == 0)
+                {
+                    continue; // every artifact was superseded by a newer release — the entry collapses with its files
+                }
+
+                versions.Add(surviving.Count == older.Artifacts.Count ? older : older with { Artifacts = surviving });
+            }
+        }
+
         versions = versions.OrderByDescending(e => e.Version, StringComparer.Ordinal).ToList();
 
         var merged = new DownloadsManifest { Latest = version, Versions = versions };

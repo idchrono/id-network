@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-10T15:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T18:15:00+05:00 }
 sources:
+  - id: plan-132-per-platform-retention
+    resource: https://github.com/idchrono/id-network/issues/132
+    title: "Client updates: deploy-server.sh retains one latest artifact per platform and skips a byte-identical publish (nothing changed → no rsync, no stamp, manifest untouched)"
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps — generated server admin code persisted 0600 to <data>/web-token (Warn names the path, never printed)"
@@ -98,22 +101,25 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
 - **Server deploys publish desktop clients by default**: a plain `deploy-server.sh <host>` stages all desktop
   artifacts under ONE release stamp (same `build.sh` passes as `--publish-clients`; `jq` required locally;
   `CLIENT_RIDS` narrows the RID set), deploys the server, then publishes the staged release into the target's
-  downloads dir (`<dl-dir>/<stamp>/`, newest-3 retention + merged `manifest.json` written over ssh) — one command
+  downloads dir (`<dl-dir>/<stamp>/`, one latest artifact retained per platform + merged `manifest.json` written over
+  ssh; a byte-identical re-publish is skipped) — one command
   ships server + clients. `--no-clients` skips staging + publishing (the target keeps serving whatever is already
   there); `--remove` / `--restore` never touch client artifacts. Staging happens BEFORE the server deploy, so a
   failed client build never touches a running server, and the staged linux-x64 `idnet-server` is reused by the
   deploy step on a clean tree (nothing compiles twice). Alternatively, releases can still be published from the
   **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick a release folder
   (`scripts/build.sh` output or `deploy-server.sh --publish-clients DIR`), upload its whitelisted artifacts, and
-  the server writes `<dl-dir>/<version>/`, merges + prunes `manifest.json`, and hot-reloads the catalog — no
-  restart. `--publish-clients DIR` remains a local-only staging mode (staging into the dir you pick, newest-3
-  retention + merged manifest there) — it never touches the server. Downloads are always
+  the server writes `<dl-dir>/<version>/`, retains one latest artifact per platform, merges `manifest.json`, and
+  hot-reloads the catalog — no restart. `--publish-clients DIR` remains a local-only staging mode (staging into the
+  dir you pick, per-platform retention — a byte-identical re-publish is skipped with a `nothing changed` line — plus
+  merged manifest there) — it never touches the server. Downloads are always
   forwarded to the installer as `--dl --dl-dir <dir>` (`--dl-dir DIR` picks the dir); the unit gets
   `IDNET_DL=1 IDNET_DL_DIR=<dir>` (not with `--web off`: downloads live on the web host) and serves artifacts
   unauthenticated under the **web port's** `/downloads/` — on the mesh at `http://<overlay-ip>:8787/downloads/`, and
   publicly only through a reverse proxy in front of the web port (`https://<domain>/downloads/`,
   [web-admin-public-exposure](web-admin-public-exposure.md)). No port of its own and no firewall rule; an old
-  `--dl PORT` is accepted and ignored with a note (both scripts). The newest 3 version dirs are kept;
+  `--dl PORT` is accepted and ignored with a note (both scripts). Across the dl root exactly one latest artifact per
+  platform survives (plan #132; a platform a newer release skipped keeps its older copy);
   rollback = delete a release from the card (or publish an older retained folder again) — clients never
   auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 

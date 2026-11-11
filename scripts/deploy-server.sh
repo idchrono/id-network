@@ -78,8 +78,9 @@ Options:
   --dl-dir DIR      target-side downloads dir for published client artifacts + manifest.json
                     (default /var/lib/idnet-downloads; outside the data dir so backups stay small)
   --publish-clients DIR   local-only maintenance mode: stage all desktop clients under ONE release stamp
-                    and publish them to this LOCAL downloads dir (artifacts + merged root manifest.json + prune
-                    to the newest 3) — no ssh, no server sync. For CI / offline verification; needs no target.
+                    and publish them to this LOCAL downloads dir (artifacts + merged root manifest.json + one
+                    latest artifact retained per platform; a byte-identical re-publish is skipped) — no ssh, no
+                    server sync. For CI / offline verification; needs no target.
                     Client publishing needs 'jq' locally (manifest merge). Env CLIENT_RIDS="linux-x64 ..." narrows
                     the staged RID set on a host that cannot build them all (default: linux-x64 linux-arm64 osx-arm64 win-x64).
   --no-clients     server-only deploy: skip staging + publishing the desktop clients. A normal remote
@@ -151,6 +152,7 @@ fi
 # clients under the release stamp and publishes them into the target's <dl-dir>/<stamp>/ after the
 # server is up. --no-clients opts out; --remove / --restore never touch client artifacts.
 PUBLISH_REMOTE=false
+CLIENTS_SKIPPED=false               # set by publish_clients when the nothing-changed gate skipped the publish (plan #132)
 if [[ -n "$TARGET" && -z "$PUBLISH_CLIENTS_DIR" ]]; then
   if ! $SKIP_CLIENTS && ! $REMOVE && [[ -z "$RESTORE_FILE" ]]; then PUBLISH_REMOTE=true; fi
 fi
@@ -249,9 +251,13 @@ prepare_remote_dir() {
 # ---- client artifacts (plan client-auto-update) ---------------------------------------
 # One release stamp -> one staging dir -> <dl-dir>/<stamp>/ on the target + a root manifest.json that
 # matches DownloadsManifest.cs ({latest, versions[{version, artifacts[{platform,file,sha256,size}]}]},
-# camelCase). The last 3 version dirs are kept for rollback; pruning sorts by stamp name (chronological)
-# and never touches the just-uploaded one. --publish-clients DIR runs all of this against a LOCAL dir —
-# no ssh target needed (CI / offline verification).
+# camelCase). Retention is PER PLATFORM (plan #132): across the downloads root exactly one copy of each
+# artifact name survives — inside the newest version dir that carries it — so a partial publish replaces
+# only the platforms it carries and every client still finds its platform's latest bytes. Stamps sort
+# chronologically by name; the just-uploaded dir is the newest and never loses its own bytes. A publish
+# whose staged artifacts are all byte-identical (SHA-256) to the retained per-platform latest is SKIPPED
+# (nothing changed → no publish — the mirror of the server's 409 NothingChangedToPublishException).
+# --publish-clients DIR runs all of this against a LOCAL dir — no ssh target needed (CI / offline verification).
 
 ARTIFACT_NAMES=(idnet-client-linux-x64 idnet-client-linux-arm64 idnet-client-mac idnet-client-win.exe idnet-android.apk)   # staged file names; the APK is optional (toolchain)
 
@@ -268,15 +274,61 @@ sha256_of() { # lowercase hex sha256 (GNU coreutils, BSD/macOS fallback)
   else shasum -a 256 "$1" | cut -d' ' -f1; fi
 }
 
-prune_sh() { # body run via `bash -s -- <dl-dir> <keep-version>`: drop version dirs beyond the 3 newest by name, never $keep
+prune_sh() { # body run via `bash -s -- <dl-dir> <keep-version> <artifact names…>`: per-platform retention (plan #132, the ReleasePublisher.RetainPerPlatform port) — walk the version dirs newest→oldest; for every whitelisted artifact name only the copy inside the NEWEST dir carrying it survives, older copies are deleted, and a dir left without files is removed. The just-uploaded $keep dir is never emptied (its bytes stay even in the pathological case of an old stamp, mirroring the kernel's stale-stamp rejection). Echoes `pruned …` per removal, like the old keep-3 prune.
   cat <<'PRUNE'
-dl="$1"; keep="$2"
+dl="$1"; keep="$2"; shift 2
 cd "$dl" 2>/dev/null || exit 0
-ls -1d */ 2>/dev/null | sed 's|/$||' | sort -r | tail -n +4 | while IFS= read -r d; do
-  [ "$d" = "$keep" ] && continue
-  rm -rf -- "$d" && echo "pruned $dl/$d"
+claimed=" "
+for d in $(ls -1d */ 2>/dev/null | sed 's|/$||' | sort -r); do
+  [ -d "$d" ] || continue
+  for f in "$@"; do
+    [ -f "$d/$f" ] || continue
+    case "$claimed" in
+      *" $f "*) if [ "$d" != "$keep" ]; then rm -f -- "$d/$f" && echo "pruned $d/$f"; fi ;;
+      *) claimed="$claimed$f " ;;
+    esac
+  done
+  if [ "$d" != "$keep" ] && [ -z "$(find "$d" -type f 2>/dev/null | head -n1)" ]; then
+    rm -rf -- "$d" && echo "pruned $d"
+  fi
 done
 PRUNE
+}
+
+dl_manifest() { # the target downloads dir's root manifest.json (local --publish-clients dir or over ssh), empty when absent/unreadable
+  if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+    { [[ -f "$PUBLISH_CLIENTS_DIR/manifest.json" ]] && cat "$PUBLISH_CLIENTS_DIR/manifest.json"; } || true
+  else
+    rsh "cat '$DL_DIR/manifest.json' 2>/dev/null || true"
+  fi
+}
+
+dl_files() { # every "<version dir>/<file>" pair on the target's disk — the file-existence half of the manifest ∩ disk view the merge trims by
+  if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
+    { (cd "$PUBLISH_CLIENTS_DIR" && find . -mindepth 2 -maxdepth 2 -type f 2>/dev/null | sed 's|^\./||'); } || true
+  else
+    rsh "{ cd '$DL_DIR' && find . -mindepth 2 -maxdepth 2 -type f 2>/dev/null | sed 's|^\./||'; } || true"
+  fi
+}
+
+nothing_changed() { # 0 = every staged artifact is byte-identical (SHA-256) to its platform's retained latest — $1 root manifest.json, $2 "<dir>/<file>" disk pairs;
+                    # 1 = publish. The mirror of ReleasePublisher.NothingChanged: retained latest = newest manifest entry whose artifact file still exists on disk;
+                    # a staged platform with no retained copy counts as a difference; missing/corrupt manifest = treat as changed.
+  local json="$1" files_json name plat want sha
+  printf '%s' "$json" | jq -e '.versions | type == "array"' >/dev/null 2>&1 || return 1
+  files_json="$(if [[ -n "$2" ]]; then printf '%s\n' "$2" | jq -Rn '[inputs]'; else echo '[]'; fi)"
+  for name in "${ARTIFACT_NAMES[@]}"; do
+    [[ -f "$STAGE/$name" ]] || continue
+    plat="$(platform_of "$name")"
+    sha="$(sha256_of "$STAGE/$name")"
+    want="$(printf '%s' "$json" | jq -r --arg plat "$plat" --argjson files "$files_json" \
+      '[ (.versions // []) | sort_by(.version) | reverse | .[] | . as $e | ($e.artifacts // [])[]
+         | select(.platform == $plat)
+         | select(((($e.version // "") + "/" + (.file // ""))) as $f | $files | index($f)) ]
+       | (.[0].sha256 // "") | ascii_downcase')" || want=''
+    [[ -n "$want" && "$want" == "$sha" ]] || return 1
+  done
+  return 0
 }
 
 write_manifest() { # root manifest.json for the staged release in $STAGE (shape of DownloadsManifest.cs)
@@ -349,46 +401,64 @@ ensure_dl_dir() { # the downloads dir must be writable by the ssh user (the inst
   fi
 }
 
-publish_clients() { # upload the staged release into <dl-dir>/<version>/, prune to the newest 3, then write a MERGED root manifest.json (this release + retained older versions)
+publish_clients() { # upload the staged release into <dl-dir>/<version>/, retain one latest artifact per platform, then write a MERGED root manifest.json (this release + retained older entries trimmed to surviving files)
   local dest="$DL_DIR/$VERSION" name files=() shown=""
+  CLIENTS_SKIPPED=false   # set when the nothing-changed gate skips the whole publish (plan #132) — callers' summaries say so honestly
   for name in "${ARTIFACT_NAMES[@]}"; do [[ -f "$STAGE/$name" ]] && files+=("$STAGE/$name"); done
   if $DRY_RUN; then
     echo "-- publishing client artifacts v$VERSION to ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest}/ (dry run)"
+    echo "--   skipped entirely when every staged artifact hashes equal to its platform's retained latest (nothing changed → no publish)"
     for name in "${ARTIFACT_NAMES[@]}"; do shown+=" $name($(platform_of "$name"))"; done
     [[ -z "$PUBLISH_CLIENTS_DIR" ]] && echo "+ (remote) ensure dir $DL_DIR is user-writable"
     echo "+ rsync -az$shown -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest}/   (staged files present in $STAGE)"
-    if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then echo "+ (local) prune $PUBLISH_CLIENTS_DIR to the newest 3 version dirs by name (never v$VERSION)"
-    else echo "+ ssh $TARGET 'bash -s -- $DL_DIR $VERSION' <<prune   # keep the newest 3 version dirs, never v$VERSION"; fi
-    echo "+ merge manifest.json -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$DL_DIR/manifest.json}   {latest: v$VERSION + entries of retained older versions; sha256 per artifact}"
+    if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then echo "+ (local) retain one latest artifact per platform in $PUBLISH_CLIENTS_DIR (newest dir wins per name, never v$VERSION's bytes)"
+    else echo "+ ssh $TARGET 'bash -s -- $DL_DIR $VERSION ${ARTIFACT_NAMES[*]}' <<prune   # per-platform retention: the newest copy of every artifact name survives, never v$VERSION's bytes"; fi
+    echo "+ merge manifest.json -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$DL_DIR/manifest.json}   {latest: v$VERSION + retained older entries trimmed to their surviving files; sha256 per artifact}"
     return 0
   fi
   if [[ ${#files[@]} -eq 0 ]]; then echo "note: no client artifacts staged — nothing to publish."; return 0; fi
+
+  # The nothing-changed gate (plan #132, mirroring the kernel's NothingChangedToPublishException): the target's CURRENT
+  # manifest ∩ disk is read before anything is touched — byte-identical staged artifacts mean no rsync, no version dir,
+  # no manifest rewrite; the whole publish is skipped with a clear line.
+  local old_json pairs merged tmp
+  old_json="$(dl_manifest)"
+  pairs="$(dl_files)"
+  if nothing_changed "$old_json" "$pairs"; then
+    CLIENTS_SKIPPED=true
+    echo "-- nothing changed: every staged artifact is byte-identical to its platform's retained latest — skipping publish of v$VERSION (no upload, no stamp, manifest untouched)"
+    return 0
+  fi
+
   echo "-- publishing client artifacts v$VERSION (${#files[@]} files) -> ${PUBLISH_CLIENTS_DIR:-$TARGET:$dest/}"
 
-  local old_json='{"versions":[]}' retained='' merged tmp
   if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then
     mkdir -p "$PUBLISH_CLIENTS_DIR/$VERSION"
     rsync -az "${RSYNC_PROGRESS[@]}" "${files[@]}" "$PUBLISH_CLIENTS_DIR/$VERSION/"
-    echo "-- pruning old releases in $PUBLISH_CLIENTS_DIR (keep the newest 3, never v$VERSION)"
-    bash -s -- "$PUBLISH_CLIENTS_DIR" "$VERSION" <<<"$(prune_sh)"
-    [[ -f "$PUBLISH_CLIENTS_DIR/manifest.json" ]] && old_json="$(cat "$PUBLISH_CLIENTS_DIR/manifest.json")"
-    retained="$(cd "$PUBLISH_CLIENTS_DIR" && ls -1d */ 2>/dev/null | sed 's|/$||')"
+    echo "-- retaining the latest artifact per platform in $PUBLISH_CLIENTS_DIR (never v$VERSION's bytes)"
+    bash -s -- "$PUBLISH_CLIENTS_DIR" "$VERSION" "${ARTIFACT_NAMES[@]}" <<<"$(prune_sh)"
   else
     ensure_dl_dir
     rsync -az "${RSYNC_PROGRESS[@]}" -e "$RSYNC_SSH" "${files[@]}" "$TARGET:$dest/"
-    echo "-- pruning old releases on $TARGET:$DL_DIR (keep the newest 3, never v$VERSION)"
-    rsh "$SUDO bash -s -- '$DL_DIR' '$VERSION'" <<<"$(prune_sh)"   # sudo: retained dirs may belong to the service user (UI publishes), and rm -rf into them needs its write bit
-    old_json="$(rsh "cat '$DL_DIR/manifest.json' 2>/dev/null || true")"
-    retained="$(rsh "cd '$DL_DIR' && ls -1d */ 2>/dev/null | sed 's|/\$||'")"
+    echo "-- retaining the latest artifact per platform on $TARGET:$DL_DIR (never v$VERSION's bytes)"
+    rsh "$SUDO bash -s -- '$DL_DIR' '$VERSION' ${ARTIFACT_NAMES[*]}" <<<"$(prune_sh)"   # sudo: retained dirs may belong to the service user (UI publishes), and rm -rf into them needs its write bit
   fi
+  pairs="$(dl_files)"   # post-retention survivors drive the merge trim
 
-  # The root manifest is the truth of what is published (the server catalog only serves listed versions): this release's entry PLUS entries for older releases whose dirs survived pruning — rollback stays announced and served. A corrupt/absent old doc degrades to just the new one; retained names come from the post-prune dir listing, so pruned versions drop out automatically.
+  # The root manifest is the truth of what is published (the server catalog only serves listed versions): this release's entry PLUS
+  # entries for older releases TRIMMED to the artifact files retention left on disk (plan #132) — entries that lost every artifact
+  # drop out, rollback stays announced and served for the platforms a newer release did not replace. A corrupt/absent old doc degrades
+  # to just the new one; surviving "<dir>/<file>" pairs come from the post-retention disk listing, so superseded copies drop out automatically.
   printf '%s' "$old_json" | jq -e '.versions | type == "array"' >/dev/null 2>&1 || { echo "-- note: existing manifest.json unreadable/corrupt — replacing it with this release only"; old_json='{"versions":[]}'; }
   merged="$(jq -n --arg latest "$VERSION" \
       --slurpfile new "$STAGE/manifest.json" \
       --slurpfile old <(printf '%s\n' "$old_json") \
-      --argjson retained "$(if [[ -n "$retained" ]]; then printf '%s\n' $retained | jq -Rn '[inputs]'; else echo '[]'; fi)" \
-      '{latest: $latest, versions: ((($new[0].versions // [])[0:1]) + ([ ($old[0].versions // [])[] | select(.version != $latest and (.version as $v | $retained | index($v))) ])) | sort_by(.version) | reverse}')" \
+      --argjson files "$(if [[ -n "$pairs" ]]; then printf '%s\n' "$pairs" | jq -Rn '[inputs]'; else echo '[]'; fi)" \
+      '{latest: $latest, versions: ((($new[0].versions // [])[0:1]) + ([ ($old[0].versions // [])[]
+          | select(.version != $latest)
+          | . as $e
+          | .artifacts = [ ($e.artifacts // [])[] | select((($e.version // "") + "/" + (.file // "")) as $p | $files | index($p)) ]
+          | select(.artifacts | length > 0) ])) | sort_by(.version) | reverse}')" \
     || { echo "error: manifest merge failed (jq)" >&2; exit 1; }
   tmp="$STAGE/manifest.merged.json"; printf '%s\n' "$merged" > "$tmp"
 
@@ -555,7 +625,8 @@ remove_remote() {
 if [[ -n "$PUBLISH_CLIENTS_DIR" ]]; then   # local-only client publishing: no ssh, no server sync (CI / offline verification)
   stage_clients
   publish_clients
-  echo "published release v$VERSION to $PUBLISH_CLIENTS_DIR (manifest.json + newest-3 versions)."
+  if $CLIENTS_SKIPPED; then echo "skipped publish of v$VERSION to $PUBLISH_CLIENTS_DIR — nothing changed (manifest and artifacts untouched)."
+  else echo "published release v$VERSION to $PUBLISH_CLIENTS_DIR (manifest.json + one latest artifact retained per platform)."; fi
   exit 0
 fi
 
@@ -592,7 +663,7 @@ fi
 ADMIN_NOTE="the generated admin code is logged masked only — set/pin one via --web-token or manage /etc/idnet/web.env on the target"
 [[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (passed with --web-token) — it now lives in /etc/idnet/web.env on the target"
 if $PUBLISH_REMOTE; then
-  CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (newest-3 rollback kept) — clients download from the web port's /downloads/ (http://<mesh-ip>:${WEB_PORT}/downloads/ over the mesh, or the public update source behind a reverse proxy); skip with --no-clients"
+  CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (one latest artifact retained per platform) — clients download from the web port's /downloads/ (http://<mesh-ip>:${WEB_PORT}/downloads/ over the mesh, or the public update source behind a reverse proxy); skip with --no-clients"
 else
   CLIENTS_NOTE="this run did not publish client artifacts (--no-clients) — the server serves whatever is already in $DL_DIR; re-run without --no-clients to stage + publish a fresh release"
 fi

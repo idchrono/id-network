@@ -66,7 +66,7 @@ public static class UpdateOffers
         return SelectOffer(manifest, downloadsUrl, platformKey, currentVersion);
     }
 
-    /// <summary>Picks THIS client's offer out of a parsed manifest. First resolve the release to offer — <see cref="DownloadsManifest.Latest"/> wins when it names an existing version entry, else fall back to the newest stamp (same rule as <c>DownloadsCatalog</c>, minus its disk cross-check). Then require STRICTLY newer than <paramref name="currentVersion"/> via <see cref="AppVersion.Compare"/> and an artifact whose Platform matches <paramref name="platformKey"/>. Anything else is silently up-to-date (null, no error state) — same contract as ApkUpdate.SelectOffer: equal/older stamps never reinstall or downgrade, a release without this platform's artifact offers nothing even when other releases have one.</summary>
+    /// <summary>Picks THIS client's offer out of a parsed manifest (plan #132: per-platform selection). The release to offer is the <b>newest version entry carrying a usable artifact for <paramref name="platformKey"/></b> — a release that skipped this platform no longer hides the older retained artifact of the same platform behind it (server-side retention keeps one latest copy per platform, plan #132). The <see cref="DownloadsManifest.Latest"/> marker takes no part here (it stays the catalog's/announcement's notion of the freshly published release). Then STRICTLY newer than <paramref name="currentVersion"/> via <see cref="AppVersion.Compare"/>. Anything else is silently up-to-date (null, no error state) — same contract as ApkUpdate.SelectOffer: equal/older stamps never reinstall or downgrade, nothing is offered when no release carries this platform's artifact.</summary>
     public static UpdateOffer? SelectOffer(DownloadsManifest? manifest, string? downloadsUrl, string platformKey, string currentVersion)
     {
         var versions = manifest?.Versions;
@@ -75,24 +75,14 @@ public static class UpdateOffers
             return null; // nothing published / nowhere to download from
         }
 
-        var release = ResolveRelease(versions!, manifest!.Latest);
-        if (release is null || AppVersion.Compare(release.Version, currentVersion) <= 0)
+        var (release, artifact) = ResolvePlatformRelease(versions!, platformKey);
+        if (release is null || artifact is null || AppVersion.Compare(release.Version, currentVersion) <= 0)
         {
-            return null; // equal or older stamp: never offer a downgrade or a reinstall of the same build
+            return null; // no release carries this platform's artifact, or equal/older stamp: never offer a downgrade or a reinstall of the same build
         }
 
-        foreach (var a in release.Artifacts ?? [])
-        {
-            if (a is null || a.Platform != platformKey || string.IsNullOrWhiteSpace(a.Sha256) || string.IsNullOrWhiteSpace(a.File))
-            {
-                continue; // another platform's entry, or one with nothing verifiable/fetchable in it
-            }
-
-            var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{a.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
-            return new UpdateOffer(release.Version, a.Sha256.Trim(), url);
-        }
-
-        return null; // newer release exists but publishes nothing for this platform → silently up-to-date
+        var url = $"{downloadsUrl!.TrimEnd('/')}/{release.Version}/{artifact.File.TrimStart('/')}"; // trailing-slash normalization on both sides of the join — no doubled separator whatever the config looks like
+        return new UpdateOffer(release.Version, artifact.Sha256.Trim(), url);
     }
 
     /// <summary>The announcement hash cross-check (plan client-update-sources #38): returns the hash the connected server's
@@ -137,20 +127,20 @@ public static class UpdateOffers
         return uri.GetLeftPart(UriPartial.Path).TrimEnd('/') + "/";
     }
 
-    /// <summary>The release to offer: the Latest marker wins when it names an existing version entry, else the newest stamp. Stamps are lexicographically sortable, so ordinal order IS chronological (cf. DownloadsCatalog's resolution rule).</summary>
-    private static DownloadVersionEntry? ResolveRelease(List<DownloadVersionEntry> versions, string? latestMarker)
+    /// <summary>The release to offer this client (plan #132): the newest version entry (ordinal stamp order — stamps are chronologically sortable) carrying a usable artifact for the platform; an artifact counts only with a matching Platform and non-blank File and Sha256. Null pair when no release carries this platform. Null list elements are skipped because a hostile document can smuggle them past deserialization.</summary>
+    private static (DownloadVersionEntry? Entry, DownloadArtifact? Artifact) ResolvePlatformRelease(List<DownloadVersionEntry> versions, string platformKey)
     {
-        if (!string.IsNullOrEmpty(latestMarker))
+        foreach (var entry in versions.Where(v => v is not null).OrderByDescending(v => v.Version, StringComparer.Ordinal))
         {
-            foreach (var v in versions)
+            foreach (var a in entry.Artifacts ?? [])
             {
-                if (v?.Version == latestMarker)
+                if (a is not null && a.Platform == platformKey && !string.IsNullOrWhiteSpace(a.Sha256) && !string.IsNullOrWhiteSpace(a.File))
                 {
-                    return v;
+                    return (entry, a);
                 }
             }
         }
 
-        return versions.Where(v => v is not null).MaxBy(v => v.Version, StringComparer.Ordinal); // explicit null-skips because a hostile document can smuggle null list elements past deserialization
+        return (null, null);
     }
 }
