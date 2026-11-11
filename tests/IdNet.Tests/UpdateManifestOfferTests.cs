@@ -4,11 +4,12 @@ using IdNet.Core.Updates;
 
 namespace IdNet.Tests;
 
-/// <summary>The shared update-manifest model + client-side offer selection in IdNet.Core.Updates (plan #28 off-mesh updates, task 01): the relocated wire shape still parses/serializes byte-compatibly from the client side, and UpdateOffers turns a fetched manifest.json into an offer for one platform — the newer/equal/older × RID present/missing × marker/fallback matrix, URL building and garbage degradation. Pure strings over the real Core API, no HTTP, no disk.</summary>
+/// <summary>The shared update-manifest model + client-side offer selection in IdNet.Core.Updates (plan #28 off-mesh updates task 01; per-platform selection per plan #132): the relocated wire shape still parses/serializes byte-compatibly from the client side, and UpdateOffers turns a fetched manifest.json into an offer for one platform — the newer/equal/older × platform present/missing matrix (the newest entry CARRYING THIS PLATFORM wins, the latest marker plays no part), URL building and garbage degradation. Pure strings over the real Core API, no HTTP, no disk.</summary>
 public class UpdateManifestOfferTests
 {
     private const string Current = "2026.01.01.000000"; // pinned current stamp: the newer/equal/older matrix is deterministic no matter how this build was stamped
     private const string Newer = "2099.12.31.235959";   // strictly newer than any real stamp (and than a dev build's "dev")
+    private const string Middle = "2098.12.31.235959";  // newer than Current, older than Newer — the retained-older entry of the plan #132 shape
     private const string Older = "2025.12.31.235959";
     private const string BaseUrl = "https://dl.example.com/downloads"; // trailing slash intentionally absent — the selector adds it
 
@@ -51,14 +52,14 @@ public class UpdateManifestOfferTests
         Assert.DoesNotContain("\"latest\"", Manifest(null, Entry(Newer)).ToJson()); // nulls omitted, as served
     }
 
-    // ---- offer selection: newer/equal/older × RID present/missing ----------------------------------------------
+    // ---- offer selection: newer/equal/older × platform present/missing (plan #132) --------------------------------
 
     [Theory]
-    [InlineData(Newer, "linux-x64", true)]   // strictly newer + this RID published → an offer
+    [InlineData(Newer, "linux-x64", true)]   // strictly newer + this platform published → an offer
     [InlineData(Current, "linux-x64", false)] // equal stamp: never reinstall the same build
     [InlineData(Older, "linux-x64", false)]   // older stamp: never downgrade
-    [InlineData(Newer, "win-x64", false)]     // newer but nothing published for THIS platform — silently up-to-date
-    public void Latest_Marker_Selects_By_Stamp_And_Rid(string version, string platformKey, bool expectsOffer)
+    [InlineData(Newer, "win-x64", false)]     // newer but NO release publishes THIS platform — silently up-to-date
+    public void Single_Release_Selects_By_Stamp_And_Platform(string version, string platformKey, bool expectsOffer)
     {
         var offer = UpdateOffers.SelectOffer(Release(version, "linux-x64"), BaseUrl, platformKey, Current);
         if (!expectsOffer)
@@ -74,21 +75,23 @@ public class UpdateManifestOfferTests
     }
 
     [Fact]
-    public void Missing_Marker_Falls_Back_To_Newest_Stamp()
+    public void Newest_Entry_With_This_Platform_Wins_Regardless_Of_Order()
     {
-        var manifest = Manifest(null, Entry(Older, Artifact("linux-x64", "old")), Entry(Newer, Artifact("linux-x64", "new"))); // deliberately out of order
+        var manifest = Manifest(null, Entry(Older, Artifact("linux-x64", "old")), Entry(Newer, Artifact("linux-x64", "new"))); // deliberately out of order, no marker
         var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
 
         Assert.NotNull(offer);
-        Assert.Equal(Newer, offer.Version); // newest stamp wins (stamps sort chronically by ordinal name order)
+        Assert.Equal(Newer, offer.Version); // newest stamp wins (stamps sort chronologically by ordinal name order)
         Assert.Equal(HashFor("new"), offer.Sha256);
     }
 
     [Theory]
-    [InlineData("")]           // empty marker → fallback to newest stamp
-    [InlineData("1999.01.01-000000")] // marker naming NO existing entry → same fallback (the catalog rule minus its disk cross-check)
-    public void Marker_Naming_No_Entry_Falls_Back(string latestMarker)
+    [InlineData("")]           // empty marker
+    [InlineData("1999.01.01-000000")] // marker naming NO existing entry
+    [InlineData(Older)]        // marker naming an OLDER existing entry
+    public void Marker_Takes_No_Part_In_Offer_Selection(string latestMarker)
     {
+        // Plan #132: offers resolve per platform from the versions list; the latest marker is the catalog's/announcement's notion, not the client's.
         var manifest = Manifest(latestMarker, Entry(Newer, Artifact("linux-x64", "new")), Entry(Older, Artifact("linux-x64", "old")));
         var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
 
@@ -97,19 +100,51 @@ public class UpdateManifestOfferTests
     }
 
     [Fact]
-    public void Marker_Wins_Over_Newest_Even_When_It_Selects_Nothing()
+    public void Platform_Skipped_By_The_Newest_Release_Is_Offered_From_The_Older_One()
     {
-        // The marker names an EXISTING older entry: that is the release to offer, it is not newer → nothing selected — even though a newer stamp sits in the list with this RID. Resolution happens first; selection never second-guesses the marker into another version.
-        var manifest = Manifest(Older, Entry(Older, Artifact("linux-x64", "old")), Entry(Newer, Artifact("linux-x64", "new")));
-        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current));
+        // The plan #132 case: the newest release carries another platform, the retained older one still carries this client's → the older artifact IS the offer.
+        var manifest = Manifest(Newer, Entry(Newer, Artifact("win-x64", "w")), Entry(Middle, Artifact("linux-x64", "l")));
+        var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
+
+        Assert.NotNull(offer);
+        Assert.Equal(Middle, offer.Version);
+        Assert.Equal(HashFor("l"), offer.Sha256);
+        Assert.Equal($"{BaseUrl}/{Middle}/l", offer.Url);
     }
 
     [Fact]
-    public void Rid_On_Another_Release_Does_Not_Rescue_The_Offered_One()
+    public void Per_Platform_Matrix_Offers_Resolve_Independently_And_Stay_Strictly_Newer()
     {
-        // Offered (marker) release has no linux-x64 artifact; an older one does → still no offer. Same as a desktop machine whose RID isn't published for the latest release.
-        var manifest = Manifest(Newer, Entry(Newer, Artifact("win-x64", "w")), Entry(Older, Artifact("linux-x64", "l")));
-        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current));
+        // The AC-5 matrix: latest = v2 carrying linux only, v1 retains android (the retention shape plan #132 produces).
+        var v1 = "2098.12.31.235959"; // newer than Current, older than Newer
+        var manifest = Manifest(Newer,
+            Entry(Newer, Artifact("linux-x64", "idnet-client-linux-x64")),
+            Entry(v1, Artifact("android", "idnet-android.apk")));
+
+        var android = UpdateOffers.SelectOffer(manifest, BaseUrl, "android", Current);
+        Assert.NotNull(android);
+        Assert.Equal(v1, android.Version); // the retained v1 APK, not "silently up-to-date behind v2"
+        Assert.Equal(HashFor("idnet-android.apk"), android.Sha256);
+        Assert.Equal($"{BaseUrl}/{v1}/idnet-android.apk", android.Url);
+
+        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "android", v1)); // equal stamp: never reinstall
+        Assert.Null(UpdateOffers.SelectOffer(manifest, BaseUrl, "android", "2099.01.01.000000")); // current > v1: never downgrade, no cross-platform rescue
+
+        var linux = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
+        Assert.NotNull(linux);
+        Assert.Equal(Newer, linux.Version); // the linux client sees v2
+    }
+
+    [Fact]
+    public void Blank_Hash_On_The_Newest_Artifact_Falls_To_The_Older_One()
+    {
+        // An artifact with nothing verifiable in it does not count for the platform pick — the newest USABLE copy is offered.
+        var manifest = Manifest(Newer,
+            Entry(Newer, new DownloadArtifact { Platform = "linux-x64", File = "f", Sha256 = "", Size = 1 }),
+            Entry(Middle, Artifact("linux-x64", "idnet-client-linux-x64")));
+        var offer = UpdateOffers.SelectOffer(manifest, BaseUrl, "linux-x64", Current);
+
+        Assert.Equal(Middle, offer?.Version);
     }
 
     [Fact]

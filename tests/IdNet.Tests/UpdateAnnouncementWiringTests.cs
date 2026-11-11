@@ -15,7 +15,7 @@ namespace IdNet.Tests;
 public class UpdateAnnouncementWiringTests : IAsyncLifetime
 {
     // Release-stamp shape (plan release-upload-web-ui): the holder tests publish/delete through ReleasePublisher, whose
-    // prune only counts release stamps — the pre-holder fixture tests only care that the stamps sort old → new.
+    // per-platform retention runs only at publish — the pre-holder fixture tests only care that the stamps sort old → new.
     private const string VOld = "2026.10.07.120000";
     private const string VNew = "2026.10.08.153000";
     private const string VHot = "2026.10.09.090000";
@@ -185,9 +185,10 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         var update0 = await RegisterAsync(fx, "pre-pc", cts.Token);
         Assert.Equal(VNew, update0.Version);
 
-        // Publish a fresh release through the kernel — no server restart, no re-resolution anywhere.
-        var hotLinux = new byte[] { 9, 8, 7, 6, 5 };
-        publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+        // Publish a fresh release through the kernel — no server restart, no re-resolution anywhere. It replaces the mac
+        // artifact (VNew keeps its untouched linux bytes), so rollback after the delete below has a survivor to fall back to.
+        var hotMac = new byte[] { 9, 8, 7, 6, 5 };
+        publisher.Stage(VHot, "idnet-client-mac", new MemoryStream(hotMac));
         publisher.Publish(VHot);
         Assert.Equal(1, Volatile.Read(ref changed)); // exactly one Changed per publish
         Assert.Equal(VHot, state.Current.Latest!.Version); // the SAME holder now has the new version as latest
@@ -195,14 +196,14 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         var update1 = await RegisterAsync(fx, "post-pc", cts.Token);
         Assert.Equal(VHot, update1.Version); // hot-swapped: the next registration hears the published version
         Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", update1.BaseUrl);
-        Assert.Equal(new Dictionary<string, string> { ["linux-x64"] = Sha256(hotLinux) }, update1.Artifacts);
+        Assert.Equal(new Dictionary<string, string> { ["osx-arm64"] = Sha256(hotMac) }, update1.Artifacts);
 
         // Roll it back: the catalog's latest-fallback (newest survivor) is what the announcement now carries.
         publisher.Delete(VHot);
         Assert.Equal(2, Volatile.Read(ref changed)); // exactly one Changed per delete too
         var update2 = await RegisterAsync(fx, "rollback-pc", cts.Token);
         Assert.Equal(VNew, update2.Version); // the deleted release is gone; VNew re-announces, hashes intact
-        Assert.Equal(Sha256(_linuxX64), update2.Artifacts["linux-x64"]);
+        Assert.Equal(Sha256(_linuxX64), update2.Artifacts["linux-x64"]); // VNew's linux was never replaced — retention only superseded the mac copy
     }
 
     [Fact]
@@ -222,8 +223,8 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         using var dlHttp = new HttpClient { BaseAddress = new Uri(web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) }; // the public /downloads surface lives on the same web host (issue #40), no token
         try
         {
-            var hotLinux = new byte[] { 4, 5, 6 };
-            publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+            var hotMac = new byte[] { 4, 5, 6 };
+            publisher.Stage(VHot, "idnet-client-mac", new MemoryStream(hotMac)); // replaces VNew's mac copy; its linux stays the newest linux (VOld's retires under it — plan #132)
             publisher.Publish(VHot);
 
             var card = await GetVersionsAsync(http, "/api/downloads");
@@ -244,9 +245,11 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             using (var doc = System.Text.Json.JsonDocument.Parse(man))
             {
                 Assert.DoesNotContain(doc.RootElement.GetProperty("versions").EnumerateArray(), v => VHot.Equals(v.GetProperty("version").GetString())); // the deleted release is nowhere in the list…
+                // …and the publish's retention retired the superseded older copies: VOld's only artifact was the linux build VNew already carried, so its entry dropped to zero survivors and left the manifest too (plan #132).
+                Assert.DoesNotContain(doc.RootElement.GetProperty("versions").EnumerateArray(), v => VOld.Equals(v.GetProperty("version").GetString()));
             }
 
-            Assert.True(man.IndexOf(VNew) < man.IndexOf(VOld), "the public manifest should list the surviving newest first"); // and latest still agrees with card + announcement above
+            Assert.True(man.Contains(VNew), "the public manifest lists the surviving newest"); // VNew is the sole survivor — latest agrees with card + announcement above
         }
         finally
         {
@@ -318,6 +321,17 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
         }
     }
 
+    /// <summary>Absorbs the FS-watcher tail of a direct publish/delete. The publisher's own Reload cancels the pending
+    /// debounce, but a top-level event that lands AFTER it re-arms it, and its debounced reload ~500 ms later pushes
+    /// the SAME announcement again — a legitimate safety-net repeat (plan #132's retention churns exactly the watched
+    /// top level: retired version dirs + manifest rewrites, so the tail is normal after a publish), unlike the
+    /// duplicate or spurious pushes the final drain must not see.</summary>
+    private static async Task AbsorbWatcherTailAsync(Stream stream)
+    {
+        await Task.Delay(750); // past the 500 ms DownloadsState watcher debounce
+        await DrainQuietAsync(stream);
+    }
+
     [Fact]
     public async Task Publish_And_Delete_Through_The_Holder_Push_Update_Notify_To_Live_Members()
     {
@@ -339,22 +353,24 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
             Assert.Null(rejA);
             Assert.Equal(VNew, Assert.IsType<UpdateAnnouncement>(regA!.Update).Version); // registration seeding untouched
 
-            var hotLinux = new byte[] { 9, 8, 7, 6 };
-            publisher.Stage(VHot, "idnet-client-linux-x64", new MemoryStream(hotLinux));
+            var hotMac = new byte[] { 9, 8, 7, 6 };
+            publisher.Stage(VHot, "idnet-client-mac", new MemoryStream(hotMac));
             publisher.Publish(VHot); // → Reload → Changed → broadcast
 
             var pushed = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
             Assert.Equal(VHot, pushed.Version); // the freshly published version — not what registration seeded
             Assert.Equal($"http://{FakePublicIp}:{DlPort}/downloads/", pushed.BaseUrl);
-            Assert.Equal(new Dictionary<string, string> { ["linux-x64"] = Sha256(hotLinux) }, pushed.Artifacts); // per-platform hashes of the new bytes
+            Assert.Equal(new Dictionary<string, string> { ["osx-arm64"] = Sha256(hotMac) }, pushed.Artifacts); // per-platform hashes of the new bytes
+            await AbsorbWatcherTailAsync(connA.GetStream()); // the publish's debounced watcher repeat is not a spurious push
 
             // Delete latest during session → the push falls back to the surviving version.
             publisher.Delete(VHot);
             var fallback = Assert.IsType<UpdateAnnouncement>((await ReadUpdateNotifyAsync(connA.GetStream(), cts.Token)).Announcement);
             Assert.Equal(VNew, fallback.Version);
-            Assert.Equal(Sha256(_linuxX64), fallback.Artifacts["linux-x64"]);
+            Assert.Equal(Sha256(_linuxX64), fallback.Artifacts["linux-x64"]); // untouched by VHot's mac publish — retention only superseded the mac copy
 
-            // And silence after — no duplicate or spurious pushes trailed the two reloads.
+            // And silence after — no duplicate or spurious pushes trailed the two reloads (watcher tails absorbed).
+            await AbsorbWatcherTailAsync(connA.GetStream());
             Assert.Empty(await DrainQuietAsync(connA.GetStream()));
         }
     }

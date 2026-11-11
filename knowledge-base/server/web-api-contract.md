@@ -6,6 +6,9 @@ tags: [api, web-ui, rest, sse]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
 sources:
+  - id: plan-132-per-platform-retention
+    resource: https://github.com/idchrono/id-network/issues/132
+    title: "Client updates: one latest artifact per platform; POST /api/downloads/publish gains the stale-stamp and nothing-changed 409s; retained entries in the merged manifest trimmed to files surviving on disk"
   - id: plan-103-dedupe-server-ui-copy
     resource: https://github.com/idchrono/id-network/issues/103
     title: "Server web UI dedupe: proxy intro without Basic-auth/mesh-IP fragments, one devices-tab CTA per state, Backups tooltips action-only, downloads dir named once"
@@ -694,8 +697,11 @@ published → `409`.
 Request `{ "version": "2026.10.11.171500", "manifest": "<optional manifest.json text>" }`. `manifest` is the staged
 folder's OWN `manifest.json`; when present, every staged artifact is cross-checked against it (both directions)
 BEFORE the atomic move; when absent/empty the cross-check is simply skipped. On success the staging dir moves
-atomically into `<dl-dir>/<version>/`, versions prune to the newest 3 (never the fresh one), and the root
-`manifest.json` is rewritten (this release + retained older, `latest` = the published version). The response is the
+atomically into `<dl-dir>/<version>/`, **per-platform retention** runs (plan [#132](https://github.com/idchrono/id-network/issues/132):
+exactly one copy of each artifact name survives — inside the newest version dir carrying it; the fresh version's bytes
+are never touched; dirs left without files are removed), and the root
+`manifest.json` is rewritten (this release + retained older entries trimmed to their surviving files, `latest` = the
+published version). The response is the
 published release's artifact table in the same row shape as the GET's `versions[]` entries:
 
 ```json
@@ -705,8 +711,13 @@ published release's artifact table in the same row shape as the GET's `versions[
 
 `400` for an invalid JSON body, a missing `"version"`, a bad stamp, nothing staged, or a **cross-check mismatch** (a
 mismatch is `400`, not `422` — the fix is client-side; the message names the offending artifact; on any `400` the
-staging is cleaned so nothing is left on disk); `409` when the version is already published or another publish holds
-the single-flight gate. Every rejection leaves catalog, manifest and `<dl-dir>` byte-identical.
+staging is cleaned so nothing is left on disk); `409` when the version is already published, another publish holds
+the single-flight gate, the stamp is **older than the newest published release** (`version … is older than the newest
+published release …`), or the staged artifacts are **identical to the published ones** (`staged artifacts are
+identical to the published ones — nothing to publish` — SHA-256 vs each platform's retained latest, manifest ∩ disk;
+deploy-server.sh's `--publish-clients` gate skips such a publish client-side for the same reason). The two
+plan-#132 `409`s preserve the staging dir and every existing byte; every rejection leaves catalog, manifest and
+`<dl-dir>` byte-identical.
 
 ### DELETE /api/downloads/{version} — roll back a release (write)
 
@@ -928,7 +939,7 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
 | PUT /api/downloads/artifact/{version}/{name}, POST /api/downloads/publish, DELETE /api/downloads/{version} |
- `ReleasePublisher` (stage → atomic move + manifest merge + prune → rollback; reloads `DownloadsState` on success; plan release-upload-web-ui) |
+ `ReleasePublisher` (stage → atomic move + per-platform retention + manifest merge trimmed to surviving files → rollback; `409` nothing-changed / stale-stamp rejects since plan #132; reloads `DownloadsState` on success; plan release-upload-web-ui) |
 | GET /api/logs | `ServerLog.Recent()` (live ring) + `<data>/idnet.db` stored rows via `ILogStore.Query` / paged `QueryBackward` (`sort=newest` + cursor); merged, deduped, capped by `limit` with the `truncated` flag (+ plans file-logging-incident-analysis, log-search-console; store per sqlite-storage-and-server-dashboard) |
 | GET /api/logs/download | same sources via lazy `ILogStore.Enumerate`, streamed text/plain attachment (~64 MiB cap), no interface behind it |
 | GET/PUT /api/logs/level | `ServerLog.MinimumLevel` (`LoggingLevelSwitch`) + `ServerLog.LevelSource`; PUT persists through `SettingsStore` (`<data>/settings.json`, key `logLevel`) |
