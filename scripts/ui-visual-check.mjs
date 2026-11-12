@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
-const out = join(process.cwd(), "docs/design/146-control-center");
+const out = join(process.cwd(), ".tmp", "docs", "design", "146-control-center");
 const views = (process.env.UI_VIEWS || "connection,profiles,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
 const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";
 const sizes = [{ name: "1440", width: 1440, height: 1000 }, { name: "390", width: 390, height: 844 }];
