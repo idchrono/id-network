@@ -27,6 +27,7 @@ public class LeakGuardLinuxTests
             "-t filter -F IDNETGUARD",
             "-t filter -A IDNETGUARD -o idnet0 -j ACCEPT",          // the tunnel itself keeps working under the block
             "-t filter -A IDNETGUARD -o lo -j ACCEPT",
+            "-t filter -A IDNETGUARD -d 127.0.0.0/8 ! -o lo -j ACCEPT", // dns-forwarding redirect lands on loopback before lo is the oif (#147)
             "-t filter -A IDNETGUARD -d 192.168.1.0/24 -j ACCEPT",  // LAN: directly-connected ∪ LocalSubnets
             "-t filter -A IDNETGUARD -d 255.255.255.255/32 -j ACCEPT",
             "-t filter -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT",
@@ -57,6 +58,18 @@ public class LeakGuardLinuxTests
         Assert.Contains("-t filter -A IDNETGUARD6 -d 2001:db8::5 -p udp --dport 53 -j ACCEPT", v6);
         Assert.Contains("-t filter -A IDNETGUARD6 -d 2001:db8::5 -p tcp --dport 53 -j ACCEPT", v6);
         Assert.DoesNotContain(v6, c => c.Contains("192.168.1.1"));
+    }
+
+    [Fact] // issue #147: with dns-forwarding the nat REDIRECT rewrites the query to 127.0.0.1:<localPort> BEFORE filter/OUTPUT, while the output interface is still the physical NIC — the loopback-dst exception must pass the rewritten query (and only it: ! -o lo keeps loopback-nameserver packets on the unchanged `-o lo` path)
+    public void ChainBody_LoopbackDstException_PassesRedirectedSystemDns_BeforeTheDrop()
+    {
+        var commands = LeakGuard.InstallCommands(Policy());
+        var list = commands.ToList();
+        var i = list.IndexOf("-t filter -A IDNETGUARD -d 127.0.0.0/8 ! -o lo -j ACCEPT");
+        Assert.True(i > 0, "the loopback-dst exception must be in the chain");
+        Assert.Equal("-t filter -A IDNETGUARD -o lo -j ACCEPT", list[i - 1]); // directly after lo: a 127.0.0.53 stub's path never reaches it
+        Assert.Equal("-t filter -A IDNETGUARD -j DROP", commands[^1]);        // …and the block still stands after it
+        Assert.True(i < list.Count - 1);
     }
 
     [Fact]

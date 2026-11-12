@@ -15,6 +15,9 @@ sources:
   - id: issue-123
     resource: https://github.com/idchrono/id-network/issues/123
     title: 'Leak guard: OS-firewall internet block while the tunnel is the intended path (desktop)'
+  - id: issue-147
+    resource: https://github.com/idchrono/id-network/issues/147
+    title: 'Leak guard v4 chain lacks the loopback-dst exception: dns-forwarding redirect dropped when system DNS is not loopback'
   - id: seam
     resource: src/IdNet.Client.Core/Platform/ILeakGuard.cs
     title: ILeakGuard — the install/refresh/remove seam (GuardPolicy in IdNet.Core.Net; egress-only invariant in the doc comment)
@@ -55,6 +58,7 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 * **Egress only.** The block lives in the OUTPUT/outbound direction. INPUT is never touched: a guarded machine is still reachable FROM the LAN (shares, SSH, the web UI keep answering).
 * **LAN stays.** Directly-connected v4/v6 subnets ∪ `Routing.LocalSubnets` are on the allow-list — broadcast (255.255.255.255/32), multicast (224.0.0.0/4), DHCP renew (udp 67→68), and v6 link-local/ND (`fe80::/10`, `ff00::/8`) always pass.
 * **The client itself must keep working.** idnet's own control/data sockets ride the platform's process-identity exemption, so the tunnel can dial the server from behind its own block.
+* **System DNS passes the Linux guard.** Besides `-o lo`, the v4 chain accepts loopback-destination egress not yet riding lo (`-d 127.0.0.0/8 ! -o lo`): under `dns-forwarding`, `DnsRedirect`'s REDIRECT rewrites unmarked apps' `:53` queries to `127.0.0.1:<localPort>` **before** filter/OUTPUT evaluates, and the output interface stays the physical NIC until after the guard — `-o lo` alone never matches the rewritten query and it would hit the DROP (#147). The `! -o lo` guard keeps resolver-stub hosts (`127.0.0.53`) on the unchanged `-o lo` path; the v6 chain needs no twin because `DnsRedirect` installs v4-only rules.
 * **Failures keep the block; only user intent lifts it.** Session drops, connect failures, retries and even process death never remove it — the strict block is deliberate ("block + retry forever"). `Doctor` distinguishes the states, never auto-fixes.
 
 # Lifecycle (= the connect desire)
