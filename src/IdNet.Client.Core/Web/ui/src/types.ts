@@ -44,6 +44,8 @@ export interface PlatformInfo {
   name?: string | null;
   localExit?: boolean; // plan local-exit-node: can this OS do per-destination routing to "this device"
   localExitReason?: string | null;
+  filterDomains?: boolean; // plan internet-filter #161: can this OS match DNS names at all (GET /api/state.platform.filterDomains)? false (Android v1) locks the Internet filter's domain side — CIDR entries stay usable
+  filterDomainsReason?: string | null; // why not (mirrors the platform's FilterDomainsUnsupported) — the sentence shown while the domain side is locked
   apps?: boolean; // plan linux-per-app-split-tunnel: GET /api/apps answers on this host (Android; Linux on cgroup v2) — the app groups section's gate
   appsReason?: string | null; // why the app list is unavailable (Linux without cgroup v2) — absent elsewhere, the SPA then says "not supported on this platform"
   appExitNodes?: boolean; // plan traffic-rules-app-groups: an app group can name its OWN exit node here (Linux cgroup v2, Android 10+) — gates the node options
@@ -123,6 +125,10 @@ export interface DnsObsFrame {
   // rules, and — when rules want them — the engine's own reason (the same words its "exit-rules inert" log line quotes).
   observationActive?: boolean;
   observationInertReason?: string | null;
+  // Plan internet-filter #161: non-null while the Internet filter's DOMAIN entries cannot match this session (the
+  // observation they want does not run — e.g. DNS mode 'system'); the IP/CIDR side keeps judging every packet. Shown
+  // like the exit-rules inert note.
+  filterInertReason?: string | null;
 }
 
 export interface StatsSession {
@@ -146,7 +152,7 @@ export interface StatsFrame {
     txPackets?: number | null;
     sessions?: number | null;
     controlDrops?: number | null;
-    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked / spoofedSource
+    drops?: Record<string, number> | null; // noPeer / noExit / unroutable / queueOverflow / rxAuthFailed / staleSessions / accessBlocked / spoofedSource / refusedFilter (plan internet-filter #161 — the active refusals, the Internet filter card's counter)
   } | null;
   drops?: DropEntry[] | null;
   dns?: DnsObsFrame | null;
@@ -233,6 +239,30 @@ export interface RoutingResponse {
     domainOff?: string[] | null; // plan static-exit-node-groups: the gateway ids whose Domain rules section is switched off (kept, not applied)
     appOff?: string[] | null; // …and the same for App rules; may name "" (the follow-the-target bucket)
   } | null;
+  // Plan internet-filter #161 (spec voice "Internet filter"): the methodology + the two classified halves of the ONE
+  // entry list. ALWAYS present on a current host (mode "off", empty lists when unset) — the Internet filter card
+  // renders the two arrays back as one editor, classification client-side exactly like the CLI (a.b.c.d/p → CIDR,
+  // else a domain regex). A PUT that carries the key REPLACES the whole block; the key absent keeps it untouched.
+  internetFilter?: InternetFilterWire | null;
+}
+
+// The Internet filter block (plan internet-filter #161): the methodology + the list, split by classification —
+// `a.b.c.d/p` → cidrs, anything else a domain regex (the CLI's `internet-filter add` rule). GET answers it always;
+// PUT with the key present replaces the whole block ({mode, domains, cidrs}), absent keeps it (tri-state — never null).
+export type InternetFilterMode = "off" | "all" | "whitelist" | "blacklist";
+
+/** The wire shape as the host answers it — tolerant fields; App's refreshRoutingSettings normalizes into the store's {@link InternetFilterBlock}. */
+export interface InternetFilterWire {
+  mode?: InternetFilterMode | string | null; // an unknown string is read as "off" (older/foreign file)
+  domains?: string[] | null; // domain regexes
+  cidrs?: string[] | null; // "a.b.c.d/prefix" entries
+}
+
+/** The normalized store shape — mode is one of the four, the lists are always arrays of trimmed strings. */
+export interface InternetFilterBlock {
+  mode: InternetFilterMode;
+  domains: string[];
+  cidrs: string[];
 }
 
 // Diagnostics ("doctor", plan diagnostics-doctor-page). POST /api/diag/run and GET /api/diag/last answer with a full

@@ -14,13 +14,14 @@ public static class DiagSuite
     public static IReadOnlyList<IDiagCheck> Create(DiagContext ctx) =>
     [
         new LeakGuardCheck(),      // LeakGuard (#0) — first, never a gate: the OS block decides whether "unreachable" even means anything (plan leak-guard-desktop)
-        new ServerTcpCheck(),      // Server · gate (#1)
-        new ControlSessionCheck(), // ControlPlane · gate (#2)
-        new MeshDnsCheck(),        // Dns · gate (#3) — zone resolution before provider egress
-        new DohReachabilityCheck(), // Dns (#4)
-        new TunRoutingCheck(),     // TunRouting · gate (#5) — iface+routing must hold before anything rides them
-        new PeerPathCheck(),       // DataPlane (#6) — peer paths/drops before betting on full-tunnel egress
-        new GatewayEgressCheck(),  // GatewayEgress (#7)
-        new DataPlaneHealthCheck(), // Health (#8)
+        new InternetFilterCheck(), // LeakGuard (#1) — never a gate: the session's own egress verdicts, right beside the machine guard (plan internet-filter #161)
+        new ServerTcpCheck(),      // Server · gate (#2)
+        new ControlSessionCheck(), // ControlPlane · gate (#3)
+        new MeshDnsCheck(),        // Dns · gate (#4) — zone resolution before provider egress
+        new DohReachabilityCheck(), // Dns (#5)
+        new TunRoutingCheck(),     // TunRouting · gate (#6) — iface+routing must hold before anything rides them
+        new PeerPathCheck(),       // DataPlane (#7) — peer paths/drops before betting on full-tunnel egress
+        new GatewayEgressCheck(),  // GatewayEgress (#8)
+        new DataPlaneHealthCheck(), // Health (#9)
     ];
 }

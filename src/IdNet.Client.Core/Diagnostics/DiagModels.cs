@@ -1,3 +1,4 @@
+using IdNet.Client.Tunnel;
 using IdNet.Core.Net;
 
 namespace IdNet.Client.Diagnostics;
@@ -44,6 +45,13 @@ public enum DiagLayer
 /// the very policy last handed to the platform, so "stale allow-list" means drifted from THIS, not from a guess. Null from
 /// the provider = this host has no guard seam (Android) and the check Skips.</summary>
 public sealed record DiagLeakGuardWanted(bool Armed, GuardPolicy? Expected);
+
+/// <summary>The internet filter projection for <c>internet-filter</c> (plan internet-filter #161): the configured block
+/// (mode + list sizes), whether a rule-applying session runs right now (connected full tunnel — exit-node sessions
+/// forward and never apply the filter), the live reason the DOMAIN side is inert (names not observed — CIDRs still
+/// enforce), and the cumulative refusal counter. The wiring reads routing.json + the live engine + the stats store each
+/// call; null provider = host without the seam → the check reports Skip.</summary>
+public sealed record DiagInternetFilterState(bool Applying, InternetFilterMode Mode, int DomainCount, int CidrCount, string? DomainsInertReason, long RefusedFilter);
 
 /// <summary>Outcome vocabulary shared by every check and the UI color coding: green/yellow/red/grey.</summary>
 public enum DiagStatus

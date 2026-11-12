@@ -7,7 +7,8 @@ public sealed record TrafficStats(
     long UdpTxBytes, long UdpRxBytes,
     long DropNoPeer, long DropNoExit, long DropUnroutable, long DropQueueOverflow, long RxAuthFailed, long StaleSessions,
     long DropAccessBlocked, // per-peer access rules dropped it (plan mesh-inter-device-access) — silent by design: no ICMP back
-    long DropSpoofedSource = 0); // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
+    long DropSpoofedSource = 0, // inbound: the inner source is not one the sending peer may use (InboundSourcePolicy) — appended, so additive
+    long RefusedFilterBlocked = 0); // internet filter refused it (plan internet-filter #161) — NOT a silent drop: the host answers with an active TCP RST / ICMP admin-prohibited
 
 /// <summary>The mutable counter state behind a MeshNode's <see cref="TrafficStats"/> snapshot. Every method is an
 /// atomic increment from the data-plane hot paths; hosts sample via <see cref="Snapshot"/> without touching this type.</summary>
@@ -22,6 +23,7 @@ internal sealed class TrafficCounters
     private long _rxAuthFailed, _staleSessions;        // received but failed AEAD/replay / session torn down as stale
     private long _dropAccessBlocked;                   // per-peer access rules said no
     private long _dropSpoofedSource;                   // inbound source-IP anti-spoofing said no
+    private long _refusedFilterBlocked;                // internet filter blocked it, the sink refused the flow (plan internet-filter #161)
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
     private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
     private long _reflected;                           // full-tunnel packets handed to Options.LocalEgress (plan macos-app-groups) — delivered, not dropped
@@ -71,6 +73,10 @@ internal sealed class TrafficCounters
     /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
     public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
 
+    /// <summary>An internet-bound full-tunnel packet the internet filter blocked — the host's sink answers it with an active
+    /// refusal (plan internet-filter #161); the packet never reaches a peer, so it is neither a delivery nor a silent drop.</summary>
+    public void RefusedFilterBlocked() => Interlocked.Increment(ref _refusedFilterBlocked);
+
     /// <summary>A full-tunnel packet got a "this device" verdict and was handed to <c>MeshNode.Options.LocalEgress</c> (plan
     /// macos-app-groups) — delivered outside the mesh, not a drop.</summary>
     public void Reflected() => Interlocked.Increment(ref _reflected);
@@ -102,5 +108,5 @@ internal sealed class TrafficCounters
         Interlocked.Read(ref _dropNoPeer), Interlocked.Read(ref _dropNoExit),
         Interlocked.Read(ref _dropUnroutable), Interlocked.Read(ref _dropQueueOverflow),
         Interlocked.Read(ref _rxAuthFailed), Interlocked.Read(ref _staleSessions),
-        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource));
+        Interlocked.Read(ref _dropAccessBlocked), Interlocked.Read(ref _dropSpoofedSource), Interlocked.Read(ref _refusedFilterBlocked));
 }

@@ -1,6 +1,7 @@
-// The Routing page (Traffic): Traffic rules | DNS observation, with the page head, policy strip and
-// Local subnets below the sub-tab panels. Every panel stays mounted; only .hidden moves.
+// The Routing page (Traffic): Traffic rules | DNS observation, with the page head, policy strip, the Internet filter
+// card and Local subnets below the sub-tab panels. Every panel stays mounted; only .hidden moves.
 import DnsObservationPanel from "./routing/DnsObservationPanel";
+import InternetFilterCard from "./routing/InternetFilterCard";
 import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
 import { NavBar, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
@@ -13,6 +14,9 @@ const SUB_TABS: { sub: RoutingSub; label: string }[] = [
   { sub: "dns", label: "DNS observation" },
 ];
 
+// The SummaryTile's spec-voice labels for the four methodologies (plan internet-filter #161).
+const FILTER_MODE_LABEL: Record<string, string> = { off: "Off", all: "All", whitelist: "WhiteList", blacklist: "BlackList" };
+
 function TrafficPolicyStrip() {
   const policy = useStore((x) => ({
     appOn: x.appRulesEnabled,
@@ -20,12 +24,17 @@ function TrafficPolicyStrip() {
     apps: x.apps.length,
     rules: x.exitRules.length,
     gateways: x.st.gateways || [],
+    filterMode: x.internetFilter.mode,
+    filterEntries: x.internetFilter.domains.length + x.internetFilter.cidrs.length,
+    refused: x.stats?.cumulative?.drops?.refusedFilter ?? 0,
   }), shallowEqual);
   return (
     <SummaryStrip>
       <SummaryTile label="App rules" value={policy.appOn ? "on" : "off"} tone={policy.appOn ? "accent" : "neutral"} detail={`${policy.apps} apps in ${policy.gateways.length} sections`} />
       <SummaryTile label="Domain rules" value={policy.domainOn ? "on" : "off"} tone={policy.domainOn ? "accent" : "neutral"} detail={`${policy.rules} regex patterns`} />
       <SummaryTile label="Exit sections" value={`${policy.gateways.length}/${policy.gateways.length}`} detail="0 offline · kept editable" />
+      {/* the saved filter + its refusal counter (stats drops.refusedFilter) — the applied truth, never the card's draft */}
+      <SummaryTile label="Internet filter" value={FILTER_MODE_LABEL[policy.filterMode] || "Off"} tone={policy.filterMode === "off" ? "neutral" : "accent"} detail={`${policy.filterEntries} entries · ${policy.refused.toLocaleString()} refused`} />
     </SummaryStrip>
   );
 }
@@ -57,6 +66,8 @@ export default function RoutingPage({ hidden }: { hidden: boolean }) {
           <DnsObservationPanel />
         </div>
         </Section>
+        {/* the Internet filter card sits OUTSIDE the sub-tabs: its own one-block save, visible under both sub-tabs */}
+        <InternetFilterCard />
         <LocalSubnetsCard />
       </Stack>
     </div>

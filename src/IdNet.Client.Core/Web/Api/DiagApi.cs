@@ -117,6 +117,21 @@ internal static class DiagApi
             // THIS process is what the guard exempts by socket mark (Linux) / program (Windows) / pinned addresses (macOS),
             // so a standing guard cannot blind the doctor; there is nothing to override.
             LeakGuardProvider = () => app.LeakGuardIntent(),
+            // plan internet-filter #161: the configured block (routing.json, read fresh), whether a rule-applying session runs
+            // (connected full tunnel — exit-node sessions forward and never apply it), the live domain-inert reason the engine
+            // already computed, and the cumulative refusal counter. The filter exists on every platform (Android CIDR-only),
+            // so unlike the guard seam this one is never null on a wired desktop.
+            InternetFilterProvider = () =>
+            {
+                var st = app.Routing.InternetFilterState;
+                return new DiagInternetFilterState(
+                    Applying: engine.State == TunnelState.Connected && !engine.ExitNode,
+                    st.Mode,
+                    st.Domains.Count,
+                    st.Cidrs.Count,
+                    engine.DnsStatus?.FilterInertReason,
+                    app.Stats.Snapshot().Session?.Drops.RefusedFilter ?? 0);
+            },
         };
     }
 

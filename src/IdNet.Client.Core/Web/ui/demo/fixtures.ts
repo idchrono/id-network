@@ -3,11 +3,16 @@
 // names, 28 peers (online/offline/blocked), 14 exit rules in the static per-gateway sections (one offline gateway switched off), 6 app assignments (one under that off gateway),
 // captured-domain families, a pending update, ~300 log lines with warn/error. Timestamps are offsets from the plugin's
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
+// Plan internet-filter #161: `IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert` seeds the Internet filter into the
+// routing fixture (default: whitelist — the card and the hero line render the list states; "inert" is whitelist with
+// the engine's DNS-mode-'system' inert reasons in the stats frame). The android/android9 hosts carry
+// platform.filterDomains false + the reason (the domain-side lock).
 import type {
   AccessRule,
   AppEntry,
   CapturedDomain,
   DropEntry,
+  InternetFilterBlock,
   PeerInfo,
   PlatformInfo,
   PortForward,
@@ -36,16 +41,27 @@ export interface DemoState {
   domains: CapturedDomain[];
   update: UpdateResponse;
   logs: DemoLogEntry[];
+  filterDemo: DemoFilterState; // the IDNET_UI_DEMO_FILTER switch the routing seed was built from (statsFrame reads it for the inert dns block)
 }
 
 // The hosts the demo can pretend to be (`IDNET_UI_DEMO_PLATFORM=<key> npm run dev:demo`, default linux) — the Traffic rules sub-tab's
 // capability-gated states (plans traffic-rules-app-groups + static-exit-node-groups): linux (cgroup v2: per-app nodes), android (10+:
 // per-app nodes, domain rules inert), android9 (apps ride the follow-target bucket), macos (plan macos-app-groups: bundle ids + CLI tools
 // by path, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
+// Plan internet-filter #161: the Android hosts carry platform.filterDomains false + the VpnService reason — the Internet filter
+// card locks the domain side with it (Android v1 enforces IP/CIDR entries only; #160 tracks Android DNS observation).
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
-  android: { name: "Android", localExit: false, localExitReason: "VpnService routes are fixed at connect", apps: true, appExitNodes: true },
+  android: {
+    name: "Android",
+    localExit: false,
+    localExitReason: "VpnService routes are fixed at connect",
+    apps: true,
+    appExitNodes: true,
+    filterDomains: false,
+    filterDomainsReason: "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today",
+  },
   android9: {
     name: "Android",
     localExit: false,
@@ -53,6 +69,8 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     apps: true,
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
+    filterDomains: false,
+    filterDomainsReason: "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today",
   },
   macos: {
     name: "macOS",
@@ -64,6 +82,26 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     appPaths: true,
   },
   windows: { name: "Windows", localExit: true, appExitNodes: false },
+};
+
+// The Internet filter seeds per IDNET_UI_DEMO_FILTER state (plan internet-filter #161): the methodology states the card
+// walks, on the same awkward-but-plausible lists. "inert" is whitelist with the domain side inert for the session —
+// statsFrame then carries the engine's own inert reasons (DNS mode 'system'), exactly what Engine quotes.
+export type DemoFilterState = "off" | "all" | "whitelist" | "blacklist" | "inert";
+const FILTER_DOMAINS = ["(?:^|\\.)example\\.com$", "(?:^|\\.)news\\.example\\.net$"];
+const FILTER_CIDRS = ["203.0.113.0/24", "198.51.100.7/32"];
+const FILTER_SEEDS: Record<DemoFilterState, InternetFilterBlock> = {
+  off: { mode: "off", domains: [], cidrs: [] },
+  all: { mode: "all", domains: [], cidrs: [] },
+  whitelist: { mode: "whitelist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
+  blacklist: { mode: "blacklist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
+  inert: { mode: "whitelist", domains: FILTER_DOMAINS, cidrs: FILTER_CIDRS },
+};
+const FILTER_INERT_REASON = "DNS mode 'system' — this machine's lookups are not forwarded or observed"; // Engine.SystemModeInertReason verbatim
+
+const demoFilter = (): DemoFilterState => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_FILTER : undefined;
+  return k === "off" || k === "all" || k === "whitelist" || k === "blacklist" || k === "inert" ? k : "whitelist";
 };
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
@@ -224,6 +262,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
   const platform = DEMO_PLATFORMS[platformKey] ?? DEMO_PLATFORMS.linux;
   const android = platform.name === "Android";
   const macos = platform.name === "macOS";
+  const filterKey = demoFilter();
   const inventory = android ? ANDROID_APPS : macos ? MAC_APPS : LINUX_APPS;
   const app = (i: number) => inventory[i].package;
   // Plan static-exit-node-groups: rules and app assignments live in the STATIC per-exit-node sections — each member
@@ -278,6 +317,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
       transport: "udp",
       exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
+      internetFilter: { ...FILTER_SEEDS[filterKey] }, // plan internet-filter #161 — always present, like the real GET
     },
     apps: inventory,
     accessRules: [
@@ -304,6 +344,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       autoUpdate: false,
     },
     logs: makeLogs(peers),
+    filterDemo: filterKey,
   };
 }
 
@@ -319,6 +360,11 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
   const rxBps = live ? Math.round(1_800_000 + 1_500_000 * Math.sin(t / 5)) : 0;
   const txBps = live ? Math.round(220_000 + 180_000 * Math.cos(t / 7)) : 0;
   const up = 4 * 3600 + 17 * 60 + t;
+  // Plan internet-filter #161: refusals grow only while the filter judges — mode picks the base and the cadence, so the
+  // card counter is deterministic per demo state (off: nothing refused).
+  const filterMode = s.routing.internetFilter?.mode;
+  const refusedFilter = filterMode === "all" ? 4_812 + t : filterMode === "whitelist" || filterMode === "blacklist" ? 486 + Math.floor(t / 4) : 0;
+  const filterInert = s.filterDemo === "inert";
   return {
     rxBps,
     txBps,
@@ -332,7 +378,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       txPackets: 120_000_000 + up * 410,
       sessions: 47,
       controlDrops: 3,
-      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, accessBlocked: 318 + Math.floor(t / 10), spoofedSource: 1 },
+      drops: { noPeer: 12, noExit: 3, unroutable: 41, queueOverflow: 0, rxAuthFailed: 2, staleSessions: 5, accessBlocked: 318 + Math.floor(t / 10), spoofedSource: 1, refusedFilter },
     },
     drops: DROPS,
     dns: {
@@ -345,14 +391,18 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       capturedDomainCount: s.domains.length,
       upstreams: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       recent: s.domains.slice(0, 8).map((d, i) => ({ domain: d.domain, firstIp: `142.250.${74 + i}.${(i * 37) % 255}`, atUtc: d.lastSeenUtc })),
-      dnsMode: "dns-forwarding",
+      // The "inert" filter demo walks the engine's system-mode truth: nothing is forwarded or observed, so BOTH the
+      // exit-rules and the internet-filter domain notes carry the same reason.
+      dnsMode: filterInert ? "system" : "dns-forwarding",
       dnsProviders: ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"],
       dnsPinned: [["1.1.1.1", "1.0.0.1"], ["8.8.8.8", "8.8.4.4"]],
       cacheHits: 15_882,
       staleHits: 3,
       providerForwards: [2_299, 34], // the second provider exists because the first one failed 34 times (plan dns-doh-failover-cache)
       doH: { errorCount: 2, lastErrorMessage: "HTTP 503 from https://cloudflare-dns.com/dns-query (retry-after 2 s)", lastErrorAtUtc: ago(5400) },
-      observationActive: true,
+      observationActive: !filterInert,
+      observationInertReason: filterInert ? FILTER_INERT_REASON : undefined,
+      filterInertReason: filterInert ? FILTER_INERT_REASON : undefined,
     },
     ping: live ? { lastMs: 38 + (t % 9), avgMs: 41, jitterMs: 3.2, atUtc: new Date().toISOString() } : null,
   };

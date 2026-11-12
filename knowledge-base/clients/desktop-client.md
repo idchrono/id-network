@@ -1145,7 +1145,7 @@ deleted command names outlived their removal). The Linux binary passes it; macOS
 text until they adopt it.
 
 * **`-h`/`--help` short-circuits every subcommand** — `peers`, `doctor`, `status`, `connect`, `disconnect`,
-  `access-rules`, `exit-rules`, `port-forwards` each print their one-line usage and exit **0** doing
+  `access-rules`, `exit-rules`, `internet-filter`, `port-forwards` each print their one-line usage and exit **0** doing
   nothing; top-level `-h` prints the whole table.
 * **`CliOptions.Parse` is strict**: an unknown option is `error: unknown option: <arg>` + usage, exit **2**;
   `--web <value>` always consumes the following non-flag argument — a non-`off`, non-numeric one is
@@ -1182,7 +1182,7 @@ instance's web API** through the shared `Cli/OneShotClient` — `http://127.0.0.
 127.0.0.1:<port>: … — start the client first (or pass --web-port PORT)` on stderr, exit 1. Token resolution there is
 **`--web-token` > `$IDNET_WEB_TOKEN` > the token file** — the file fallback lets all three authenticate on the
 machine that started the client with no explicit token (the older `peers`/`doctor` stay flag/env only). The
-file-editing commands (`access-rules`, `exit-rules`, `port-forwards`) need no token at all. A 401 from
+file-editing commands (`access-rules`, `exit-rules`, `internet-filter`, `port-forwards`) need no token at all. A 401 from
 any of them exits 1 with the `pass --web-token TOKEN … or set IDNET_WEB_TOKEN` guidance.
 
 | Command | What it does | Exit codes |

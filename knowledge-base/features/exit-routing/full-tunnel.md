@@ -1,11 +1,14 @@
 ---
 type: Domain
 title: Full tunnel (the only connection shape)
-description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
+description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then the internet filter, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-12T18:05:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T22:20:00+05:00 }
 sources:
+  - id: spec-161
+    resource: https://github.com/idchrono/id-network/issues/161
+    title: 'Internet filter: All / WhiteList / BlackList client egress control — the filter step (2) in the rule order'
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
     title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
@@ -170,8 +173,8 @@ sources:
 # Purpose
 
 How this machine routes its traffic while connected is not a choice: **every desktop connection is a full tunnel** —
-internet traffic rides the mesh to an exit node, shaped by the app assignments and the per-domain exit rules in one fixed
-order, with everything unmatched going to one explicit target. The only other session shape is the **exit-node role**,
+internet traffic rides the mesh to an exit node, shaped by the app assignments, the [internet filter](internet-filter.md)
+and the per-domain exit rules in one fixed order, with everything unmatched going to one explicit target. The only other session shape is the **exit-node role**,
 which forwards its peers' traffic instead of routing its own and ignores this host's stored routing. The rules and the
 target live in [routing.json](routing-settings.md) and are edited in the shared web UI (Routing → Traffic rules, plus
 the connect bar's "Exit node" target) on every client (Linux, macOS, Windows, Android).
@@ -201,15 +204,19 @@ For the internet-bound traffic of a session that is not the exit-node role, the 
 1. **An app assigned to a gateway** (routing.json `ExitNodes.Apps`, edited in Routing → Traffic rules → App rules;
    active = the App rules section on AND the app's gateway not listed in `AppGroupsOff` — an app under an off gateway counts
    as assigned to nothing) → that gateway, for ALL of that app's internet traffic — even to a domain whose rule says otherwise:
-   - **an exit node** → through that node. While it is offline (not advertised) the app's flows fall through to step 2,
-     then the picked node, then auto;
+   - **an exit node** → through that node. While it is offline (not advertised) the app's flows fall through to step 3
+     (the filter judges them then), then the picked node, then auto;
    - **this device** (`local`) → direct, outside the tunnel;
    - **follow the target** (`""` — the follow-target bucket, saved on a host that cannot pick a node per app, or a hand edit) → the tunnel, through a
      matching node rule › the picked node › auto.
-2. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md); only while the Domain rules section
+2. **The internet filter** ([#161](https://github.com/idchrono/id-network/issues/161), [internet filter](internet-filter.md); only while a filter is
+   configured) — not a gateway but a veto: a destination the mode refuses answers with TCP RST / ICMP admin-prohibited and
+   never reaches the tunnel; LAN / mesh / advertised-LAN destinations and the session's DNS forwarders are never judged, and
+   assigned apps answered by step 1 bypass it (the spec's "app assignments bypass the block").
+3. **A matching domain rule** ([exit-node domain routing](exit-node-domain-routing.md); only while the Domain rules section
    is on AND the rule's gateway is not switched off) → a node rule sends it through the
    tunnel via that node; a `local` rule sends it direct ([local exit node](local-exit-node.md)).
-3. **Everything unmatched** → the **target** picked on the Connection page, stored as `ExitNodes.Default`:
+4. **Everything unmatched** → the **target** picked on the Connection page, stored as `ExitNodes.Default`:
 
    | `ExitNodes.Default` | target | routing base |
    |---|---|---|
@@ -232,10 +239,12 @@ node › auto).
 
 ```mermaid
 flowchart LR
-  A{app assigned?} -->|node X| N["node X (offline: rule › picked › auto)"]
-  A -->|this device| D1[direct, outside the tunnel]
-  A -->|follow target| T1[tunnel: node rule › picked node › auto]
-  A -->|no| R{domain rule?}
+  A{app assigned?} -->|node X| N["node X (offline: filter › rule › picked › auto)"]
+  A -->|this device| D1[direct, outside the tunnel — filter never speaks]
+  A -->|follow target| F{filter blocks?}
+  A -->|no| F
+  F -->|yes| X[refused: TCP RST / ICMP admin-prohibited]
+  F -->|no| R{domain rule?}
   R -->|node| T2[tunnel via that node]
   R -->|local| D2[direct]
   R -->|none| U[target: auto / node / this device]

@@ -18,6 +18,14 @@
             "status": "skip",
             "detail": "no leak-guard intent on this host — no desktop guard seam",
             "durationMs": -1
+          },
+          {
+            "id": "internet-filter",
+            "layer": "leakGuard",
+            "title": "Internet filter enforces as configured",
+            "status": "skip",
+            "detail": "no internet filter configured — traffic reaches the internet freely",
+            "durationMs": -1
           }
         ]
       },

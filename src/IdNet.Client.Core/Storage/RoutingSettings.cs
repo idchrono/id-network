@@ -37,6 +37,7 @@ public sealed class RoutingSettings : IDisposable
     private List<string> _appGroupsOff; // plan static-exit-node-groups: gateways whose APP assignments are switched off; may carry "" (the follow-the-target bucket)
     private bool? _appRulesEnabled;    // plan traffic-rules-switches: the App rules section switch — null = on (missing key), false = off; only false lands in the file
     private bool? _domainRulesEnabled; // plan traffic-rules-switches: the Domain rules section switch — same encoding
+    private InternetFilter _internetFilter = InternetFilter.Off; // plan internet-filter #161: the All/WhiteList/Blacklist egress block — the absent InternetFilter key reads as off
     private FileSystemWatcher? _watcher;
 
     /// <summary>The default LAN — the seed value profiles used to carry, so a fresh install behaves exactly as before.</summary>
@@ -55,6 +56,11 @@ public sealed class RoutingSettings : IDisposable
     /// packet, so a hot reload takes effect without reconnect (same shared-object pattern as AccessRuleStore).</summary>
     public ExitRoutingPolicy Policy { get; } = new();
 
+    /// <summary>The live compiled internet-filter snapshot (plan internet-filter #161), swapped in place on every store
+    /// mutation and hot reload — the TUN pick consults it per packet, so edits apply without reconnect. Engine wires it
+    /// into rule-applying sessions only.</summary>
+    public InternetFilterPolicy FilterPolicy { get; } = new();
+
     public RoutingSettings(string? path = null)
     {
         _path = path ?? DefaultPath;
@@ -65,8 +71,9 @@ public sealed class RoutingSettings : IDisposable
         }
 
         MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
-        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
+        ApplyFilterLocked();
         StartWatcher();
     }
 
@@ -120,6 +127,77 @@ public sealed class RoutingSettings : IDisposable
             _domainRulesEnabled = on ? null : false;
             PersistLocked();
             ApplyPolicyLocked(); // fingerprint no-op check inside — an unchanged state fires nothing
+        }
+        return null;
+    }
+
+    /// <summary>The internet filter's stored state (plan internet-filter #161): mode + both entry lists — what
+    /// <c>/api/routing</c>, the CLI and the doctor show. The absent key reads as <see cref="Tunnel.InternetFilter.Off"/>.</summary>
+    public InternetFilter InternetFilterState { get { lock (_gate) { return _internetFilter; } } }
+
+    /// <summary>Merges one internet-filter write (the web PUT's and CLI's path, plan internet-filter #161): each non-null
+    /// argument replaces its slot, a null keeps what is stored; <paramref name="mode"/> = <c>off</c> clears the whole
+    /// block (lists included — an off filter stores nothing). EVERY slot is validated before any is written: an unknown
+    /// mode, an un-compilable domain regex (<see cref="ValidatePattern"/>, the same ReDoS-guarded check as the exit rules)
+    /// or a malformed CIDR rejects the whole write with a per-entry error, leaving file and live policy untouched.
+    /// CIDRs land in canonical form (host bits masked). Persists and swaps the shared <see cref="FilterPolicy"/> before
+    /// returning — a packet racing this call already sees the new filter; a live session needs no reconnect.
+    /// Returns an error message or null when persisted.</summary>
+    public string? SetInternetFilter(string? mode, IReadOnlyList<string>? domains, IReadOnlyList<string>? cidrs)
+    {
+        InternetFilterMode? parsedMode = null;
+        if (mode is not null)
+        {
+            parsedMode = InternetFilterModes.TryParse(mode);
+            if (parsedMode is null)
+            {
+                return $"unknown internet-filter mode '{mode.Trim()}' — use all, whitelist, blacklist or off";
+            }
+        }
+
+        List<string>? cleanDomains = null;
+        if (domains is not null)
+        {
+            cleanDomains = [];
+            for (var i = 0; i < domains.Count; i++)
+            {
+                var d = (domains[i] ?? "").Trim();
+                if (ValidatePattern(d) is { } perr)
+                {
+                    return $"domain #{i + 1}: {perr}";
+                }
+
+                cleanDomains.Add(d);
+            }
+        }
+
+        List<string>? cleanCidrs = null;
+        if (cidrs is not null)
+        {
+            cleanCidrs = [];
+            for (var i = 0; i < cidrs.Count; i++)
+            {
+                var raw = (cidrs[i] ?? "").Trim();
+                if (!LanCidr.TryParse(raw, out var parsed))
+                {
+                    return $"cidr #{i + 1}: '{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
+                }
+
+                if (!cleanCidrs.Contains(parsed.Cidr, StringComparer.Ordinal))
+                {
+                    cleanCidrs.Add(parsed.Cidr); // canonical form, deduped — "203.0.113.7/24" and "203.0.113.0/24" are one entry
+                }
+            }
+        }
+
+        lock (_gate)
+        {
+            var m = parsedMode ?? _internetFilter.Mode;
+            _internetFilter = m == InternetFilterMode.Off
+                ? InternetFilter.Off // off stores nothing — the lists ride the block, not a hidden shelf
+                : new InternetFilter(m, cleanDomains ?? _internetFilter.Domains, cleanCidrs ?? _internetFilter.Cidrs);
+            PersistLocked();
+            ApplyFilterLocked(); // swap BEFORE returning: a packet racing this call already sees the new filter
         }
         return null;
     }
@@ -299,6 +377,12 @@ public sealed class RoutingSettings : IDisposable
         Policy.Set(_defaultExitNode, applied, applied.Count > 0 || _observeDns == true);
     }
 
+    /// <summary>Swaps the shared internet-filter snapshot to match the stored block (plan internet-filter #161) — the
+    /// fingerprint no-op inside keeps an unchanged state silent, so a hot reload over an unchanged file fires nothing.
+    /// The snapshot is ALWAYS compiled; the Engine decides per session (only a rule-applying session consults it —
+    /// an exit-node one ignores the filter, the block just stands stored).</summary>
+    private void ApplyFilterLocked() => FilterPolicy.Set(_internetFilter.Mode, _internetFilter.Domains, _internetFilter.Cidrs);
+
     /// <summary>The rules that actually compile into the policy: those whose gateway is not switched off (trimmed, ordinal —
     /// gateway ids are hex). Used by <see cref="ApplyPolicyLocked"/> only.</summary>
     private static List<ExitNodeRule> AppliedRules(IReadOnlyList<ExitNodeRule> rules, IReadOnlyList<string> groupsOff)
@@ -321,7 +405,18 @@ public sealed class RoutingSettings : IDisposable
         // Section switches (plan traffic-rules-switches): written only when off (false) — on is NO key, so every pre-feature and
         // all-on file keeps its exact shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AppRulesEnabled = null,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DomainRulesEnabled = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? DomainRulesEnabled = null,
+        // Internet filter (plan internet-filter #161): omitted entirely while off — a machine that never sets it keeps the exact old file shape,
+        // and an older build that meets the key ignores it (unknown key), exactly like every additive block before it.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] InternetFilterBlock? InternetFilter = null);
+
+    /// <summary>The persisted internet-filter block (plan internet-filter #161): <c>Mode</c> is the wire name
+    /// (all|whitelist|blacklist — an absent key is off, so the block never carries "off"), <c>Domains</c> regexes and
+    /// <c>Cidrs</c> IPv4 ranges; an empty list is written as no key. Loaded leniently (garbage mode reads as off),
+    /// validated on write (one bad entry rejects the whole write).</summary>
+    private sealed record InternetFilterBlock([property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Mode,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Domains,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? Cidrs);
 
     /// <summary>The persisted exit-node block. Omitted from the file entirely when neither a default nor any rule nor any app
     /// assignment nor any off-list is set — pre-feature files (and machines that never configure this) keep their exact old shape.
@@ -616,7 +711,9 @@ public sealed class RoutingSettings : IDisposable
             _appGroupsOff = fresh.Value.AppGroupsOff;       // likewise for the app sections
             _appRulesEnabled = fresh.Value.AppRulesEnabled;       // plan traffic-rules-switches: a hand edit / CLI write that drops the key turns the section back on
             _domainRulesEnabled = fresh.Value.DomainRulesEnabled; // likewise — re-applied into the policy just below
+            _internetFilter = fresh.Value.InternetFilter;         // plan internet-filter #161: a hand edit / CLI write that drops the InternetFilter key turns the filter off — the swap just below applies it live
             ApplyPolicyLocked();
+            ApplyFilterLocked();
         }
     }
 
@@ -676,11 +773,11 @@ public sealed class RoutingSettings : IDisposable
     /// normalized here: an unknown mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never
     /// reaches connect. App assignments (<see cref="ReadApps"/>): <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>, none when absent.
     /// The switches (plan traffic-rules-switches) load normalized: a section key reads as off only when it is <c>false</c>.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null);
+            return ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, InternetFilter.Off);
         }
 
         try
@@ -705,17 +802,41 @@ public sealed class RoutingSettings : IDisposable
                 ReadOffList(shape?.ExitNodes?.AppGroupsOff),
                 // Section switches (plan traffic-rules-switches): only an explicit false is off; true is normalized to "no key".
                 StoredEnabled(shape?.AppRulesEnabled),
-                StoredEnabled(shape?.DomainRulesEnabled));
+                StoredEnabled(shape?.DomainRulesEnabled),
+                // Internet filter (plan internet-filter #161): absent key / unknown mode reads as off; entries trimmed, empties dropped.
+                ReadFilter(shape?.InternetFilter));
         }
         catch (Exception) { return null; } // corrupt/partial/unreadable — the caller keeps what it has
     }
 
     /// <summary>Load with defaults on any failure — first start.</summary>
-    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, List<AppGroup>, List<string>, bool?, bool?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null);
+    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, InternetFilter.Off);
 
     /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
     /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>
     private static List<string> ReadOffList(List<string>? stored) => stored is null ? [] : CleanOffList(stored);
+
+    /// <summary>The internet filter as loaded (plan internet-filter #161), read LENIENTLY like every other key: an absent
+    /// block or an unrecognized mode reads as off (with the lists then irrelevant, dropped), entries are trimmed and
+    /// empties dropped — a hand-edited bad regex/CIDR survives the load untouched (the compiled policy skips what it
+    /// cannot compile); only WRITES validate.</summary>
+    private static InternetFilter ReadFilter(InternetFilterBlock? stored)
+    {
+        if (stored is null)
+        {
+            return InternetFilter.Off;
+        }
+
+        var mode = InternetFilterModes.TryParse(stored.Mode) ?? InternetFilterMode.Off;
+        if (mode == InternetFilterMode.Off)
+        {
+            return InternetFilter.Off;
+        }
+
+        var domains = stored.Domains is { } d ? new List<string>(d.Select(x => (x ?? "").Trim()).Where(x => x.Length > 0)) : [];
+        var cidrs = stored.Cidrs is { } c ? new List<string>(c.Select(x => (x ?? "").Trim()).Where(x => x.Length > 0)) : [];
+        return new InternetFilter(mode, domains, cidrs);
+    }
 
     /// <summary>An incoming off-list in its stored form: entries trimmed, deduped ordinally, order kept; nulls dropped. A whole-list
     /// replace — the caller sends the section switches it knows about, so no merge per entry is needed.</summary>
@@ -783,7 +904,7 @@ public sealed class RoutingSettings : IDisposable
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
                 shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport,
-                    _appRulesEnabled, _domainRulesEnabled);
+                    _appRulesEnabled, _domainRulesEnabled, BuildFilterBlock(_internetFilter));
             }
 
             WriteFile(_path, shape);
@@ -798,6 +919,13 @@ public sealed class RoutingSettings : IDisposable
                 appGroups.Count > 0 ? [.. appGroups.SelectMany(g => g.Apps.Select(a => new AppEntryDto(a, g.Gateway)))] : null,
                 domainOff.Count > 0 ? [.. domainOff] : null,
                 appOff.Count > 0 ? [.. appOff] : null);
+
+    // The internet filter (plan internet-filter #161): off serializes as NO key at all — the exact pre-feature file shape; empty lists drop their keys.
+    private static InternetFilterBlock? BuildFilterBlock(InternetFilter filter) =>
+        filter.Mode == InternetFilterMode.Off ? null
+            : new InternetFilterBlock(filter.Mode.ToWire(),
+                filter.Domains.Count > 0 ? [.. filter.Domains] : null,
+                filter.Cidrs.Count > 0 ? [.. filter.Cidrs] : null);
 
     /// <summary>The one writer: tmp+move (rename is atomic on POSIX) + the conventional 0600 mode.</summary>
     private static void WriteFile(string path, FileShape shape)

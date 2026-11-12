@@ -15,6 +15,7 @@
       "name": "recording",
       "exitNode": true,
       "localExit": true,
+      "filterDomains": true,
       "apps": false,
       "appExitNodes": false,
       "appLocal": false,

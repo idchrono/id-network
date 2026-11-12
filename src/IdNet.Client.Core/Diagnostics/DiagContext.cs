@@ -83,4 +83,10 @@ public sealed class DiagContext
     /// or not) plus the exact policy last handed to the platform — reality is judged against THIS, drifted = stale. Null
     /// provider or null result = host without a guard seam (Android, tests) → the check reports Skip.</summary>
     public Func<DiagLeakGuardWanted?>? LeakGuardProvider { get; init; }
+
+    /// <summary>The internet filter projection for <c>internet-filter</c> (plan internet-filter #161): configured block,
+    /// whether a rule-applying session runs, the live inert-domain reason and the refusal counter. The wiring reads
+    /// routing.json + the live engine + the stats store each call; null provider or null result = host without a filter
+    /// seam → the check reports Skip rather than guessing.</summary>
+    public Func<DiagInternetFilterState?>? InternetFilterProvider { get; init; }
 }

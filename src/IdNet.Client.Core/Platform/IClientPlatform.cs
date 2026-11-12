@@ -95,6 +95,12 @@ public interface IClientPlatform
     /// <summary>Why this platform cannot do per-destination local-exit routing (dynamic bypass/into-tunnel routes), or null when it can.</summary>
     string? LocalExitUnsupported { get; }
 
+    /// <summary>Why this host cannot judge the internet filter's DOMAIN rules (plan internet-filter #161): the platform's tunnel
+    /// has no DNS visibility to map IPs back to names, so only the IP/CIDR part can be enforced there. Default null — the desktop
+    /// hosts observe names through the session resolver; Android names the reason, <c>PUT /api/routing</c> refuses a filter
+    /// request carrying domain entries while it is set, and it mirrors to <c>/api/state.platform.filterDomainsReason</c>.</summary>
+    string? FilterDomainsUnsupported => null;
+
     /// <summary>The LOCAL-default session base: a full tunnel MINUS the global default-via-tunnel — everything exits directly,
     /// only per-destination into-tunnel routes enter the mesh. Throws on failure like <see cref="SetupFullTunnel"/>.</summary>
     void SetupLocalExitBase(TunnelRouting routing);
