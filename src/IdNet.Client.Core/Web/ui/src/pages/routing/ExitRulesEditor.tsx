@@ -15,13 +15,12 @@
 // guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field — off-section rules ride along for validation but the server never matches them.
 import { useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, Panel, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, Badge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, Panel, RuleGroup, RuleMember, SectionHead, SettingLine, TrashIcon } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import { LOCAL_EXIT, SECTION_OFF_NOTE, checkResultLine, domainSectionIds, gatewayLabel, unmatchedTarget } from "../../utils";
 import { routingInertHint } from "../connection/meshOnly";
-import SectionHeaderRow from "./SectionHeaderRow";
 
 export default function ExitRulesEditor() {
   const { d } = useClient();
@@ -71,72 +70,60 @@ export default function ExitRulesEditor() {
     const advertised = new Set((gateways || []).map((g) => g.nodeId));
     const rows: ReactNode[] = [];
     for (const id of sections) {
-      const members = exitRules.filter((r) => r.gateway === id); // contiguous by construction — the canonical layout keeps one block per section
+      const members = exitRules.filter((r) => r.gateway === id);
       const off = offSet.has(id);
       const label = gatewayLabel(id, gateways);
       const collapsed = !expanded.has(id);
+      const offline = id !== LOCAL_EXIT && !advertised.has(id);
       rows.push(
-        <SectionHeaderRow
+        <RuleGroup
           key={id}
-          gateway={id}
-          label={label}
-          colSpan={3}
-          memberNoun="rules"
-          memberCount={members.length}
-          off={off}
-          offline={id !== LOCAL_EXIT && !advertised.has(id)} // stored rules of a node offline right now — kept, dimmed, switchable back on
-          inert={inert}
-          collapsed={collapsed}
-          onToggle={() => toggleSection(id)}
-          onSwitch={(on) => d({ type: "set-domain-off", gateway: id, on })}
-          onAdd={() => {
-            d({ type: "add-rule", gateway: id, pattern: "" }); // the row inherits this section's gateway…
-            setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id))); // …and lands visible — unfold the block in the same click
-          }}
+          id={`domain-section-${id}`}
+          dataSection={id}
+          offline={offline}
+          switchId={`domain-section-enabled-${id}`}
           addId={`add-rule-${id}`}
+          title={label}
+          meta={<>{off && <span className="group-off">off</span>}{offline && <Badge tone="warn">offline</Badge>}<span>{members.length} rule{members.length === 1 ? "" : "s"}</span></>}
+          enabled={!off}
+          expanded={!collapsed}
+          onToggleEnabled={(on) => d({ type: "set-domain-off", gateway: id, on })}
+          onToggleExpanded={() => toggleSection(id)}
+          onAdd={() => {
+            d({ type: "add-rule", gateway: id, pattern: "" });
+            setExpanded((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
+          }}
           addLabel="+ add rule"
-        />,
+          disabled={inert}
+        >
+          {members.length === 0 ? <div className="dim small" style={{ padding: "8px 0" }}>no domains for this section — “+ add rule” to add one.</div> : members.map((r, k) => {
+            const err = errors[r.uid];
+            return (
+              <RuleMember key={r.uid} className={off ? "off" : undefined} actions={
+                <>
+                  <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || k === 0} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}><ChevronUpIcon /><span className="btn-label">move rule up</span></IconButton>
+                  <IconButton className="ghost" label="move rule down" title="move rule down" disabled={inert || k === members.length - 1} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}><ChevronDownIcon /><span className="btn-label">move rule down</span></IconButton>
+                  <IconButton className="danger" label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}><TrashIcon /><span className="btn-label">delete</span></IconButton>
+                </>
+              }>
+                <Input
+                  className={"er-pattern mono" + (err ? " input-error" : "")}
+                  aria-label="rule pattern (regex)"
+                  aria-invalid={err ? true : undefined}
+                  title={err}
+                  value={r.pattern}
+                  placeholder="example\.ru|mail\."
+                  spellCheck="false"
+                  disabled={inert}
+                  onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
+                />
+                <div className="dim small er-gw-mirror" data-label="exit node">via {label}</div>
+                {err && <div className="er-error">{err}</div>}
+              </RuleMember>
+            );
+          })}
+        </RuleGroup>,
       );
-      if (collapsed) continue; // folded: the block is its header alone — members stay in order for when it unfolds
-      members.forEach((r, k) => {
-        const err = errors[r.uid];
-        rows.push(
-          // a member of a switched-off section is dimmed with its header (plan traffic-rules-switches) — kept, editable, not applied
-          <Tr key={r.uid} className={off ? "off" : undefined}>
-            <Td label="pattern (regex, case-insensitive)">
-              <Input
-                className={"er-pattern mono" + (err ? " input-error" : "")}
-                aria-label="rule pattern (regex)"
-                aria-invalid={err ? true : undefined}
-                title={err}
-                value={r.pattern}
-                placeholder="example\.ru|mail\."
-                spellCheck="false"
-                disabled={inert}
-                onChange={(e) => d({ type: "update-exit-rule", uid: r.uid, patch: { pattern: e.target.value } })}
-              />
-              {err && <div className="er-error">{err}</div>}
-            </Td>
-            {/* the exit node is the section's own — the cell mirrors it, so a narrow (card) layout still names where a row sends */}
-            <Td label="exit node" className="dim er-gw-mirror">via {label}</Td>
-            <Td className="row-actions">
-              {/* row icons (plan dashboard-redesign item 8): ↑/↓/delete became chevrons + trash — the aria-labels are unchanged, they ARE the accessible names */}
-              <IconButton className="ghost" label="move rule up" title="move rule up" disabled={inert || k === 0} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: -1 })}>
-                <ChevronUpIcon />
-                <span className="btn-label">move rule up</span>
-              </IconButton>
-              <IconButton className="ghost" label="move rule down" title="move rule down" disabled={inert || k === members.length - 1} onClick={() => d({ type: "move-exit-rule", uid: r.uid, dir: 1 })}>
-                <ChevronDownIcon />
-                <span className="btn-label">move rule down</span>
-              </IconButton>
-              <IconButton className="danger" label="delete" title="delete this rule" disabled={inert} onClick={() => d({ type: "delete-exit-rule", uid: r.uid })}>
-                <TrashIcon />
-                <span className="btn-label">delete</span>
-              </IconButton>
-            </Td>
-          </Tr>,
-        );
-      });
     }
     return rows;
   }, [d, errors, exitRules, expanded, gateways, domainOff, offSet, inert]);
@@ -167,11 +154,7 @@ export default function ExitRulesEditor() {
         </p>
       )}
 
-      <TableWrap>
-        <Table id="exit-rules" headless columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, <Th className="er-gw-col">exit node</Th>, ""]}>
-          {ruleRows}
-        </Table>
-      </TableWrap>
+      <div id="exit-rules" className="ui-rule-list">{ruleRows}</div>
       {exitRules.length === 0 && (
         <EmptyState id="exit-rules-empty">
           no rules — all traffic goes to the unmatched-traffic target. “+ add rule” on an exit node above writes its first one.

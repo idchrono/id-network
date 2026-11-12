@@ -87,11 +87,11 @@ describe("AddAppModal render cap (plan #74)", () => {
     expect(dlg.querySelector("#add-app-added")!.textContent).toBe("Zebra Three added to “frankfurt” — press Save to keep it");
     act(() => (dlg.querySelector("#add-app-close") as HTMLButtonElement).click());
     expect(dialog()).toBeNull();
-    const member = c.querySelector("#app-groups tr[data-app='com.animal.zebra3.desktop']")!; // the section unfolded to show it
+    const member = c.querySelector("#app-groups [data-app='com.animal.zebra3.desktop']")!; // the section unfolded to show it
     expect(member).not.toBeNull();
     expect(member.textContent).toContain("Zebra Three"); // label + id, not the bare package
     // its own header row is the one directly above every member of that section
-    expect(member.previousElementSibling!.id).toBe("app-section-gw1");
+    expect(member.closest(".er-group")!.id).toBe("app-section-gw1");
     expect(document.getElementById("app-remove-com.animal.zebra3.desktop")!.getAttribute("title")).toBe("remove Zebra Three from the frankfurt section");
     expect(puts(fetchMock)).toEqual([]); // a draft — nothing sent
   });

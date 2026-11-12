@@ -11,13 +11,13 @@ export interface SettingRowProps {
 
 export function SettingRow({ label, help, description, children }: SettingRowProps) {
   return (
-    <div className="ui-setting">
-      <div className="ui-setting-label">
+    <div className="ui-setting setting">
+      <div className="ui-setting-label setting-label">
         <span>{label}</span>
         {help && <span className="ui-help" title={help} aria-label={help}>?</span>}
       </div>
-      <div className="ui-setting-control">{children}</div>
-      {description != null && <div className="ui-setting-desc">{description}</div>}
+      <div className="ui-setting-control setting-control">{children}</div>
+      {description != null && <div className="ui-setting-desc setting-desc">{description}</div>}
     </div>
   );
 }

@@ -17,7 +17,7 @@ afterEach(() => {
 
 const PAGES = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"]; // plan #144: six pages
 // the tables in scope — each must render at least one body row from the seed below, or the sweep would prove nothing
-const TABLES = ["peers", "access-rules", "port-forwards", "drops", "exit-rules", "app-groups"];
+const TABLES = ["peers", "access-rules", "port-forwards", "drops"]; // Traffic rules are RuleGroup cards now
 
 const SEED = {
   "/api/state": {
@@ -152,10 +152,10 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     // the sweep is only meaningful if every in-scope table actually had rows to check (and member rows, not just headers)
     for (const id of TABLES) expect(root.querySelectorAll(`#${id} tbody tr`).length, `#${id} body rows`).toBeGreaterThan(0);
-    expect(root.querySelector("#exit-rules tr.er-group")?.classList.contains("rt-section")).toBe(true);
-    expect(root.querySelector("#app-groups tr.er-group")?.classList.contains("rt-section")).toBe(true);
-    expect(root.querySelectorAll("#app-groups tbody tr:not(.er-group)").length, "app-group member rows").toBeGreaterThan(0);
-    expect(root.querySelectorAll("#exit-rules tbody tr:not(.er-group)").length, "exit-rule member rows").toBeGreaterThan(0);
+    expect(root.querySelector("#exit-rules .ui-rule-group")).not.toBeNull();
+    expect(root.querySelector("#app-groups .ui-rule-group")).not.toBeNull();
+    expect(root.querySelectorAll("#app-groups .er-member").length, "app-group member rows").toBeGreaterThan(0);
+    expect(root.querySelectorAll("#exit-rules .er-member").length, "exit-rule member rows").toBeGreaterThan(0);
   });
 
   it("the kit .tab-bar rule scrolls horizontally instead of clipping at 600–820 px (plan #74 — jsdom has no layout, so the rule text is pinned; physical sweep: NavBar story OverflowScroll/Default)", () => {

@@ -95,6 +95,8 @@ export type { DisclosureProps } from "./components/Disclosure";
 export { Stack, Split } from "./components/Stack";
 export { RuleGroup } from "./components/RuleGroup";
 export type { RuleGroupProps } from "./components/RuleGroup";
+export { RuleMember } from "./components/RuleMember";
+export type { RuleMemberProps } from "./components/RuleMember";
 export type { SelectProps } from "./components/Select";
 export { Section } from "./components/Section";
 export type { SectionProps } from "./components/Section";

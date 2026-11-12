@@ -64,15 +64,15 @@ describe("traffic-rule bands share the grid contract (plan #125 C1)", () => {
     const { view } = await renderAuthed();
     await settle();
     const c = view.container;
-    const bands = [...c.querySelectorAll("#exit-rules .er-group-cell")];
+    const bands = [...c.querySelectorAll("#exit-rules .ui-rule-head")];
     expect(bands.length).toBeGreaterThanOrEqual(2); // the two long/short-named gateway bands
     for (const cell of bands) {
       const kids = [...cell.children];
       expect(kids).toHaveLength(5); // no wrapper divs: the cells ARE the grid items
       expect(kids[0].tagName).toBe("BUTTON"); // fold chevron
-      expect(kids[1].classList.contains("group-switch")).toBe(true); // the section switch
+      expect(kids[1].getAttribute("role")).toBe("switch"); // the section switch
       expect(kids[2].classList.contains("er-gname")).toBe(true); // the 1fr name track
-      expect(kids[3].classList.contains("er-gmeta")).toBe(true); // badges + count ride together
+      expect(kids[3].classList.contains("ui-rule-meta")).toBe(true); // badges + count ride together
       expect(kids[4].tagName).toBe("BUTTON"); // "+ add rule" — the last track, shared across bands
       expect(kids[4].id).toMatch(/^add-rule-/);
     }

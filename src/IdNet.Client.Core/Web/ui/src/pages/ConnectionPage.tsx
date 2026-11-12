@@ -7,7 +7,7 @@
 // ids/classes are the old index.html's verbatim so the carried-over style.css keeps applying. A thin composition: every card under
 // ./connection (and the moved dns/updates cards) subscribes to its own store slices; the page owns only which modal is open.
 import { useState } from "react";
-import { Button, Section } from "@idnet/ui";
+import { Button, Section, Split, Stack } from "@idnet/ui";
 import type { Profile } from "../types";
 import { useStore } from "../store";
 import ConnectionHero from "./connection/ConnectionHero";
@@ -35,16 +35,14 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
           </div>
         </Section>
       ) : (
-        <div className="connection-grid">
-          <Section className="col col-main">
-            <ConnectionSettings onImport={() => setModal({ kind: "import" })} />
-          </Section>
-          <div className="col col-side">
+        <Split ratio="wide-left">
+          <ConnectionSettings onImport={() => setModal({ kind: "import" })} />
+          <Stack gap="md">
             <ProfileSelectConnected />
             <DnsSummary />
             <UpdatePanel />
-          </div>
-        </div>
+          </Stack>
+        </Split>
       )}
 
       {modal?.kind === "profile" && <ProfileModal profile={modal.profile} onClose={() => setModal(null)} />}

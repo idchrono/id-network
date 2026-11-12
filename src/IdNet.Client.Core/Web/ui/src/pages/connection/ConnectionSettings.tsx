@@ -1,5 +1,5 @@
 // The Connection settings card (plan #146): the mock's machine-wide panel, composed from kit controls.
-import { ApplyBadge, Button, SegmentedControl } from "@idnet/ui";
+import { ApplyBadge, Button, InlineNotice, Panel, SegmentedControl, SettingRow } from "@idnet/ui";
 import { useClient } from "../../client";
 import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore, type Transport } from "../../store";
@@ -58,61 +58,59 @@ export default function ConnectionSettings({ onImport }: { onImport: () => void 
   };
 
   return (
-    <section className="card2 settings-card" id="settings-card">
-      <div className="card2-head">
-        <h3>Connection settings</h3>
-        <span className="spacer"></span>
-        <span className="dim small">machine-wide</span>
-        <Button id="import-cfg" variant="ghost" className={s.importFix ? "cta-dim" : undefined} onClick={onImport}>import config</Button>
-      </div>
-      <div className="setting">
-        <div className="setting-label">Routing mode <span className="help" title="What each mode does">?</span></div>
-        <div className="setting-control">
-          <SegmentedControl
-            id="route-mode"
-            ariaLabel="routing mode"
-            ariaDescribedBy={["route-mode-desc", s.pending && s.liveMode && "route-mode-pending"].filter(Boolean).join(" ")}
-            value={s.routeMode}
-            options={ROUTE_MODES.map(({ mode, label }) => ({ value: mode, label, title: MODE_WORDS[mode] }))}
-            onChange={(v) => void setRouteMode(v as RouteMode)}
-          />
-          <ApplyBadge kind="next-connect" />
-        </div>
-        <p id="route-mode-desc" className="setting-desc">{MODE_WORDS[s.routeMode]}</p>
-        {s.pending && s.liveMode && (
-          <p id="route-mode-pending" className="setting-desc dim">
-            this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
-            {s.next !== s.routeMode && " (unmatched traffic goes direct and no app uses the tunnel)"} applies at the next connect
-          </p>
-        )}
-      </div>
-      <div className="setting">
-        <div className="setting-label">Transport <span className="help" title="UDP is the default. TCP helps where UDP is blocked or lossy.">?</span></div>
-        <div className="setting-control">
-          <SegmentedControl
-            id="transport-select"
-            ariaLabel="transport"
-            value={s.transport}
-            options={[{ value: "udp", label: "UDP" }, { value: "tcp", label: "TCP" }]}
-            onChange={(v) => void setTransport(v as Transport)}
-          />
-          <ApplyBadge kind="next-connect" />
-        </div>
-        <p className="setting-desc">UDP is the default data plane. TCP sends mesh traffic over one link to the server.</p>
-      </div>
-      <div className="setting">
-        <div className="setting-label">Exit node</div>
-        <div className="setting-control">
-          <ExitNodeSetting part="control" />
-        </div>
-        <div className="setting-desc"><ExitNodeSetting part="status" /></div>
-      </div>
-      <div className="apply-note">
-        <b>Apply semantics:</b> routing mode and transport apply at the next connect. The exit node switches a live
-        Full-tunnel session immediately.
-      </div>
-      <div className="settings-foot"><span className="dim small">Machine-wide · stored in routing.json</span></div>
-      {s.routeMode === "mesh" && <p className="setting-desc">{MESH_ONLY_HINT}</p>}
-    </section>
+    <Panel
+      id="settings-card"
+      title="Connection settings"
+      subtitle="machine-wide"
+      actions={<Button id="import-cfg" variant="ghost" className={s.importFix ? "cta-dim" : undefined} onClick={onImport}>import config</Button>}
+      footer={<span className="dim small">Machine-wide · stored in routing.json</span>}
+    >
+      <SettingRow
+        label="Routing mode"
+        help="What each mode does"
+        description={
+          <>
+            <span id="route-mode-desc" className="setting-desc">{MODE_WORDS[s.routeMode]}</span>
+            {s.pending && s.liveMode && (
+              <span id="route-mode-pending" className="dim">
+                this session runs {routeModeLabel(s.liveMode)} — {routeModeLabel(s.next)}
+                {s.next !== s.routeMode && " (unmatched traffic goes direct and no app uses the tunnel)"} applies at the next connect
+              </span>
+            )}
+          </>
+        }
+      >
+        <SegmentedControl
+          id="route-mode"
+          ariaLabel="routing mode"
+          ariaDescribedBy={["route-mode-desc", s.pending && s.liveMode && "route-mode-pending"].filter(Boolean).join(" ")}
+          value={s.routeMode}
+          options={ROUTE_MODES.map(({ mode, label }) => ({ value: mode, label, title: MODE_WORDS[mode] }))}
+          onChange={(v) => void setRouteMode(v as RouteMode)}
+        />
+        <ApplyBadge kind="next-connect" />
+      </SettingRow>
+      <SettingRow
+        label="Transport"
+        help="UDP is the default. TCP helps where UDP is blocked or lossy."
+        description="UDP is the default data plane. TCP sends mesh traffic over one link to the server."
+      >
+        <SegmentedControl
+          id="transport-select"
+          ariaLabel="transport"
+          value={s.transport}
+          options={[{ value: "udp", label: "UDP" }, { value: "tcp", label: "TCP" }]}
+          onChange={(v) => void setTransport(v as Transport)}
+        />
+        <ApplyBadge kind="next-connect" />
+      </SettingRow>
+      <SettingRow label="Exit node" description={<ExitNodeSetting part="status" />}>
+        <ExitNodeSetting part="control" />
+      </SettingRow>
+      <InlineNotice title="Apply semantics">
+        routing mode and transport apply at the next connect. The exit node switches a live Full-tunnel session immediately.
+      </InlineNotice>
+      {s.routeMode === "mesh" && <InlineNotice tone="warn">{MESH_ONLY_HINT}</InlineNotice>}
+    </Panel>
   );
 }

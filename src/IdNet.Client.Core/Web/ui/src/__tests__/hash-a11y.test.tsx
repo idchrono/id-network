@@ -275,7 +275,7 @@ describe("hash routing", () => {
     const rules = view.container.querySelector('[data-routing-panel="rules"]')!;
     expect(rules.classList.contains("hidden")).toBe(false);
     act(() => (rules.querySelector("#app-section-local button[aria-expanded]") as HTMLButtonElement).click());
-    await waitFor(() => expect(rules.querySelector('#app-groups tr[data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
+    await waitFor(() => expect(rules.querySelector('#app-groups [data-app="firefox.desktop"]')!.textContent).toContain("Firefox"));
     expect(fetchMock.mock.calls.filter((c) => String(c[0]) === "/api/apps")).toHaveLength(1);
   });
 
@@ -304,7 +304,7 @@ describe("accessibility sweep", () => {
     act(() => (root.querySelector("#domain-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     act(() => (root.querySelector("#app-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
     expect(root.querySelectorAll("#exit-rules .er-pattern").length).toBe(1);
-    expect(root.querySelectorAll("#app-groups tr[data-app]").length).toBe(1);
+    expect(root.querySelectorAll("#app-groups [data-app]").length).toBe(1);
     expect(root.querySelectorAll("#app-groups .er-gname").length).toBe(2); // the static sections: "this device (direct)" + gw1
     expect(root.querySelector("#gateway-select")).not.toBeNull();
     expect(unlabelled(root)).toEqual([]);
@@ -319,7 +319,7 @@ describe("accessibility sweep", () => {
     expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
 
     const tables = [...root.querySelectorAll("table")];
-    expect(tables.length).toBeGreaterThanOrEqual(6);
+    expect(tables.length).toBeGreaterThanOrEqual(4); // plan #146 removed the two Traffic rule tables
     expect(tables.filter((t) => !t.parentElement?.classList.contains("table-wrap")).map((t) => t.id)).toEqual([]);
   });
 });

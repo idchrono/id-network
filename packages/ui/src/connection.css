@@ -1,3 +1,4 @@
+/* Connection visual layer (plan #146) — kit-owned after control-center.css was removed. */
 /* Control Center visual layer (plan #146) — ported from the approved mock.css/app.css.
    Loaded after style.css so the new page classes win; legacy page rules stay until their
    components are rewritten. */

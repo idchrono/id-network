@@ -533,3 +533,7 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
 .rt.fixed td, .rt.fixed th { overflow: hidden; text-overflow: ellipsis; }
 
 .rt.headless > thead { display: none; }
+.ui-rule-member { display: flex; align-items: center; gap: var(--s3); padding: var(--s2) var(--s3) var(--s2) 0; border-top: 1px solid var(--line); }
+.ui-rule-member-main { flex: 1; min-width: 0; }
+.ui-rule-member-actions { display: flex; align-items: center; gap: var(--s1); flex: none; }
+.ui-rule-list { display: flex; flex-direction: column; gap: var(--s1); }

@@ -62,7 +62,7 @@ describe("Routing page: one inert banner (plan #74)", () => {
     const c = view.container;
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    act(() => (c.querySelector("#exit-rules tr.er-group button[aria-expanded]") as HTMLButtonElement).click()); // unfold, then a real edit — the draft is dirty
+    act(() => (c.querySelector("#exit-rules .er-group button[aria-expanded]") as HTMLButtonElement).click()); // unfold, then a real edit — the draft is dirty
     fireEvent.change(c.querySelector("#exit-rules .er-pattern")!, { target: { value: "z\\.com" } });
     expect(c.querySelector<HTMLButtonElement>("#save-traffic-rules")!.disabled).toBe(false);
 

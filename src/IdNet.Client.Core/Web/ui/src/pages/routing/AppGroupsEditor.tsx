@@ -22,13 +22,12 @@
 // the bar. Off keeps every assignment stored and editable: #app-rules-off says so, an off section's member rows are dimmed (tr.off).
 import { useEffect, useState, type ReactNode } from "react";
 import { appLocalWhy } from "../../components/GatewayOptions";
-import { ApplyBadge, EmptyState, IconButton, Input, Panel, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, EmptyState, IconButton, Input, Panel, RuleGroup, RuleMember, SectionHead, SettingLine, TrashIcon } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppsResponse } from "../../types";
 import { FOLLOW_TARGET, LOCAL_EXIT, SECTION_OFF_NOTE, activeAppSections, appSectionIds, sectionLabel, tunnelApps, unmatchedTarget } from "../../utils";
 import AddAppModal from "./AddAppModal";
-import SectionHeaderRow from "./SectionHeaderRow";
 
 const NO_APPS_REASON = "app selection is not available on this device";
 const NO_APP_NODES_REASON = "choosing an exit node per app is not available on this device";
@@ -109,23 +108,15 @@ export default function AppGroupsEditor() {
   const memberRow = (gateway: string, id: string): ReactNode => {
     const label = labels.get(id); // gone from the inventory (uninstalled) or no inventory at all → the id alone
     return (
-      // a member of a switched-off section is dimmed with its header (plan traffic-rules-switches) — still assigned, still removable
-      <Tr key={gateway + "/" + id} data-app={id} className={s.appOff.includes(gateway) ? "off" : undefined}>
-        <Td label="app">
-          {label !== undefined && (
-            <>
-              <span>{label}</span>{" "}
-            </>
-          )}
-          <span className="dim mono">{id}</span>
-        </Td>
-        <Td className="row-actions">
-          <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from the ${sectionLabel(gateway, s.gateways)} section`} disabled={inert} onClick={() => d({ type: "remove-app", gateway, app: id })}>
-            <TrashIcon />
-            <span className="btn-label">remove</span>
-          </IconButton>
-        </Td>
-      </Tr>
+      <RuleMember key={gateway + "/" + id} data-app={id} className={s.appOff.includes(gateway) ? "off" : undefined} actions={
+        <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from the ${sectionLabel(gateway, s.gateways)} section`} disabled={inert} onClick={() => d({ type: "remove-app", gateway, app: id })}>
+          <TrashIcon />
+          <span className="btn-label">remove</span>
+        </IconButton>
+      }>
+        <div><b>{label ?? id}</b>{label !== undefined && <span className="dim mono"> {id}</span>}</div>
+        <div className="dim small">all traffic → {sectionLabel(gateway, s.gateways)}</div>
+      </RuleMember>
     );
   };
 
@@ -133,32 +124,33 @@ export default function AppGroupsEditor() {
   const advertised = new Set((s.gateways || []).map((g) => g.nodeId));
   const rows: ReactNode[] = [];
   for (const id of sections) {
-    const members = s.apps.filter((a) => a.gateway === id).map((a) => a.app); // contiguous by construction — canonical order keeps one block per section
+    const members = s.apps.filter((a) => a.gateway === id).map((a) => a.app);
     const collapsed = !expanded.has(id);
+    const off = s.appOff.includes(id);
+    const offline = id !== LOCAL_EXIT && id !== FOLLOW_TARGET && !advertised.has(id);
+    const addDisabled = id === LOCAL_EXIT && s.platform?.appLocal === false;
     rows.push(
-      <SectionHeaderRow
+      <RuleGroup
         key={id}
-        gateway={id}
-        label={sectionLabel(id, s.gateways)}
-        colSpan={2}
-        memberNoun="apps"
-        memberCount={members.length}
-        off={s.appOff.includes(id)}
-        offline={id !== LOCAL_EXIT && id !== FOLLOW_TARGET && !advertised.has(id)} // stored assignments of a node offline right now — kept, dimmed, switchable back on
-        inert={inert}
-        collapsed={collapsed}
-        onToggle={() => toggleSection(id)}
-        onSwitch={(on) => d({ type: "set-app-off", gateway: id, on })}
-        onAdd={() => setPicking(id)}
+        id={`app-section-${id}`}
+        dataSection={id}
+        offline={offline}
+        switchId={`app-section-enabled-${id}`}
         addId={`add-app-${id}`}
+        title={sectionLabel(id, s.gateways)}
+        meta={<>{off && <span className="group-off">off</span>}{offline && <span className="group-off" title="this node is not advertised right now — its stored members are kept">offline</span>}<span>{members.length} app{members.length === 1 ? "" : "s"}</span></>}
+        enabled={!off}
+        expanded={!collapsed}
+        onToggleEnabled={(on) => d({ type: "set-app-off", gateway: id, on })}
+        onToggleExpanded={() => toggleSection(id)}
+        onAdd={() => setPicking(id)}
         addLabel="+ add app"
-        addDisabled={id === LOCAL_EXIT && s.platform?.appLocal === false} // the host says apps cannot use this device — same refusal the old gateway picker drew on the option
-        addDisabledTitle={id === LOCAL_EXIT && s.platform?.appLocal === false && localWhy ? localWhy : undefined}
-      />,
+        disabled={inert || addDisabled}
+      >
+        {members.length === 0 ? <div className="dim small" style={{ padding: "8px 0" }}>no apps assigned yet — “+ add app” to route one here.</div> : members.map((m) => memberRow(id, m))}
+      </RuleGroup>,
     );
-    if (!collapsed) for (const m of members) rows.push(memberRow(id, m)); // folded: the section is its header alone
   }
-
   return (
     <Panel id="app-groups-editor">
       {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
@@ -213,11 +205,7 @@ export default function AppGroupsEditor() {
           no app uses the tunnel — only the mesh is reachable, internet goes direct
         </p>
       )}
-      <TableWrap>
-        <Table id="app-groups" headless columns={["app", ""]}>
-          {rows}
-        </Table>
-      </TableWrap>
+      <div id="app-groups" className="ui-rule-list">{rows}</div>
       {!s.apps.length && (
         <EmptyState id="app-groups-empty">
           no app rules — every app follows the domain rules and the unmatched-traffic target. “+ add app” on an exit node above writes its first one.

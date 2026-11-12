@@ -73,23 +73,19 @@ async function openTraffic(platform: unknown, rt: Record<string, unknown> = rout
 const appsFetches = (fm: FetchMock) => fm.mock.calls.filter(([p]) => String(p).split("?")[0] === "/api/apps");
 const puts = (fm: FetchMock) => fm.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
 // the section header rows: id is member-noun prefixed (both tables of the sub-tab are mounted) and data-section carries the raw gateway
-const row = (c: HTMLElement, gateway: string) => c.querySelector<HTMLTableRowElement>(`#app-groups #app-section-${gateway}`)!;
-const targetRow = (c: HTMLElement) => c.querySelector<HTMLTableRowElement>('#app-groups [data-section=""]')!; // the follow-the-target bucket
-const sectionIds = (c: HTMLElement, table = "#app-groups") => [...c.querySelectorAll(`${table} tr.er-group`)].map((tr) => tr.getAttribute("data-section"));
+const row = (c: HTMLElement, gateway: string) => c.querySelector<HTMLElement>(`#app-groups #app-section-${gateway}`)!;
+const targetRow = (c: HTMLElement) => c.querySelector<HTMLElement>('#app-groups [data-section=""]')!; // the follow-the-target bucket
+const sectionIds = (c: HTMLElement, table = "#app-groups") => [...c.querySelectorAll(`${table} .er-group`)].map((tr) => tr.getAttribute("data-section"));
 const sectionLabel = (c: HTMLElement, gateway: string) => row(c, gateway).querySelector(".er-gname")!.textContent;
 const chevron = (c: HTMLElement, gateway: string) => row(c, gateway).querySelector<HTMLButtonElement>("button[aria-expanded]")!;
-const members = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("#app-groups tr[data-app]")].map((tr) => tr.getAttribute("data-app"));
-const memberSection = (c: HTMLElement, app: string) => {
-  let el: Element | null = c.querySelector(`#app-groups tr[data-app="${app}"]`)!.previousElementSibling;
-  while (el && !el.classList.contains("er-group")) el = el.previousElementSibling;
-  return el!.getAttribute("data-section");
-};
+const members = (c: HTMLElement) => [...c.querySelectorAll<HTMLElement>("#app-groups [data-app]")].map((tr) => tr.getAttribute("data-app"));
+const memberSection = (c: HTMLElement, app: string) => c.querySelector(`#app-groups [data-app="${app}"]`)!.closest(".er-group")!.getAttribute("data-section");
 const saveBtn = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
 const dialog = () => document.querySelector('[role="dialog"]');
 const dot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const unloadPrevented = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
 // the section's own on/off switch + its "+ add app", both keyed on the gateway ("" = the follow-target bucket)
-const appSwitch = (c: HTMLElement, gateway: string) => c.querySelector<HTMLInputElement>(`#app-section-enabled-${gateway}`)!;
+const appSwitch = (c: HTMLElement, gateway: string) => c.querySelector<HTMLButtonElement>(`#app-section-enabled-${gateway}`)!;
 
 async function save(c: HTMLElement) {
   await act(async () => saveBtn(c).click());
@@ -181,7 +177,7 @@ describe("Traffic rules → app rules: capability gating", () => {
     expect(sectionLabel(c, "")).toBe("follow the Connection page target"); // the bucket speaks, not gatewayLabel's short form (bug fixed with sectionLabel)
     expect(targetRow(c).textContent).toContain("1 app");
     expect(c.querySelector<HTMLButtonElement>('[id="add-app-"]')).not.toBeNull(); // the bucket has its own "+ add app"
-    expect(appSwitch(c, "").checked).toBe(true);
+    expect(appSwitch(c, "").getAttribute("aria-checked")).toBe("true");
     act(() => targetRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     expect(members(c)).toEqual(["firefox.desktop"]); // its assignment renders there, not in a node's section
     expect(memberSection(c, "firefox.desktop")).toBe("");
@@ -236,12 +232,12 @@ describe("Traffic rules → app rules: the static sections", () => {
     act(() => chevron(c, "gw1").click());
     expect(chevron(c, "gw1").getAttribute("aria-label")).toBe("collapse section frankfurt");
     expect(members(c)).toEqual(["firefox.desktop"]);
-    const member = c.querySelector('#app-groups tr[data-app="firefox.desktop"]')!;
+    const member = c.querySelector('#app-groups [data-app="firefox.desktop"]')!;
     expect(member.textContent).toContain("Firefox");
     expect(member.textContent).toContain("firefox.desktop");
     expect(document.getElementById("app-remove-firefox.desktop")!.getAttribute("aria-label")).toBe("remove Firefox");
     expect(document.getElementById("app-remove-firefox.desktop")!.getAttribute("title")).toBe("remove Firefox from the frankfurt section");
-    expect(row(c, "gw1").querySelector('button[aria-label*="move"]')).toBeNull(); // no ↑/↓ for app sections
+    expect(row(c, "gw1").querySelector('button[aria-label^="move rule"]')).toBeNull(); // no ↑/↓ for app sections
 
     pickApp(c, "gw1", "chromium.desktop"); // an app edit, then save (stateful: the refetch mints new uids)
     await save(c);
@@ -334,7 +330,7 @@ describe("Traffic rules → '+ add app' pinned to a section", () => {
   it("an id the inventory no longer has shows the id alone; a failed /api/apps leaves every id without a label", async () => {
     const { c } = await openTraffic(LINUX, routing([{ app: "org.gone.app", gateway: "gw1" }]));
     act(() => chevron(c, "gw1").click());
-    expect(c.querySelector('#app-groups tr[data-app="org.gone.app"] td')!.textContent).toBe("org.gone.app");
+    expect(c.querySelector('#app-groups [data-app="org.gone.app"] .ui-rule-member-main b')!.textContent).toBe("org.gone.app");
     expect(document.getElementById("app-remove-org.gone.app")!.getAttribute("aria-label")).toBe("remove org.gone.app");
     cleanup();
 
@@ -347,7 +343,7 @@ describe("Traffic rules → '+ add app' pinned to a section", () => {
     const { view } = await renderAuthed();
     const c2 = view.container;
     act(() => chevron(c2, "gw1").click());
-    expect(c2.querySelector('#app-groups tr[data-app="firefox.desktop"] td')!.textContent).toBe("firefox.desktop");
+    expect(c2.querySelector('#app-groups [data-app="firefox.desktop"] .ui-rule-member-main b')!.textContent).toBe("firefox.desktop");
     act(() => (c2.querySelector("#add-app-gw1") as HTMLButtonElement).click());
     expect(document.getElementById("add-app-empty")!.textContent).toBe("the app list could not be loaded");
   });
@@ -463,7 +459,7 @@ describe("Traffic rules → one Save / Discard bar", () => {
     act(() => (document.querySelector("#confirm-ok") as HTMLButtonElement).click());
     await settle();
     expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]);
-    expect(appSwitch(c, "gw2").checked).toBe(true);
+    expect(appSwitch(c, "gw2").getAttribute("aria-checked")).toBe("true");
     expect(members(c)).toEqual(["firefox.desktop"]); // the stored app is back, and the gateway-keyed fold survived the discard
     expect(c.querySelector<HTMLInputElement>("#exit-rules .er-pattern")!.value).toBe("a\\.com");
     expect(c.querySelector("#discard-traffic-rules")).toBeNull();
@@ -525,7 +521,7 @@ describe("Traffic rules → app rules on macOS (plan macos-app-groups)", () => {
     expect(dialog()!.querySelector("#add-app-added")!.textContent).toBe("/usr/bin/curl added to “frankfurt” — press Save to keep it");
     act(() => (dialog()!.querySelector("#add-app-close") as HTMLButtonElement).click());
     expect(members(c)).toEqual(["firefox.desktop", "/usr/local/bin/tool", "/usr/bin/curl"]); // the section unfolded to show them
-    expect(c.querySelector('#app-groups tr[data-app="/usr/local/bin/tool"] td')!.textContent).toBe("/usr/local/bin/tool"); // no inventory label — the path alone
+    expect(c.querySelector('#app-groups [data-app="/usr/local/bin/tool"] .ui-rule-member-main b')!.textContent).toBe("/usr/local/bin/tool"); // no inventory label — the path alone
     expect(document.getElementById("app-remove-/usr/local/bin/tool")!.getAttribute("aria-label")).toBe("remove /usr/local/bin/tool");
     expect(puts(fetchMock)).toEqual([]); // a draft until save
     await save(c);
@@ -571,9 +567,7 @@ describe("Domain rules sections are static too (plan static-exit-node-groups)", 
   const domainSections = (c: HTMLElement) => sectionIds(c, "#exit-rules");
   const patterns = (c: HTMLElement, gateway: string) =>
     [...c.querySelectorAll<HTMLInputElement>("#exit-rules .er-pattern")].filter((i) => {
-      let el: Element | null = i.closest("tr")!;
-      do el = el!.previousElementSibling; while (el && !el.classList.contains("er-group"));
-      return el!.getAttribute("data-section") === gateway;
+      return i.closest(".er-group")!.getAttribute("data-section") === gateway;
     }).map((i) => i.value);
 
   it("sections in advertisement order with the offline tail after them; ↑/↓ stay inside one section's block", async () => {
@@ -594,7 +588,7 @@ describe("Domain rules sections are static too (plan static-exit-node-groups)", 
 
     const up = [...c.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule up"]')];
     const down = [...c.querySelectorAll<HTMLButtonElement>('#exit-rules button[aria-label="move rule down"]')];
-    const rows = [...c.querySelectorAll("#exit-rules tbody tr:not(.er-group)")]; // document order: p3 (gw1), p1, p2 (gw2)
+    const rows = [...c.querySelectorAll("#exit-rules .er-member")]; // document order: p3 (gw1), p1, p2 (gw2)
     expect(rows).toHaveLength(3);
     const [p3, p1] = rows;
     expect(p3.querySelector<HTMLButtonElement>('button[aria-label="move rule up"]')!.disabled).toBe(true); // first of its section…
