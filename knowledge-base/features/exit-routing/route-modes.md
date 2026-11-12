@@ -4,8 +4,11 @@ title: Route modes (Full tunnel / Mesh only)
 description: The route mode in routing.json (full | mesh) and the Full tunnel rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-12T11:45:00+05:00 }
 sources:
+  - id: issue-148
+    resource: https://github.com/idchrono/id-network/issues/148
+    title: 'Service start never runs cleanup-routing despite docs; stale prio-100 rule degrades a new session to guard-on-no-tunnel'
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
     title: 'Client web UI: rebuild the SPA with Storybook primitives'
@@ -625,6 +628,13 @@ toggle only the prio-100 catch-all and never touch them.
 | 99 | idnet's own marked sockets → main (loop avoidance) | `Rt.PrioMarked` |
 | 100 | catch-all into table 200 (TUN base) / per-domain into-tunnel `/32`s (LOCAL base) | `Rt.PrioTunnel` |
 | 101 | advertised LAN subnets into the tunnel (LOCAL base) | `Rt.PrioTunnelSubnet` |
+
+The TUN base's catch-all install survives killed-run debris (plan [#148](https://github.com/idchrono/id-network/issues/148)):
+when the prio-100 slot holds more than the idempotent teardown's single converge delete removes, the catch-all re-add dies
+with `RTNETLINK answers: File exists` — `LinuxPlatform.SetupFullTunnel` catches exactly that, logs one retry line, drains
+idnet's **own** command forms (the `cleanup-routing` list through the `ILinuxRoutingOps` seam — a foreign prio-100 rule
+survives) and retries once. A second failure surfaces to the engine, whose degraded-base error line then names
+`cleanup-routing` as the remedy.
 
 - LAN bypass beats every app rule, so the LAN stays physical for every app. The tunnel-app rule beats the direct
   carve-outs, so a node or not-chosen app enters the tunnel even for a `local` domain. The "this device" rule at 98 sends

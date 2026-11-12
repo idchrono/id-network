@@ -16,6 +16,11 @@ internal interface ILinuxRoutingOps
     void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets);
     void AddTunnelRoute(IPAddress ip);
 
+    /// <summary>The full <c>cleanup-routing</c> drain (idnet's own rule forms, chains and DNS redirection — best effort, never
+    /// throws; foreign prio-100 rules survive). Plan service-start-cleanup-drain #148: the base-install retry uses it when a
+    /// killed run left a rule the idempotent teardown's single prio-100 delete could not converge over.</summary>
+    void CleanupRouting();
+
     // ---- app mode (app groups routing at least one app, plan traffic-rules-app-groups), on top of either base ----
     void SetupAppMode(string iface, IPAddress overlayIp);
     void TeardownAppMode();
@@ -52,6 +57,7 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.InstallGlobalTunnelDefault(localSubnets);
     public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => NetConfig.RemoveGlobalTunnelDefault(localSubnets);
     public void AddTunnelRoute(IPAddress ip) => NetConfig.AddTunnelRoute(ip);
+    public void CleanupRouting() => NetConfig.CleanupRouting();
 
     public void SetupAppMode(string iface, IPAddress overlayIp) => NetConfig.SetupAppMode(iface, overlayIp);
     public void TeardownAppMode() => NetConfig.TeardownAppMode();
