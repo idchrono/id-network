@@ -6,7 +6,7 @@
 // kit Confirm dialog) is the kit LogManagement; the host supplies api() as its JSON wrapper and a token-auth raw fetch for the
 // attachments (a plain link cannot carry the Bearer header) that bounces a 401 to the gate like every other route.
 import { useCallback, useMemo, useState } from "react";
-import { buildParams, Card, LogConsole, LogManagement } from "@idnet/ui"; // page strip on the kit Card (plan #66 P4); console + strip into the kit (plan #66 P6)
+import { buildParams, LogConsole, LogManagement, PageHeader, Panel, Stack } from "@idnet/ui"; // plan #155: PageHeader + Panel + Stack compose the tab, the console owns its toolbar row
 import type { ConsoleQueryState, PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { SESSION_EXPIRED_COPY, TOKEN_REJECTED_COPY, useAdmin } from "../store";
 
@@ -74,18 +74,32 @@ export default function LogsPage() {
         return res;
     }, [store.token, store.totpRequired, showGate]);
 
+    const management = { apiJson: api, fetchBlob, toast, hostLabel: "server", logFilePrefix: "server-logs", archiveFilePrefix: "logs" };
     return (
-        <Card page>
-            <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="server" logFilePrefix="server-logs" archiveFilePrefix="logs" />
+        <section id="page-logs">
+            <Stack gap="md">
+                <PageHeader title="logs" subtitle="this server's log file — search, filter, download and clean" />
 
-            {/* one console per tab visit — it restores state from the mount-time hash snapshot */}
-            <LogConsole
-                fetchPage={fetchPage}
-                follow={followSource}
-                initialHashState={bootHash}
-                hashBase={HASH_BASE}
-                storageKeyPrefix="server-logs"
-            />
-        </Card>
+                {/* plan #155: one full-width Panel; the console's own toolbar row is the single row of controls —
+                    search, level chips, the line count, download (.log / .gz) and clean 7 d. */}
+                <Panel>
+                    <LogConsole
+                        fetchPage={fetchPage}
+                        follow={followSource}
+                        initialHashState={bootHash}
+                        hashBase={HASH_BASE}
+                        storageKeyPrefix="server-logs"
+                        compactTime
+                        showCount
+                        toolbarActions={<LogManagement mode="toolbar" {...management} />}
+                    />
+                </Panel>
+
+                {/* the level control stays visible and functional, outside the one-row toolbar (server contract: GET/PUT /api/logs/level) */}
+                <Panel title="log level" subtitle="applies to the server log immediately — a --log-level flag or IDNET_LOG_LEVEL wins until restart">
+                    <LogManagement mode="level" {...management} />
+                </Panel>
+            </Stack>
+        </section>
     );
 }

@@ -4,8 +4,11 @@ title: Proxy on the mesh IP (SOCKS5 + HTTP)
 description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-restricted]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T18:05:00+05:00 }
 sources:
+  - id: spec-156
+    resource: https://github.com/idchrono/id-network/issues/156
+    title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
   - id: issue-120-proxy-under-access
     resource: https://github.com/idchrono/id-network/issues/120
     title: 'Server web UI 4-tab collapse — the proxies move onto the Access page (2FA first, then the proxy section); #proxy-intro drops its redundant allowed-devices clause; proxy status now auto re-reads on tab focus (manual refresh kept)'
@@ -46,7 +49,7 @@ sources:
 
 # Proxy on the mesh IP (SOCKS5 + HTTP)
 
-The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable toggle; they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Access** page (the proxy section; `GET/PUT /api/proxy`).
+The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156)); they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Access** page (the proxy section; `GET/PUT /api/proxy`).
 
 ## Purpose and scope
 

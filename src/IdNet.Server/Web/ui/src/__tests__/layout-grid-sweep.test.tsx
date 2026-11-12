@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 interface Entry {
-  file: "ui.css" | "responsive.css" | "style.css";
+  file: "ui.css" | "responsive.css";
   sel: string; // the owning rule's selector, whitespace-normalized
   decl: string; // "prop: value", whitespace-normalized
   task: string; // the implement-task that deletes this entry when it tokenizes the declaration
@@ -62,16 +62,15 @@ function repoRoot(marker: string): string | null {
   return null;
 }
 
-const ALLOW_LIST: Entry[] = [] as Entry[]; /* plan #125 task 16: the audit's 93 raw-px spacing declarations are gone — the array stays so a future one-off gets a named, reviewable entry */
+const ALLOW_LIST: Entry[] = [] as Entry[]; /* plan #125 task 16: the audit's 93 raw-px spacing declarations are gone; plan #155 deleted the server stylesheet, so the sweep now covers the shared kit stylesheets only — the array stays so a future one-off gets a named, reviewable entry */
 
 describe("layout-grid sweep (plan #125 C6)", () => {
   it("the raw-px rhythm allow-list matches the stylesheets exactly — no new raw px, no stale entries", () => {
-    const root = repoRoot("src/IdNet.Server/Web/ui/src/style.css");
+    const root = repoRoot("src/IdNet.Server/Web/ui/package.json");
     expect(root, "repo root located").not.toBeNull();
     const found = [
       ...rawSpacing(readFileSync(join(root!, "packages/ui/src/ui.css"), "utf8"), "ui.css"),
       ...rawSpacing(readFileSync(join(root!, "packages/ui/src/responsive.css"), "utf8"), "responsive.css"),
-      ...rawSpacing(readFileSync(join(root!, "src/IdNet.Server/Web/ui/src/style.css"), "utf8"), "style.css"),
     ];
     const foundKeys = found.map(key).sort();
     const wantKeys = ALLOW_LIST.map(key).sort();
@@ -111,7 +110,7 @@ describe("markup sweep — server rows ride the kit contracts (plan #125 AC5)", 
   });
 
   it("the clients-page count row is a centered grid-toolbar and the tables emit kit row-actions cells (source pins)", () => {
-    const root = repoRoot("src/IdNet.Server/Web/ui/src/style.css")!;
+    const root = repoRoot("src/IdNet.Server/Web/ui/package.json")!;
     const ct = readFileSync(join(root, "src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx"), "utf8");
     expect(ct).toContain('<GridToolbar center id="clients-page"'); // the C3 count + show-more row (live render: server-toolbars.test)
     expect(ct).toContain('<Td className="row-actions">'); // the C4 shared action track — buttons are direct cells
@@ -120,7 +119,7 @@ describe("markup sweep — server rows ride the kit contracts (plan #125 AC5)", 
   });
 
   it("the kit rule texts the migration rests on are pinned (shared with the client sweep)", () => {
-    const root = repoRoot("src/IdNet.Server/Web/ui/src/style.css")!;
+    const root = repoRoot("src/IdNet.Server/Web/ui/package.json")!;
     const { ui, resp, themes } = kitCss(root);
     expect(ui).toContain(".rows-grid { display: grid; grid-template-columns: max-content minmax(0, 1fr);");
     expect(resp).toContain(".rows-grid { grid-template-columns: minmax(0, 1fr); }");

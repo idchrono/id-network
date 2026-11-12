@@ -249,14 +249,24 @@ describe("proxy page", () => {
         expect(document.body.textContent!.match(/never asks for the previous password/g)!.length).toBe(1); // …and the reveal no longer repeats the reset hint
     });
 
-    it("enabling a protocol without credentials warns inline under the checkbox, and saving still reaches the server", async () => {
+    it("enabling a protocol without credentials warns inline under the switch, and saving still reaches the server", async () => {
         const { fetchMock } = await renderAuthed({ ...seed, "/api/proxy": { ...proxy, enabled: false, httpEnabled: false, username: "", hasPassword: false } });
         await openTab("Access");
         expect(document.querySelector("#proxy-credentials-warning")).toBeNull(); // nothing enabled → nothing to warn about
 
+        // plan #156: the enable controls are ui/Switch buttons (the radio pair + device checklist below stay native inputs)
+        for (const id of ["#proxy-enabled", "#proxy-http-enabled"]) {
+            const sw = document.querySelector<HTMLElement>(id)!;
+            expect(sw.tagName).toBe("BUTTON");
+            expect(sw.getAttribute("role")).toBe("switch");
+            expect(sw.getAttribute("aria-checked")).toBe("false");
+        }
+        expect(document.querySelectorAll("#proxy-devices input[type=\"checkbox\"], .field input[type=\"radio\"]").length).toBeGreaterThan(1);
+
         fireEvent.click(document.querySelector("#proxy-enabled")!); // SOCKS5 on: no username, no password set or typed
+        expect(document.querySelector<HTMLElement>("#proxy-enabled")!.getAttribute("aria-checked")).toBe("true");
         expect(text("#proxy-credentials-warning")).toContain("will not start the proxy");
-        fireEvent.click(document.querySelector("#proxy-http-enabled")!); // HTTP on too → its checkbox warns as well
+        fireEvent.click(document.querySelector("#proxy-http-enabled")!); // HTTP on too → its switch warns as well
         expect(text("#proxy-http-credentials-warning")).toContain("will not start the proxy");
 
         // the warning is pre-save advice only — the server stays the authority and still receives the save

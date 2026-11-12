@@ -4,8 +4,11 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:20:00+05:00 }
 sources:
+  - id: spec-156
+    resource: https://github.com/idchrono/id-network/issues/156
+    title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
     title: "Client updates: one latest artifact per platform; POST /api/downloads/publish gains the stale-stamp and nothing-changed 409s; retained entries in the merged manifest trimmed to files surviving on disk"
@@ -428,7 +431,7 @@ itself, not a pointer at the head button (plan #82). Plan [#103](https://github.
 the tab's **only** one — while there are no non-revoked devices to list the head's own **+ add device** button hides, and it
 returns the moment the network has a device. Since plan #83 the table carries a toolbar — a search box (a
 case-insensitive name or overlay-IP fragment, filtered client-side; a search matching nothing reads "no devices match
-the search", distinct from the zero-device state) and an **online first** toggle (default on: online → waiting to
+the search", distinct from the zero-device state) and an **online first** switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156); default on: online → waiting to
 join → offline, stable, so creation order survives inside each group; off restores plain creation order) — the overlay
 IP cell has a kit `CopyButton`, the relative "last seen" carries the full timestamp as its `title`, and a non-revoked
 row with a node id gets a **traffic** action scrolling onto the per-device `#traffic` table rendered on the same
@@ -671,7 +674,7 @@ process — logging `pruned stale staging dir …` (Info) or, on a dir that refu
 still be streaming and survives. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
 leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
 no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
-public link, **upload release** first, the versions catalog, then the set-once **update source for clients** last
+**upload release** first, the versions catalog, then the set-once **update source for clients** last (the separate public-link row was removed by request after #155)
 (the on-but-empty catalog line points "up" at the folder pick) — and its update-source section says each thing once
 (one merged warn when the unset mesh default is itself cleartext — [downloads-endpoint → Public update
 source](../features/client-updates/downloads-endpoint.md#public-update-source)). Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).

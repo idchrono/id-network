@@ -26,10 +26,10 @@ describe("single-title on merged pages (plan #120)", () => {
         await openTab("Access");
         const root = view.container;
         expect(root.querySelector("h2")?.textContent).toBe("access"); // one page title, first
-        expect(hasH3(root, "security")).toBe(true);
-        expect(hasH3(root, "proxy")).toBe(true);
-        expect(h2Texts(root)).not.toContain("security"); // former titles are no longer page-level
-        expect(h2Texts(root)).not.toContain("proxy");
+        expect(hasH3(root, "two-factor authentication")).toBe(true);
+        expect(hasH3(root, "proxies")).toBe(true);
+        expect(h2Texts(root)).not.toContain("two-factor authentication"); // section titles are not page-level
+        expect(h2Texts(root)).not.toContain("proxies");
     });
 
     it("Maintenance: the page title is the first <h2>; downloads and backups are <h3> section titles", async () => {

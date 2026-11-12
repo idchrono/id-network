@@ -32,6 +32,10 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 * [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, conditional inline updates, Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
 
+## Feature: server web UI (`features/server-web-ui/`)
+
+* [Server web UI Control Center](features/server-web-ui/control-center.md) — The admin SPA and the public join/downloads pages after #155: PageShell/PageHeader/Panel/SummaryStrip composition per tab, no page stylesheet (guard test), the demo mode with its state switches, and the committed visual check.
+
 ## Feature: exit routing (`features/exit-routing/`)
 
 * [Full tunnel (the only connection shape)](features/exit-routing/full-tunnel.md) — Every desktop connection is a full tunnel: the rule order (app assignments, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway; the retired routing.json `RouteMode` key loads as absent and vanishes on the next save.

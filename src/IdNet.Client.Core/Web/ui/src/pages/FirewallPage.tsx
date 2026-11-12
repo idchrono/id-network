@@ -3,7 +3,7 @@
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
 import { PageHeader, Split, Stack } from "@idnet/ui";
-import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
+import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Switch, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
 import type { AccessRule, PeerInfo, PortForward, PortRange } from "../types";
@@ -317,7 +317,7 @@ function PeerRow({
 function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () => void }) {
   const { api, toast, refreshAccessRules } = useClient();
   const [nodeId, setNodeId] = useState("");
-  const [allNodes, setAllNodes] = useState(false); // checkbox — disables the id input and sends nodeId "*" (plan access-rules-all-nodes)
+  const [allNodes, setAllNodes] = useState(false); // switch — disables the id input and sends nodeId "*" (plan access-rules-all-nodes)
   const [action, setAction] = useState<"block" | "allow">("block");
   const [ports, setPorts] = useState("");
   const [err, setErr] = useState("");
@@ -348,15 +348,15 @@ function AccessRuleModal({ peers, onClose }: { peers: PeerInfo[]; onClose: () =>
   return (
     <Modal title="Add access rule" onClose={onClose}>
       {/* content diet: label parentheticals became tooltips/placeholders — the visible text stays a short label.
-          plan #66 P2: the checkbox line rides the kit's Field + Input (the label names the input through htmlFor) */}
+          plan #66 P2: the line rides the kit's Field; plan #156: its control is the ui/Switch — the Field label
+          names it through htmlFor, ariaLabel carries the same wording (a <button> reads it over the label text) */}
       <Field label="all nodes — one rule for every mesh peer" htmlFor="ar-all-nodes">
-        <Input
+        <Switch
           id="ar-all-nodes"
-          variant="check"
-          type="checkbox"
+          ariaLabel="all nodes — one rule for every mesh peer"
           checked={allNodes}
           title="one rule for every mesh peer, present and future; a specific-node rule still outranks it"
-          onChange={(e) => setAllNodes(e.target.checked)}
+          onChange={(on) => setAllNodes(on)}
         />
       </Field>
       <Field label="peer node id" htmlFor="ar-node">

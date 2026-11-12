@@ -3,8 +3,9 @@
 // refreshes after publish/delete call loadDownloads() instead of openDownloads(). The upload section's vanilla replaceChildren
 // reset is preserved here via local state — switching tabs and back remounts this component, same as closing/reopening the old modal.
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, CopyButton, Field, fmtBytes, Input, ModalFooter, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Badge, Button, Field, fmtBytes, Input, ModalFooter, Panel, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1; P2 forms: the two field rows on Field; P3: the latest marker on Badge; P4: the page strip on Card page, the versions table on kit Table/Td; P5: the rollback delete gate is kit useConfirm, not window.confirm; plan #82 t06: the public downloads links ride the kit CopyButton (clipboard API + execCommand fallback on plain http); plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { getDownloadsSource, putDownloadsSource } from "../api";
+import type { DownloadsResponse } from "../types";
 import type { DownloadVersion, DownloadsSource, StagedArtifactResult } from "../types";
 import { ARTIFACT_NAMES, detectReleaseStamp } from "../utils";
 import { SESSION_EXPIRED_COPY, TOKEN_REJECTED_COPY, useAdmin } from "../store";
@@ -14,10 +15,9 @@ const isCleartext = (url: string | null | undefined): boolean => /^http:\/\//i.t
 // Plan #38 — the downloads root this server announces to clients as their update source (GET/PUT /api/downloads/source).
 // Rendered only while the endpoint is on (the API answers 503 otherwise). Follows ProxyPage's form conventions: field
 // seeded from the loaded value, errors in the .btns error line, a toast on success. While --public-downloads-url pins
-// the source the server would 409 any write, so the buttons are off. Plan #114 (decision 3 of #104): the effective URL is
-// copyable in exactly one place per screen — the page's #dl-public-link row, fed upward by onEffectiveUrl — so this
-// section renders only controls and hints: no "clients get" line, and while pinned the field echoes nothing either.
-function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string | null) => void }) {
+// the source the server would 409 any write, so the buttons are off. The section renders controls and hints only:
+// the page carries no separate "public link" row — the setting itself is the single surface (by request).
+function UpdateSourceSection() {
     const { api, toast } = useAdmin();
     const [data, setData] = useState<DownloadsSource | null>(null);
     const [url, setUrl] = useState("");
@@ -33,13 +33,6 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
             (e: Error) => setErr(e.message),
         );
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Plan #82 task 06: the page-level "public downloads link" reads this section's loaded value (pin > stored/announced,
-    // exactly what the answer carries) instead of re-fetching — one GET. null (loading, or a 503 with downloads off) keeps
-    // the page on its own origin fallback.
-    useEffect(() => {
-        onEffectiveUrl(data ? data.effectiveBaseUrl || null : null);
-    }, [data, onEffectiveUrl]);
 
     const put = (publicUrl: string | null, done: string) => {
         setErr("");
@@ -67,7 +60,7 @@ function UpdateSourceSection({ onEffectiveUrl }: { onEffectiveUrl: (url: string 
     const cleartextWarn = isCleartext(shown) || (!shown.trim() && isCleartext(effective));
 
     return (
-        <div id="dl-source">
+        <div id="dl-source" data-loaded={data === null ? undefined : "1"}>
             <p>
                 Clients read this root's manifest.json for new releases. Behind a reverse proxy use its public https
                 address (e.g. https://vpn.example.com/downloads/); clear the field to fall back to this server's own mesh address.
@@ -310,51 +303,46 @@ function UploadSection() {
     );
 }
 
-export default function DownloadsPage() {
+// Plan #155: `onState` feeds the Maintenance page's state strip without a second GET.
+export default function DownloadsPage({ onState }: { onState?: (d: DownloadsResponse | null) => void }) {
     const { api, toast, loadDownloads, store } = useAdmin();
     const ask = useConfirm();
     const data = store.downloadsData;
     // Plan #81 task 09: per-release busy flag for the fire-and-forget delete — while a DELETE flies its button is
     // disabled and reads "deleting…", so a second click can never issue a second request (which 404-toasted before).
     const [deleting, setDeleting] = useState<Record<string, boolean>>({});
-    // Plan #82 task 06: the effective update source lifted out of UpdateSourceSection (its one GET, reported upward) so the
-    // enabled tab's top carries the copyable public /downloads/ link. null until the source answers — off, failed or still
-    // loading — where the link falls back to this page's own address and stays copyable.
-    const [sourceLink, setSourceLink] = useState<string | null>(null);
 
     // Load data on mount if not already present.
     useEffect(() => {
         if (!data) void loadDownloads();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    if (!data) return <Card page><p className="dim">loading…</p></Card>;
+    // Plan #155: the Maintenance page's strip mirrors the loaded catalog.
+    useEffect(() => {
+        onState?.(data);
+    }, [data, onState]);
 
-    const publicLink = sourceLink || `${window.location.origin}/downloads/`; // pin > announced default > this page's own root
+    if (!data) {
+        return (
+            <Panel title="downloads" subtitle="the artifacts clients update from">
+                <p className="dim">loading…</p>
+            </Panel>
+        );
+    }
+
     const staging = data.staging ?? []; // plan #83 item 7: interrupted-upload debris reported under the versions table (absent on older answers)
 
     return (
-        <Card page>
+        <Panel title="downloads" subtitle={data.enabled ? `client artifacts from ${data.dir} — newest first` : "the artifact endpoint is off"}>
             {!data.enabled ? (
                 // app.js:692-703 endpoint-off state — where artifacts live and how to turn it on; no publish surface until then
                 <>
-                    <h3>downloads</h3>
                     <p>{`The download endpoint is off — clients cannot fetch artifacts from this server. Start it with --dl together with --web, or set IDNET_DL=1 (+ IDNET_DL_DIR) next to the web ui's settings in the service unit; artifacts live in ${data.dir} and are published from this ui once it is on.`}</p>
                 </>
             ) : (
                 <>
-                    {/* plan #84 finding 6 — enabled card order by frequency of use: intro + the shareable link, the frequent
-                        upload release first, the versions catalog next, the set-once update source for clients last */}
-                    <h3>downloads</h3>
-                    <p>{`Published client artifacts from ${data.dir} — newest first.`}</p>
-                    {/* plan #82 t06 — the /downloads/ page itself, for sharing with end users: the pin when the server pins
-                        a source, else the announced root; while the source endpoint hasn't answered, this page's own root */}
-                    <p id="dl-public-link">
-                        public downloads link:{" "}
-                        <span className="mono">{publicLink}</span>{" "}
-                        <CopyButton id="dl-public-link-copy" title="copy the public downloads page link" text={publicLink}>
-                            copy link
-                        </CopyButton>
-                    </p>
+                    {/* plan #84 finding 6 — enabled card order by frequency of use: the frequent upload release first,
+                        the versions catalog next, the set-once update source for clients last */}
                     <h3>upload release</h3> {/* app.js:760; plan #84: the frequent action leads the page */}
                     <UploadSection />
                     {data.versions.length === 0 ? ( // app.js:706-707 on-but-empty catalog line (the folder now sits above, not below); plan #103: the dir is named once, by the intro
@@ -410,7 +398,7 @@ export default function DownloadsPage() {
                                                     {/* plan #81 task 09 — the compact card tables (responsive.css) drop the rowSpan
                                                         span, so artifact rows 2..n carry their release version themselves; row 1's
                                                         card already shows it in its own version cell. Hidden on desktop (style.css). */}
-                                                    {i !== 0 && <span className="dl-row-version">{"release " + v.version}</span>}
+                                                    {i !== 0 && <span className="compact-only">{"release " + v.version}</span>}
                                                     {a.file}{" "}
                                                     {/* plan #27 — public /downloads/ link for this artifact; no query string or credential ever */}
                                                     <a
@@ -440,9 +428,9 @@ export default function DownloadsPage() {
                         </p>
                     )}
                     <h3>update source for clients</h3> {/* plan #38 — only while the endpoint is on; plan #84: set once, so last */}
-                    <UpdateSourceSection onEffectiveUrl={setSourceLink} />
+                    <UpdateSourceSection />
                 </>
             )}
-        </Card>
+        </Panel>
     );
 }

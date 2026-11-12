@@ -3,7 +3,7 @@
 // poll. Its local UI state survives polls and page switches (the page stays mounted, just .hidden). A family/member whose
 // suggested pattern is already a rule in the working set carries a "ruled" badge; the sort choice lives in localStorage.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, Badge, Button, EmptyState, GridToolbar, Hint, Input, Section, SectionHead, Select, SettingLine, Table, TableWrap, Td, Th, Tr, TrSection } from "@idnet/ui";
+import { ApplyBadge, Badge, Button, EmptyState, GridToolbar, Hint, Input, Section, SectionHead, Select, Switch, Table, TableWrap, Td, Th, Tr, TrSection } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
@@ -204,13 +204,14 @@ export default function CaptureTable() {
         <CaptureCount />
       </SectionHead>
 
-      <SettingLine>
-        <Input
-          type="checkbox"
+      {/* plan #156: observe-only capture rides the kit ui/Switch; the row keeps the .toggle-line look but is a <div> — a <button> gets no implicit label activation */}
+      <div className="toggle-line">
+        <Switch
           id="observe-dns"
+          ariaLabel="observe-only capture"
           checked={s.observeDns}
           disabled={inert}
-          onChange={(e) => void toggleObserveDns(e.target.checked)}
+          onChange={(on) => void toggleObserveDns(on)}
         />{" "}
         observe-only capture{" "}
         <span className="dim">
@@ -218,7 +219,7 @@ export default function CaptureTable() {
           capturing before it has anything to rule)
         </span>{" "}
         <ApplyBadge kind="live" />
-      </SettingLine>
+      </div>
 
       {/* plan #125 C3: kit grid-toolbar — the filter fills the 1fr track, the selects/note/button keep their own max-content tracks */}
       <GridToolbar className="capture-bar">

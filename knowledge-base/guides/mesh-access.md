@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T18:05:00+05:00 }
 sources:
+  - id: spec-156
+    resource: https://github.com/idchrono/id-network/issues/156
+    title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
     title: 'Client UX 3/4: manage the running client from the terminal (token no longer printed; token file for the one-shot commands)'
@@ -69,7 +72,7 @@ directly) ([client DNS modes](../features/system-dns/client-dns-modes.md)).
   is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle reflecting the *effective* state
   (a peer covered only by an all-nodes block reads as blocked; toggling it creates a per-peer exception rule). Below that:
-  the *Access rules* table: add (node id, or tick **all nodes**, + allow/block + optional ports) / delete; wildcard rows
+  the *Access rules* table: add (node id, or flip **all nodes** on, + allow/block + optional ports) / delete; wildcard rows
   show an **ALL NODES** badge instead of a hex id. Deleting asks a confirmation that names the rule — `delete the <allow|block> rule for
   <peer name or ALL NODES> (<ports>)?` — reusing the table's own peer and port wordings (plan #72).
 - **CLI**: `idnet-client-linux peers [--web-port N] [--web-token T | $IDNET_WEB_TOKEN]` (`idnet-client-mac peers` on macOS — same

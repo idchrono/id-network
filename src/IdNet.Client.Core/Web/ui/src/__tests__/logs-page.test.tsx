@@ -153,7 +153,7 @@ describe("client logs page — follow", () => {
     expect(rowMsgs(view.container)).toEqual(["boot done"]);
 
     vi.useFakeTimers(); // deterministic cadence — LogConsole owns the interval, this test just advances it
-    fireEvent.click(document.querySelector('input[aria-label="follow"]')!);
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!);
     for (let tick = 0; tick < 3; tick++) await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
 
     const polls = logCalls(fetchMock).filter((u) => u.includes("limit=")); // follow polls are the only limited page requests here
@@ -168,7 +168,7 @@ describe("client logs page — follow", () => {
     expect(paramsOf(polls[2]).get("from")).toBe(e2.tsUtc); // the anchor advances once the fresh row landed
     expect(rowMsgs(view.container)).toEqual(["peer slow", "boot done"]); // prepended exactly once across three ticks — echoes deduped
 
-    fireEvent.click(document.querySelector('input[aria-label="follow"]')!); // toggle off
+    fireEvent.click(document.querySelector('[aria-label="follow"]')!); // toggle off
     await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
     expect(logCalls(fetchMock).filter((u) => u.includes("limit="))).toHaveLength(3);
   });

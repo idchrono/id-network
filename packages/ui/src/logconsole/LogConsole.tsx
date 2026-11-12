@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChipGroup } from "../components/ChipGroup";
+import { Switch } from "../components/Switch";
 import type { Fetcher, WireLogEntry } from "./types";
 import type { ConsoleQueryState, TimePreset } from "./queryState";
 import { ALL_LEVELS, buildParams, defaultQueryState, parseQuery, serializeQuery } from "./queryState";
@@ -364,10 +365,9 @@ export function LogConsole(props: LogConsoleProps) {
         )}
         <button type="submit" className="log-console-search" disabled={loading}>{loading ? "searching…" : "search"}</button>
         {follow && (
-          <label className="log-console-follow">
-            <input type="checkbox" aria-label="follow" checked={followOn} onChange={(e) => setFollowOn(e.target.checked)} />
-            follow
-          </label>
+          <span className="log-console-follow">
+            <Switch size="sm" checked={followOn} onChange={setFollowOn} ariaLabel="follow" label="follow" />
+          </span>
         )}
         {showCount && <span className="log-console-total">{entries.length} lines</span>}
         {toolbarActions}
