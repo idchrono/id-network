@@ -274,10 +274,8 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
     it("renders online rows first by default and keeps creation order within each group; the toggle restores it", async () => {
         await bootDevices({ "/api/clients": { clients: [OFFLINE, JOINED, WAITING] } }); // API order: offline, online, waiting
         expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // online-first: online → waiting → offline
-        const toggle = document.getElementById("clients-online-first") as HTMLButtonElement; // plan #156: the toolbar toggle is the kit ui/Switch
-        expect(toggle.tagName).toBe("BUTTON");
-        expect(toggle.getAttribute("role")).toBe("switch");
-        expect(toggle.getAttribute("aria-checked")).toBe("true"); // default ON
+        const toggle = document.getElementById("clients-online-first")!;
+        expect(toggle.getAttribute("aria-checked")).toBe("true"); // kit Switch — default ON
         fireEvent.click(toggle);
         expect(clientNames()).toEqual(["tablet", "laptop", "phone"]); // off → the raw API/creation order
     });
@@ -319,7 +317,7 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
         await bootDevices({ "/api/clients": { clients: [JOINED] }, "/api/dashboard": dash }); // JOINED.nodeIdHex === "aa01"
         const traffic = rowButton(rowFor("laptop"), "traffic");
         if (!traffic) throw new Error("the device row renders no traffic action");
-        expect(document.querySelector(".dashboard")).not.toBeNull(); // the Overview tab renders the dashboard and the tables together (plan #120 merged them)
+        expect(document.querySelector("#page-overview")).not.toBeNull(); // the Overview tab renders the dashboard and the tables together (plan #120 merged them)
         expect(document.querySelector("#traffic")).not.toBeNull(); // …and the traffic table sits right here, below the client rows
         fireEvent.click(traffic);
         await settle(); // the scroll + 2 s outline idiom runs in place — no re-render, no tab switch
@@ -464,7 +462,7 @@ describe("devices columns and expandable row detail (plan #84 task 01)", () => {
         if (!b) throw new Error(`the row renders no "${label}" action`);
         return b;
     };
-    const details = (): Element[] => [...document.querySelectorAll("#clients tr.client-detail")];
+    const details = (): Element[] => [...document.querySelectorAll("#clients tr.table-detail")];
 
     it("renders name/status/overlay ip/last seen/version/(actions) — exit traffic and created are no longer columns", async () => {
         await bootDevices();

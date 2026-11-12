@@ -674,7 +674,7 @@ process — logging `pruned stale staging dir …` (Info) or, on a dir that refu
 still be streaming and survives. The Downloads tab renders a non-empty inventory as a `#dl-staging` line ("staged
 leftovers: … — interrupted uploads; folders older than a day are pruned automatically on restart"), deliberately with
 no delete button. Since plan #84 the enabled tab's sections run in frequency-of-use order — intro + the shareable
-public link, **upload release** first, the versions catalog, then the set-once **update source for clients** last
+**upload release** first, the versions catalog, then the set-once **update source for clients** last (the separate public-link row was removed by request after #155)
 (the on-but-empty catalog line points "up" at the folder pick) — and its update-source section says each thing once
 (one merged warn when the unset mesh default is itself cleartext — [downloads-endpoint → Public update
 source](../features/client-updates/downloads-endpoint.md#public-update-source)). Feature doc: [downloads endpoint](../features/client-updates/downloads-endpoint.md).

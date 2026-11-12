@@ -2,9 +2,8 @@
 // (:395-445). The server address stays read-only (plan auto-server-address): the card GETs /api/server/address on open
 // and whenever an SSE `address` event bumps store.serverAddressRev while it is mounted — vanilla's refreshServerAddress
 // re-rendering its global serverAddressEl. QR renders via npm `qrcode` (the old vendored generator is gone).
-import { useEffect, useRef, useState } from "react";
-import { toCanvas } from "qrcode";
-import { Badge, Button, CopyButton, copyText, Field, Input, Modal, ModalFooter, MonoBlock, Text, useConfirm } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter; plan #81: CopyButton + copyText replace the raw navigator.clipboard, useConfirm gates the link card's close
+import { useEffect, useState } from "react";
+import { Badge, Button, CopyButton, copyText, Field, Input, Modal, ModalFooter, MonoBlock, QrCode, Text, useConfirm } from "@idnet/ui"; // plan #52 task 05 pilot: Field imported straight from @idnet/ui (no more ./ActionCard re-export hop) and the device-name input on the Input primitive; plan #66 P1: the mono/warn text tones + the cfg MonoBlock join the kit imports; P3: the source chip on Badge; P5: the cards are kit Modal bodies (ActionCard folded in) with the OK/cancel + error pair on ModalFooter; plan #81: CopyButton + copyText replace the raw navigator.clipboard, useConfirm gates the link card's close
 import type { CopyButtonProps } from "@idnet/ui";
 import type { AddClientResponse, ServerAddress } from "../types";
 import { useAdmin } from "../store";
@@ -145,14 +144,6 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
     const name = (resp.client && resp.client.name) || "device"; // app.js:399 — guards a missing client object too
     const joinLink = resp.joinLink;
 
-    const canvasRef = useRef<HTMLCanvasElement>(null);
-    const [qrError, setQrError] = useState<string | null>(null); // qrWrap.replaceChildren(p("QR unavailable: …")) on failure (:419)
-    useEffect(() => {
-        // app.js:416-420 drew synchronously with the old vendored generator (Ecc.MEDIUM, 240×240 canvas); npm `qrcode` is promise-based.
-        if (!canvasRef.current || qrError !== null) return;
-        toCanvas(canvasRef.current, joinLink, { errorCorrectionLevel: "M", width: 240 }).catch((e: Error) => setQrError(e.message));
-    }, [joinLink, qrError]);
-
     // app.js tick (:423-435): MM:ss countdown to joinExpiresAtUtc; at expiry the line flips .error and the timer stops.
     const [countdown, setCountdown] = useState(() => countdownText(resp.joinExpiresAtUtc)); // vanilla called tick() synchronously while building the card (:434)
     useEffect(() => {
@@ -209,13 +200,8 @@ export function DeviceAddedCard({ resp }: { resp: AddClientResponse }) {
         <Modal title={"device added — " + name} onClose={guardedClose}>
             <p>One-time join link: the first import consumes it, and it expires 10 minutes after creation. Scan the QR with the phone's camera, or open the link on the device.</p>
             <MonoBlock>{joinLink}</MonoBlock> {/* kit pre.cfg box: monospace + selectable, tap to copy on mobile (app.js:401) */}
-            <div className="qr-wrap">
-                {qrError === null ? (
-                    <canvas ref={canvasRef} width={240} height={240} className="qr" /> // app.js:403 — 240×240 canvas.qr
-                ) : (
-                    <p>{"QR unavailable: " + qrError}</p>
-                )}
-            </div>
+            {/* plan #155: the kit QrCode primitive owns the drawing and the white scanning square */}
+            <QrCode value={joinLink} label="join link QR" />
             <p className={countdown.expired ? "error" : "dim"}>{countdown.text}</p>
             <ModalFooter>
                 {/* app.js:438-441's copy button on the kit CopyButton (see CopyLinkProps above for why its click is passed through the spread) */}

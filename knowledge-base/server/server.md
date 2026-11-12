@@ -102,9 +102,12 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
-  - id: admin-ui-style
-    resource: src/IdNet.Server/Web/ui/src/style.css
-    title: admin SPA page-layout CSS (main grid, dashboard host sizing, the QR square, id-specific compact half) — tokens in packages/ui/src/themes.css (#52) and since plan #66 P0 every shared rule in packages/ui/src/ui.css; the old button.wide / .card .field / .dot / .badge.rev / .mesh-card / .dash-card overrides and the dead rules are gone, zero rules byte-identical with the client SPA or the kit
+  - id: plan-155
+    resource: https://github.com/idchrono/id-network/issues/155
+    title: 'Server web UI: Control Center visual rebuild of the admin SPA and public pages — every surface from @idnet/ui primitives, the page stylesheet deleted, demo mode for the mock states'
+  - id: admin-ui-pages
+    resource: src/IdNet.Server/Web/ui/src/components/OverviewPage.tsx
+    title: admin SPA page components (Overview/Logs/Access/Maintenance) — composed from the kit primitives since #155; there is no page stylesheet any more (tokens in packages/ui/src/themes.css, rules in ui.css/responsive.css, guard in page-style-guard.test.ts)
   - id: plan-ui-kit
     resource: https://github.com/idchrono/id-network/issues/52
     title: "Storybook + @idnet/ui shared component kit for both web UIs (npm workspaces, themes/tokens home, Button/Input/Field, pilot migration)"
@@ -304,7 +307,7 @@ after: either protocol enabled without a complete username + password pair, or a
 forgotten password is simply replaced — saving a new one, the server never asks for the previous password. The
 2FA section's (Access page) open setup panel carries its own **Generate new QR** (re-mints through the same setup call without
 cancelling out), a failed confirm adds a stale-QR hint under the QR beside the server's verbatim line, and a failed
-status GET offers **Retry**. The enabled downloads section (Maintenance page) leads with the copyable **public downloads link** (the pinned
+status GET offers **Retry**. The enabled downloads section (Maintenance page) carries no separate public-link row any more (it was removed by request after #155) — the update-source section is the only surface (the pinned
 or announced update source, else this page's own `<origin>/downloads/` — kit `CopyButton`) — since #114 (decision 3 of
 #104) the downloads section's single copyable render of that URL: the update-source section itself shows no effective-URL line. And a shared `#/logs?…` link now opens the **Logs** tab at boot, filters
 restored — the one override of the Overview landing (see [Dashboard](#dashboard-traffic--host-metrics)).

@@ -66,8 +66,13 @@ describe("logs page (shared LogConsole host)", () => {
         await waitFor(() => expect(document.querySelector("#logs-level-bar")).not.toBeNull()); // GET /api/logs/level answered → the bar renders
         expect(document.querySelector("#logs-level-source")!.textContent).toBe("source: flag"); // …with its source badge
         for (const id of ["#logs-download", "#logs-archive", "#logs-clean"]) expect(document.querySelector(id)).not.toBeNull();
+        // plan #155: download / .gz / clean ride the console's one toolbar row (after the search button), and the
+        // level management sits outside it in its own panel below.
         const mgmt = document.querySelector("#logs-management")!;
-        expect(mgmt.compareDocumentPosition(document.querySelector(".log-console-search")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // strip sits above the console
+        const toolbar = mgmt.closest("form")!;
+        expect(toolbar.querySelector(".log-console-search")).not.toBeNull();
+        expect(toolbar.contains(mgmt)).toBe(true);
+        expect(document.querySelector(".log-console")!.contains(document.querySelector("#logs-level-management"))).toBe(false);
         expect(document.querySelector("textarea")).toBeNull(); // the incident paste box is gone
         expect(logUrls(fetchMock)).toEqual(["/api/logs?sort=newest"]); // the strip adds no page query — still exactly one mount GET
     });
@@ -164,7 +169,7 @@ describe("logs page (shared LogConsole host)", () => {
         expect(rowMsgs()).toEqual(["boot done"]);
 
         vi.useFakeTimers(); // deterministic poll cadence — LogConsole owns the interval, this test just advances it
-        fireEvent.click(document.querySelector('input[aria-label="follow"]')!);
+        fireEvent.click(document.querySelector('[aria-label="follow"]')!);
 
         for (let tick = 0; tick < 3; tick++) await act(async () => void (await vi.advanceTimersByTimeAsync(2000)));
 
@@ -176,7 +181,7 @@ describe("logs page (shared LogConsole host)", () => {
 
         expect(rowMsgs()).toEqual(["peer slow", "boot done"]); // …and the fresh row prepended exactly once across all three ticks — the echoed anchor deduped client-side
 
-        fireEvent.click(document.querySelector('input[aria-label="follow"]')!); // toggle off
+        fireEvent.click(document.querySelector('[aria-label="follow"]')!); // toggle off
         await act(async () => void (await vi.advanceTimersByTimeAsync(6000)));
         expect(logUrls(fetchMock).filter((u) => u.includes("limit="))).toHaveLength(3); // no requests after the switch flipped
     });

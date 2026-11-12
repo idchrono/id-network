@@ -74,20 +74,20 @@ describe("public downloads page", () => {
 
         stub.succeedWith(MANIFEST);
         fireEvent.click(view.container.querySelector("#downloads-retry") as HTMLButtonElement);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
-        const headings = [...view.container.querySelectorAll("section.ver h2")].map((h) => h.textContent);
+        const headings = [...view.container.querySelectorAll("section.ui-panel .ui-panel-title h3")].map((h) => h.textContent);
         expect(headings[0]).toContain("2026.11.05-1812"); // sorted newest-first despite the manifest order
         expect(headings[1]).toContain("2026.11.03-0901");
-        const badges = [...view.container.querySelectorAll("section.ver .badge")]; // the latest stamp carries the badge
+        const badges = [...view.container.querySelectorAll("section.ui-panel .badge")]; // the latest stamp carries the badge
         expect(badges).toHaveLength(1);
         expect(badges[0].textContent).toBe("latest");
-        expect(badges[0].closest("h2")?.textContent).toContain("2026.11.05-1812");
-        const hrefs = [...view.container.querySelectorAll("section.ver a")].map((a) => a.getAttribute("href"));
+        expect(badges[0].closest(".ui-panel-head")?.textContent).toContain("2026.11.05-1812");
+        const hrefs = [...view.container.querySelectorAll("section.ui-panel a")].map((a) => a.getAttribute("href"));
         expect(hrefs).toContain("/downloads/2026.11.05-1812/idnet-2026.11.05-1812-windows-x64.zip");
         expect(view.container.querySelector("#downloads-error")).toBeNull(); // the error is replaced by the catalog
         // regression guard: a // comment inside the row JSX once shipped as visible text — a row holds elements, never bare text
-        const strays = [...view.container.querySelectorAll("section.ver tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
+        const strays = [...view.container.querySelectorAll("section.ui-panel tr")].flatMap((tr) => [...tr.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE && n.textContent?.trim()));
         expect(strays).toHaveLength(0);
     });
 
@@ -95,10 +95,10 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
-        const sections = [...view.container.querySelectorAll("section.ver")];
-        expect(sections[0].querySelector("h2")?.textContent).toContain("2026.11.05-1812"); // the lead is the release resolveLatest marked…
+        const sections = [...view.container.querySelectorAll("section.ui-panel")];
+        expect(sections[0].querySelector(".ui-panel-title h3")?.textContent).toContain("2026.11.05-1812"); // the lead is the release resolveLatest marked…
         expect(sections[0].querySelector(".badge")?.textContent).toBe("latest"); // …with its badge, above the fold
         expect(sections[0].closest("details")).toBeNull(); // the latest is never collapsed
 
@@ -106,11 +106,11 @@ describe("public downloads page", () => {
         expect(toggle.open).toBe(false); // closed by default: three published versions still read as one release on the first screen
         expect(toggle.querySelector("summary")?.textContent).toContain("older versions");
         expect(toggle.contains(sections[1])).toBe(true); // the older section lives under the toggle…
-        expect(sections[1].querySelector("h2")?.textContent).toContain("2026.11.03-0901"); // …and it is the older stamp
+        expect(sections[1].querySelector(".ui-panel-title h3")?.textContent).toContain("2026.11.03-0901"); // …and it is the older stamp
 
         fireEvent.click(toggle.querySelector("summary") as HTMLElement); // the visitor's expand gesture, through the real summary
         expect(toggle.open).toBe(true);
-        expect(toggle.querySelector("section.ver a")?.getAttribute("href")).toBe("/downloads/2026.11.03-0901/idnet-2026.11.03-0901-linux-x64.tar.gz"); // the opened area downloads the old build like any other section
+        expect(toggle.querySelector("section.ui-panel a")?.getAttribute("href")).toBe("/downloads/2026.11.03-0901/idnet-2026.11.03-0901-linux-x64.tar.gz"); // the opened area downloads the old build like any other section
     });
 
     it("a sha cell reads as the 16-char prefix, keeps the full hash in its title, and copies it on click", async () => {
@@ -119,7 +119,7 @@ describe("public downloads page", () => {
         const stub = stubFetch();
         stub.succeedWith(MANIFEST);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(2));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(2));
 
         const full = "b".repeat(64); // the lead release's linux-x64 artifact from MANIFEST
         const cell = [...view.container.querySelectorAll("td.sha")].find((td) => td.getAttribute("title") === full) as HTMLTableCellElement;
@@ -180,13 +180,13 @@ describe("public downloads — visitor platform mark + install note", () => {
         const stub = stubFetch();
         stub.succeedWith(PLATFORMS);
         const view = render(<Downloads />);
-        await waitFor(() => expect(view.container.querySelectorAll("section.ver")).toHaveLength(1));
+        await waitFor(() => expect(view.container.querySelectorAll("section.ui-panel")).toHaveLength(1));
         return view;
     }
 
     /** Platform cells carrying the "your device" chip. */
     function markedPlatforms(container: HTMLElement): string[] {
-        return [...container.querySelectorAll("section.ver tr")]
+        return [...container.querySelectorAll("section.ui-panel tr")]
             .filter((tr) => tr.querySelector("th") === null)
             .map((tr) => tr.querySelector("td")?.textContent ?? "")
             .filter((t) => t.includes("your device"))
@@ -230,7 +230,7 @@ describe("public downloads — visitor platform mark + install note", () => {
         expect(note).not.toBeNull();
         expect(note?.textContent).toContain(".exe"); // the win-x64 note says run the exe, not chmod
         expect(markedPlatforms(view.container)).toEqual(["win-x64"]);
-        const section = view.container.querySelector("section.ver") as HTMLElement;
+        const section = view.container.querySelector("section.ui-panel") as HTMLElement;
         expect(section.compareDocumentPosition(note as Node) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // under the table, not above it
     });
 });

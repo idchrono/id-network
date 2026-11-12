@@ -12,8 +12,18 @@
 // /status) routes serve the join page over seeded tokens — /join/demo-link-live, /join/demo-link-expired, unknown.
 // #114 (plan #104 decision 3): GET /api/downloads/source answers the announced mesh default; IDNET_UI_DEMO_PINNED=1 makes
 // it answer the pinned variant (--public-downloads-url) so the Downloads tab's pinned state is demoable end-to-end.
+// Plan #155 — the approved mock's state matrix, one command per state (the fixture matrix lives in fixtures.ts):
+//   IDNET_UI_DEMO_DEVICES=none      no device has joined yet (empty Overview)
+//   IDNET_UI_DEMO_SECURITY=pending  a 2FA setup is issued but unconfirmed (QR panel); =on 2FA enabled
+//   IDNET_UI_DEMO_PROXY=off|socks   proxies not listening / SOCKS5 only (default both)
+//   IDNET_UI_DEMO_LOGS=none         an empty log file
+//   IDNET_UI_DEMO_RELEASES=none     no release published (empty catalog + empty public downloads)
+//   IDNET_UI_DEMO_BACKUPS=none      no archive yet
+//   IDNET_UI_DEMO_PINNED=1          the pinned update source (kept from #114)
+// The PUBLIC pages are served here too: /join/{token} (+ /status), /downloads/ (rewritten to downloads.html, the browser
+// URL kept) and /downloads/manifest.json from the fixture catalog — so all seven mock surfaces render without a server.
 import type { Connect, Plugin } from "vite";
-import { createDemoState, hex, type DemoState } from "./fixtures";
+import { createDemoState, dashboardFor, hex, type DemoOptions, type DemoState } from "./fixtures";
 import type { BackupConfig, LogEntryRow, ProxySettings } from "../src/types";
 
 type Req = Connect.IncomingMessage;
@@ -120,10 +130,10 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
             return [200, s.address];
         case "GET server/mesh":
             return [200, s.mesh];
-        // plan #125 task 12: the Overview screenshot pass needs the dashboard page to render (the mesh card rides it,
-        // plan #120 merged them). A minimal healthy payload — no host samples yet, empty traffic table.
+        // plan #155: the mock's Overview needs host vitals, their 12 h history and the device-traffic table, sliced to
+        // the requested range (and to `since` for the store's deltas) — see dashboardFor in fixtures.ts.
         case "GET dashboard":
-            return [200, { generatedAtUtc: new Date().toISOString(), traffic: { currentMonth: "2026-11", previousMonth: "2026-10", rows: [] } }];
+            return [200, dashboardFor(s, url.searchParams)];
         case "GET backups":
             return [200, s.backups];
         case "POST backups": {
@@ -195,8 +205,36 @@ function route(s: DemoState, method: string, url: URL, b: Body): Reply {
     }
 }
 
+// /downloads/manifest.json — the same document DownloadsCatalog writes: the latest release marker plus every version's
+// artifacts. The public page reads it on every load (Downloads.cs VersionsHtml in the vanilla UI).
+function downloadsManifest(s: DemoState): { latest: string | null; versions: { version: string; artifacts: { platform: string; file: string; sha256: string; size: number }[] }[] } {
+    const latest = s.downloads.versions.find((v) => v.latest)?.version ?? s.downloads.versions[0]?.version ?? null;
+    return {
+        latest,
+        versions: s.downloads.versions.map((v) => ({
+            version: v.version,
+            artifacts: v.artifacts.map((a) => ({ platform: a.platform, file: a.file, sha256: a.sha256, size: a.size })),
+        })),
+    };
+}
+
+// One env switch per mock state; an unknown value keeps the default so a typo never blanks a page silently.
+function envSwitch<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+    const value = process.env[name];
+    return value != null && (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
 export default function demoPlugin(): Plugin {
-    const s = createDemoState(process.env.IDNET_UI_DEMO_PINNED === "1");
+    const options: DemoOptions = {
+        pinnedSource: process.env.IDNET_UI_DEMO_PINNED === "1",
+        devices: envSwitch("IDNET_UI_DEMO_DEVICES", ["full", "none"] as const, "full"),
+        security: envSwitch("IDNET_UI_DEMO_SECURITY", ["off", "pending", "on"] as const, "off"),
+        proxy: envSwitch("IDNET_UI_DEMO_PROXY", ["off", "socks", "both"] as const, "both"),
+        logs: envSwitch("IDNET_UI_DEMO_LOGS", ["full", "none"] as const, "full"),
+        releases: envSwitch("IDNET_UI_DEMO_RELEASES", ["full", "none"] as const, "full"),
+        backups: envSwitch("IDNET_UI_DEMO_BACKUPS", ["full", "none"] as const, "full"),
+    };
+    const s = createDemoState(options);
 
     const handler: Connect.NextHandleFunction = (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://demo");
@@ -215,7 +253,21 @@ export default function demoPlugin(): Plugin {
             req.url = "/join.html";
             return next();
         }
+        // Plan #155: the public downloads page lives at /downloads/ on the real server, but its Vite source is
+        // downloads.html — rewrite the URL only (the browser keeps /downloads/, which is what the page's absolute
+        // manifest fetch and its artifact links build on). The manifest is served from the same fixture catalog.
+        if (url.pathname === "/downloads" || url.pathname === "/downloads/") {
+            req.url = "/downloads.html";
+            return next();
+        }
+        if (url.pathname === "/downloads/manifest.json") return send(res, [200, downloadsManifest(s)]);
+        if (/^\/downloads\/[^/]+\/[^/]+$/.test(url.pathname)) return send(res, [200, "demo artifact\n", "application/octet-stream"]);
         if (!url.pathname.startsWith("/api/")) return next();
+        // GET /api/auth/status is the one public API call (AuthEndpoints.cs: the gate and the header read it before a
+        // token exists). Plan #155: the Overview uptime tile and the header version come from here, so the demo answers it.
+        if (url.pathname === "/api/auth/status") {
+            return send(res, [200, { totpRequired: s.security.enabled, version: "2026.11.12-demo", uptimeSeconds: 536_400 }]);
+        }
         if (!hasToken(req, url)) return send(res, [401, { error: "unauthorized" }]);
 
         if (url.pathname === "/api/events") {

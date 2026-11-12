@@ -16,7 +16,7 @@
 // that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
 // toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #156: the online-first toggle on Switch. plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
+import { Badge, Button, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
@@ -24,7 +24,10 @@ import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
 const PAGE_SIZE = 20; // #106: the online list on a phone was one ~8 500 px column of cards — the list pages by 20, "show more" grows it
 
-export default function ClientsTable() {
+// Plan #155: the toolbar state is the parent's — DevicesPage renders the controls in the Panel head and this table
+// stays a pure view. `query` filters by name/overlay-IP fragment; `onlineFirst` sorts online → waiting → offline
+// (stable, so creation order survives).
+export default function ClientsTable({ query, onlineFirst }: { query: string; onlineFirst: boolean }) {
     const { store, loadClients, openModal } = useAdmin();
     // app.js:189 — re-render every 30 s (only while rows exist) so "last seen" stays honest without refetching —
     // and plan #81 item 7, refetch while the presence stream is down: after a gateway drop nothing invalidates the
@@ -59,8 +62,6 @@ export default function ClientsTable() {
     // Plan #83 item 3 — toolbar state: the search box filters rows client-side by a case-insensitive fragment of the
     // name OR the overlay IP (linear filter, the plan's "no search index at mesh sizes"), and the online-first sort
     // (default ON) groups online → waiting to join → offline; sort is stable, so creation order survives in each group.
-    const [query, setQuery] = useState("");
-    const [onlineFirst, setOnlineFirst] = useState(true);
     const q = query.trim().toLowerCase();
     const matched = q
         ? visible.filter((c) => c.name.toLowerCase().includes(q) || (c.overlayIp || "").toLowerCase().includes(q))
@@ -72,22 +73,9 @@ export default function ClientsTable() {
     const page = rows.length > shown ? rows.slice(0, shown) : rows;
 
     return (
-        // The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
-        // The kit Table emits rt, the roles and the compact-card labels itself (AC3); TableWrap scrolls the 6 columns at medium widths.
-        <Card page>
-            {/* plan #83 item 3: the devices toolbar, above the table — search input + online-first toggle. */}
-            <div className="field clients-tools">
-                <Input
-                    id="clients-search"
-                    type="search"
-                    placeholder="search by name or overlay ip"
-                    aria-label="search devices"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                />
-                {/* plan #156: the sort toggle is the kit ui/Switch — a button, so it sits inline on the toolbar track as-is */}
-                <Switch id="clients-online-first" ariaLabel="online first" label="online first" checked={onlineFirst} onChange={(on) => setOnlineFirst(on)} />
-            </div>
+        // plan #155: the Panel (DevicesPage) is the card; the table, the page line, the empty state and the revoked
+        // audit block live in its body. The kit Table emits rt, the roles and the compact-card labels itself (AC3).
+        <>
             <TableWrap>
                 {/* .wide (plan #100): the audit measured LAST SEEN clipped and details/traffic/rename/revoke off-screen at 768 px —
                     responsive.css turns the table into cards below 840 and pins the actions column above it */}
@@ -139,7 +127,7 @@ export default function ClientsTable() {
                     ))}
                 </details>
             )}
-        </Card>
+        </>
     );
 }
 
@@ -310,7 +298,7 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                 // plan #84 task 01 — exit traffic + created, out of the columns and into this full-width line under
                 // the row. A header-less spanning cell carries data-label="" — the actions column's pattern, the one
                 // the responsive sweeps exempt. Collapsed by default; the state is local to the row.
-                <Tr className="client-detail">
+                <Tr detail>
                     <Td colSpan={6}>
                         <span className="detail-field">
                             <span className="dim">exit traffic</span> <span className="mono"><ExitTrafficDetail c={c} /></span>

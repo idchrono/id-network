@@ -1,12 +1,10 @@
-// The devices tab content, extracted from App.tsx for parity with the other tabs. Holds the SectionHead (h2 + add-device
-// button — hidden at zero devices since plan #103, where ClientsTable's empty state carries the one CTA), ClientsTable and
-// — plan #84 task 07 — the per-device traffic table below it (moved off the Dashboard, so the
-// rows read next to the device list); the MeshAccessCard it used to end with moved to the Dashboard. AddDeviceFlow
-// opens as the kit Modal via store.openModal (plan #66 P5).
-// Traffic data is the store dashboard slice that DashboardPage polls every 5 s. Plan #120 merged the two tabs onto the
-// Overview page, where DevicesPage is mounted alongside DashboardPage — so it is a pure view of that slice and issues no
-// GET of its own (the split-tab's "load once when empty" fallback is gone: DashboardPage is always here to load it).
-import { Button, Card, EmptyState, fmtBytes, SectionHead, Table, TableWrap, Td, Tr } from "@idnet/ui"; // plan #66 P4: the head on the kit SectionHead; the traffic table on the kit Table shell in a Card page strip (decision 3)
+// The devices area of the Overview tab (plan #155): one Panel with the toolbar in its head (search, online-first,
+// + add device), the clients table in the body, and the per-device traffic table in its own Panel below.
+// The toolbar state lives here so the controls render in the panel head while the table stays a pure view; the
+// add-device CTA moves into the zero-device empty state (plan #103) exactly as before.
+// Traffic data is the store dashboard slice that DashboardPage polls every 5 s — this page issues no GET of its own.
+import { useState } from "react";
+import { Button, EmptyState, Input, Panel, Stack, Switch, Table, TableWrap, Td, Tr, fmtBytes } from "@idnet/ui"; // plan #155: Panel head carries the toolbar (online-first is a Switch), Stack the page flow
 import type { TrafficDeviceRow, TrafficMonthSide } from "../types";
 import { useAdmin } from "../store";
 import ClientsTable from "./ClientsTable";
@@ -14,65 +12,70 @@ import { AddDeviceCard } from "./AddDeviceFlow";
 
 export default function DevicesPage() {
     const a = useAdmin();
-    // Plan #120 merged Devices onto the Overview tab, mounted alongside DashboardPage — which owns the 5 s
-    // /api/dashboard poll and fills the store slice, so this page is now a pure view of it (it loads nothing itself).
     const data = a.store.dashboard.last;
     const traffic = data?.traffic ?? { currentMonth: "", previousMonth: "", rows: [] }; // defensive: partial payloads never blank the page
     // Plan #103: at zero devices ClientsTable's zero-device empty state carries the "+ add device" CTA (#82 item 2) —
     // the head offers its button only while that empty state cannot, so the tab shows the CTA exactly once per state.
-    const zeroDevices = !a.store.clients.some((c) => !c.revoked);
+    const active = a.store.clients.filter((c) => !c.revoked);
+    const revoked = a.store.clients.filter((c) => c.revoked);
+    const zeroDevices = active.length === 0;
+    // Plan #83 item 3 — the toolbar state, lifted so the controls can render in the Panel head (plan #155): search by a
+    // case-insensitive name / overlay-IP fragment, online-first sort on by default (stable, creation order survives).
+    const [query, setQuery] = useState("");
+    const [onlineFirst, setOnlineFirst] = useState(true);
+
     return (
-        <section>
-            {/* the server hosts exactly one network — the per-network sidebar/head (vanilla's networks list,
-                rename/delete) is gone; the devices area opens straight with its one action */}
-            <SectionHead
+        <Stack gap="md">
+            <Panel
                 title="devices"
-                actions={
-                    zeroDevices ? undefined : (
-                        <Button
-                            id="add-device"
-                            variant="primary"
-                            onClick={() => a.openModal("add-device", <AddDeviceCard />)}
-                        >
-                            + add device
-                        </Button>
-                    )
+                subtitle={
+                    zeroDevices
+                        ? "no device has joined this server yet"
+                        : `${active.filter((c) => c.online).length} online · ${active.length} total${revoked.length > 0 ? ` · ${revoked.length} revoked` : ""}`
                 }
-            />
-            <ClientsTable />
+                actions={
+                    <>
+                        <Input
+                            id="clients-search"
+                            type="search"
+                            placeholder="search devices"
+                            aria-label="search devices"
+                            value={query}
+                            onChange={(e) => setQuery(e.target.value)}
+                        />
+                        <Switch id="clients-online-first" size="sm" checked={onlineFirst} onChange={setOnlineFirst} ariaLabel="online first" label="online first" />
+                        {zeroDevices ? undefined : (
+                            <Button id="add-device" variant="primary" onClick={() => a.openModal("add-device", <AddDeviceCard />)}>
+                                + add device
+                            </Button>
+                        )}
+                    </>
+                }
+            >
+                <ClientsTable query={query} onlineFirst={onlineFirst} />
+            </Panel>
+
             {data && (
-                <>
-                    <SectionHead className="dash-traffic-head" title="device traffic" />
-                    {/* The `card page` strip (plan #66 decision 3): the frameless table no longer sits on bare --bg.
-                        The shell is the kit Table since its P5 `foot` slot shipped (task 13's hand-written one collapsed,
-                        task 16): head strings render as kit Th, the total row keeps the <tfoot role="rowgroup"> it must
-                        live in — out of the responsive sweep's "table tbody tr" counts and the label-equals-header sweep. */}
-                    <Card page>
-                        <TableWrap>
-                            <Table
-                                id="traffic"
-                                columns={["device", traffic.currentMonth || "—", traffic.previousMonth || "—"]}
-                                foot={
-                                    traffic.rows.length >= 2 ? (
-                                        <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
-                                    ) : undefined
-                                }
-                            >
-                                {traffic.rows.map((r) => (
-                                    <TrafficRowView key={r.nodeIdHex} r={r} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
-                                ))}
-                            </Table>
-                        </TableWrap>
-                        {/* Plan #84 task 07: on the Dashboard this sentence became a start CTA at zero devices (#82 item 2);
-                            on Devices that CTA is redundant — ClientsTable's own zero-device empty state already offers
-                            "+ add device" — so it degrades to the plain sentence here, CTA nowhere. */}
-                        <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
-                            no traffic has been relayed for these months yet.
-                        </EmptyState>
-                    </Card>
-                </>
+                <Panel title="device traffic" subtitle={`${traffic.currentMonth || "—"} versus ${traffic.previousMonth || "—"}, per device`}>
+                    <TableWrap>
+                        <Table
+                            id="traffic"
+                            columns={["device", traffic.currentMonth || "—", traffic.previousMonth || "—"]}
+                            foot={
+                                traffic.rows.length >= 2 ? (
+                                    <TotalRowView total={totalOf(traffic.rows)} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />
+                                ) : undefined
+                            }
+                        >
+                            {traffic.rows.map((r) => <TrafficRowView key={r.nodeIdHex} r={r} currentMonth={traffic.currentMonth || "—"} previousMonth={traffic.previousMonth || "—"} />)}
+                        </Table>
+                    </TableWrap>
+                    <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
+                        no traffic has been relayed for these months yet.
+                    </EmptyState>
+                </Panel>
             )}
-        </section>
+        </Stack>
     );
 }
 

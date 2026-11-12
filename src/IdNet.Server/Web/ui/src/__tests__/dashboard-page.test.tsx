@@ -522,7 +522,7 @@ describe("Dashboard stale signal", () => {
         const stale = root.querySelector("#dash-stale");
         expect(stale?.textContent).toBe("stale — dashboard poll boom");
         // it sits in the host head, so the age of the last good response and the reason read together …
-        expect(stale?.closest(".net-head")?.querySelector("span.dim")?.textContent).toContain("updated");
+        expect(stale?.closest(".ui-panel-head")?.querySelector("span.dim")?.textContent).toContain("updated");
         // … while the numbers from the last good response remain in the DOM
         expect((root.querySelector("#dash-cpu b")?.textContent ?? "").trim()).toBe("12.5%");
         setFailing(false);
@@ -652,7 +652,7 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
             { clientId: "c3", name: "old-vpn", online: true, revoked: true }, // revoked — out of both counts
         ];
         const { view } = await renderAuthed({ "/api/clients": { clients }, "/api/dashboard": DASHBOARD_EMPTY });
-        expect(view.container.querySelector("#dash-devices b")?.textContent).toBe("1 online / 2 total");
+        expect(view.container.querySelector("#dash-devices .ui-summary-value")?.textContent).toBe("1 online / 2 total");
     });
 
     it("exit-node tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
@@ -662,28 +662,29 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
             "/api/dashboard": DASHBOARD_EMPTY,
         });
         const root = view.container;
+        await settle(); // the mesh/auth answers land after the first render — wait for the strip before asserting it
         expect(authStatusRow(fetchMock)).toBe(true); // the version/uptime source is the gate-exempt probe task 01 extended
         const exit = root.querySelector("#dash-exit")!;
-        expect(exit.querySelector("b")?.textContent).toBe("up");
+        expect(exit.querySelector(".ui-summary-value")?.textContent).toBe("up");
         // Plan #84 task 07 (AC3): the tile keeps the state word and drops the overlay-IP detail — the mesh card on
         // this same page states the address once, in its admin URL (asserted by the mesh card's own test).
         expect(exit.textContent).not.toContain("100.64.0.1");
         expect(root.querySelector("#mesh-access")?.textContent).toContain("100.64.0.1");
-        expect(root.querySelector("#dash-uptime b")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
+        expect(root.querySelector("#dash-uptime .ui-summary-value")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
         expect(root.querySelector("#ver")?.textContent).toBe("1.2.3-dev"); // kit AppHeader #ver ← the fixture's version
     });
 
     it("starting reads joining; disabled names the reason; a pre-#83 probe shows … and no version line", async () => {
         let { view } = await renderAuthed({ "/api/server/mesh": { state: "starting" }, "/api/dashboard": DASHBOARD_EMPTY });
-        expect(view.container.querySelector("#dash-exit b")?.textContent).toBe("joining");
+        expect(view.container.querySelector("#dash-exit .ui-summary-value")?.textContent).toBe("joining");
         cleanup();
         ({ view } = await renderAuthed({ "/api/server/mesh": { state: "disabled", reason: "mesh identity is off" }, "/api/dashboard": DASHBOARD_EMPTY }));
         const exit = view.container.querySelector("#dash-exit")!;
-        expect(exit.querySelector("b")?.textContent).toBe("disabled");
+        expect(exit.querySelector(".ui-summary-value")?.textContent).toBe("disabled");
         expect(exit.textContent).toContain("mesh identity is off");
         cleanup();
         ({ view } = await renderAuthed({ "/api/dashboard": DASHBOARD_EMPTY })); // the default fixture answers { totpRequired: false } — pre-#83
-        expect(view.container.querySelector("#dash-uptime b")?.textContent).toBe("…");
+        expect(view.container.querySelector("#dash-uptime .ui-summary-value")?.textContent).toBe("…");
         expect(view.container.querySelector("#ver")).toBeNull(); // no version on the wire → no #ver line (AppHeader contract)
     });
 

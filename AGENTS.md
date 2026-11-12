@@ -12,7 +12,23 @@ Classify the change per `knowledge-base/guides/change-risk.md`. This repo's HIGH
 
 # Testing
 
-The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the web-UI vitest suite under `src/IdNet.Client.Core/Web/ui` and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. The suite binds a fixed test port (7099), so build/test/restore runs of several agents on one tree must be serialized (the `implement` run's build lock).
+The suite is `tests/IdNet.Tests` (`dotnet test tests/IdNet.Tests -c Release`), plus the two web-UI vitest suites (`npm run test --workspace @idnet/client-ui` and `--workspace @idnet/server-ui`) and the fixtures in `tests/IdNet.Tests/goldens` and `tests/IdNet.Tests/Vectors`. The suite binds a fixed test port (7099), so build/test/restore runs of several agents on one tree must be serialized (the `implement` run's build lock).
+
+# Web UI demo mode
+
+Both SPAs (and the server's public join/downloads pages) have a **dev-only fixture backend** — the review surface for every UI change, for a human and for an agent. `npm run dev:demo --workspace …` sets `IDNET_UI_DEMO=1`, the Vite plugin answers `/api/*` from `demo/fixtures.ts` (the server demo also serves `/join/{token}` + `/status`, `/downloads/` and `/downloads/manifest.json`), and `npm run build` / `npm test` never load it. Install once at the repo root with `npm ci` (Node 20+; one lockfile covers both workspaces).
+
+| app | command | sign-in | state switches |
+|---|---|---|---|
+| client | `npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort` → <http://localhost:5201/> | `?token=demo` | `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none` |
+| server | `npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort` → <http://localhost:5202/> | type the token `demo` into the gate (no `?token=` boot path) | `IDNET_UI_DEMO_DEVICES=none`, `IDNET_UI_DEMO_SECURITY=off\|pending\|on`, `IDNET_UI_DEMO_PROXY=off\|socks\|both`, `IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1` |
+
+Rules for an agent doing UI work:
+
+- A UI change is checked **in the demo**, at 1440 and 390 px, in the states the mock/approval covers — never reported as done from reading the code. The demo is deterministic (fixed seed, timestamps relative to start), so screenshots are comparable.
+- Every visual claim comes with the committed captures, regenerated from the running demo: `node scripts/ui-visual-check.mjs` (client → `docs/design/146-control-center/`) or `node scripts/ui-visual-check-server.mjs` (server → `docs/design/155-server-control-center/`).
+- Every interface is a **Storybook primitive**: `npm run storybook` (port 6006) — add or update the primitive's story, and the page composite under the app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same fixtures). Page-specific stylesheets are not allowed; the server's `page-style-guard.test.ts` fails if one returns.
+- After any Web UI change, regenerate the committed single-file bundles with `scripts/ui-build.sh` and restore `src/IdNet.Server/Web/static/favicon.ico`, which the script deletes.
 
 # Project knowledge base
 
