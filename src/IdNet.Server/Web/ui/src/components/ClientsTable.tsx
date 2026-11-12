@@ -16,7 +16,7 @@
 // that earned no rows (exit traffic, created) moved into a per-row expandable detail under it (collapsed by default,
 // toggled by the row's "details" action); the revoke success toast went past tense ("revoked <name>").
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Checkbox, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
+import { Badge, Button, Card, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #156: the online-first toggle on Switch. plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
@@ -85,9 +85,8 @@ export default function ClientsTable() {
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                 />
-                <Checkbox id="clients-online-first" checked={onlineFirst} onChange={(e) => setOnlineFirst(e.target.checked)}>
-                    online first
-                </Checkbox>
+                {/* plan #156: the sort toggle is the kit ui/Switch — a button, so it sits inline on the toolbar track as-is */}
+                <Switch id="clients-online-first" ariaLabel="online first" label="online first" checked={onlineFirst} onChange={(on) => setOnlineFirst(on)} />
             </div>
             <TableWrap>
                 {/* .wide (plan #100): the audit measured LAST SEEN clipped and details/traffic/rename/revoke off-screen at 768 px —

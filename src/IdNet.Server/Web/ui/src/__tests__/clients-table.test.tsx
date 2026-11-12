@@ -274,8 +274,10 @@ describe("devices table tools (plan #83 items 3 + 5)", () => {
     it("renders online rows first by default and keeps creation order within each group; the toggle restores it", async () => {
         await bootDevices({ "/api/clients": { clients: [OFFLINE, JOINED, WAITING] } }); // API order: offline, online, waiting
         expect(clientNames()).toEqual(["laptop", "phone", "tablet"]); // online-first: online → waiting → offline
-        const toggle = document.getElementById("clients-online-first") as HTMLInputElement;
-        expect(toggle.checked).toBe(true); // default ON
+        const toggle = document.getElementById("clients-online-first") as HTMLButtonElement; // plan #156: the toolbar toggle is the kit ui/Switch
+        expect(toggle.tagName).toBe("BUTTON");
+        expect(toggle.getAttribute("role")).toBe("switch");
+        expect(toggle.getAttribute("aria-checked")).toBe("true"); // default ON
         fireEvent.click(toggle);
         expect(clientNames()).toEqual(["tablet", "laptop", "phone"]); // off → the raw API/creation order
     });

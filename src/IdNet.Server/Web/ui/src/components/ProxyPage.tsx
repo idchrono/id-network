@@ -16,7 +16,7 @@
 // Plan #103 finished that sweep on the intro: the stale "on the server's mesh IP" fragment (#84 moved the fact) and the
 // Basic-auth half-sentence (#220's line owns it) are gone — one sentence, one owner.
 import { useEffect, useRef, useState } from "react";
-import {Badge, Button, Card, Checkbox, EmptyState, Field, Input, ModalFooter, Section, SectionHead, Text} from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
+import {Badge, Button, Card, Checkbox, EmptyState, Field, Input, ModalFooter, Section, SectionHead, Switch, Text} from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the radio/device lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead; #156: the protocol enable lines on Switch
 import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
@@ -255,9 +255,10 @@ export default function ProxyPage() {
                     <p className="dim">{"The server keeps only a hash — this string cannot be shown again."}</p>
                 </Section>
             )}
-            <Checkbox id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
-                {" run the SOCKS5 proxy"}
-            </Checkbox>
+            {/* plan #156: the protocol enable lines ride the kit ui/Switch — the .check div keeps the line's block margin */}
+            <div className="check">
+                <Switch id="proxy-enabled" ariaLabel="run the SOCKS5 proxy" label="run the SOCKS5 proxy" checked={form.enabled} onChange={(on) => setForm({ ...form, enabled: on })} />
+            </div>
             {form.enabled && noCredentials && (
                 <p className="warn" id="proxy-credentials-warning">
                     {"a username and a password are required — saving now will not start the proxy."}
@@ -271,9 +272,9 @@ export default function ProxyPage() {
                     {"the port must be a whole number between 1024 and 65535."}
                 </p>
             )}
-            <Checkbox id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })}>
-                {" run the HTTP proxy"}
-            </Checkbox>
+            <div className="check">
+                <Switch id="proxy-http-enabled" ariaLabel="run the HTTP proxy" label="run the HTTP proxy" checked={form.httpEnabled} onChange={(on) => setForm({ ...form, httpEnabled: on })} />
+            </div>
             {form.httpEnabled && noCredentials && (
                 <p className="warn" id="proxy-http-credentials-warning">
                     {"a username and a password are required — saving now will not start the proxy."}

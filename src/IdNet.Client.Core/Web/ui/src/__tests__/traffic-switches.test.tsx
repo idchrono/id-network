@@ -61,12 +61,13 @@ async function openTraffic(platform: unknown, rt: Record<string, unknown> = rout
 
 const puts = (fm: FetchMock) => fm.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
 const checks = (fm: FetchMock) => fm.mock.calls.filter(([p]) => p === "/api/routing/check").map(([, init]) => JSON.parse(String(init!.body)));
-const appSwitch = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#app-rules-enabled");
-const domainSwitch = (c: HTMLElement) => c.querySelector<HTMLInputElement>("#domain-rules-enabled");
+const appSwitch = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#app-rules-enabled");
+const domainSwitch = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#domain-rules-enabled");
 // the static section header row of one gateway, per table (the section id IS the gateway)
 const domainRow = (c: HTMLElement, gateway = "gw1") => c.querySelector<HTMLTableRowElement>(`#exit-rules #domain-section-${gateway}`)!;
 const appRow = (c: HTMLElement, gateway = "gw1") => c.querySelector<HTMLTableRowElement>(`#app-groups #app-section-${gateway}`)!;
-const sectionSwitch = (c: HTMLElement, noun: "app" | "domain", gateway: string) => c.querySelector<HTMLInputElement>(`#${noun}-section-enabled-${gateway}`)!;
+const sectionSwitch = (c: HTMLElement, noun: "app" | "domain", gateway: string) => c.querySelector<HTMLButtonElement>(`#${noun}-section-enabled-${gateway}`)!;
+const sw = (el: HTMLElement | null) => el?.getAttribute("aria-checked") ?? null; // plan #156: on/off controls are role="switch" buttons — the state lives in aria-checked
 const saveBtn = (c: HTMLElement) => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
 const dot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const toastText = () => [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | ");
@@ -81,12 +82,12 @@ async function save(c: HTMLElement) {
 describe("section switches", () => {
   it("both exist in their section heads, checked by default, labelled 'on' — with the App rules apply badge kept", async () => {
     const { c } = await openTraffic(LINUX);
-    expect(appSwitch(c)!.checked).toBe(true);
-    expect(domainSwitch(c)!.checked).toBe(true);
+    expect(sw(appSwitch(c))).toBe("true");
+    expect(sw(domainSwitch(c))).toBe("true");
     expect(appSwitch(c)!.closest("#app-groups-editor .net-head")).not.toBeNull();
     expect(domainSwitch(c)!.closest(".net-head")!.querySelector("h3")!.textContent).toBe("Domain rules");
-    expect(appSwitch(c)!.closest("label.toggle-line")!.textContent).toContain("on");
-    expect(domainSwitch(c)!.closest("label.toggle-line")!.querySelector('[data-apply="live"]')).not.toBeNull();
+    expect(appSwitch(c)!.closest(".toggle-line")!.textContent).toContain("on");
+    expect(domainSwitch(c)!.closest(".toggle-line")!.querySelector('[data-apply="live"]')).not.toBeNull();
     expect([...c.querySelectorAll("#app-groups-editor h3 .apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["live"]); // plan #74: the pair merged into one live badge
     expect(c.querySelector("#app-rules-off")).toBeNull();
     expect(c.querySelector("#domain-rules-off")).toBeNull();
@@ -96,7 +97,7 @@ describe("section switches", () => {
   it("Domain rules off: dirty + nav dot, the dim note, still editable; save sends ONLY the flag beside the rules; a reload shows it off", async () => {
     const { c, fetchMock, stored } = await openTraffic(LINUX);
     act(() => domainSwitch(c)!.click());
-    expect(domainSwitch(c)!.checked).toBe(false);
+    expect(sw(domainSwitch(c))).toBe("false");
     expect(saveBtn(c).disabled).toBe(false);
     expect(dot(c)).not.toBeNull();
     expect(c.querySelector("#domain-rules-off")!.textContent).toBe(OFF_NOTE);
@@ -115,7 +116,7 @@ describe("section switches", () => {
     expect(body.exitNodes.domainOff).toBeUndefined(); // no gateway is off — only the section moved
     expect(body.exitNodes.rules).toEqual([{ id: "r1", pattern: "a\\.com", gateway: "gw1" }]);
     expect(stored().domainRulesEnabled).toBe(false);
-    expect(domainSwitch(c)!.checked).toBe(false); // the re-fetch is the new snapshot…
+    expect(sw(domainSwitch(c))).toBe("false"); // the re-fetch is the new snapshot…
     expect(saveBtn(c).disabled).toBe(true); // …so nothing is dirty any more
     expect(dot(c)).toBeNull();
 
@@ -123,8 +124,8 @@ describe("section switches", () => {
     cleanup();
     vi.unstubAllGlobals();
     const again = await openTraffic(LINUX, stored());
-    expect(domainSwitch(again.c)!.checked).toBe(false);
-    expect(appSwitch(again.c)!.checked).toBe(true);
+    expect(sw(domainSwitch(again.c))).toBe("false");
+    expect(sw(appSwitch(again.c))).toBe("true");
     expect(again.c.querySelector("#domain-rules-off")!.textContent).toBe(OFF_NOTE);
   });
 
@@ -143,7 +144,7 @@ describe("section switches", () => {
     expect(body.exitNodes.appOff).toBeUndefined(); // …nor is the (empty) off-list rewritten
     expect(stored().appRulesEnabled).toBe(false);
     expect(toastText()).toContain("app rules turn off at the next connect"); // frankfurt carried an app before; with the section off none is active
-    expect(appSwitch(c)!.checked).toBe(false);
+    expect(sw(appSwitch(c))).toBe("false");
   });
 
   it("discard restores both section switches", async () => {
@@ -155,8 +156,8 @@ describe("section switches", () => {
     expect(dialog.textContent).toMatch(/switch/); // the confirm mentions the switches
     await act(async () => [...dialog.querySelectorAll("button")].find((b) => b.textContent === "discard")!.click());
     await settle();
-    expect(appSwitch(c)!.checked).toBe(true);
-    expect(domainSwitch(c)!.checked).toBe(true);
+    expect(sw(appSwitch(c))).toBe("true");
+    expect(sw(domainSwitch(c))).toBe("true");
     expect(c.querySelector("#app-rules-off")).toBeNull();
     expect(saveBtn(c).disabled).toBe(true);
   });
