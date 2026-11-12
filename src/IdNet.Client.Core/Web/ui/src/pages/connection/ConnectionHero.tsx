@@ -71,7 +71,7 @@ function HeroSpark() {
 }
 
 function HeroRoute({ error }: { error?: boolean }) {
-  const s = useStore((x) => ({ st: x.st, routeMode: x.routeMode, gateways: x.st.gateways || [], rules: x.exitRules, apps: x.apps }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, gateways: x.st.gateways || [], rules: x.exitRules, apps: x.apps }), shallowEqual);
   const st = s.st;
   if (error) {
     return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "LAN only", detail: "internet blocked by the leak guard", tone: "warn" }]} /><DiagButton /></div>;
@@ -84,9 +84,6 @@ function HeroRoute({ error }: { error?: boolean }) {
   }
   if (st.state !== "connected") {
     return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device" }, { label: "LAN only", detail: "internet blocked by the leak guard", tone: "warn" }]} /><DiagButton /></div>;
-  }
-  if (st.meshOnly) {
-    return <div className="hero-bottom"><RouteChain id="hero-exit" nodes={[{ label: "This device", detail: st.overlayIp || undefined }, { label: "Mesh only", detail: "no internet exit", tone: "accent", dot: true }]} /><DiagButton /></div>;
   }
   const target = st.activeGateway === "local"
     ? { label: "this device", detail: "direct" }
@@ -119,7 +116,7 @@ function DiagButton() {
 
 export default function ConnectionHero() {
   const { api, toast, doConnect } = useClient();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, routeMode: x.routeMode, connectError: x.connectError }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError }), shallowEqual);
   const [busy, setBusy] = useState(false);
   const up = s.st.state === "connected";
   const connecting = s.st.state === "connecting";
@@ -129,7 +126,6 @@ export default function ConnectionHero() {
   const liveName = up ? s.st.profile : null;
   const switchTo = up && !!liveName && !!sel && sel.name !== liveName;
   const fix = s.connectError ? decodeConnectError(s.connectError) : null;
-  const mode = s.st.meshOnly ? "Mesh only" : s.st.routeMode === "mesh" ? "Mesh only" : "Full tunnel";
   const transport = (s.st.transport || "udp").toUpperCase();
   const title = up ? "Connected" : connecting ? "Connecting…" : err ? "Connection lost" : "Not connected";
   const pulse = up ? "ok" : err ? "err" : connecting ? "" : "idle";
@@ -161,7 +157,7 @@ export default function ConnectionHero() {
             <span className={"pulse " + pulse}></span>
             <h2 id="status" className={up ? "ok" : err ? "err" : ""}>{title}</h2>
             {err && <Badge tone="err">Leak guard active</Badge>}
-            <Badge>{mode}</Badge>
+            <Badge>Full tunnel</Badge>
             <Badge>{transport}</Badge>
           </div>
           <p id={liveName && sel && liveName !== sel.name ? "chip-server" : undefined} className="hero2-profile">{profileName || "no profile yet"}</p>

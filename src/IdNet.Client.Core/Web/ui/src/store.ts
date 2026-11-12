@@ -13,7 +13,6 @@ import type {
   PeerInfo,
   PortForward,
   Profile,
-  RouteMode,
   StateFrame,
   StatsFrame,
 } from "./types";
@@ -25,7 +24,7 @@ import { isNativeMode } from "./transport";
 /** The data-plane transport (plan tcp-data-transport): "tcp" carries all mesh traffic over one TCP link to the server. */
 export type Transport = "udp" | "tcp";
 
-export type ReconnectReason = "dns" | "subnets" | "mode" | "transport";
+export type ReconnectReason = "dns" | "subnets" | "transport";
 
 // Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the Routing page's Local
 // subnets / Advertised LANs inputs and the DNS card's mode/provider form. Each card compares its draft against the
@@ -59,7 +58,6 @@ export interface Store {
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
-  routeMode: RouteMode; // plan route-mode-selector: the Connection page's stored "Routing mode" (next connect) — the live session's is st.routeMode
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitRules: ExitRule[]; // {uid,id,pattern,gateway} — canonical layout (plan static-exit-node-groups): each gateway's static section block in section order
@@ -77,7 +75,7 @@ export interface Store {
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
   draftDirty: Record<DraftDirtyKey, boolean>;
   // The last server truth of the Traffic rules sub-tab (rules + app assignments + both off-lists + the section switches) — isTrafficDirty
-  // compares against it, discard restores it, and everything that predicts the NEXT connect (nextConnectRouteMode, the reconnect banner)
+  // compares against it, discard restores it, and everything that predicts the NEXT connect (the reconnect banner)
   // or reads what is APPLIED (the DNS-observation rule count) uses it, never the draft. The two switches are optional only so a snapshot
   // built by hand (tests) may leave them out — absent reads as on; the reducer always sets them.
   exitSaved: { rules: ExitRule[]; apps: AppAssignment[]; domainOff: string[]; appOff: string[]; appRulesEnabled?: boolean; domainRulesEnabled?: boolean };
@@ -223,7 +221,6 @@ export function initStore(): Store {
     observeDns: false,
     dnsMode: "system",
     dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
-    routeMode: "full", // full tunnel is the historical behavior — the default until /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
     exitRules: [],
@@ -253,7 +250,7 @@ export function initStore(): Store {
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
 // capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "routeMode" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
+export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
 
 export type Action =
   // auth / shell
@@ -274,7 +271,7 @@ export type Action =
   | { type: "active-id"; id: string | null }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "routeMode" | "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault">> }
   // exit-rules editor (working set — nothing persists until save; plan static-exit-node-groups: sections are static, a rule IS its gateway)
   | { type: "add-rule"; gateway: string; pattern: string } // "+ add rule" opened from a section: the row inherits its gateway and lands at the end of that block
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

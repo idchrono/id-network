@@ -119,22 +119,6 @@ public class CliHelpTests : IDisposable
     [Theory]
     [InlineData("-h")]
     [InlineData("--help")]
-    public void RouteMode_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
-    {
-        var path = TempPath($"rm-{flag}.json");
-
-        var (output, error, code) = RunCli(() => RouteModeCommand.Run(["route-mode", flag], Binary, path));
-
-        Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} route-mode [full|mesh]", output);
-        Assert.DoesNotContain("route mode: ", output); // a bare list prints the live mode — none did
-        Assert.Equal("", error);
-        Assert.False(File.Exists(path)); // the store was never opened
-    }
-
-    [Theory]
-    [InlineData("-h")]
-    [InlineData("--help")]
     public void AccessRules_Prints_Its_Usage_On_Help_And_Creates_No_Store(string flag)
     {
         var path = TempPath($"ar-{flag}.json");

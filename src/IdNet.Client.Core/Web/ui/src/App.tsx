@@ -47,7 +47,6 @@ import {
   isAnyRoutingDraftDirty,
   isAppsPartDirty,
   nextUid,
-  parseRouteMode,
   peerDefaultAction,
   trafficSavedMessage,
   wireApps,
@@ -88,7 +87,6 @@ function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string 
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
     dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
-    routeMode: parseRouteMode(data), // plan route-mode-selector: the stored mode for the next connect
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     exitDefault: (data.exitNodes && data.exitNodes.default) || "",
     exitRules: rulesCanonical,
@@ -252,7 +250,7 @@ export default function App() {
       if (st.appRulesEnabled !== (st.exitSaved.appRulesEnabled !== false)) body.appRulesEnabled = st.appRulesEnabled;
       if (st.domainRulesEnabled !== (st.exitSaved.domainRulesEnabled !== false)) body.domainRulesEnabled = st.domainRulesEnabled;
       try {
-        // Plan route-mode-selector: no `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
+        // No `default` (absent = kept) and no master switch — the unmatched-traffic target is written by
         // the Connection page's picker only, so nothing on this tab can leak into it through this save.
         await api("/api/routing", {
           method: "PUT",

@@ -6,7 +6,7 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// whatever routing exists, so with a gateway selected it must come back out of that gateway's uplink — the echo IP is the
 /// positive proof the whole chain (TUN → capture → tunnel → gateway forwarding → internet → return) carries real traffic.
 /// The selection reads the same source as <c>/api/gateways.activeGateway</c> through
-/// <see cref="DiagContext.GatewayProvider"/>: none or mesh-only means nothing was supposed to leave and the check Skips.
+/// <see cref="DiagContext.GatewayProvider"/>: none selected means nothing was supposed to leave and the check Skips.
 /// Otherwise the probe walks the same echo URL list as the server's <c>PublicAddress</c> (<c>ifconfig.me/ip</c>, then
 /// <c>api.ipify.org</c>) over <see cref="DiagContext.ProbeHandler"/>, inside its own hard sub-budget so the verdict lands
 /// before the runner's per-check timeout can attribute "timed out" instead: no answer from any echo = Fail, the data plane
@@ -39,11 +39,6 @@ public sealed class GatewayEgressCheck : IDiagCheck
         if (gw is null)
         {
             return Result(DiagStatus.Skip, "no gateway state available", null);
-        }
-
-        if (gw.MeshOnly)
-        {
-            return Result(DiagStatus.Skip, "mesh-only mode — no gateway selected, traffic never leaves the mesh", null);
         }
 
         if (gw.ActiveNodeId is not { Length: > 0 } active)

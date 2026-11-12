@@ -16,7 +16,7 @@ const norm = (v: string) => {
 export default function DnsPage({ hidden }: { hidden: boolean }) {
   const { d } = useClient();
   const putRouting = useRoutingPut();
-  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, routeMode: x.routeMode, dns: x.stats?.dns }), shallowEqual);
+  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, dns: x.stats?.dns }), shallowEqual);
   const [mode, setMode] = useState(s.dnsMode);
   const [list, setList] = useState<string[]>(() => (s.dnsProviders || []).map(norm));
   const [presetSel, setPresetSel] = useState("cloudflare");
@@ -64,7 +64,6 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
         actions={<><ApplyBadge kind="next-connect" />{dirty && <Button variant="ghost" onClick={reset}>discard</Button>}<Button id="save-dns" variant="primary" disabled={!!entryErr} onClick={() => void save()}>save</Button></>}
       />
       <Stack gap="md">
-        {s.routeMode === "mesh" && <InlineNotice tone="warn" title="Mesh only">DNS steering is inactive while Mesh only — these settings apply to full-tunnel connections.</InlineNotice>}
         <Panel id="dns-card">
           <SettingRow
             label="Mode"

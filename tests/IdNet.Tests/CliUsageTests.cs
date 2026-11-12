@@ -55,20 +55,6 @@ public class CliUsageTests
     }
 
     [Fact]
-    public void Usage_Offers_Only_Full_Or_Mesh_Route_Modes()
-    {
-        // RouteModes accepts full|mesh only — apps/domains were removed and must not be advertised back.
-        Assert.Contains($"{Binary} route-mode [full|mesh]", Usage);
-        Assert.DoesNotContain("full|apps", Usage);
-        Assert.DoesNotContain("apps|domains", Usage);
-        Assert.DoesNotContain("domains|mesh", Usage);
-
-        var block = Block("route-mode");
-        Assert.DoesNotContain("apps", block);
-        Assert.DoesNotContain("domains", block);
-    }
-
-    [Fact]
     public void Usage_Lists_The_OneShot_Session_Commands()
     {
         // Task 03 implements them; the table already carries them — a command with no row is a command that does not exist.

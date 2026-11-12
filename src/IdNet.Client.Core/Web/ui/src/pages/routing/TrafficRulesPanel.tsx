@@ -4,9 +4,9 @@
 // (AppGroupsEditor — named "App rules" since plan traffic-rules-switches) above the domain rules
 // (ExitRulesEditor), then one merged "how it works". Everything below the bar edits ONE store working set (app assignments, rules,
 // the two off-lists and — plan traffic-rules-switches — the two section switches; static sections since plan static-exit-node-groups) — nothing persists until the bar's save, which issues ONE PUT /api/routing (App's saveTrafficRules; the server
-// validates all parts together, so a 400 writes nothing). Save is enabled while anything is dirty and the stored mode is not Mesh only — on a host without per-destination routing
-// (Android) that means app-rule edits, since the domain rules are inert there; discard (confirmed) restores everything from the last
-// save. A thin composition: the bar, the unmatched line and the hint subscribe to their own tiny slices (a dirty FLIP, the default
+// validates all parts together, so a 400 writes nothing). Save is enabled while anything is dirty; on a host without per-destination
+// routing (Android) that means app-rule edits, since the domain rules are inert there; discard (confirmed) restores everything from the
+// last save. A thin composition: the bar, the unmatched line and the hint subscribe to their own tiny slices (a dirty FLIP, the default
 // target + gateways, the platform), each editor to its own, so an edit re-renders only the editor it touches plus the bar when the
 // dirty state flips. The nav dot + beforeunload guard live in UnsavedDot.
 import { ApplyBadge, Button, Hint, Input, SectionHead, useConfirm } from "@idnet/ui";
@@ -19,7 +19,7 @@ import ExitRulesEditor from "./ExitRulesEditor";
 function TrafficRulesBar() {
   const { d, saveTrafficRules } = useClient();
   const ask = useConfirm();
-  const s = useStore((x) => ({ dirty: isTrafficDirty(x), mesh: x.routeMode === "mesh" }), shallowEqual);
+  const s = useStore((x) => ({ dirty: isTrafficDirty(x) }), shallowEqual);
 
   const discard = async () => {
     const ok = await ask({
@@ -31,7 +31,6 @@ function TrafficRulesBar() {
     if (ok) d({ type: "discard-exit-edits" });
   };
 
-  const meshSaveReason = "mesh only — traffic rules are kept, not applied; switch to Full tunnel to save them";
   return (
     <>
       {/* card-head unification (kit SectionHead): title left, the sub-tab's only save / discard right */}
@@ -53,8 +52,8 @@ function TrafficRulesBar() {
               id="save-traffic-rules"
               variant="primary"
               className={s.dirty ? "dirty" : undefined}
-              title={s.mesh ? meshSaveReason : s.dirty ? "unsaved changes" : "nothing to save"}
-              disabled={!s.dirty || s.mesh}
+              title={s.dirty ? "unsaved changes" : "nothing to save"}
+              disabled={!s.dirty}
               onClick={() => void saveTrafficRules()}
             >
               save
@@ -62,19 +61,13 @@ function TrafficRulesBar() {
           </>
         }
       />
-      {/* plan #74: the Mesh-only block is a visible line under the bar, not only the tooltip (the tooltip stays) */}
-      {s.mesh && (
-        <p id="save-traffic-rules-reason" className="dim hint">
-          {meshSaveReason}
-        </p>
-      )}
     </>
   );
 }
 
 // The read-only mirror of Full tunnel's unmatched-traffic target — picked (and stored) on the Connection page. Plan traffic-rules-switches:
 // it moved out of the Domain rules section (ExitRulesEditor) to the top of the sub-tab, right under the bar, because the target is the
-// fallback of App rules AND Domain rules. Same ids, label, value and title as before; shown in every state (Mesh only, a host without
+// fallback of App rules AND Domain rules. Same ids, label, value and title as before; shown in every state (a host without
 // an app list) since it only mirrors. Its own tiny slice (the target + the gateways for the node's name) so a rule edit never
 // re-renders it and a stats frame re-renders it only if the gateways change; a Connection page pick reaches it through the store.
 function UnmatchedTargetLine() {
@@ -116,7 +109,7 @@ function TrafficRulesHint() {
   );
   return (
     <Hint>
-      Traffic rules apply in Full tunnel (the Routing mode on the Connection page; not in Mesh only) and decide in a fixed order. App
+      Traffic rules apply in every full-tunnel session and decide in a fixed order. App
       rules come first: every app assigned to an exit-node section sends ALL its traffic that section's way — through its exit node (an
       offline node falls back to the domain rules, then the picked target) or straight out this device's own internet — even to a domain
       whose rule says otherwise. Apps in the “follow the Connection page target” bucket (hosts that cannot pick a node per app) use the

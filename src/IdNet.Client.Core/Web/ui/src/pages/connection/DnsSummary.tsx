@@ -7,7 +7,7 @@ import { dnsModeLineView } from "../../utils";
 
 export default function DnsSummary() {
   const { d } = useClient();
-  const s = useStore((x) => ({ mode: x.dnsMode, providers: x.dnsProviders, routeMode: x.routeMode, dns: x.stats?.dns }), shallowEqual);
+  const s = useStore((x) => ({ mode: x.dnsMode, providers: x.dnsProviders, dns: x.stats?.dns }), shallowEqual);
   const forwarding = s.mode === "dns-forwarding";
   const line = dnsModeLineView(s.dns);
   return (
@@ -28,7 +28,6 @@ export default function DnsSummary() {
         <p className="mini-line dim">Forwarder chain is stored but not used in this mode.</p>
       )}
       {line && <InlineNotice tone="warn" className="mini-warn">{line.text}</InlineNotice>}
-      {s.routeMode === "mesh" && <InlineNotice tone="warn" className="mini-warn">DNS steering is inactive while Mesh only.</InlineNotice>}
     </Panel>
   );
 }

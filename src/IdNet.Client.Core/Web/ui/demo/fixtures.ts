@@ -254,8 +254,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
       appVersion: "2026.10.20-1a2b3c",
       serverVersion: "2026.10.24-55aa01",
       exitNode: false,
-      meshOnly: false,
-      routeMode: "full", // the live session's effective mode (plan full-tunnel-app-domain-rules: full or mesh)
       transport: "udp",
       requestedTransport: "udp",
       platform,
@@ -278,7 +276,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
       observeDns: true,
       dnsMode: "dns-forwarding",
       dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
-      routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor is live in Full tunnel
       transport: "udp",
       exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
     },
@@ -326,7 +323,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
     rxBps,
     txBps,
     session: live
-      ? { uptimeSec: up, rxBytes: up * 1_650_000, txBytes: up * 210_000, rxPackets: up * 1300, txPackets: up * 410, udpRxBytes: up * 1_720_000, udpTxBytes: up * 236_000, meshOnly: false }
+      ? { uptimeSec: up, rxBytes: up * 1_650_000, txBytes: up * 210_000, rxPackets: up * 1300, txPackets: up * 410, udpRxBytes: up * 1_720_000, udpTxBytes: up * 236_000 }
       : null,
     cumulative: {
       rxBytes: 912_345_678_901 + up * 1_650_000,

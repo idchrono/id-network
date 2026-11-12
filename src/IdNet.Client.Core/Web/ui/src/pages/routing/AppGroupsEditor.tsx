@@ -13,12 +13,11 @@
 // is actually shown (labels + the picker; a failed enumeration leaves the ids without labels). Node sections need `appExitNodes`
 // (Linux cgroup v2, Android 10+) — without it apps route through the follow-target bucket (Android 8–9: appExitNodesReason explains);
 // the "this device" section needs `appLocal !== false` — else the host's `appLocalReason` shows under the head (macOS until its
-// reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. Inert in Mesh only (plan #74: controls disabled, folding
-// kept — the why is the page-level #routing-inert banner, no per-section copy). On a per-app tunnel (Android: no per-destination
-// routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next connect would reach only the
-// mesh — computed from the draft's EFFECTIVE view (activeAppSections: the section switch AND each gateway's off-list), so the warning
-// shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badge; disabled
-// while inert; no switch at all on the unavailable variant) switches the whole section, each header row its gateway — drafts saved by
+// reflection ships); `appPaths` (macOS) adds the picker's "add by path" row. On a per-app tunnel (Android: no per-destination
+// routing) with "this device" as the unmatched target, a draft without any tunnel app warns that the next connect sends
+// everything through the tunnel — computed from the draft's EFFECTIVE view (activeAppSections: the section switch AND each gateway's off-list), so the warning
+// shows BEFORE the save that would cause it. Plan traffic-rules-switches: #app-rules-enabled ("on", next to the apply badge; no switch at all on the
+// unavailable variant) switches the whole section, each header row its gateway — drafts saved by
 // the bar. Off keeps every assignment stored and editable: #app-rules-off says so, an off section's member rows are dimmed (tr.off).
 import { useEffect, useState, type ReactNode } from "react";
 import { appLocalWhy } from "../../components/GatewayOptions";
@@ -45,7 +44,6 @@ export default function AppGroupsEditor() {
       live: ["linux", "macos"].includes(String(x.st.platform?.name || "").toLowerCase()),
       // A per-app tunnel (no per-destination routing: Android) with "this device" as the unmatched target: only tunnel apps use the tunnel at all.
       appsOnlyTarget: x.st.platform?.localExit !== true && unmatchedTarget(x.exitDefault) === LOCAL_EXIT,
-      mesh: x.routeMode === "mesh",
       shown: x.page === "routing" && x.routingSub === "rules",
       apps: x.apps,
       appOff: x.appOff, // plan static-exit-node-groups: the draft's off-listed gateways (per-section switches)
@@ -100,7 +98,6 @@ export default function AppGroupsEditor() {
     );
   }
 
-  const inert = s.mesh;
   const labels = new Map((inventory ?? []).map((a) => [a.package, a.label]));
   const nodesWhy = s.platform?.appExitNodes === true ? null : s.platform?.appExitNodesReason?.trim() || NO_APP_NODES_REASON;
   const localWhy = s.platform?.appLocal === false ? appLocalWhy(s.platform) : null;
@@ -109,7 +106,7 @@ export default function AppGroupsEditor() {
     const label = labels.get(id); // gone from the inventory (uninstalled) or no inventory at all → the id alone
     return (
       <RuleMember key={gateway + "/" + id} data-app={id} className={s.appOff.includes(gateway) ? "off" : undefined} actions={
-        <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from the ${sectionLabel(gateway, s.gateways)} section`} disabled={inert} onClick={() => d({ type: "remove-app", gateway, app: id })}>
+        <IconButton id={"app-remove-" + id} className="danger" label={`remove ${label ?? id}`} title={`remove ${label ?? id} from the ${sectionLabel(gateway, s.gateways)} section`} onClick={() => d({ type: "remove-app", gateway, app: id })}>
           <TrashIcon />
           <span className="btn-label">remove</span>
         </IconButton>
@@ -145,7 +142,7 @@ export default function AppGroupsEditor() {
         onToggleExpanded={() => toggleSection(id)}
         onAdd={() => setPicking(id)}
         addLabel="+ add app"
-        disabled={inert || addDisabled}
+        disabled={addDisabled}
       >
         {members.length === 0 ? <div className="dim small" style={{ padding: "8px 0" }}>no apps assigned yet — “+ add app” to route one here.</div> : members.map((m) => memberRow(id, m))}
       </RuleGroup>,
@@ -179,7 +176,6 @@ export default function AppGroupsEditor() {
             ariaLabel="App rules"
             label="on"
             checked={s.appRulesEnabled}
-            disabled={inert}
             onChange={(on) => d({ type: "set-app-rules-enabled", on })}
           />
         </div>
@@ -200,10 +196,10 @@ export default function AppGroupsEditor() {
           {localWhy} — apps route through an exit node for now
         </p>
       )}
-      {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect falls back to mesh only) */}
+      {/* "this device" as the target with no tunnel app in the draft must be impossible to miss (that connect is a plain full tunnel) */}
       {s.appsOnlyTarget && tunnelApps(activeAppSections(s)).length === 0 && (
         <p id="app-groups-empty-warning" className="warn-text">
-          no app uses the tunnel — only the mesh is reachable, internet goes direct
+          no app uses the tunnel — every connection goes through it
         </p>
       )}
       <div id="app-groups" className="ui-rule-list">{rows}</div>

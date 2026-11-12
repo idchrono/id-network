@@ -307,7 +307,8 @@ public sealed class ClientDnsModesTests
         {
             var (cfg, _) = fx.Mint(name: "dns-mixed");
             Assert.Null(engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-mixed",
-                DnsMode: ClientDnsMode.DnsForwarding, DohProviders: ["192.0.2.1", "cloudflare"], RouteMode: RouteMode.Full))); // the spec's AC 7 list
+                DnsMode: ClientDnsMode.DnsForwarding, DohProviders: ["192.0.2.1", "cloudflare"]))); // the spec's AC 7 list
+
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh" }, cts.Token, 15_000);
 
             var st = engine.DnsStatus!;
@@ -414,7 +415,7 @@ public sealed class ClientDnsModesTests
         engine.ExitRouting = new ExitRoutingPolicy(null, [new ExitNodeRule("r1", "^mail\\.", "gw-mail")]); // ≥1 rule ⇒ observation wished
         try
         {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.System, routeMode: RouteMode.Full));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { ObservationInertReason: not null }, cts.Token, 15_000);
             var st = engine.DnsStatus!;
             Assert.False(st.ObservationActive);
@@ -564,7 +565,7 @@ public sealed class ClientDnsModesTests
         try
         {
             engine.ExitRouting = settings.Policy; // flag off first: DoH resolves, nothing is captured
-            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding, routeMode: RouteMode.Full));
+            Assert.Null(Connect(engine, fx, ClientDnsMode.DnsForwarding));
             await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { Mode: "doh", RedirectInstalled: true }, cts.Token, 15_000);
             await QueryAsync(engine.DnsStatus!.Port, "unseen.example");
             Assert.Empty(engine.CapturedDomains);
@@ -935,7 +936,7 @@ public sealed class ClientDnsModesTests
     {
         var (cfg, _) = fx.Mint(name: "dns-multi");
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, "dns-multi",
-            DnsMode: ClientDnsMode.DnsForwarding, DohProviders: providers, RouteMode: RouteMode.Full));
+            DnsMode: ClientDnsMode.DnsForwarding, DohProviders: providers));
     }
 
     /// <summary>Scripted DoH endpoint (plan dns-doh-failover-cache): every A query is answered with the rule's IP —
@@ -971,11 +972,11 @@ public sealed class ClientDnsModesTests
         }
     }
 
-    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null, RouteMode routeMode = RouteMode.Full) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
+    private static string? Connect(Engine engine, MeshServerFixture fx, ClientDnsMode mode, string? deviceName = null) // plan resolver-self-name-nxdomain: an explicit DeviceName registers under it (RegisteredName), so the test can query its own name deterministically instead of the OS hostname
     {
         var (cfg, _) = fx.Mint(name: deviceName ?? $"dns-{mode}".ToLowerInvariant());
         return engine.Connect(new ConnectParams("test", "127.0.0.1", fx.Server.TcpPort, fx.Server.UdpPort, Convert.FromHexString(cfg.ServerPubHex), cfg.NodeKeyHex, cfg.Network, deviceName,
-            DnsMode: mode, DohProviders: ["cloudflare"], RouteMode: routeMode)); // plan full-tunnel-app-domain-rules: rules/observation apply in every full-tunnel session
+            DnsMode: mode, DohProviders: ["cloudflare"])); // plan full-tunnel-app-domain-rules: rules/observation apply in every full-tunnel session
     }
 
     private static IPAddress Ip(string s) => IPAddress.Parse(s);

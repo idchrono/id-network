@@ -36,17 +36,15 @@ public sealed class TunRoutingCheck : IDiagCheck
         // The probes are synchronous read-only shell-outs; hop off the runner's thread so its per-check timeout still bites
         // while they wait on `ip`/`ifconfig`/`netsh`, and hand RoutingProbe a null active route — platforms fall back to the
         // session context they captured at setup (the wiring task can pass the live TunnelRouting once it projects one).
-        // The EFFECTIVE route mode decides which kernel shape counts as healthy (plan route-mode-selector adaptation):
-        // full pair vs app-split catch-all vs domain base vs mesh untouched-instead-of-missing.
         var (tun, route) = await Task.Run(
-            () => (probe.TunProbe(), probe.RoutingProbe(null, control?.RouteMode)), ct).ConfigureAwait(false);
+            () => (probe.TunProbe(), probe.RoutingProbe(null)), ct).ConfigureAwait(false);
 
         if (tun.Ok && route.Ok)
         {
             return Result(DiagStatus.Pass, $"{tun.Detail}; {route.Detail}", null);
         }
 
-        // A known non-full-tunnel session (mesh-only / local-default base) legitimately lacks the global routing rules:
+        // A known non-full-tunnel session (exit-node / local-default base) legitimately lacks the global routing rules:
         // failing here would gate DataPlane on state that was never supposed to exist. Warn with the facts instead.
         if (tun.Ok && !route.Ok && control is { FullTunnelActive: false })
         {

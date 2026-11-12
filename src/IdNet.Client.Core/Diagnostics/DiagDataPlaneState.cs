@@ -11,7 +11,6 @@ public sealed record DiagPeerPath(
     DateTime? LastSeenUtc);
 
 /// <summary>The gateway selection <c>gateway-egress</c> reads (the projection of <c>/api/gateways</c>: active node id + its
-/// display name from the available list). Mesh-only sessions never select a gateway and their traffic never leaves the mesh,
-/// so the flag lets the check say exactly that rather than "nothing answered". Null fields mean unknown/none — the check
+/// display name from the available list). Null fields mean unknown/none — the check
 /// Skips instead of guessing an egress path.</summary>
-public sealed record DiagGatewaySelection(string? ActiveNodeId, string? ActiveName, bool MeshOnly);
+public sealed record DiagGatewaySelection(string? ActiveNodeId, string? ActiveName);

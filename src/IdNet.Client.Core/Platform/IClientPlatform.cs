@@ -32,7 +32,7 @@ public interface IClientPlatform
     /// syscalls never care. Single-shot platforms (Android's VpnService.Builder bakes address + routes + DNS servers at
     /// <c>Establish()</c>) read this to decide everything they must bake when the TUN finally materializes in
     /// <see cref="ConfigureInterface"/>.<br/>Plan android-web-ui-parity task 05: added because Engine derived
-    /// full-tunnel-ness (<c>!ExitNode &amp;&amp; !MeshOnly</c>) and the effective DNS mode internally while a one-shot
+    /// full-tunnel-ness (<c>!ExitNode</c>) and the effective DNS mode internally while a one-shot
     /// platform had no way to learn them before its single establish.<br/>Plan degrade-system-dns-at-establish #137:
     /// <paramref name="p"/> carries the EFFECTIVE (post-degrade) DNS mode and <paramref name="dohProviders"/> is the
     /// engine's survivor list WITH its connect-time pins — DoH entries resolved, dead hosts already dropped, plain
@@ -54,7 +54,7 @@ public interface IClientPlatform
     void ConfigureInterface(string iface, IPAddress ip, string subnet);
 
     /// <summary>Route ALL non-idnet traffic through the mesh's exit gateway. Throws on failure — the engine then
-    /// tears the routing down again and keeps the tunnel up (mesh-only) rather than failing the connect.</summary>
+    /// tears the routing down again and keeps the tunnel up (only mesh traffic routed) rather than failing the connect.</summary>
     void SetupFullTunnel(TunnelRouting routing);
 
     /// <summary>Undo <see cref="SetupFullTunnel"/> (best effort, never throws).</summary>

@@ -4,7 +4,7 @@ title: System-DNS redirection (IDNETDNS nat chain)
 description: Named iptables nat chain redirecting the host's own DNS to the local resolver, with mark + overlay loop avoidance.
 tags: [core, linux, dns, iptables]
 status: stable
-generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/z-ai-glm-5.3-flash, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: impl
     resource: src/IdNet.Core/Net/DnsRedirect.cs
@@ -13,7 +13,7 @@ sources:
 
 # Purpose
 
-Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed ONLY for a session in the `dns-forwarding` [client DNS mode](client-dns-modes.md) (the one mode whose resolver is redirecting); NEVER for a [mesh-only](../exit-routing/mesh-only-mode.md) session, an exit-node session or a `system` session — their resolver is forced zone-only and the host keeps its own DNS untouched, whatever the stored mode says. Removed on disconnect and by crash recovery (`cleanup-routing`). The resolver has no UDP upstreams at all and forwards nothing to :53 unless the user configured a PLAIN entry pointing
+Make the machine use its local resolver (`127.0.0.1:<port>`) for DNS without any resolv.conf surgery — robust against NetworkManager / systemd-resolved churn. Installed ONLY for a session in the `dns-forwarding` [client DNS mode](client-dns-modes.md) (the one mode whose resolver is redirecting); NEVER for an exit-node session or a `system` session — their resolver is forced zone-only and the host keeps its own DNS untouched, whatever the stored mode says. Removed on disconnect and by crash recovery (`cleanup-routing`). The resolver has no UDP upstreams at all and forwards nothing to :53 unless the user configured a PLAIN entry pointing
 at a loopback resolver — and even then the marked-socket escape (SO_MARK 0x4944) sends those dials out the physical
 interface, never back into this chain ([client DNS modes](client-dns-modes.md), plan [#135](https://github.com/idchrono/id-network/issues/135)); so no upstream/stub-escape rule exists.
 

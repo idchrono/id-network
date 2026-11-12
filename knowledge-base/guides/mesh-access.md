@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T18:05:00+05:00 }
 sources:
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
@@ -48,27 +48,23 @@ working either way.
 
 ## Split vs full tunnel
 
-Every client (desktop and Android) connects as **Full tunnel** by default. The machine-wide "Routing mode" select on the
-Connection page ([route modes](../features/exit-routing/route-modes.md)) has two options: Full tunnel, which applies the
-app groups and the per-domain exit rules (both on Routing → Traffic rules) and an unmatched-traffic target (auto / a node /
-this device), and **Mesh only** ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)), the overlay-ranges-only
-shape. Mesh traffic is unaffected by app groups, rules and the target (on Android, apps of a "this device" group sit
-outside the tunnel and cannot reach peers at all):
+Every client (desktop and Android) connects as a **full tunnel** — the only connection shape ([full tunnel](../features/exit-routing/full-tunnel.md)).
+It applies the app groups and the per-domain exit rules (both on Routing → Traffic rules) and an unmatched-traffic target
+(auto / a node / this device). Mesh traffic is unaffected by app groups, rules and the target (on Android, apps of a
+"this device" group sit outside the tunnel and cannot reach peers at all):
 
-| Mode | What reaches peers directly | Notes |
+| Session | What reaches peers directly | Notes |
 | --- | --- | --- |
-| **Mesh only** | Traffic to `100.64/16` (the overlay range) only | Everything else goes out the normal network interface; nothing else on the host is touched. |
-| **Full tunnel** (default) | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Mesh traffic is still addressed to the peer (end-to-end encrypted, carried by the server relay). Only *internet* egress changes. On Android the apps of a "this device" group are left out of the tunnel (`AddDisallowedApplication`) and reach no peer. |
-| **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the tunnel at all | The phone restricts the tunnel to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect runs Mesh only. |
+| **Full tunnel** | All traffic; non-mesh destinations follow the app groups → domain rules → target order | Mesh traffic is still addressed to the peer (end-to-end encrypted, carried by the server relay). Only *internet* egress changes. On Android the apps of a "this device" group are left out of the tunnel (`AddDisallowedApplication`) and reach no peer. |
+| **Full tunnel, target "this device" on Android** | Only the tunnel apps' traffic enters the tunnel at all | The phone restricts the tunnel to the apps of the groups that use the tunnel (`AddAllowedApplication`), so SSH/RDP apps must be in such a group, or they bypass the tunnel entirely (see below). With no app group using the tunnel the connect is a plain full tunnel — every connection goes through it. |
 
 Mesh names resolve wherever the client's own DNS answering reaches: every client answers `*.idnet` from its live
 peer list (desktop: the loopback resolver `127.0.0.1:15353`; Android: the in-tunnel responder), and **system-wide
 resolution requires the `dns-forwarding` DNS mode** — the mode that redirects system DNS through that resolver (Linux
 `IDNETDNS`, macOS pf, Windows adapter override) or points the phone's resolver at the tunnel (`AddDnsServer(127.0.0.1)`).
-In the default `system` mode the system's DNS path is untouched, so `*.idnet` names do NOT resolve for applications by
 design — peers are reachable by their overlay IPs only (a desktop's loopback resolver still answers if you query it
-directly). Desktop **mesh-only** behaves the same: system DNS is never touched ([client DNS
-modes](../features/system-dns/client-dns-modes.md)).
+directly) ([client DNS modes](../features/system-dns/client-dns-modes.md)).
+
 
 ## Finding peers' addresses
 
@@ -148,11 +144,8 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    (`nc -vz peer 22`).
 4. **DNS or IP?** Try the overlay IP directly to separate resolver problems from reachability: if `ssh user@100.64.x.y`
    works but the name doesn't, check that your client's DNS mode is `dns-forwarding` (system-wide `*.idnet` resolution
-   needs it — in the default `system` mode names do not resolve for applications), that the redirect is actually
    installed (`iptables -t nat -nL IDNETDNS` on Linux, the marker block in `/etc/pf.conf` on macOS, the adapter DNS
-   lists on Windows; on Android the "Resolve names over DoH" checkbox), and that the client is not in
-   [mesh-only mode](../features/exit-routing/mesh-only-mode.md) — there names never resolve by design (overlay IPs
-   only).
+   lists on Windows; on Android the "Resolve names over DoH" checkbox).
 5. **Android per-app tunnel**: with Full tunnel's target set to "this device" and app groups using the tunnel, the SSH/RDP
    *app itself* must be in such a group (a node or "follow the Connection page target") — otherwise its traffic never
    enters the tunnel and "can't connect" means "never tunneled". Add the app (Routing → Traffic rules → "+ add app") or pick

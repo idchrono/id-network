@@ -4,7 +4,7 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T11:45:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T17:30:00+05:00 }
 sources:
   - id: issue-148
     resource: https://github.com/idchrono/id-network/issues/148
@@ -65,9 +65,9 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 
 | Event | Guard action (DesktopApp, plan #123) |
 |---|---|
-| **Connect pressed** (validation passed, before `Engine.Connect` dials) | **Install** — qualification: platform has the seam && route mode Full && not mesh-only && the unmatched-traffic target is not "this device" (`Routing.DefaultExitNodeId != Gateway.Local`). Install failure logs an error and the connect proceeds; the doctor reports the gap. |
+| **Connect pressed** (validation passed, before `Engine.Connect` dials) | **Install** — qualification: platform has the seam && the unmatched-traffic target is not "this device" (`Routing.DefaultExitNodeId != Gateway.Local`). Install failure logs an error and the connect proceeds; the doctor reports the gap. |
 | Session reaches **Connected** (the StateChanged edge) | **Refresh** = re-converge with what only a live session knows: the TUN interface name (`Engine.TunInterfaceName`) and the pinned DoH provider IPs — the **union** over every DoH provider of the live session (all `DohProviderState.Pins`, plan [#131](https://github.com/idchrono/id-network/issues/131)) through `Engine.DohProviderAddresses` → `GuardPolicy.DoHAddresses`: one ACCEPT rule per provider address (tcp/443), so every provider stays reachable for failover — plus the session's **plain forwarder endpoints** (`Engine.PlainDnsEntries` → `GuardPolicy.PlainDnsAddresses`, plan [#135](https://github.com/idchrono/id-network/issues/135)): one ACCEPT pair **per (address, port)** (udp AND tcp — a truncated answer retries over TCP at the same tuple) for each configured `IPv4:port`, so a mixed list's plain entries pass the guard too; plain addresses are never double-exempted as 443. |
-| Live **target/mode switch off the tunnel path** (gateway → "this device", route mode → mesh; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
+| Live **target switch off the tunnel path** (gateway → "this device"; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
 | **Disconnect pressed** | **Remove** — the canonical restore-internet action, executed before the async engine teardown. |
 | Session dies / retries / budget exhausted | **Nothing** — the block stands (the `/api/state` overlay says so, see below). |
 | Process killed / crashes | **Nothing in-process** — the OS state persists by design; the leftovers are drained at the next start: the `--config` service start runs the `cleanup-routing` drain automatically before auto-connect (plan [#148](https://github.com/idchrono/id-network/issues/148)), and the one-shot `cleanup-routing` command drains by hand any time (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
@@ -113,4 +113,4 @@ Suite probes are deliberately originated BY the client process — the guard's m
 
 * Seam `ILeakGuard` in Client.Core/Platform beside [IClientPlatform](../../../src/IdNet.Client.Core/Platform/IClientPlatform.cs); `GuardPolicy` lives in `IdNet.Core.Net` (the seam takes it — Core never sees Client types, the direction rule).
 * LAN truth is computed by the caller (`DesktopApp`): interface-table CIDRs (overlay space skipped) ∪ [routing.json](routing-settings.md) `LocalSubnets`; server addresses resolved NUMERIC (hostnames never reach a rule; resolution failure keeps the guard on its process exemption alone).
-* Mode interaction: the guard follows [route modes](route-modes.md) — Full tunnel arms, Mesh only and the "this device" target never do.
+* Interaction with the session shape: the guard follows [full tunnel](full-tunnel.md) — a tunnel-target session arms, the "this device" target never does.

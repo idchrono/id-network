@@ -31,7 +31,7 @@ const INVENTORY = [...FILLERS, ...ZEBRAS];
 // Nothing assigned yet, so all 500 apps are candidates — the cap line then names exactly the 300 the query hides.
 const ROUTING = {
   localSubnets: [],
-  routeMode: "full",
+
   exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] },
 };
 
@@ -40,7 +40,7 @@ const puts = (fm: ReturnType<typeof stubServer>) => fm.mock.calls.filter(([p, in
 
 async function openAddApp() {
   const fetchMock = stubServer({
-    "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: LINUX, gateways: GATEWAYS, routeMode: "full" },
+    "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: LINUX, gateways: GATEWAYS },
     "/api/routing": ROUTING,
     "/api/apps": { apps: INVENTORY },
   });

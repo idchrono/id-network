@@ -28,8 +28,6 @@ const STATE = {
     { nodeId: "bb22", name: "peer-b", overlayIp: "10.77.0.3", dnsName: "peer-b.mesh", online: false },
   ],
   appVersion: "2026.10.26",
-  routeMode: "full",
-  meshOnly: false,
   overlayIp: "10.77.0.1",
   profile: "home-network-via-frankfurt-office-gateway-primary",
   gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.77.0.2" }],
@@ -41,7 +39,6 @@ const ROUTING = {
   localSubnets: ["192.168.1.0/24"],
   dnsMode: "dns-forwarding",
   dnsProviders: ["cloudflare", "google"],
-  routeMode: "full",
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
 const OFFER = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d" };
@@ -62,7 +59,6 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
     profiles: PROFILES,
     activeId: "p1",
     st: STATE as never,
-    routeMode: "full",
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
     updateAvailable: true,

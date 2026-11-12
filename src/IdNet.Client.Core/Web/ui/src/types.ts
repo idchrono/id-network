@@ -53,10 +53,6 @@ export interface PlatformInfo {
   appPaths?: boolean; // plan macos-app-groups: an app id may be an absolute executable path (macOS CLI tools) — gates the "add by path" row
 }
 
-/** How this machine routes while connected (routing.json RouteMode). Plan full-tunnel-app-domain-rules: only two modes — Full tunnel applies
- *  the selected apps and the domain rules, then sends the rest to the picked target; Mesh only touches nothing outside the mesh. */
-export type RouteMode = "full" | "mesh";
-
 // The /api/state frame (also the SSE "state"/"presence" payload shape).
 export interface StateFrame {
   state: "idle" | "connecting" | "connected";
@@ -65,9 +61,7 @@ export interface StateFrame {
   appVersion?: string | null;
   serverVersion?: string | null;
   exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
-  meshOnly?: boolean | null; // plan mesh-only-mode: the LIVE session's mode (false while idle) — a mid-session checkbox flip does not change it until reconnect
   leakGuard?: boolean | null; // plan leak-guard-desktop: the OS block on plain internet is armed (lifecycle truth of the desktop guard) — true BEFORE the first packet of the first session and after every drop, false/absent on guard-less hosts (Android) and after Disconnect; the hero says LAN-only while it stands off a live session
-  routeMode?: RouteMode | null; // plan route-mode-selector: the LIVE session's EFFECTIVE mode (after the Android "this device" + empty-app-list mesh fallback) — absent while idle; the stored one is GET /api/routing's
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
   profile?: string | null; // plan #71 task 02: the LIVE session's profile label (DesktopApp.GetState: Engine.ProfileLabel = the profile's name at connect time) — the hero names the SESSION, not the selection; null/absent while idle (the serializer drops nulls)
@@ -139,7 +133,6 @@ export interface StatsSession {
   txPackets: number;
   udpRxBytes?: number | null; // wire overhead (shown in the cumulative line)
   udpTxBytes?: number | null;
-  meshOnly?: boolean | null; // plan mesh-only-mode: the session's effective mode, carried from Engine.SessionInfo
 }
 
 export interface StatsFrame {
@@ -232,7 +225,6 @@ export interface RoutingResponse {
   observeDns?: boolean | null; // missing key reads as off
   dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
   dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
-  routeMode?: RouteMode | string | null; // plan route-mode-selector: the stored mode for the next connect
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   exitNodes?: {
     default?: string | null;

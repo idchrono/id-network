@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
@@ -65,7 +65,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 |---|---|
 | `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely; teardown matches routes by destination and never throws |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
 | `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and provider-route leftovers |
@@ -258,7 +258,7 @@ join page's "Open in idnet app" button works; `-Remove` unregisters.
 - **Needs elevation** (creating/opening a Wintun adapter, editing routes): run from an administrator terminal or as the
   LocalSystem service. A non-elevated start fails fast with that message before any kernel call; AV/EDR driver-blocks look
   identical to access-denied and are called out in the same message.
-- Member-only: joins and full-tunnels its own traffic (the default — [mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out); it does not act as a mesh exit gateway —
+- Member-only: joins and full-tunnels its own traffic; it does not act as a mesh exit gateway —
   `--exit-node` is refused with that reason and `state.exitNode` stays `false`.
 - The adapter-DNS override ([Client DNS](#client-dns-two-modes)) keeps narrow platform gaps — the old "one adapter only /
   static DNS only" limitations are fixed (multi-adapter override, bind-fallback chain): an adapter appearing MID-SESSION (Wi-Fi off→on, dongles) keeps its own DNS until the next connect/re-setup; a user

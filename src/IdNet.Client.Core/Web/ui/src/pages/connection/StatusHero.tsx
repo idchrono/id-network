@@ -95,13 +95,12 @@ function TransportChip() {
   );
 }
 
-// Exit-node role + tunnel mode — the last two facts of the old summary string, one chip. The tunnel wording keys off the LIVE
-// session's mode (st.meshOnly), NOT the checkbox: a mid-session flip must not change what a connected session displays until
-// reconnect (plan mesh-only-mode). Selects only st slices — never stats.
+// Exit-node role + tunnel mode — the last two facts of the old summary string, one chip. A connected session is always
+// full tunnel; only the EXIT NODE role can change mid-session. Selects only st slices — never stats.
 function ModeChip() {
-  const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected", meshOnly: !!x.st.meshOnly }), shallowEqual);
+  const m = useStore((x) => ({ exit: !!x.st.exitNode, up: x.st.state === "connected" }), shallowEqual);
   if (!m.up && !m.exit) return null; // idle non-exit — no mode to show (as the old summary string left it out too)
-  const text = [(m.exit ? "EXIT NODE" : null), m.up ? (m.meshOnly ? "mesh only" : "full tunnel") : null].filter(Boolean).join(" · ");
+  const text = [(m.exit ? "EXIT NODE" : null), m.up ? "full tunnel" : null].filter(Boolean).join(" · ");
   return <Badge id="chip-mode" chip>{text}</Badge>;
 }
 
@@ -115,11 +114,10 @@ function HeroSpark() {
 }
 
 // The hero's exit-line visibility rule, shared with the Exit-node status mirror (plan #101 C-5): the words the hero prints below
-// the chips — the live session's gatewayStatusLine — or "" when it prints no exit line at all (idle, or a mesh-only session, whose
-// "none — mesh only" words are a different fact, not a render of the target). ExitNodeSetting part="status" stays silent exactly
-// while this returns non-empty, so the same node never shows in the hero AND the card's #gateway-status mirror.
+// the chips — the live session's gatewayStatusLine — or "" when it prints no exit line at all (idle). ExitNodeSetting
+// part="status" stays silent exactly while this returns non-empty, so the same node never shows in the hero AND the card's #gateway-status mirror.
 export function heroExitLine(st: StateFrame): string {
-  return st.state === "connected" && !st.meshOnly ? gatewayStatusLine(st) : "";
+  return st.state === "connected" ? gatewayStatusLine(st) : "";
 }
 
 export default function StatusHero({ onImport, children }: { onImport: () => void; children?: ReactNode }) {
@@ -138,9 +136,9 @@ export default function StatusHero({ onImport, children }: { onImport: () => voi
     ? "connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"
     : st.status || (up ? "connected" : "idle");
   const statusCls = "status hero-state " + (up ? "ok" : kind === "error" ? "err" : "");
-  // the live session's exit: a mesh-only session has none (its own words, kept here — see heroExitLine); otherwise the Exit node
-  // line's own #gateway-status words (ExitNodeSetting), rendered through the shared rule so the mirror knows when to step back
-  const exitLine = up && st.meshOnly ? "none — mesh only" : heroExitLine(st);
+  // the live session's exit: the Exit node line's own #gateway-status words (ExitNodeSetting), rendered through the shared
+  // rule so the mirror knows when to step back
+  const exitLine = heroExitLine(st);
   // Known refusal → decoded one-liner + its action; unknown texts stay null, leaving today's raw rendering untouched (plan §Risks).
   const fix = connectError ? decodeConnectError(connectError) : null;
 

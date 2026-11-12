@@ -158,20 +158,10 @@ public class DiagChecksDataPlaneTests
     }
 
     [Fact]
-    public async Task GatewayEgress_Skip_MeshOnlySession()
-    {
-        var result = await new GatewayEgressCheck().RunAsync(
-            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null, MeshOnly: true) }, CancellationToken.None);
-
-        Assert.Equal(DiagStatus.Skip, result.Status);
-        Assert.Contains("mesh-only", result.Detail);
-    }
-
-    [Fact]
     public async Task GatewayEgress_Skip_NoGatewaySelected()
     {
         var result = await new GatewayEgressCheck().RunAsync(
-            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null, MeshOnly: false) }, CancellationToken.None);
+            new DiagContext { GatewayProvider = () => new DiagGatewaySelection(null, null) }, CancellationToken.None);
 
         Assert.Equal(DiagStatus.Skip, result.Status);
         Assert.Contains("no gateway selected", result.Detail);
@@ -182,7 +172,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => Echo("93.184.216.34"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabbcc", "office-exit", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabbcc", "office-exit"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
         Assert.Contains("93.184.216.34", result.Detail); // the echoed egress IP …
@@ -198,7 +188,7 @@ public class DiagChecksDataPlaneTests
             ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("not an ip") }
             : Echo("8.8.8.8"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", null, MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", null), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
         Assert.Contains("8.8.8.8", result.Detail);
@@ -211,7 +201,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => throw new HttpRequestException("no route to host"));
         var result = await new GatewayEgressCheck().RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", "office-exit", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", "office-exit"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Fail, result.Status);
         Assert.Contains("blackhol", result.Detail);
@@ -224,7 +214,7 @@ public class DiagChecksDataPlaneTests
     {
         var handler = new EchoHandler(_ => throw new TaskCanceledException("echo timeout")); // HttpClient.Timeout signature, runner token untouched
         var result = await new GatewayEgressCheck(probeBudget: TimeSpan.FromSeconds(4)).RunAsync(
-            GatewayCtx(new DiagGatewaySelection("aabb", "gw", MeshOnly: false), handler), CancellationToken.None);
+            GatewayCtx(new DiagGatewaySelection("aabb", "gw"), handler), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Fail, result.Status);
         Assert.Contains("timed out", result.Detail);
@@ -238,6 +228,6 @@ public class DiagChecksDataPlaneTests
         await cts.CancelAsync();
         var handler = new EchoHandler(_ => Echo("1.2.3.4")); // would pass if it ever ran — cancellation must win instead
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            new GatewayEgressCheck().RunAsync(GatewayCtx(new DiagGatewaySelection("aabb", "gw", MeshOnly: false), handler), cts.Token));
+            new GatewayEgressCheck().RunAsync(GatewayCtx(new DiagGatewaySelection("aabb", "gw"), handler), cts.Token));
     }
 }

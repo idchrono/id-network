@@ -70,8 +70,6 @@ public static class ClientHost
                 case "access-rules": return AccessRulesCommand.Run(args, o.Binary);
                 // Per-domain exit-node routing (plan exit-node-domain-rules): edits the shared routing file — a running instance hot-reloads it.
                 case "exit-rules": return ExitRulesCommand.Run(args, o.Binary);
-                // Route mode (plan route-mode-selector): prints/sets full|apps|domains|mesh in the shared routing file — applies at the next connect.
-                case "route-mode": return RouteModeCommand.Run(args, o.Binary);
                 // Port forwards (plan port-forwarding): edits the shared port-forwards.json — a running instance hot-reloads it and its relay reconciles.
                 case "port-forwards": return PortForwardsCommand.Run(args, o.Binary);
 
@@ -331,7 +329,7 @@ public static class ClientHost
 
     /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)
     /// publishes its inventory as <see cref="DesktopApp.Apps"/> (GET /api/apps answers, <c>/api/state.platform.apps</c> turns true)
-    /// and gets a fresh reader of the app groups' routes, gated on the session's route mode (<see cref="DesktopApp.SessionAppRoutes()"/>,
+    /// and gets a fresh reader of the app groups' routes, gated on the session's role (<see cref="DesktopApp.SessionAppRoutes()"/>,
     /// plan traffic-rules-app-groups); every session start then logs the connect note (<see cref="AppGroupsConnectNote"/>).
     /// Unsupported (cgroup v1) or a platform without the capability → Apps stays null: 404 + the Routing page explains itself.
     /// Android does not come through here (its AppHost wires its own inventory and tunnel membership).</summary>
@@ -355,7 +353,7 @@ public static class ClientHost
     }
 
     /// <summary>The connect note (plan traffic-rules-app-groups): how the app groups route the session that just started — nothing
-    /// for a session without app routes (mesh-only, exit node, no groups). Runs inside the engine's connect, so it never throws.</summary>
+    /// for a session without app routes (exit node, no groups). Runs inside the engine's connect, so it never throws.</summary>
     internal static void LogAppGroupsConnectNote(DesktopApp app)
     {
         try

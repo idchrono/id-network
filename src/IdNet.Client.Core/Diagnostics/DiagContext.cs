@@ -75,8 +75,8 @@ public sealed class DiagContext
     /// reports Skip.</summary>
     public Func<IReadOnlyList<DiagPeerPath>?>? PeerPathsProvider { get; init; }
 
-    /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name,
-    /// plus whether the session runs mesh-only so egress never leaves the mesh). Null → the check reports Skip.</summary>
+    /// <summary>The gateway selection behind <c>/api/gateways</c> for <c>gateway-egress</c> (active node id + display name).
+    /// Null → the check reports Skip.</summary>
     public Func<DiagGatewaySelection?>? GatewayProvider { get; init; }
 
     /// <summary>The leak guard's INTENT for <c>leak-guard</c> (plan leak-guard-desktop): the DesktopApp lifecycle truth (armed

@@ -1,8 +1,8 @@
 // The DNS card — on the Connection page since plan #124 collapsed the eight tabs into four (it had been its own tab under plan
 // web-ui-dns-updates-pages; still stored via /api/routing): machine-wide DNS egress.
 // Form values are card-local drafts — synced from the store whenever it was re-fetched (routingRev), exactly the moments
-// app.js called renderDnsSettings(); a failed save leaves the draft untouched. While mesh-only is set (plan
-// mesh-only-mode) the card stays VISIBLE with an in-card warning: steering is inactive for that session; values are machine-wide and apply at the next full-tunnel connect — controls stay enabled, saving works. The system mode switches DNS handling off entirely — it has no DoH provider, so the box hides.
+// app.js called renderDnsSettings(); a failed save leaves the draft untouched. Values are machine-wide and apply at the next
+// connect. The system mode switches DNS handling off entirely — it has no DoH provider, so the box hides.
 // Plan dns-doh-failover-cache: the provider choice is an ORDERED LIST — the failover chain tried one after another, rendered
 // as rows with add/remove/↑/↓ affordances; the first row is the first provider tried. #save-dns sends the visible order verbatim.
 import { useEffect, useState } from "react";
@@ -24,8 +24,7 @@ const norm = (v: string) => {
 export default function DnsCard() {
   const { d } = useClient();
   const putRouting = useRoutingPut();
-  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, routeMode: x.routeMode }), shallowEqual);
-  const meshOnly = s.routeMode === "mesh";
+  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev }), shallowEqual);
 
   const [mode, setMode] = useState(s.dnsMode);
   const [list, setList] = useState<string[]>(() => (s.dnsProviders || []).map(norm));
@@ -101,8 +100,6 @@ export default function DnsCard() {
             always resolves from the mesh)
           </span>
         </SectionHead>
-        {/* plan web-ui-dns-updates-pages: no more self-hiding under mesh-only — the card stays editable, this line says why nothing happens now */}
-        {meshOnly && <p className="warn-text hint">DNS steering is inactive while Mesh Only — these settings apply to full-tunnel connections.</p>}
         {/* plan #102 dedupe: the select is this page's only control in its default shape — the Field twin went, the subtitle names it once (aria-label keeps it named for AT) */}
         <Select id="dns-mode" aria-label="DNS for foreign names" value={mode} onChange={(e) => setMode(e.target.value)}>
           <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>

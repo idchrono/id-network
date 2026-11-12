@@ -20,10 +20,10 @@ const ROUTING = {
   advertisedSubnets: ["10.10.0.0/16"],
   dnsMode: "system",
   dnsProviders: ["cloudflare"],
-  routeMode: "full",
+
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
-const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true, routeMode: "full" }; // an exit-node device — the Advertised LANs card's normal home
+const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true }; // an exit-node device — the Advertised LANs card's normal home
 
 const routingDot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="dns"] .dirty-dot'); // plan #144: the DNS form is its own page

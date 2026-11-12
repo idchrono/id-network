@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
@@ -105,7 +105,7 @@ shared host.
 |---|---|
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
-| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect; a [mesh-only](../features/exit-routing/mesh-only-mode.md) session skips it entirely |
+| `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
@@ -223,7 +223,7 @@ stock file Apple's `anchor "com.apple/*"`) and never between the markers of an i
 
 Routing → Traffic rules → **App rules** (the static per-exit-node sections of plan [#119](https://github.com/idchrono/id-network/issues/119);
 the section was named "App groups" before plan traffic-rules-switches, the named groups before #119) work on macOS (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1)) with the Linux cgroup v2 semantics, minus "this device" for
-now. Full mechanics: [route modes — macOS owner lookup and the local relay](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay).
+now. Full mechanics: [full tunnel — macOS owner lookup and the local relay](../features/exit-routing/full-tunnel.md#macos-owner-lookup-and-the-local-relay).
 
 - **App identity.** No cgroups, no `fwmark`, and pf cannot match a process, so the app is named per flow on the packet
   that reached the utun: `MacSocketOwner` reads the kernel PCB list (`net.inet.tcp|udp.pcblist_n`), finds the socket bound
@@ -279,7 +279,7 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
     local listener, splice over `IP_BOUND_IF` sockets) failed on macOS 26.6.2: xnu drops non-local-destination input
     packets, so no pf shape delivers them, and `IP_BOUND_IF` dies under the `/1` split —
     [#1](https://github.com/idchrono/id-network/issues/1) → [#19](https://github.com/idchrono/id-network/issues/19)
-    ([details](../features/exit-routing/route-modes.md#macos-owner-lookup-and-the-local-relay)).
+    ([details](../features/exit-routing/full-tunnel.md#macos-owner-lookup-and-the-local-relay)).
 - **Switches** (plans traffic-rules-switches + [#119](https://github.com/idchrono/id-network/issues/119)). Only ACTIVE sections route — the App rules section on AND the gateway not switched off:
   `SessionAppRoutes()` (the resolver's `AppRoutesProvider`) and `ConnectAppMode` read `RoutingSettings.ActiveAppGroups`,
   so the apps under a switched-off gateway, or every app while App rules is off, get no verdict and follow the domain
@@ -288,7 +288,7 @@ now. Full mechanics: [route modes — macOS owner lookup and the local relay](..
   swap). Stored as `AppRulesEnabled` / `DomainRulesEnabled` and the `AppGroupsOff` / `DomainGroupsOff` gateway lists in routing.json (missing = on;
   [routing settings](../features/exit-routing/routing-settings.md)).
   The UI is the shared one — the read-only "unmatched traffic →" line on top of the sub-tab, then App rules, then Domain
-  rules ([route modes](../features/exit-routing/route-modes.md#section-and-gateway-switches)).
+  rules ([full tunnel](../features/exit-routing/full-tunnel.md#section-and-gateway-switches)).
 - **Limits.** IPv4 only; Safari / WebKit flows ARE attributed to their app (the kernel sets `so_e_pid` to the Safari.app
   pid on the WebKit helper's socket — macOS 26.6.2), background downloads (`nsurlsessiond`) are not — they resolve to the
   daemon itself, which matches no user assignment; a
@@ -331,8 +331,7 @@ idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-ti
 ```
 
 `--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full
-tunnel by default (all of this host's traffic routes through the mesh's advertised exit node; the machine-wide
-[mesh-only mode](../features/exit-routing/mesh-only-mode.md) opts out). On a failed
+tunnel by default (all of this host's traffic routes through the mesh's advertised exit node). On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
@@ -383,8 +382,7 @@ codesign it) — no notarization is required for a sideloaded root LaunchDaemon,
 - The utun control socket is a **public-but-undocumented** kernel interface (stable 15+ years, used by
   wireguard-go/OpenVPN/ziti) — Apple gives no stability guarantee, so pin and test on the target OS versions
   (Sonoma/Sequoia, Apple Silicon). x64 Macs are not built (`osx-arm64` only).
-- This client joins and full-tunnels its own traffic by default ([mesh-only mode](../features/exit-routing/mesh-only-mode.md)
-  opts out). It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
+- This client joins and full-tunnels its own traffic. It can also run as a mesh exit node (`--exit-node`; `ExitNodeUnsupported` is null): the `PfNat` block NATs
   the overlay space out the WAN and ip forwarding is turned on ([pf-nat](../features/exit-routing/pf-nat.md)) — the block
   goes in the translation section, before Apple's filter anchor (pf enforces rule order).
 - App rules: node pinning only for now; "this device" is implemented (userspace termination

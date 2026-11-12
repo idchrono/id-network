@@ -137,18 +137,6 @@ public sealed class LeakGuardLifecycleTests
     }
 
     [Fact]
-    public void Mesh_Only_Never_Arms()
-    {
-        using var fx = new Fixture();
-        Assert.Null(fx.App.Routing.SetRouteMode(RouteMode.Mesh));
-        var p = fx.AddDeadProfile("mesh", FreeLoopbackPort());
-
-        Assert.Null(fx.App.RequestConnect(p));
-        Assert.Equal(0, fx.Platform.Installs); // mesh traffic never wants plain internet through the guard's problem space (AC)
-        Assert.False(fx.LeakGuardFlag());
-    }
-
-    [Fact]
     public void This_Device_Target_Never_Arms()
     {
         using var fx = new Fixture();

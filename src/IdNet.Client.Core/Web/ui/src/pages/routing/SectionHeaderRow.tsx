@@ -32,7 +32,7 @@ export default function SectionHeaderRow({
   memberCount: number;
   off: boolean; // the gateway is on the draft's off-list — the row dims, its members dim with it (kept, not applied)
   offline: boolean; // the node is not in the live advertisement — the header itself dims
-  inert: boolean; // the controls disable in Mesh only; folding stays live
+  inert: boolean; // the controls disable on an inert host; folding stays live
   collapsed: boolean;
   onToggle: () => void;
   onSwitch: (on: boolean) => void;

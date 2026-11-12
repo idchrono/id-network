@@ -4,7 +4,7 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T22:20:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
@@ -68,7 +68,7 @@ sources:
     title: dnsMode / dnsProviders slots on GET/PUT /api/routing (strict PUT, removed names 400, the retired dohProviders list and dohProvider scalar refused by name)
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
-    title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default, no visible Field label since plan #102 — the subtitle states the choice once), ordered forwarder multi-select shown for dns-forwarding only (add presets/custom entry — free URL or IPv4[:port] field, remove, ↑/↓, a DoH/DNS transport chip per row); under mesh-only it stays visible with an in-card warning instead of hiding
+    title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default, no visible Field label since plan #102 — the subtitle states the choice once), ordered forwarder multi-select shown for dns-forwarding only (add presets/custom entry — free URL or IPv4[:port] field, remove, ↑/↓, a DoH/DNS transport chip per row)
   - id: ui-utils
     resource: src/IdNet.Client.Core/Web/ui/src/utils.ts
     title: 'dnsModeLineView — the Connection card''s dns line: the DoH warning only (null without errors; plan #102 dropped the mode/provider words and the 60 s highlight) + validateDnsEntry/dnsEntryTransport — the UI mirror of DnsForwarderGrammar (plan dns-forwarding #135), rejection string verbatim'
@@ -100,10 +100,8 @@ what happens to every other name, and whether system DNS is redirected through t
 touch system DNS unless the user opted into forwarding. The trade-off is accepted and stated in the UI: `*.idnet` names do not
 resolve system-wide in `system` mode — reach peers by overlay IP (a desktop's loopback resolver still answers if you
 query it directly), and per-domain exit rules go inert (nothing is observed). An exit-node session never full-tunnels
-itself: zone-only resolver, no redirection — the stored mode is ignored. A **mesh-only** session
-([mesh-only mode](../exit-routing/mesh-only-mode.md) — the "Mesh only" [route mode](../exit-routing/route-modes.md), an unknown stored route mode read as mesh, or the Android Full-tunnel session with target "this device" and no app selected) forces the
-exact same shape regardless of the stored mode: effective `system` (reported as such by `DnsStatus.DnsMode`), no
-provider pre-resolution or pin at connect, no re-pin loop, zone-only resolver, no redirection. No protocol or server
+itself: zone-only resolver, no redirection — the stored mode is ignored: effective `system`
+(reported as such by `DnsStatus.DnsMode`), no provider pre-resolution or pin at connect, no re-pin loop. No protocol or server
 changes — the choice is purely client-side machine state. Android carries the same two modes in its `routing.json`
 settings ([Android client](../../clients/android-client.md#dns-two-modes-dns-forwarding--system)), answered by
 the in-tunnel [TunDnsResponder](#android-the-same-two-modes-through-tundnsresponder) in `dns-forwarding` mode.
@@ -167,7 +165,7 @@ name** so old callers learn the names died. Removing the migration itself is tra
   its name, the entries are mixed). `ConnectParams.DnsMode`
   defaults to `System` — callers that never choose keep the system's DNS untouched; `DesktopApp.RequestConnect` passes
   `Routing.DnsMode`/`Routing.DnsProviders`.
-- **Applied at connect time** — no mid-session hot-swap; save on the web UI's **DNS** page and reconnect. Under mesh-only ([mesh-only mode](../exit-routing/mesh-only-mode.md)) the card stays editable but steering is off until a full-tunnel connect.
+- **Applied at connect time** — no mid-session hot-swap; save on the web UI's **DNS** page and reconnect.
 
 # Lifecycle
 
@@ -196,7 +194,7 @@ name** so old callers learn the names died. Removing the migration itself is tra
 3. **Resolver + redirection** (`EnsureLocalDns`; the forwarder kind waits for `DnsRoutingReady`):
    - The DoH resolver is built with no upstreams; foreign names go through the shared **`DnsForwarder`**
      (`src/IdNet.Core/Dns/DnsForwarder.cs`), which owns the whole egress pipeline (see below) — with no forwarder
-     attached (mesh-only/legacy seams) `DnsServer.ForwardQueryAsync` has nothing to fall back to and SERVFAILs,
+     attached (legacy seams) `DnsServer.ForwardQueryAsync` has nothing to fall back to and SERVFAILs,
      never plaintext :53.
    - Redirection (dns-forwarding only): Linux [IDNETDNS chain](dns-redirect.md), macOS [pf anchor](pf-dns-redirect.md) —
      with a plain entry in the list the pf rdr additionally excludes the fixed source-port range our plain dials bind
@@ -214,7 +212,7 @@ name** so old callers learn the names died. Removing the migration itself is tra
 4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
    [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
    whenever the policy wishes observation in a Full-tunnel (non-exit-node) session (`RulesApply` — since plan
-   full-tunnel-app-domain-rules every Full-tunnel session, not a separate route mode) — read live, so flipping
+   full-tunnel-app-domain-rules EVERY full-tunnel session applies it) — read live, so flipping
    rules/capture needs no rebuild and no second resolver.
    Observation is **forwarder-fed only** now: the former gateway-mode forwarding resolver (and its captured upstreams) is gone,
    so observing what this machine resolves requires `dns-forwarding` (either transport feeds the answer the same way).
@@ -320,7 +318,7 @@ and the one-minute highlight — the DNS tab owns the mode words); the dedicated
 ↑/↓/remove + a **DoH/DNS transport chip** per row — presets/URLs ride DoH, numeric entries ride plain DNS — plus an add
 row: preset picker or a free custom entry field (https URL or `IPv4[:port]`), duplicates refused — shown for `dns-forwarding` only) — one machine-wide choice for every profile, stated once in the card's own subtitle ("DNS for foreign
 names while connected — one machine-wide choice for every profile (*.idnet always resolves from the mesh)") — plan #102 dropped the `#dns-mode`
-Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect); under mesh-only it stays visible with an in-card warning ("DNS steering is inactive while Mesh Only") instead of hiding. The selector offers exactly two
+Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect). The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "Forward DNS through
 this device's resolver — list below". The frame also carries the chain (`dnsProviders` — live entry texts (DoH URLs and plain addresses alike), empty when degraded; `dnsPinned` — per-entry pin lists, aligned; a plain entry's pin list is its own address) and the forwarder counters (`cacheHits`, `staleHits`, `providerForwards` — per entry, same order).
 A `system` session reports `dnsMode: "system"`, `dnsProviders: []`, `dnsPinned: []` —

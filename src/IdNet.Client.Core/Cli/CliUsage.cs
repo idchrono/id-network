@@ -55,7 +55,7 @@ public static class CliUsage
         ]),
         (false, "status",
         [
-            "echo the running instance's state — session, profile, route mode, overlay IP,",
+            "echo the running instance's state — session, profile, overlay IP,",
             "gateway, web UI URL — a pure state echo; doctor is the active checklist suite.",
             "exits 1 when no instance is running (start the client first)",
         ]),
@@ -88,12 +88,6 @@ public static class CliUsage
             "(default: all ports); a running instance hot-reloads this file automatically",
         ]),
         (true, "remove <ruleId|nodeId>", ["drop one rule by id — or every rule for that node"]),
-        (false, "route-mode [full|mesh]",
-        [
-            "print or set how this machine routes while connected (applies at the next connect):",
-            "full = everything via the exit node (the app list + per-domain exit rules apply",
-            "inside it) · mesh = peers only",
-        ]),
         (false, "exit-rules …", ["manage per-domain exit-node routing (~/.config/idnet/routing.json):"]),
         (true, "list",
         [

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace IdNet.Client.Cli;
 
 /// <summary>The one-shot <c>status</c> command (plan manage-running-client task 03): a pure echo of the RUNNING
-/// instance's <c>GET /api/state</c> — session state, profile, route mode, overlay IP, active gateway and the web-UI
+/// instance's <c>GET /api/state</c> — session state, profile, overlay IP, active gateway and the web-UI
 /// URL it asked. No table of checks: that is <c>doctor</c>'s job (the split each usage line documents). Exit code:
 /// 0 on the echo, 1 unreachable/unauthorized (the established <see cref="PeersCommand"/> wording), 2 usage errors.</summary>
 internal static class StatusCommand
@@ -46,7 +46,6 @@ internal static class StatusCommand
                     var root = doc.RootElement;
                     Console.WriteLine($"state      : {Str(root, "state")}");
                     Console.WriteLine($"profile    : {Str(root, "profile")}");
-                    Console.WriteLine($"route mode : {Str(root, "routeMode")}");
                     Console.WriteLine($"overlay IP : {Str(root, "overlayIp")}");
                     Console.WriteLine($"gateway    : {Gateway(root)}");
                     Console.WriteLine($"web ui     : http://127.0.0.1:{client.Port}");

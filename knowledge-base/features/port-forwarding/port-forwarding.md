@@ -4,7 +4,7 @@ title: Port forwards (Firewall page — mesh → LAN relay)
 description: A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
 tags: [client, firewall, relay, storage]
 status: draft
-generated: { by: agent/claude-opus-5-5, at: 2026-10-31T18:49:13Z }
+generated: { by: agent/claude-opus-5-5, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
@@ -160,9 +160,9 @@ without a reconnect.
 
 # Interactions
 
-- **Full tunnel / mesh-only**: unaffected. Forwarding is *ingress from the mesh*, not egress steering — it binds on
-  the overlay IP and needs no routes, so it works identically under full-tunnel (default) and mesh-only
-  ([mesh-only mode](../exit-routing/mesh-only-mode.md)) sessions, where the host footprint is otherwise zero.
+- **Traffic rules**: unaffected. Forwarding is *ingress from the mesh*, not egress steering — it binds on
+  the overlay IP and needs no routes, so it works identically in every session shape
+  ([full tunnel](../exit-routing/full-tunnel.md)).
 - **Access rules**: unaffected and uninvolved. Access rules are sender-side policy on traffic addressed to a
   *specific member* ([mesh-access](../../guides/mesh-access.md#per-peer-access-rules--semantics)); forwarded
   traffic terminates on the host itself, and the relay's source check (overlay space only) is the scoping decision.

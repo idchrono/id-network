@@ -7,8 +7,8 @@ namespace IdNet.Client.Platform;
 /// or a restart never hands the host a plain physical default route again. Only the OUTBOUND direction is filtered; INPUT
 /// is never touched, which is what keeps the machine reachable FROM the LAN (and every reply to a LAN host is LAN-destination
 /// egress, allowed). Internet returns only when the guard is removed — an explicit Disconnect; a crash or reboot never does.</summary>
-/// <remarks><para>Armed the moment a qualifying connect is requested (full tunnel + tunnel target — mesh-only and the
-/// "this device" target never guard) and re-converged on every session start (the tunnel-interface exemption and the
+/// <remarks><para>Armed the moment a qualifying connect is requested (full tunnel + tunnel target — the
+/// "this device" target never guards) and re-converged on every session start (the tunnel-interface exemption and the
 /// server-address set follow the live session); removed only by user intent. A platform without an implementation simply
 /// has no leak guard — hosts resolve the seam via <c>platform is ILeakGuard</c> and skip silently (Android implements it
 /// with its own mechanic — the block is a blocking VpnService interface, the live session's or a black-hole stub, plan

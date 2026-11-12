@@ -42,7 +42,6 @@ internal static class RoutingApi
             appRulesEnabled = app.Routing.AppRulesEnabled,       // plan traffic-rules-switches: the App rules section switch — a keyless file reads as true
             domainRulesEnabled = app.Routing.DomainRulesEnabled, // plan traffic-rules-switches: the Domain rules section switch — a keyless file reads as true
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
-            routeMode = app.Routing.RouteMode.ToWire(), // plan route-mode-selector: full | mesh for the next connect — a keyless file reads as full
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
             dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system) — a pre-move file reads as system (default)
             dnsProviders = app.Routing.DnsProviders, // ordered forwarder chain (plan dns-doh-failover-cache, renamed by dns-forwarding #135) — never-configured reads as cloudflare, google, adguard
@@ -72,24 +71,6 @@ internal static class RoutingApi
                     if (RoutingSettings.ParseTransport(transport) is null)
                     {
                         return ApiResponse.Err($"unknown transport '{transport.Trim()}' — use udp or tcp", ApiStatus.BadRequest);
-                    }
-                }
-
-                // Route mode (plan route-mode-selector): validated with transport, before ANY slot is written — a non-string or an
-                // unknown name is a 400 that saves nothing.
-                RouteMode? routeMode = null;
-                if (body.TryGetPropertyValue("routeMode", out var rm) && rm is not null)
-                {
-                    if (rm.GetValueKind() != JsonValueKind.String)
-                    {
-                        return ApiResponse.Err($"routeMode must be a string — use {RouteModes.Names}", ApiStatus.BadRequest);
-                    }
-
-                    var raw = rm.GetValue<string>();
-                    routeMode = RouteModes.Parse(raw);
-                    if (routeMode is null)
-                    {
-                        return ApiResponse.Err(RoutingSettings.UnknownRouteModeError(raw), ApiStatus.BadRequest);
                     }
                 }
 
@@ -236,11 +217,6 @@ internal static class RoutingApi
                 if (body.TryGetPropertyValue("observeDns", out var od) && od is not null)
                 {
                     app.Routing.SetObserveDns(od.GetValue<bool>()); // capture flag — independent of everything else; a live session re-applies its DNS plumbing on the policy swap it causes
-                }
-
-                if (routeMode is { } mode)
-                {
-                    app.Routing.SetRouteMode(mode); // plan route-mode-selector: validated above; no policy re-apply — the NEXT connect only (a live session keeps its mode)
                 }
 
                 if (transport is not null)

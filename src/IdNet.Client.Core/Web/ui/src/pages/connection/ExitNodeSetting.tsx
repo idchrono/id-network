@@ -4,15 +4,15 @@
 // routing (platform.localExit) or a per-app tunnel (platform.apps; on Android "this device" means only the selected apps use the tunnel).
 // A pick is PERSISTED first as ExitNodes.Default (PUT /api/routing { exitNodes: { default } }: null = auto, "local", a node id), then
 // live-selected (POST /api/gateway/select) when a Full-tunnel session runs; a host that bakes the tunnel's shape at connect answers
-// "applies at the next connect" instead (the select thunk toasts that). Mesh only — no line, the dim hint instead. A collapsed Hint carries
+// "applies at the next connect" instead (the select thunk toasts that). A collapsed Hint carries
 // the one-liner pointing at Routing → Traffic rules — that card's Hint owns the full explanation (plan #102 dedupe), plus this pick's own
 // apply semantics (stored + live switch).
 // Plan exit-node-picker-in-connection-card: this was the separate Exit Node card (a section.card-block with its own .net-head and "Exit Node"
 // h2, pinned to column 2 of the wide grid), then a single .conn-settings line. Plan #74 (dedupe-hints-glossary-hierarchy) splits the one
 // component in two by its `part` prop, mounted and memo()'d separately: "picker" is the label.conn-setting "Exit node" row wrapping
-// #gateway-select (the label names the select — no aria-label of its own), rendered inside #connect-bar next to the primary action, with
-// the Mesh-only replacement hint staying with it; "status" is #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines
-// (like #route-mode-desc) plus the explanatory Hint, still in the Connection card's .conn-settings. Each mount keeps the same store
+// #gateway-select (the label names the select — no aria-label of its own), rendered inside #connect-bar next to the primary action;
+// "status" is #gateway-status / #gateway-local-hint / #gateways-empty as dim hint lines
+// plus the explanatory Hint, still in the Connection card's .conn-settings. Each mount keeps the same store
 // subscription (the state frame) and its host memo()'s it, so the card's 1 Hz DNS-mode line never re-renders the status lines, a bar
 // frame reaches only what it changed, and a state frame never re-renders the card. No ApplyBadge: the pick is live in a connected
 // Full-tunnel session but next-connect on Android boundary crossings, so a fixed glyph would lie — the status line and the toasts say which.
@@ -21,19 +21,17 @@ import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, localTargetOffered, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
 import { heroExitLine } from "./StatusHero";
-import { MESH_ONLY_HINT } from "./meshOnly";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
 const TITLE = "Full tunnel: where unmatched traffic goes — traffic no app group or domain rule claims";
 
 export default function ExitNodeSetting({ part }: { part: "picker" | "status" | "control" }) {
   const { d, api, toast, selectGateway } = useClient();
-  const s = useStore((x) => ({ st: x.st, routeMode: x.routeMode, exitDefault: x.exitDefault }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, exitDefault: x.exitDefault }), shallowEqual);
 
   const st = s.st;
   const up = st.state === "connected";
   const gateways = st.gateways || [];
-  const meshOnlySet = s.routeMode === "mesh";
   const localOffered = localTargetOffered(st.platform);
   const appsOnlyLocal = localOffered && st.platform?.localExit !== true; // Android: "this device" = only the selected apps use the tunnel
 
@@ -45,12 +43,12 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
   const live = target === AUTO_TARGET ? gatewayStatusLine(st) : "";
   const gatewayStatus = live || `unmatched traffic → ${unmatchedTargetLabel(target, gateways)}`;
   // plan #92 dedupe, fixed by plan #101 C-5: the hero prints gatewayStatusLine(st) for ANY target, so the mirror defers to the
-  // hero's own exported rule (heroExitLine — connected, live session not mesh-only, non-empty line) instead of the old
-  // auto-target-only guess that left the explicit target printed three times. Everything the hero hides
-  // (idle, a mesh-only session, a connected frame whose line is empty) keeps its single card copy.
+  // hero's own exported rule (heroExitLine — connected, non-empty line) instead of the old auto-target-only guess that left
+  // the explicit target printed three times. Everything the hero hides (idle, or a connected frame whose line is
+  // empty) keeps its single card copy.
   const heroShowsLive = heroExitLine(st) !== "";
   // a live session that applies the pick right away: Full tunnel, not an exit node
-  const liveFull = up && !st.exitNode && st.routeMode === "full";
+  const liveFull = up && !st.exitNode;
 
   const pickTarget = async (id: string) => {
     const def = id === AUTO_TARGET ? null : id;
@@ -67,12 +65,6 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
     }
     await selectGateway(def);
   };
-
-  // mesh only: no Exit node line, the dim hint takes the picker's place and stays with it in the connect bar (plan #74) —
-  // the stored target is untouched and reappears with Full tunnel; nothing of the status half renders then either
-  if (meshOnlySet) {
-    return part === "picker" ? <p className="dim hint">{MESH_ONLY_HINT}</p> : null;
-  }
 
   const select = (
     <Select id="gateway-select" aria-label="exit node" value={target} onChange={(e) => void pickTarget(e.target.value)}>
@@ -112,7 +104,7 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
 
   return (
     <>
-      {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines like #route-mode-desc.
+      {/* the status keeps its mono look (like #dns-mode-line); the other two are plain dim hint lines.
           The hero's #hero-exit carries the exit line whenever heroExitLine shows it (any target) — no second copy here (plan #101). */}
       {!heroShowsLive && (
         <p id="gateway-status" className="dim hint mono">
@@ -133,7 +125,7 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
         Full tunnel decides in a fixed order — app groups, then domain rules, then the target picked here — the whole
         explanation lives on Routing → Traffic rules. The pick is stored and also used by the next connect; a live
         session switches right away. On connection loss internet stays blocked (LAN only) while a tunnel exit is
-        selected — “this device” and mesh-only never block.
+        selected — “this device” never blocks.
       </Hint>
     </>
   );

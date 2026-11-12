@@ -51,7 +51,6 @@ vi.mock("../pages/routing/CaptureTable", async (orig) => wrapSelf("capture", awa
 vi.mock("../pages/routing/DnsObservationPanel", async (orig) => wrapSelf("dnsObs", await orig()));
 vi.mock("../pages/connection/StatusHero", async (orig) => wrapSelf("hero", await orig()));
 vi.mock("../pages/connection/ProfilesTable", async (orig) => wrapSelf("profiles", await orig()));
-vi.mock("../pages/connection/ConnectionCard", async (orig) => wrapSelf("connCard", await orig()));
 vi.mock("../pages/connection/ExitNodeSetting", async (orig) => wrapSelf("exitNode", await orig()));
 
 const reset = () => Object.keys(renders).forEach((k) => delete renders[k]);
@@ -157,7 +156,7 @@ describe("render isolation", () => {
   it("a state frame re-renders the exit-node picker, not the Connection card or the profile table", async () => {
     const { view, es } = await renderAuthed();
     reset();
-    act(() => es.emit("state", { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
     await settle(); // the frame's /api/stats re-baseline lands too
     expect([...view.container.querySelectorAll("#gateway-select option")].map((o) => o.textContent)).toContain("frankfurt (10.0.0.11)"); // the picker followed
     expect(count("exitNode")).toBeGreaterThan(0);

@@ -9,7 +9,7 @@ import { useOptimisticRoutingFlag } from "../../hooks/useOptimisticRoutingFlag";
 import { shallowEqual, useStore } from "../../store";
 import { downloadBlob, isNativeMode } from "../../transport";
 import { CAPTURE_RENDER_CAP, CAPTURE_SORT_KEY, type CaptureSort, domainSectionIds, famCount, famLastSeen, fmtTime, gatewayLabel, isRuled, rulePatternSet, sortVisibleFamilies, visibleFamilies } from "../../utils";
-import { routingInertHint } from "../connection/meshOnly";
+import { routingInertHint } from "../connection/routingInert";
 
 const ruledBadge = <Badge title="a rule with exactly this pattern is already in the table above">ruled</Badge>;
 const loadSort = (): CaptureSort => (localStorage.getItem(CAPTURE_SORT_KEY) === "count" ? "count" : "last");
@@ -30,7 +30,6 @@ export default function CaptureTable() {
   const s = useStore(
     (x) => ({
       gateways: x.st.gateways,
-      routeMode: x.routeMode,
       platform: x.st.platform,
       observeDns: x.observeDns,
       exitRules: x.exitRules, // the "ruled" badge + the target sections — an edit re-renders this table, a stats frame does not
@@ -52,7 +51,7 @@ export default function CaptureTable() {
   };
 
   const gateways = s.gateways || [];
-  const inert = routingInertHint(s.routeMode, s.platform) !== null; // plan full-tunnel-app-domain-rules: observation and capture-adds act in Full tunnel, not in Mesh only (plan #74: the why is the page-level #routing-inert banner)
+  const inert = routingInertHint(s.platform) !== null; // observation and capture-adds act everywhere except a host without per-destination routing (plan #74: the why is the page-level #routing-inert banner)
 
   // The target is a STATIC section now (plan static-exit-node-groups): one option per exit node (domainSectionIds — the same order the
   // Domain rules table shows), every one of them always exists, so the pick can only go stale against the live advertisement: an
@@ -244,7 +243,7 @@ export default function CaptureTable() {
         <Button
           id="capture-add"
           variant="primary"
-          disabled={inert || !capTarget} // it writes + saves rules — inert in Mesh only (plan full-tunnel-app-domain-rules)
+          disabled={inert || !capTarget} // it writes + saves rules — inert on a host without per-destination routing
           onClick={() => void addSelectedToRules({ gateway: capTarget })}
         >
           add selected to rules

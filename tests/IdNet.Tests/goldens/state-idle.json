@@ -9,7 +9,6 @@
     "status": "idle",
     "leakGuard": false,
     "exitNode": false,
-    "meshOnly": false,
     "subnet": "100.64.0.0/16",
     "appVersion": "@app-version@",
     "platform": {

@@ -1,7 +1,7 @@
 // The DNS-observation panel inside the "Exit nodes" card: a health dot + headline, the resolver counters and the last few
-// observed names. Rendered from the live 1 Hz stats frame — the one routing card that subscribes to stats; without a live `dns` slice (no session) it shows the kit EmptyState instead of the old hidden blank. Plan
-// full-tunnel-app-domain-rules: observation runs in Full tunnel; in Mesh only the page-level #routing-inert banner explains the gate
-// (plan #74 — no per-section hint any more). Plan
+// observed names. Rendered from the live 1 Hz stats frame — the one routing card that subscribes to stats; without a live `dns` slice (no session) it shows the kit EmptyState instead of the old hidden blank. On a host
+// without per-destination routing the page-level #routing-inert banner explains the gate (plan #74 — no per-section hint
+// any more). Plan
 // traffic-rules-switches: the "active rules" count is what the engine observes for — the SAVED rules that apply (appliedRuleCount: Domain
 // rules on, the rule's group on), never the draft and never a kept-but-off rule.
 import { useMemo } from "react";

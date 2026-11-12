@@ -5,7 +5,7 @@ import LocalSubnetsCard from "./routing/LocalSubnetsCard";
 import TrafficRulesPanel from "./routing/TrafficRulesPanel";
 import { NavBar, PageHeader, Section, Stack, SummaryStrip, SummaryTile } from "@idnet/ui";
 import { useClient } from "../client";
-import { routingInertHint } from "./connection/meshOnly";
+import { routingInertHint } from "./connection/routingInert";
 import { shallowEqual, type RoutingSub, useStore } from "../store";
 
 const SUB_TABS: { sub: RoutingSub; label: string }[] = [
@@ -20,14 +20,12 @@ function TrafficPolicyStrip() {
     apps: x.apps.length,
     rules: x.exitRules.length,
     gateways: x.st.gateways || [],
-    routeMode: x.routeMode,
   }), shallowEqual);
   return (
     <SummaryStrip>
       <SummaryTile label="App rules" value={policy.appOn ? "on" : "off"} tone={policy.appOn ? "accent" : "neutral"} detail={`${policy.apps} apps in ${policy.gateways.length} sections`} />
       <SummaryTile label="Domain rules" value={policy.domainOn ? "on" : "off"} tone={policy.domainOn ? "accent" : "neutral"} detail={`${policy.rules} regex patterns`} />
       <SummaryTile label="Exit sections" value={`${policy.gateways.length}/${policy.gateways.length}`} detail="0 offline · kept editable" />
-      <SummaryTile label="Mode" value={policy.routeMode === "mesh" ? "Mesh only" : "Full tunnel"} detail={policy.routeMode === "mesh" ? "rules stored, not applied" : "live on this session"} />
     </SummaryStrip>
   );
 }
@@ -35,7 +33,7 @@ function TrafficPolicyStrip() {
 export default function RoutingPage({ hidden }: { hidden: boolean }) {
   const { d } = useClient();
   const routingSub = useStore((x) => x.routingSub);
-  const inertHint = useStore((x) => routingInertHint(x.routeMode, x.st.platform));
+  const inertHint = useStore((x) => routingInertHint(x.st.platform));
   return (
     <div id="page-routing" className={"single page" + (hidden ? " hidden" : "")}>
       <PageHeader title="Traffic" subtitle="App rules first, then domain rules, then the target picked on Connection. One save writes the whole working set." />

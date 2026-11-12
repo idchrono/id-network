@@ -13,8 +13,8 @@ public enum ClientDnsMode
 
     /// <summary>Don't touch system DNS (plan client-dns-system-mode): no redirect, no forwarder pins — the OS resolvers answer
     /// everything and their :53 packets are ordinary traffic. The session still runs a zone-only loopback resolver, but nothing
-    /// points at it; per-domain exit rules are inert (nothing is observed). Also the effective mode of exit-node and
-    /// mesh-only sessions, and the degrade target whenever forwarding fails.</summary>
+    /// points at it; per-domain exit rules are inert (nothing is observed). Also the effective mode of an
+    /// exit-node session, and the degrade target whenever forwarding fails.</summary>
     System,
 }
 

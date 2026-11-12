@@ -68,8 +68,8 @@ public static class AppHost
         // It also keeps working when the tunnel runs in another process (the service attaches its own AppHost): read live settings
         // each time. Plan traffic-rules-app-groups (on top of plan full-tunnel-app-domain-rules): a per-app tunnel session (full tunnel,
         // unmatched target "this device", tunnel apps — DesktopApp.AppsOnlyVpn, computed at connect) admits only the tunnel apps;
-        // any other full-tunnel session keeps every app but the "this device" ones; mesh-only sessions get no routes at all, and
-        // DesktopApp already turns "this device" without tunnel apps into a mesh-only connect. Establish runs inside the session's
+        // any other full-tunnel session keeps every app but the "this device" ones (an exit-node session gets no routes at all).
+        // Establish runs inside the session's
         // ConfigureInterface, so it sees the session being connected.
         platform.VpnMembershipProvider = () => AppVpnMembership.For(app.AppsOnlyVpn, app.SessionAppRoutes());
         // Plan traffic-rules-app-groups step 6.4: on Android 10+ the platform names the exit node of a new flow's app group (owner uid →

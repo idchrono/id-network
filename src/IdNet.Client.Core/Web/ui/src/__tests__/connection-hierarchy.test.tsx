@@ -11,7 +11,7 @@ afterEach(() => {
 });
 
 const GATEWAYS = [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }];
-const CONNECTED = { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [], appVersion: "1.0", gateways: GATEWAYS };
+const CONNECTED = { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: GATEWAYS };
 const IDLE = { state: "idle", status: "idle", peers: [], appVersion: "1.0" };
 
 async function renderPage(overrides: Record<string, unknown> = {}) {
@@ -31,7 +31,6 @@ describe("Connection page hierarchy (plan #146)", () => {
     expect(hero.querySelector("#hero-run-diagnostics")).not.toBeNull();
     const settings = page.querySelector("#settings-card")!;
     expect(settings.querySelector("#gateway-select")).not.toBeNull();
-    expect(settings.querySelector("#route-mode")).not.toBeNull();
     expect(settings.querySelector("#transport-select")).not.toBeNull();
     expect(page.querySelector("#hero-connect-error")).toBeNull();
   });
@@ -41,17 +40,7 @@ describe("Connection page hierarchy (plan #146)", () => {
     const settings = page.querySelector("#settings-card")!;
     const pick = page.querySelector("#profile-select-card")!;
     expect(settings.compareDocumentPosition(pick) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(page.querySelector("#route-mode")!.classList.contains("segmented")).toBe(true);
     expect(page.querySelector("#transport-select")!.classList.contains("segmented")).toBe(true);
-  });
-
-  it("the pending mode line renders in the settings card", async () => {
-    const page = await renderPage({ "/api/routing": { localSubnets: [], routeMode: "mesh", exitNodes: { default: "", rules: [] } } });
-    const pending = page.querySelector("#route-mode-pending")!;
-    expect(pending).not.toBeNull();
-    expect(pending.closest("#settings-card")).not.toBeNull();
-    expect(page.querySelector("#route-mode")).not.toBeNull();
-    expect(page.querySelector("#transport-select")).not.toBeNull();
   });
 
   it("first run: no picker/settings, one onboarding CTA", async () => {

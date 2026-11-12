@@ -4,7 +4,7 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-05T23:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: tun-errno
     resource: src/IdNet.Core/Tun/Tun.cs
@@ -176,7 +176,7 @@ startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.
 chains. The embedded exit needs no host-side prep beyond the server unit's own grants; it rides a loopback data-link, so its
 frames never leave the host.
 
-A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection BY DEFAULT (the exit-node role and the machine-wide [mesh-only mode](../features/exit-routing/mesh-only-mode.md) are excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
+A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection (the exit-node role is excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP), data-plane (UDP) and — tcp transport — data-link (TCP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
@@ -209,18 +209,13 @@ other members' traffic would match the priority-100 rule, get re-routed back out
 re-exit via whatever gateway *its* `PickExitPeer()` auto-picks — silently blackholing "switched" egress onto a
 different exit. (Regression of 2a03b3f, which made full tunnel unconditional for every desktop connection.)
 
-A desktop [mesh-only](../features/exit-routing/mesh-only-mode.md) consumer session does the same for the opposite
-reason — zero host footprint: the Engine skips `SetupFullTunnel`/`SetupLocalExitBase`, never creates the per-destination
-routers, and passes `FullTunnel=false`, so only the interface's overlay-subnet route exists and peers are reachable by
-overlay IP alone.
-
 Full-tunnel clients choose which one to use: `PickExitPeer()` resolves *preferred* (set at connect time via
 `Options.PreferredGatewayNodeId`, or live via `SetPreferredGateway(nodeIdHex?)`) → anchored gateway (`_gatewayNodeId`,
 the first seen) → any available → none. A runtime switch needs no reconnect — the preference is re-evaluated for every
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit, exit-node sessions or Mesh only): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`, skipped for destinations inside a live advertised LAN subnet; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it; independent of the hooks, the advertiser of a LAN subnet containing the destination ([LAN access](../features/exit-routing/lan-subnet-access.md)) is picked right after the rules, before the preference ([route modes](../features/exit-routing/route-modes.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit or exit-node sessions): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`, skipped for destinations inside a live advertised LAN subnet; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it; independent of the hooks, the advertiser of a LAN subnet containing the destination ([LAN access](../features/exit-routing/lan-subnet-access.md)) is picked right after the rules, before the preference ([full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 
