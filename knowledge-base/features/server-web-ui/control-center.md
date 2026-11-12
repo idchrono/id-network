@@ -4,7 +4,7 @@ title: Server web UI Control Center
 description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
 tags: [server, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-12T20:15:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-13T01:55:00+05:00 }
 sources:
   - id: plan-155
     resource: https://github.com/idchrono/id-network/issues/155
@@ -94,8 +94,8 @@ or `npm test`).
 ## Verification
 
 - `scripts/ui-visual-check-server.mjs` captures the four tabs, the gate, the three join states and the public downloads
-  page at 1440 and 390 from the demo; the captures and mock-vs-implementation sheets live in
-  `docs/design/155-server-control-center/`.
+  page at 1440 and 390 from the demo; the captures and mock-vs-implementation sheets are written to
+  `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
 - `page-style-guard.test.ts` fails if `style.css` returns, if the entry imports a non-kit stylesheet, if a public entry
   gains `<style>`, if a page imports its own CSS, or if a retired legacy class appears in a `className`.
 - `Server/Composites` in Storybook renders the seven surfaces from the same fixtures (`storybook/demoApi.ts`).

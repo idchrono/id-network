@@ -4,7 +4,7 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, conditional inline updates, and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/deepseek-flash, at: 2026-11-13T01:55:00+05:00}
 sources:
   - id: plan-146
     resource: https://github.com/idchrono/id-network/issues/146
@@ -100,7 +100,7 @@ The approved mock is implemented as a client stylesheet, `src/IdNet.Client.Core/
 
 Connection is composed from `ConnectionHero` (state/profile/action, four metric tiles, chart + legend, route chain, diagnostics utility), `ConnectionSettings` (Transport, Exit node control, apply semantics, machine-wide footer), `ProfileSelect`, `DnsSummary` and `UpdatePanel`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition is no longer rendered. Profiles/DNS use the mock page/card/chain geometry; Traffic has the page head, policy strip, sub-tabs and Local subnets; Devices keeps the paired page-head CTAs and two-column peer/rules layout.
 
-Visual evidence is committed under `docs/design/146-control-center/` (six views at 1440×1000 and 390×844) and regenerated with `node scripts/ui-visual-check.mjs` against the demo. Known deviations are recorded in that folder's README: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
+Visual evidence is regenerated with `node scripts/ui-visual-check.mjs` against the demo into `.tmp/docs/design/146-control-center/` (six views at 1440×1000 and 390×844) — task scratch under the ignored `.tmp/`, never committed. Known deviations: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
 
 
 # Page primitives (plan #146 follow-up)

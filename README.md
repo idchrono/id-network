@@ -148,8 +148,8 @@ client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=non
   composites live in each app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same
   fixtures).
 - **Visual check** — `node scripts/ui-visual-check.mjs` (client) and `node scripts/ui-visual-check-server.mjs` (server)
-  capture the screens at 1440 and 390 from the running demo into `docs/design/146-control-center/` and
-  `docs/design/155-server-control-center/`.
+  capture the screens at 1440 and 390 from the running demo into `.tmp/docs/design/146-control-center/` and
+  `.tmp/docs/design/155-server-control-center/` — task scratch under the ignored `.tmp/`, never committed.
 - **Bundles** — `scripts/ui-build.sh` regenerates the committed single-file pages
   (`src/IdNet.Server/Web/static/{index,join,downloads}.html` and the client's `static/index.html`); it deletes
   `src/IdNet.Server/Web/static/favicon.ico`, so restore that file from git afterwards.

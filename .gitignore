@@ -1,6 +1,9 @@
 # AI agent temporary/scratch files
 .tmp/
 
+# design captures are scratch under .tmp/ — no docs/ tree may ever be committed (AGENTS.md: knowledge lives in knowledge-base/)
+/docs/
+
 bin/
 obj/
 *.user

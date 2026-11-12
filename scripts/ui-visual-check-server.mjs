@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const base = process.env.UI_DEMO_URL || "http://localhost:5202";
-const out = join(here, "..", "docs", "design", "155-server-control-center");
+const out = join(here, "..", ".tmp", "docs", "design", "155-server-control-center");
 const chrome = process.env.CHROME || "google-chrome";
 mkdirSync(out, { recursive: true });
 
