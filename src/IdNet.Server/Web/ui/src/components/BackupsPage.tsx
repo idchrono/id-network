@@ -3,7 +3,7 @@
 // create/save/delete call loadBackups() instead of openBackups(). Restore stays a host-side operation (:462-464).
 import { useEffect, useState } from "react";
 import type { BackupsResponse, CreateBackupResult } from "../types";
-import { Button, Card, Checkbox, EmptyState, Field, fmtBytes, Input, ModalFooter, ShaCell, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
+import { Button, EmptyState, Field, fmtBytes, Input, ModalFooter, Panel, ShaCell, Switch, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // P2 forms: the field rows on Field, the toggle line on Checkbox (plan #66); P4: the page strip on Card page, the table on kit Table/Td; P5: the delete gate is kit useConfirm, not window.confirm; plan #92: the sha-256 cell is the kit ShaCell (toast via its onCopied)
 import { useAdmin } from "../store";
 
 // Plan #81 item 10: the form seeds once, on the first payload; a later store.backupsData refresh (backup SSE frame,
@@ -52,7 +52,8 @@ const validateSettings = (f: FormFields): string => {
     return "";
 };
 
-export default function BackupsPage() {
+// Plan #155: `onState` feeds the Maintenance page's state strip without a second GET.
+export default function BackupsPage({ onState }: { onState?: (b: BackupsResponse | null) => void }) {
     const { api, toast, store, loadBackups } = useAdmin();
     const ask = useConfirm();
     const data = store.backupsData;
@@ -77,13 +78,23 @@ export default function BackupsPage() {
         if (!data) void loadBackups();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+    // Plan #155: the Maintenance page's strip mirrors the loaded archives.
+    useEffect(() => {
+        onState?.(data);
+    }, [data, onState]);
+
     const dirty = loaded !== null && !sameFields(form, loaded);
 
-    if (!data) return <Card page><p className="dim">loading…</p></Card>;
+    if (!data) {
+        return (
+            <Panel title="backups" subtitle="the data-directory snapshots and their retention">
+                <p className="dim">loading…</p>
+            </Panel>
+        );
+    }
 
     return (
-        <Card page>
-            <h3>backups</h3>
+        <Panel title="backups" subtitle="the data-directory snapshots and their retention">
             <p>The server snapshots its data directory on a schedule — a full credential dump, so treat every archive as a secret. Restoring one is a host-side operation, not this ui. From a checkout of this repo run <span className="mono">{"./scripts/deploy-server.sh <host> --restore <archive>.tar.gz"}</span>.</p>
             <details>
                 <summary>What the restore does, and where archives live</summary>
@@ -91,9 +102,7 @@ export default function BackupsPage() {
                 safety-copies the data dir, extracts the archive, fixes ownership and restarts — the server keeps writing the very
                 files a restore overwrites, which is why it is run from the host, not from this ui.
             </details>
-            <Checkbox checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
-                {" run scheduled backups"}
-            </Checkbox>
+            <Switch id="backups-enabled" block checked={form.enabled} onChange={(v) => setForm({ ...form, enabled: v })} ariaLabel="run scheduled backups" label="run scheduled backups" />
             <Field label="interval (hours)">
                 <Input type="number" min={1} max={8760} value={form.intervalHours} onChange={(e) => setForm({ ...form, intervalHours: e.target.value })} />
             </Field>
@@ -214,6 +223,6 @@ export default function BackupsPage() {
                     </Table>
                 </TableWrap>
             )}
-        </Card>
+        </Panel>
     );
 }

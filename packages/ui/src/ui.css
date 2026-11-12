@@ -112,6 +112,12 @@ table .row-actions { display: grid; grid-auto-flow: column; grid-auto-columns: m
 .card .field label { display: block; font-size: 12px; color: var(--dim); margin-bottom: var(--s1); }
 .card .field label.inline { display: flex; align-items: center; gap: var(--s2); color: var(--text); font-size: 13px; }
 .card .check { margin: var(--s3) 0 0; }
+/* plan #155: the checkbox/radio line is a primitive look, not card-scoped — Panels host these rows now (ProxyPage) */
+label.inline { display: flex; align-items: center; gap: var(--s2); color: var(--text); font-size: 13px; }
+/* a multi-select list of checkbox lines (CheckList): a responsive grid, long names wrapping inside their cell */
+.check-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s2) var(--s4); align-items: center; margin: var(--s2) 0 0; }
+.check-list label.inline { min-width: 0; overflow-wrap: anywhere; }
+.check-list > p { grid-column: 1 / -1; }
 /* page-level card variant (plan #49): the page renders IN the card with the server tab's geometry.
    Modal/overlay cards stay bare .card, so the modal sizing is untouched. */
 .card.page { width: auto; max-width: none; }
@@ -390,6 +396,7 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
 .switch.sm .switch-track { width: 26px; height: 16px; }
 .switch.sm .switch-thumb { width: 10px; height: 10px; }
 .switch.sm.on .switch-thumb { left: 12px; }
+.switch.block { display: flex; margin: var(--s3) 0 0; }
 .switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .switch:disabled { opacity: .55; cursor: default; }
 .switch-label { font-size: var(--fs-md); }
@@ -537,3 +544,42 @@ textarea:focus { outline: none; border-color: var(--accent); } /* the kit contro
 .ui-rule-member-main { flex: 1; min-width: 0; }
 .ui-rule-member-actions { display: flex; align-items: center; gap: var(--s1); flex: none; }
 .ui-rule-list { display: flex; flex-direction: column; gap: var(--s1); }
+
+/* ---- plan #155 page shell, QR and table extensions ----
+   PageShell owns the page column (width, padding, rhythm) so no app stylesheet carries page-level layout;
+   QrCode owns the white scanning square that was `canvas.qr` in the server stylesheet; Table's foot and detail
+   rows become primitive looks instead of the server's `#traffic tr.dash-total` / `tr.client-detail` rules. */
+.page-shell { width: 100%; max-width: 1360px; margin: 0 auto; padding: var(--s5); display: flex; flex-direction: column; gap: var(--s4); min-width: 0; }
+.page-shell.w-narrow { max-width: 820px; }
+.page-shell.w-card { max-width: var(--w-card); }
+.page-shell.center { min-height: 100dvh; display: grid; place-items: center; }
+.qr-code-error { color: var(--dim); font-size: var(--fs-sm); }
+.qr-code { display: block; background: #fff; border-radius: 8px; padding: var(--s2); width: 216px; height: 216px; image-rendering: pixelated; }
+table tfoot td { font-weight: 600; border-top: 2px solid var(--line); }
+/* a search field in a Panel head keeps a toolbar-sized box instead of the global 100 % input width */
+.ui-panel-actions input[type="search"] { width: 240px; min-width: 0; }
+/* a table inside a Panel body sits directly under the head — the standalone table's top margin would double the gap */
+.ui-panel .table-wrap table { margin-top: 0; }
+/* a row of stacked StatTiles (the host vitals): as wide as the panel, wrapping to new lines when it is narrow */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: var(--s3); }
+/* plan #155: table state looks + text utilities that lived in the server stylesheet, now primitive-owned */
+.page-shell > section { min-width: 0; }
+table.rt tr.revoked td { opacity: .5; }
+table.rt tr.revoked td.name { text-decoration: line-through; }
+.dash-exit-sub { font-size: 11.5px; white-space: nowrap; }
+.badge.gw, .badge.tcp, .badge.latest { margin-left: var(--s2); }
+/* a cell that only exists in the compact card layout (the release version repeated on rows without the row-span cell) */
+.compact-only { display: none; }
+table.rt tr.table-detail > td { white-space: normal; padding-top: 0; }
+@media (max-width: 599.98px) {
+  .page-shell { padding: var(--s4) var(--s3) var(--s6); gap: var(--s3); }
+  table.rt tr.table-detail { background: transparent; border: 0; padding: 0; margin: 0; }
+  table.rt tr.table-detail > td { flex-basis: 100%; }
+}
+
+/* plan #155: LinkButton — the button look on a real anchor (the join page's app deep link) */
+.link-button { display: inline-flex; align-items: center; justify-content: center; gap: var(--s2); font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); padding: var(--s2) var(--s3); text-decoration: none; }
+.link-button:hover { border-color: var(--dim); text-decoration: none; }
+.link-button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
+.link-button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.link-button.ghost { background: transparent; }

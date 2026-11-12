@@ -72,7 +72,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | `src/IdNet.Client.Mac` | **`idnet-client-mac`** — `utun`, `ifconfig`/`route`, pf (DNS redirect, exit NAT), launchd service |
 | `src/IdNet.Client.Windows` | **`idnet-client-win.exe`** — Wintun, IP Helper routing, LocalSystem service |
 | `src/IdNet.Client.Droid` | Android app — a WebView shell over the shared client stack (built separately; needs the .NET Android workload) |
-| `src/IdNet.WebShared` | TypeScript modules shared by the server and client web UIs |
+| `packages/ui` | **`@idnet/ui`** — the shared web-UI kit (primitives, design tokens, Storybook stories) behind the server admin and the client SPA |
 | `tests/IdNet.Tests` | xUnit: unit, contract, golden-vector and in-process end-to-end tests |
 
 All binaries are self-contained single files — no .NET install is needed on the target.
@@ -123,6 +123,40 @@ connection, devices, traffic rules, logs and diagnostics. To run headless as a s
 `install-service-linux.sh desktop`, `install-service-macos.sh` or `install-service-windows.ps1`.
 
 **Revoke** in the admin UI disconnects a device and refuses it from then on.
+
+## Web UI development (demo mode)
+
+The two web UIs — the server admin (`src/IdNet.Server/Web/ui`) and the shared client SPA
+(`src/IdNet.Client.Core/Web/ui`, embedded in the desktop clients and the Android shell) — are built from one kit,
+`packages/ui` (`@idnet/ui`: primitives, design tokens, Storybook stories). Both have a **dev-only fixture backend**, so
+any screen can be worked on without a server, a tunnel or a device:
+
+```bash
+npm ci                                                                       # once, at the repo root (Node 20+)
+npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort   # → http://localhost:5201/?token=demo
+npm run dev:demo --workspace @idnet/server-ui -- --port 5202 --strictPort   # → http://localhost:5202/, sign in with "demo"
+```
+
+The demo sets `IDNET_UI_DEMO=1`; the fixture plugin (`demo/plugin.ts` + `demo/fixtures.ts` in each workspace) answers
+`/api/*` from deterministic data, and the server demo also serves the public `/join/{token}` and `/downloads/` pages.
+Nothing under `demo/` is ever loaded by a build or the test suite. Server states are switchable —
+`IDNET_UI_DEMO_SECURITY=off|pending|on`, `IDNET_UI_DEMO_PROXY=off|socks|both`, `IDNET_UI_DEMO_DEVICES=none`,
+`IDNET_UI_DEMO_LOGS=none`, `IDNET_UI_DEMO_RELEASES=none`, `IDNET_UI_DEMO_BACKUPS=none`, `IDNET_UI_DEMO_PINNED=1`;
+client states via `IDNET_UI_DEMO_PLATFORM=android9`, `IDNET_UI_DEMO_PROFILES=none`.
+
+- **Storybook** — `npm run storybook` (port 6006) is the primitive catalogue: every component has a story, and the page
+  composites live in each app's `storybook/` folder (`Server/Composites` renders the seven server surfaces from the same
+  fixtures).
+- **Visual check** — `node scripts/ui-visual-check.mjs` (client) and `node scripts/ui-visual-check-server.mjs` (server)
+  capture the screens at 1440 and 390 from the running demo into `docs/design/146-control-center/` and
+  `docs/design/155-server-control-center/`.
+- **Bundles** — `scripts/ui-build.sh` regenerates the committed single-file pages
+  (`src/IdNet.Server/Web/static/{index,join,downloads}.html` and the client's `static/index.html`); it deletes
+  `src/IdNet.Server/Web/static/favicon.ico`, so restore that file from git afterwards.
+- **Tests** — `npm run test --workspace @idnet/client-ui` and `npm run test --workspace @idnet/server-ui`.
+
+The UI rules the project holds to: every interface is composed of Storybook primitives, a primitive that does not match
+is rewritten rather than wrapped, and styles come from primitives — no page-level stylesheet.
 
 ## Using the network
 

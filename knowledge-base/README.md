@@ -45,7 +45,7 @@ src/IdNet.Server/                # -> idnet-server: coordination + relay + embed
   Backup/        BackupService.cs TarGz.cs
   Metrics/       TrafficPersister.cs HostMetrics.cs HostMetricsReporter.cs   # 60 s ledger→traffic_monthly flushes + whole-host /proc sampling
   Web/           WebServer.cs *Endpoints.cs DashboardEndpoint.cs PublicDownloadsEndpoints.cs DownloadsCatalog.cs DownloadsState.cs ReleasePublisher.cs PublicDownloadsSource.cs
- ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo; since #66 only page-level components + page-layout CSS — every primitive comes from @idnet/ui)
+ ProxyTrust.cs EmbeddedUi.cs ApiResults.cs static/ (generated index/join/downloads.html + favicon.ico, served flat — /favicon.ico included) ui/ (npm workspace @idnet/server-ui — React sources → scripts/ui-build.sh; ui/demo/ = dev-only fixture backend for npm run dev:demo, now covering the mock's whole state matrix and the public routes; since #155 only page components — every primitive AND every style comes from @idnet/ui, no page stylesheet)
 src/IdNet.Storage/               # SQLite persistence behind the Core ILogStore seam: SqliteLogStore.cs MetricsStore.cs HostSampleStore.cs (WAL, shared <data|config>/idnet.db); referenced only by server/desktop hosts + tests — never Client.Core/Droid (no native libe_sqlite3 in the APK)
 src/IdNet.Client.Core/           # everything the desktop clients share
   AppLog.cs DeepLink.cs ConfigPaths.cs IInstanceChannel.cs UnixInstanceChannel.cs WinInstanceChannel.cs

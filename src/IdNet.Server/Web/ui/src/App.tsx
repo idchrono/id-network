@@ -7,7 +7,7 @@
 // sat (the kit Modal, unmounted while closed — plan #66 P5); ConfirmProvider sits at the app root so useConfirm dialogs (revoke,
 // backup/release delete) can open anywhere; the kit Toasts stack shows store.toasts.
 import { useEffect, useRef, useState } from "react";
-import { AppHeader, ConfirmProvider, Toasts, TokenGate } from "@idnet/ui";
+import { AppHeader, ConfirmProvider, PageShell, Toasts, TokenGate } from "@idnet/ui";
 import type { ConnStateKind } from "@idnet/ui";
 import { TOKEN_KEY, TOKEN_REJECTED_COPY, useAdmin } from "./store";
 import { ADMIN_TOKEN_TERM } from "./glossary";
@@ -138,12 +138,13 @@ export default function App() {
 
                 <NavBar menuInto={headerEl} />
 
-                <main>
+                {/* plan #155: the page column (width, padding, rhythm) is the kit PageShell — no page stylesheet owns it */}
+                <PageShell>
                     {store.activeTab === "overview" && <OverviewPage />}
                     {store.activeTab === "logs" && <LogsPage />}
                     {store.activeTab === "access" && <AccessPage />}
                     {store.activeTab === "maintenance" && <MaintenancePage />}
-                </main>
+                </PageShell>
 
                 <Toasts toasts={a.toasts} onDismiss={a.dismissToast} />
             </div>

@@ -1,8 +1,10 @@
-import "@idnet/ui/themes.css"; // plan #66 P7 (decision 8): the public downloads index reads the token home now — dark as before, light with the OS; downloads.html keeps only layout (the app's table.rt compact contract deliberately stays off this page)
+import "@idnet/ui/themes.css"; // first: the token home, exactly like the SPA entries
+import "@idnet/ui/ui.css"; // then the shared component rules (PageShell, Panel, Table, Badge…)
+import "@idnet/ui/responsive.css"; // then the shared compact zones
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { ShaCell } from "@idnet/ui"; // plan #92: the shared sha-256 cell atom — the page stays kit-atom-light (join.tsx's idiom: no app stylesheet, no toast here), and ShaCell without onCopied keeps its own "copied" flip
+import { Badge, Button, Disclosure, EmptyState, LinkButton, PageHeader, PageShell, Panel, ShaCell, Table, TableWrap, Td, Tr } from "@idnet/ui"; // plan #155: primitives only — no page stylesheet
 
 // Port of the server-rendered index (Downloads.cs VersionsHtml) driven by a live fetch of /downloads/manifest.json —
 // every load reads the current catalog, so a publish is visible without a restart. Wire shape: DownloadsManifest.cs
@@ -11,6 +13,8 @@ import { ShaCell } from "@idnet/ui"; // plan #92: the shared sha-256 cell atom �
 // deliberate call "noise wins over 1:1 port"): the latest release leads the page while older versions collapse behind
 // a closed-by-default "older versions" toggle, and each sha256 cell shows the admin table's 16-char prefix with the
 // full hash as the cell title plus a copy button — a visitor sees one release, not ≤3 stacked tables of 64-char hashes.
+// Plan #155: the standalone look moved to the kit — PageShell narrow column, one Panel per release, a Disclosure for
+// the older ones — and the page keeps its single-file build (Vite inlines the imported stylesheets).
 
 type Artifact = { platform?: string; file?: string; sha256?: string; size?: number }; // DownloadArtifact, camelCase wire keys
 type VersionEntry = { version: string; artifacts?: Artifact[] };
@@ -92,26 +96,34 @@ function installNote(platform: string | null): string {
     return "download the build for your device, make it executable (chmod +x) where applicable, and run — see the client docs for setup.";
 }
 
-// The one gesture to the full hash (plan #84 AC4) lives in the kit ShaCell (plan #92): 16-char prefix + the
-// "copy the full sha-256" control, the label flipping to "copied" once the write lands — no toast on this page.
-// One release: version heading, latest badge, artifact table. Rendered for the lead release above the fold and,
-// unchanged, for every older release inside the toggle — the badge and the "your device" mark work in both areas.
+// One release: a Panel whose head carries the version and the latest badge, the artifact table in its body.
+// Rendered for the lead release above the fold and, unchanged, for every older release inside the disclosure.
 function VersionSection({ v, latest, visitor }: { v: VersionEntry; latest: string | null; visitor: string | null }): ReactNode {
     return (
-        <section className="ver">
-            <h2>{v.version}{v.version === latest && <>{" "}<span className="badge">latest</span></>}</h2>
-            <table>
-                <tr><th>platform</th><th>file</th><th>size</th><th>sha256</th></tr>
-                {(v.artifacts ?? []).map((a) => (
-                    <tr key={`${a.platform}/${a.file}`}>
-                        <td>{a.platform}{visitor !== null && a.platform === visitor && <>{" "}<span className="badge" title="the build for the device you are reading this page on">your device</span></>}</td>
-                        <td className="mono"><a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>{/* download attr (parity with the admin card): a plain click saves under the real name even before Content-Disposition lands in older browsers. A JSX comment, not a // one — a line comment here is a text child of the tr, visible on the page and warned about by React on every mount */}</td>
-                        <td className="num">{formatSize(a.size ?? 0)}</td>
-                        <td className="sha" title={a.sha256}>{a.sha256 && <ShaCell sha={a.sha256} />}{/* the kit ShaCell (plan #92; plan #84 AC4's 16-char prefix) — the full hash rides the cell title and the copy button */}</td>
-                    </tr>
-                ))}
-            </table>
-        </section>
+        <Panel title={v.version} subtitle={v.artifacts?.length ? `${v.artifacts.length} artifacts · sha-256 per file` : undefined} actions={v.version === latest ? <Badge tone="accent">latest</Badge> : undefined}>
+            <TableWrap>
+                <Table columns={["platform", "file", "size", "sha256"]}>
+                    {(v.artifacts ?? []).map((a) => (
+                        <Tr key={`${a.platform}/${a.file}`}>
+                            <Td label="platform">
+                                {a.platform}
+                                {visitor !== null && a.platform === visitor && (
+                                    <>
+                                        {" "}
+                                        <Badge title="the build for the device you are reading this page on">your device</Badge>
+                                    </>
+                                )}
+                            </Td>
+                            <Td label="file" className="mono">
+                                <a download={a.file ?? ""} href={`/downloads/${escapeSegment(v.version)}/${escapeSegment(a.file ?? "")}`}>{a.file}</a>
+                            </Td>
+                            <Td label="size" className="dim">{formatSize(a.size ?? 0)}</Td>
+                            <Td label="sha256" className="sha" title={a.sha256}>{a.sha256 && <ShaCell sha={a.sha256} />}</Td>
+                        </Tr>
+                    ))}
+                </Table>
+            </TableWrap>
+        </Panel>
     );
 }
 
@@ -126,31 +138,49 @@ export function Downloads(): ReactNode {
     }, [attempt]);
 
     if (result === null) return null;
-    if (result.kind === "unreachable")
+    if (result.kind === "unreachable") {
         return (
-            <p className="empty" id="downloads-error">
-                server unreachable — check your connection.{" "}<button id="downloads-retry" type="button" onClick={() => { setResult(null); setAttempt((a) => a + 1); }}>retry</button>
-            </p>
+            <PageShell width="narrow">
+                <PageHeader title="idnet downloads" subtitle="the current release and the older builds" />
+                <Panel>
+                    <p className="dim" id="downloads-error">
+                        server unreachable — check your connection.{" "}
+                        <Button id="downloads-retry" type="button" onClick={() => { setResult(null); setAttempt((a) => a + 1); }}>retry</Button>
+                    </p>
+                </Panel>
+            </PageShell>
         );
-    if (result.kind === "empty" || result.versions.length === 0) return <p className="empty">nothing published yet</p>;
+    }
+    if (result.kind === "empty" || result.versions.length === 0) {
+        return (
+            <PageShell width="narrow">
+                <PageHeader title="idnet downloads" subtitle="the current release and the older builds" />
+                <Panel><EmptyState>nothing published yet</EmptyState></Panel>
+            </PageShell>
+        );
+    }
     const catalog = result;
     const visitor = detectPlatform(navigator.userAgent, navigator.platform); // per render: the tests stub navigator between mounts
     // Latest first (plan #84 AC4): the release resolveLatest marked leads the first screen; everything older sits in
-    // one closed-by-default toggle below it — the browser's own details/summary, so the page never gets heavier here.
+    // one closed-by-default disclosure below it.
     const lead = catalog.versions.find((v) => v.version === catalog.latest) ?? catalog.versions[0]; // resolveLatest guarantees latest is among the versions; the fallback only keeps this total
     const older = catalog.versions.filter((v) => v !== lead);
 
     return (
-        <>
+        <PageShell width="narrow">
+            <PageHeader
+                title={<>idnet <span className="dim">downloads</span></>}
+                subtitle={`current release · ${lead.version}`}
+                actions={<LinkButton variant="ghost" href="/downloads/manifest.json">manifest.json</LinkButton>}
+            />
             <VersionSection v={lead} latest={catalog.latest} visitor={visitor} />
             {older.length > 0 && (
-                <details id="downloads-older">
-                    <summary>older versions ({older.length})</summary>
+                <Disclosure id="downloads-older" title="older versions" meta={`${older.length} releases`}>
                     {older.map((v) => <VersionSection key={v.version} v={v} latest={catalog.latest} visitor={visitor} />)}
-                </details>
+                </Disclosure>
             )}
             <p id="downloads-install-note" className="dim">{installNote(visitor)}</p>
-        </>
+        </PageShell>
     );
 }
 

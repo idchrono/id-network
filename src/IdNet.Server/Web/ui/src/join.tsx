@@ -1,8 +1,10 @@
-import "@idnet/ui/themes.css"; // plan #66 P7 (decision 8): the join page reads the token home now — dark as before, light with the OS; join.html keeps only layout, no palette
+import "@idnet/ui/themes.css"; // first: the token home, exactly like the SPA entries
+import "@idnet/ui/ui.css"; // then the shared component rules (Panel, PageShell, Stack, buttons…)
+import "@idnet/ui/responsive.css"; // then the shared compact zones
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { CopyButton, MonoBlock, Text } from "@idnet/ui"; // plan #66 P1: kit atoms only — the page stays standalone (no app stylesheet; themes.css carries the tokens)
+import { Button, CopyButton, LinkButton, MonoBlock, PageShell, Panel, Stack, Text } from "@idnet/ui"; // plan #155: the page is primitives only — no page stylesheet
 import type { JoinLinkStatus } from "./types";
 
 // Port of the join-page script in Web/static/join.html:54-83. There is no server substitution anymore, so the token
@@ -10,6 +12,8 @@ import type { JoinLinkStatus } from "./types";
 // The page now asks GET <url>/status first (plan #81 item 3): a dead link renders the same shell with a stated reason
 // instead of the phone landing on a bare 404, and the download control fetches the config — so a link spent between
 // the probe and the click shows the server's error visibly instead of saving a 404 body as a .json file.
+// Plan #155: the standalone look moved to the kit — PageShell centres one Panel, every control is a primitive, and the
+// page keeps its single-file build (Vite inlines the imported stylesheets into join.html).
 
 const REASONS: Record<string, string> = {
     expired: "This join link has expired.",
@@ -21,6 +25,17 @@ const REASONS: Record<string, string> = {
 function statusHeadline(status: JoinLinkStatus): string {
     const reason = status.reason ?? "unknown";
     return REASONS[reason] ?? `This join link no longer works (${reason}).`;
+}
+
+// The single-card shell every state renders in: idnet's one-time join card, centred in the viewport.
+function JoinCard({ children, subtitle }: { children: ReactNode; subtitle?: string }) {
+    return (
+        <PageShell width="card" layout="center">
+            <Panel title="join a network" subtitle={subtitle ?? "idnet · one-time link for a new device"}>
+                <Stack gap="sm">{children}</Stack>
+            </Panel>
+        </PageShell>
+    );
 }
 
 export function Join(): ReactNode {
@@ -50,32 +65,29 @@ export function Join(): ReactNode {
         return () => {
             open = false;
         };
-    }, []);
+    }, [matchesUrl]);
 
     if (!matchesUrl) {
         return (
-            <>
-                <h1>idnet</h1>
+            <JoinCard subtitle="this page does not match its url">
                 <p>This page does not match its url — open the join link again from the server web ui.</p>
-            </>
+            </JoinCard>
         );
     }
 
     if (probeFailed) {
         return (
-            <>
-                <h1>idnet <span className="dim">join a network</span></h1>
+            <JoinCard>
                 <p>Could not reach the server to check this link — reload the page to try again.</p>
-            </>
+            </JoinCard>
         );
     }
 
     if (status === null) {
         return (
-            <>
-                <h1>idnet <span className="dim">join a network</span></h1>
+            <JoinCard>
                 <p>Checking this join link…</p>
-            </>
+            </JoinCard>
         );
     }
 
@@ -83,11 +95,10 @@ export function Join(): ReactNode {
         // Dead link: the shell with the truth, and no controls that could only fail — the download button and the
         // app deep link would just hand the phone a 404 or a stale url.
         return (
-            <>
-                <h1>idnet <span className="dim">join a network</span></h1>
+            <JoinCard subtitle="this link no longer works">
                 <Text tone="warn" as="p" id="join-reason">{statusHeadline(status)}</Text>
                 <p>If this device still needs to join, ask the server administrator to generate a new join link in the web ui.</p>
-            </>
+            </JoinCard>
         );
     }
 
@@ -117,19 +128,18 @@ export function Join(): ReactNode {
     };
 
     return (
-        <>
-            <h1>idnet <span className="dim">join a network</span></h1>
+        <JoinCard subtitle="idnet · one-time link for a new device">
             <p>This is a <strong>one-time</strong> join link for a new device: the first import consumes it, and it expires 10 minutes after it was created.</p>
             <MonoBlock variant="link">{location.href}</MonoBlock>
-            <a id="open-app" className="act primary" href={"idnet://join?url=" + encodeURIComponent(cfgUrl)}>Open in idnet app</a>
-            <button id="download" className="act" type="button" onClick={download}>Download config (.json)</button>
+            <LinkButton id="open-app" variant="primary" href={"idnet://join?url=" + encodeURIComponent(cfgUrl)}>Open in idnet app</LinkButton>
+            <Button id="download" type="button" onClick={download}>Download config (.json)</Button>
             {downloadError !== null && <Text tone="warn" as="p" id="download-error">{downloadError}</Text>}
-            <CopyButton id="copy" className="act" text={location.href} copiedLabel="copied">Copy link</CopyButton>
+            <CopyButton id="copy" text={location.href} copiedLabel="copied">Copy link</CopyButton>
             {/* plan #83 item 6: the page cannot know what the device has installed, so the downloads index is always
                 offered as the not-installed fallback — absolute path, same style as the downloads page's own links. */}
             <p>Don't have the idnet app on this device yet? <a id="get-app" href="/downloads/">Download it</a>, then open this link again to finish joining.</p>
             <Text tone="warn" as="p">The link carries this device's private key — keep it to yourself. If it stops working, generate a new one in the server web ui.</Text>
-        </>
+        </JoinCard>
     );
 }
 

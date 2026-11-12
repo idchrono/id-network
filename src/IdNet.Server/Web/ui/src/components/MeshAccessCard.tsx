@@ -5,7 +5,7 @@
 // polling is the sibling pattern. Since plan #84 task 07 it renders on the Dashboard tab (moved off Devices); the
 // dashboard's exit-node tile keeps only the state word so the address is stated once — here, in the admin URL.
 import { useEffect, useState } from "react";
-import { CopyButton, Section, SectionHead, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; P4: the panel on the kit Section, its head on SectionHead
+import { CopyButton, Panel, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; plan #155: the card is a kit Panel
 import type { MeshStatus } from "../types";
 import { useAdmin } from "../store";
 
@@ -75,11 +75,9 @@ export default function MeshAccessCard() {
     }, [api]);
 
     return (
-        // plan #66 P4: the .mesh-card chrome is the kit page Section (the flow gap above it stays app-side, on
-        // #mesh-access in style.css), the head the kit SectionHead
-        <Section id="mesh-access">
-            <SectionHead title="mesh access" />
+        // plan #155: the card is a kit Panel — the head carries the title, the body the live address and its copy key
+        <Panel id="mesh-access" title="mesh access" subtitle="the address devices reach this server at">
             <MeshStatusView status={status} reason={reason} />
-        </Section>
+        </Panel>
     );
 }
