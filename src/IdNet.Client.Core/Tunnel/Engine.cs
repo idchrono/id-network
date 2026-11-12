@@ -1559,7 +1559,9 @@ public sealed class Engine
                 catch (Exception ex)
                 {
                     _platform.TeardownFullTunnel(s.Routing); // converges both bases: removes the global rule and flushes table 200 / the /1s
-                    AppLog.Error($"could not enable {(wantLocalBase ? "local exit node" : "full-tunnel")} routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed)");
+                    // Plan service-start-cleanup-drain #148: this is the guard-armed / no-tunnel-default posture (the leak guard was
+                    // armed at the connect press and stands by design) — the line must name the actionable remedy, not just the fact.
+                    AppLog.Error($"could not enable {(wantLocalBase ? "local exit node" : "full-tunnel")} routing: {ex.Message} (the tunnel stays up without it — only mesh traffic is routed; routing debris a killed run left may be why — drain it with the client's cleanup-routing command and reconnect)");
                 }
             }
 

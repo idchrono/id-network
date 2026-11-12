@@ -78,6 +78,32 @@ public sealed class RouteModeEngineTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- plan service-start-cleanup-drain #148: the degraded base must be loud and actionable ---------------------
+
+    [Fact]
+    public async Task Full_Tunnel_Base_Install_Failure_Degrades_Loudly_And_Names_The_Cleanup_Routing_Remedy()
+    {
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new RecordingPlatform { SetupFullTunnelThrows = "`ip rule add priority 100 lookup 200` failed: RTNETLINK answers: File exists" };
+        var engine = NewEngine(platform, TempFile());
+        try
+        {
+            var before = CountLog("could not enable full-tunnel routing");
+            Assert.Null(Connect(engine, fx, RouteMode.Full, ClientDnsMode.System));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000); // the degraded (mesh-traffic-only) session still comes up — the guard posture is the leak-safe one, but never a silent one
+
+            Assert.Equal(1, platform.Count("setup-full-tunnel"));
+            Assert.Equal(1, platform.Count("teardown-full-tunnel")); // the catch converges the half-installed base
+            Assert.Equal(before + 1, CountLog("could not enable full-tunnel routing")); // exactly one loud line
+            Assert.Contains(AppLog.Entries(), e => e.Message.StartsWith("could not enable full-tunnel routing", StringComparison.Ordinal)
+                && e.Message.Contains("cleanup-routing", StringComparison.Ordinal)); // …and it names the remedy
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     // ---- engine: full tunnel, target this device (LOCAL-default) ---------------------------------------------------------
 
     [Fact]
@@ -853,6 +879,10 @@ public sealed class RouteModeEngineTests
 
         public string? LocalExitReason { get; init; }
 
+        /// <summary>Plan service-start-cleanup-drain #148: when non-null the TUN base install throws with this text after being
+        /// recorded (the engine's degraded-base posture must then be loud and actionable).</summary>
+        public string? SetupFullTunnelThrows { get; init; }
+
         /// <summary>Plan macos-app-groups: why "this device" is refused for app groups (<see cref="IClientPlatform.AppLocalUnsupported"/>);
         /// null = allowed, the interface default.</summary>
         public string? AppLocalReason { get; init; }
@@ -869,7 +899,15 @@ public sealed class RouteModeEngineTests
         public string Name => "recording";
         public ITun CreateTun() { Log("create-tun"); return LoopbackTun.CreatePair().A; }
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => Log($"configure-interface {ip}");
-        public void SetupFullTunnel(TunnelRouting r) { LastRouting = r; Log("setup-full-tunnel"); }
+        public void SetupFullTunnel(TunnelRouting r)
+        {
+            LastRouting = r;
+            Log("setup-full-tunnel");
+            if (SetupFullTunnelThrows is { } boom)
+            {
+                throw new Exception(boom);
+            }
+        }
         public void TeardownFullTunnel(TunnelRouting r) => Log("teardown-full-tunnel");
         public string? ExitNodeUnsupported => "not needed in this test";
         public void SetupExitNodeNat() => throw new NotSupportedException();

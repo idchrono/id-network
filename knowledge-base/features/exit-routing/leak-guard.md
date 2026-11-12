@@ -4,8 +4,11 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T11:45:00+05:00 }
 sources:
+  - id: issue-148
+    resource: https://github.com/idchrono/id-network/issues/148
+    title: 'Service start never runs cleanup-routing despite docs; stale prio-100 rule degrades a new session to guard-on-no-tunnel'
   - id: dns-doh-failover-cache
     resource: https://github.com/idchrono/id-network/issues/131
     title: 'Client resolver: DNS response cache + ordered multi-provider DoH failover via DnsForwarder'
@@ -63,7 +66,7 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 | Live **target/mode switch off the tunnel path** (gateway → "this device", route mode → mesh; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
 | **Disconnect pressed** | **Remove** — the canonical restore-internet action, executed before the async engine teardown. |
 | Session dies / retries / budget exhausted | **Nothing** — the block stands (the `/api/state` overlay says so, see below). |
-| Process killed / crashes | **Nothing in-process** — the OS state persists by design; `cleanup-routing` at the next start drains the leftovers (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
+| Process killed / crashes | **Nothing in-process** — the OS state persists by design; the leftovers are drained at the next start: the `--config` service start runs the `cleanup-routing` drain automatically before auto-connect (plan [#148](https://github.com/idchrono/id-network/issues/148)), and the one-shot `cleanup-routing` command drains by hand any time (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
 
 The SAME table drives Android (#126) — its seam implementation translates the actions: Install/Refresh = the blocking guard stub (or the live session interface, which is the block by construction), Remove = drop the stub, and every session-interface death while armed immediately re-bakes the stub (the gone-hook), so handovers and exhausted budgets keep the hold without any DesktopApp change.
 

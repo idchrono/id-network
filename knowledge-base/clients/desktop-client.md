@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, Full tunnel / Mesh only route modes over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T11:45:00+05:00 }
 sources:
+  - id: issue-148
+    resource: https://github.com/idchrono/id-network/issues/148
+    title: 'Service start never runs cleanup-routing despite docs; stale prio-100 rule degrades a new session to guard-on-no-tunnel'
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
     title: 'Client web UI: rebuild the SPA from the Connection Control Center mockup with Storybook primitives'
@@ -359,7 +362,7 @@ exactly the lifecycle the CLI's `up` runs: TUN create → register → wait for 
     [mesh-only mode](../features/exit-routing/mesh-only-mode.md).
   - An **exit-node** ignores the mode: it forwards other members' packets out its own WAN and must not route its host via
     the TUN, see [node-agent.md](../core/node-agent.md#exit-node--full-tunnel).
-  - If the setup fails, the tunnel stays up with only mesh traffic routed.
+  - If the setup fails, the tunnel stays up with only mesh traffic routed — and since plan [#148](https://github.com/idchrono/id-network/issues/148) the error line says so loudly AND names `cleanup-routing` as the remedy: this is the guard-armed / no-tunnel-default posture, never a silent one.
 
 After the routing step the lifecycle continues: overlay-IP reassignment watch (a server restart resets its allocator; the
 interface is reconfigured when the IP changes) → teardown on stop (full-tunnel rules removed, TUN closed). The TUN/routing helpers were factored out of
@@ -1230,7 +1233,11 @@ Linux platform probes read-only (`ip rule show`, `iptables -t nat/-t mangle -S`,
 `NetConfig.RoutingLeftoversPresent` flags any rule left in idnet's own priority slots 96–100 or any of its named chains
 (the exit-node IDNET/IDFWD chains never count — cleanup never claims to remove them; a probe that cannot run reads clean, other
 platforms default clean); leftovers → exit **1** + a `re-run with sudo: sudo idnet-client-linux cleanup-routing` hint instead of
-the "…left behind removed." success line — an unprivileged run can no longer claim a removal it was not permitted to do. `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
+the "…left behind removed." success line — an unprivileged run can no longer claim a removal it was not permitted to do.
+Since plan [#148](https://github.com/idchrono/id-network/issues/148) the drain also runs **automatically once at every
+`--config` service start, before the auto-connect** (best effort, after the single-instance guard, so it can never touch a
+live instance's rules) — container/headless runs and any unclean stop (even before `ExecStopPost` ran) no longer connect on
+top of a killed run's debris, which is what the deploy docs always promised. `--log-level debug|info|warn|error` sets the minimum kept in the ring, the log store and the web
 UI log (env `IDNET_LOG_LEVEL` when the flag is absent, then `<config dir>/settings.json`, then the default `debug`
 during trial operation; invalid value = usage error, exit 2); the stderr mirror — the journal for a service — always
 starts at info, so debug lines are read from the Logs page / `idnet.db`. The same level can be changed live from the

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using IdNet.Client;
 using IdNet.Client.App;
 using IdNet.Client.Linux;
 using IdNet.Client.Platform;
@@ -94,6 +95,39 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
 
         Assert.Equal([$"SetupFullTunnel {Iface} {Lan}", $"TeardownFullTunnel {Lan}"], _steps);
     }
+
+    // ---- plan service-start-cleanup-drain #148: stale prio-100 debris retried once ------------------------------
+
+    private const string Rtnetlink = "RTNETLINK answers: File exists";
+
+    [Fact]
+    public void Stale_Prio100_Leftover_Drains_The_Own_Forms_And_Retries_The_Base_Install_Once()
+    {
+        _platform.Routing = new RecordingOps(Record) { FailOn = "SetupFullTunnel", FailTimes = 1, FailText = Rtnetlink };
+        var warned = CountBaseInstallWarns();
+
+        _platform.SetupFullTunnel(_routing); // the killed run's leftover must not cost the session its tunnel
+
+        Assert.Equal([$"SetupFullTunnel {Iface} {Lan}", "CleanupRouting", $"SetupFullTunnel {Iface} {Lan}"], _steps); // exactly one drain, exactly one retry
+        Assert.Equal(1, CountBaseInstallWarns() - warned); // one loud retry line
+    }
+
+    [Fact]
+    public void A_Second_File_Exists_Propagates_To_The_Engine_After_Exactly_One_Drain()
+    {
+        _platform.Routing = new RecordingOps(Record) { FailOn = "SetupFullTunnel", FailTimes = 2, FailText = Rtnetlink };
+        var warned = CountBaseInstallWarns();
+
+        var ex = Assert.Throws<Exception>(() => _platform.SetupFullTunnel(_routing)); // the engine's loud line (plan #148 task 03) owns the failure
+
+        Assert.Contains(Rtnetlink, ex.Message);
+        Assert.Equal([$"SetupFullTunnel {Iface} {Lan}", "CleanupRouting", $"SetupFullTunnel {Iface} {Lan}"], _steps); // no endless retry
+        Assert.Equal(1, CountBaseInstallWarns() - warned);
+    }
+
+    /// <summary>The retry line is emitted by this class only — process-wide AppLog, so tests count their own delta.</summary>
+    private static int CountBaseInstallWarns() =>
+        AppLog.Snapshot().Split('\n').Count(l => l.Contains("full-tunnel base install hit a leftover routing rule"));
 
     [Fact]
     public void Empty_Allowlist_Local_Exit_Live_Members_And_Teardown_Are_Todays()
@@ -561,12 +595,20 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         /// <summary>The step that throws after being recorded (null = none).</summary>
         public string? FailOn { get; set; }
 
+        /// <summary>How many times the <see cref="FailOn"/> step throws before it starts succeeding (plan #148: one stale
+        /// leftover drained away = 1; debris that survives the drain = every attempt).</summary>
+        public int FailTimes { get; set; } = int.MaxValue;
+
+        /// <summary>The failure text appended to the throw (null = the plain test text).</summary>
+        public string? FailText { get; set; }
+
         private void Step(string name, string args = "")
         {
             record((name + " " + args).TrimEnd());
-            if (name == FailOn)
+            if (name == FailOn && FailTimes > 0)
             {
-                throw new Exception($"{name} failed (test)");
+                FailTimes--;
+                throw new Exception(FailText is null ? $"{name} failed (test)" : $"{name} failed: {FailText} (test)");
             }
         }
 
@@ -578,6 +620,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         public void InstallGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallGlobalTunnelDefault), Subnets(localSubnets));
         public void RemoveGlobalTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(RemoveGlobalTunnelDefault), Subnets(localSubnets));
         public void AddTunnelRoute(IPAddress ip) => Step(nameof(AddTunnelRoute), ip.ToString());
+        public void CleanupRouting() => Step(nameof(CleanupRouting));
         public void SetupAppMode(string iface, IPAddress overlayIp) => Step(nameof(SetupAppMode), $"{iface} {overlayIp}");
         public void TeardownAppMode() => Step(nameof(TeardownAppMode));
         public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallAppTunnelDefault), Subnets(localSubnets));
