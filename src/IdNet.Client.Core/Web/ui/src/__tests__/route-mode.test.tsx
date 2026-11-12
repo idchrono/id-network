@@ -229,7 +229,6 @@ describe("exit-node target picker", () => {
     expect(gwSel(c).parentElement?.classList.contains("setting-control")).toBe(true);
     expect(c.querySelector("#settings-card")!.contains(gwSel(c))).toBe(true);
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
-    expect(c.querySelector("#settings-card #import-cfg")).not.toBeNull();
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
@@ -321,7 +320,6 @@ describe("exit-node target picker", () => {
   it("the picker's status, hint lines and 'how it works' stay with the select in the hero bar", async () => {
     const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
     const settings = c.querySelector("#settings-card")!;
-    expect(settings.querySelector("#import-cfg")).not.toBeNull();
     expect(settings.contains(gwSel(c))).toBe(true); // plan #146: the picker lives in the settings card
     for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
       const el = c.querySelector(id)!;

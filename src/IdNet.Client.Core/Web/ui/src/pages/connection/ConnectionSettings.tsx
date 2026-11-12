@@ -1,7 +1,6 @@
 // The Connection settings card (plan #146): the mock's machine-wide panel, composed from kit controls.
-import { ApplyBadge, Button, InlineNotice, Panel, SegmentedControl, SettingRow } from "@idnet/ui";
+import { ApplyBadge, InlineNotice, Panel, SegmentedControl, SettingRow } from "@idnet/ui";
 import { useClient } from "../../client";
-import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore, type Transport } from "../../store";
 import type { RouteMode } from "../../types";
 import { ROUTE_MODES, nextConnectRouteMode, routeModeLabel, routeModePending } from "../../utils";
@@ -13,7 +12,7 @@ const MODE_WORDS: Record<RouteMode, string> = {
   mesh: "mesh only — peers reachable by overlay IP, nothing else on this machine is touched",
 };
 
-export default function ConnectionSettings({ onImport }: { onImport: () => void }) {
+export default function ConnectionSettings() {
   const { d, api, toast, getState } = useClient();
   const s = useStore(
     (x) => ({
@@ -22,7 +21,6 @@ export default function ConnectionSettings({ onImport }: { onImport: () => void 
       liveMode: x.st.routeMode,
       pending: routeModePending(x),
       next: nextConnectRouteMode(x),
-      importFix: x.connectError != null && decodeConnectError(x.connectError)?.action === "import-config",
     }),
     shallowEqual,
   );
@@ -62,7 +60,6 @@ export default function ConnectionSettings({ onImport }: { onImport: () => void 
       id="settings-card"
       title="Connection settings"
       subtitle="machine-wide"
-      actions={<Button id="import-cfg" variant="ghost" className={s.importFix ? "cta-dim" : undefined} onClick={onImport}>import config</Button>}
       footer={<span className="dim small">Machine-wide · stored in routing.json</span>}
     >
       <SettingRow

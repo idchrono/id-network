@@ -32,7 +32,7 @@ export default function ProfilesPage({ hidden }: { hidden: boolean }) {
       <PageHeader
         title="Profiles"
         subtitle={`${s.profiles.length} imported device${s.profiles.length === 1 ? "" : "s"}${live ? ` · ${s.liveName} in use` : ""}. Select the active profile on Connection; manage configs here.`}
-        actions={<Button variant="primary" onClick={() => setModal({ kind: "import" })}>+ import config</Button>}
+        actions={<Button id="import-cfg" variant="primary" onClick={() => setModal({ kind: "import" })}>+ import config</Button>}
       />
       {s.profiles.length === 0 ? (
         <section className="card2">

@@ -51,6 +51,8 @@ describe("client modal footers follow the C5 contract (plan #125)", () => {
 
   it("import modal: cancel first, primary import last, reserved #i-error line", async () => {
     const c = await boot("/#/connection");
+    act(() => (c.querySelector('[data-page="profiles"]') as HTMLButtonElement).click());
+    await settle();
     act(() => (c.querySelector("#import-cfg") as HTMLButtonElement).click());
     const { box, buttons } = footer("import modal");
     expect(buttons.map((b) => b.id)).toEqual(["i-cancel", "i-ok"]);

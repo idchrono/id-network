@@ -117,7 +117,7 @@ function DiagButton() {
   );
 }
 
-export default function ConnectionHero({ onImport }: { onImport: () => void }) {
+export default function ConnectionHero() {
   const { api, toast, doConnect } = useClient();
   const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, routeMode: x.routeMode, connectError: x.connectError }), shallowEqual);
   const [busy, setBusy] = useState(false);
@@ -190,9 +190,6 @@ export default function ConnectionHero({ onImport }: { onImport: () => void }) {
       {fix && (
         <div className="apply-note" id="hero-connect-error">
           <b>Server did not accept the connection.</b> {fix.decoded}
-          <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
-            <Button id="hero-import-cfg" className="btn-ghost" onClick={onImport}>Import config</Button>
-          </div>
         </div>
       )}
       {!up && !err && !connecting && <div className="apply-note">Live throughput, latency and your overlay IP appear here after you connect.</div>}

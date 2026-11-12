@@ -33,7 +33,7 @@ describe("import-only profiles in the web UI", () => {
     stubServer();
     const { view } = await renderAuthed();
     const page = view.container.querySelector("#page-connection")!;
-    expect(page.querySelector("#import-cfg")?.textContent?.trim()).toBe("import config");
+    expect(page.querySelector("#import-cfg")).toBeNull(); // plan #146: the settings-head import CTA is gone
     expect(page.querySelector("#new-profile")).toBeNull();
     expect([...page.querySelectorAll("button")].filter((b) => /new profile/i.test(b.textContent || ""))).toEqual([]);
   });

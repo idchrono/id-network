@@ -52,7 +52,7 @@ describe("hero action slot", () => {
     expect(posts).toHaveLength(1); // the one-shot flag is consumed — the visible page starts exactly one run
   });
 
-  it("no-profile 400: decoded one-liner + Import config opens the modal; a connected frame clears the line and the action row", async () => {
+  it("no-profile 400: decoded one-liner without an import action; a connected frame clears the line", async () => {
     stubConnectRefusal(400, "no profile — import a config first");
     const { view, es } = await renderAuthed();
     act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click()); // the Connect button → doConnect → refusal
@@ -61,20 +61,15 @@ describe("hero action slot", () => {
     const line = heroOf(view).querySelector("#hero-connect-error") as HTMLElement;
     expect(line).not.toBeNull();
     expect(line.textContent).toContain("no config imported yet");
-    const importBtn = line.querySelector("#hero-import-cfg") as HTMLButtonElement;
-    expect(importBtn).not.toBeNull();
+    expect(line.querySelector("#hero-import-cfg")).toBeNull(); // no recovery import CTA remains
     expect(view.container.querySelector("#toasts")?.textContent).toContain("no profile — import a config first"); // toast unchanged
-
-    act(() => importBtn.click());
-    await settle();
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import device");
 
     act(() => es.emit("state", CONNECTED)); // a live session buries the refusal…
     expect(heroOf(view).querySelector("#hero-connect-error")).toBeNull();
     expect(heroOf(view).querySelector("#hero-run-diagnostics")).not.toBeNull(); // the utility remains available while connected
   });
 
-  it("malformed-server-key 409: decoded one-liner + the Import config action", async () => {
+  it("malformed-server-key 409: decoded one-liner without an import action", async () => {
     stubConnectRefusal(409, "profile 'home': missing or malformed server key — import a fresh config from the server's web ui");
     const { view } = await renderAuthed();
     act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
@@ -83,7 +78,7 @@ describe("hero action slot", () => {
     const line = heroOf(view).querySelector("#hero-connect-error") as HTMLElement;
     expect(line).not.toBeNull();
     expect(line.textContent).toContain("no usable server key");
-    expect(line.querySelector("#hero-import-cfg")).not.toBeNull();
+    expect(line.querySelector("#hero-import-cfg")).toBeNull();
   });
 
   it("unknown refusal: no decoded action, the hero's raw rendering unchanged, the toast still fires", async () => {
@@ -98,36 +93,5 @@ describe("hero action slot", () => {
     expect(hero.querySelector("#status")?.textContent).toBe("Connection lost");
     expect(hero.querySelector("#hero-facts")?.textContent).toBe("a session is already running — disconnect first");
     expect(view.container.querySelector("#toasts")?.textContent).toContain("already running");
-  });
-});
-
-// Plan #113 D4 (#104 audit): one screen, one import CTA while an error leads — the card head's #import-cfg goes secondary (dim,
-// clickable) exactly while the hero shows the decoded import fix, and stays normal when no such fix renders.
-describe("card head import CTA follows the hero error", () => {
-  it("a decoded import fix: the head's #import-cfg is dim, enabled, and still opens the ImportModal", async () => {
-    stubConnectRefusal(409, "profile 'home': missing or malformed server key — import a fresh config from the server's web ui");
-    const { view } = await renderAuthed();
-    const head = view.container.querySelector<HTMLButtonElement>("#import-cfg")!;
-    expect(head.classList.contains("cta-dim")).toBe(false); // sanity: no error yet, the head's CTA is normal
-
-    act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
-    await settle();
-
-    expect(heroOf(view).querySelector("#hero-connect-error")).not.toBeNull(); // the hero carries its own import CTA…
-    expect(head.classList.contains("cta-dim")).toBe(true); // …so the head's twin renders secondary
-    expect(head.disabled).toBe(false); // dim, never hidden, never dead
-    act(() => head.click());
-    await settle();
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import device"); // …and still opens the same modal
-  });
-
-  it("an unknown refusal decodes to nothing — the head's CTA stays normal", async () => {
-    stubConnectRefusal(409, "a session is already running — disconnect first");
-    const { view } = await renderAuthed();
-    act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
-    await settle();
-
-    expect(heroOf(view).querySelector("#hero-connect-error")).toBeNull();
-    expect(view.container.querySelector("#import-cfg")!.classList.contains("cta-dim")).toBe(false);
   });
 });

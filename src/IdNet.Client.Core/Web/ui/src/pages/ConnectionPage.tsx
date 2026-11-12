@@ -24,7 +24,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-connection" className={"single page" + (hidden ? " hidden" : "")}>
-      <ConnectionHero onImport={() => setModal({ kind: "import" })} />
+      <ConnectionHero />
 
       {profiles.length === 0 ? (
         <Section>
@@ -36,7 +36,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
         </Section>
       ) : (
         <Split ratio="wide-left">
-          <ConnectionSettings onImport={() => setModal({ kind: "import" })} />
+          <ConnectionSettings />
           <Stack gap="md">
             <ProfileSelectConnected />
             <DnsSummary />

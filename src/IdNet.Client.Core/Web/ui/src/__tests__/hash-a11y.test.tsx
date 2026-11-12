@@ -310,7 +310,7 @@ describe("accessibility sweep", () => {
     expect(unlabelled(root)).toEqual([]);
 
     // profile management moved to #/profiles; the dialogs opened from the page heads are swept there.
-    act(() => nav(root, "connection").click());
+    act(() => nav(root, "profiles").click());
     act(() => (root.querySelector("#import-cfg") as HTMLButtonElement).click());
     expect(unlabelled(document.querySelector('[role="dialog"]')!)).toEqual([]);
     act(() => void fireEvent.keyDown(document.activeElement!, { key: "Escape" }));

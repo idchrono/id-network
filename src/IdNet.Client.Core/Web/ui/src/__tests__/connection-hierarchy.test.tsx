@@ -31,7 +31,6 @@ describe("Connection page hierarchy (plan #146)", () => {
     expect(hero.querySelector("#hero-run-diagnostics")).not.toBeNull();
     const settings = page.querySelector("#settings-card")!;
     expect(settings.querySelector("#gateway-select")).not.toBeNull();
-    expect(settings.querySelector("#import-cfg")).not.toBeNull();
     expect(settings.querySelector("#route-mode")).not.toBeNull();
     expect(settings.querySelector("#transport-select")).not.toBeNull();
     expect(page.querySelector("#hero-connect-error")).toBeNull();
