@@ -49,7 +49,7 @@ export default function ConnectionSettings() {
         <ExitNodeSetting part="control" />
       </SettingRow>
       <InlineNotice title="Apply semantics">
-        transport applies at the next connect. The exit node switches a live full-tunnel session immediately.
+        transport applies at the next connect. The exit node switches a live session immediately.
       </InlineNotice>
     </Panel>
   );
