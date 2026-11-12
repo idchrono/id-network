@@ -1,7 +1,7 @@
 // The Connection update offer (plan #144): visible only while an offer exists, with one inline
 // Install action and no modal. The poll/run contract is the old UpdatesCard's, minus the sources form.
 import { useCallback, useEffect, useState } from "react";
-import { Button, Section, SectionHead } from "@idnet/ui";
+import { Button } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
 import type { UpdateResponse } from "../../types";
@@ -52,13 +52,15 @@ export default function UpdatePanel() {
   };
 
   return (
-    <Section id="updates-card" className="update-panel">
-      <SectionHead
-        title="Updates"
-        actions={<Button id="run-update" variant="primary" disabled={busy} onClick={() => void install()}>{busy ? "installing…" : "Install"}</Button>}
-      />
-      <p className="update-line"><b>Update available</b> — v{u?.version || "?"}</p>
-      <p className="dim hint">Announced by the server; verified before restarting.</p>
-    </Section>
+    <section className="mini-card updates-card" id="updates-card">
+      <div className="mini-head"><h3>Updates</h3><span className="spacer"></span></div>
+      <div className="update-row">
+        <div className="update-copy">
+          <div><b>Update available</b> <span className="dim">— v{u?.version || "?"}</span></div>
+          <div className="dim small">Announced by the server; verified before restarting.</div>
+        </div>
+        <Button id="run-update" className="btn-primary" disabled={busy} onClick={() => void install()}>{busy ? "installing…" : "Install"}</Button>
+      </div>
+    </section>
   );
 }

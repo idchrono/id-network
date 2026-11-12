@@ -174,7 +174,7 @@ describe("exit-rules editor", () => {
 
     // the unsaved edit survives a switch to Mesh only on the Connection page — it can no longer be saved there, only discarded
     act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
-    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
     await settle();
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     expect(save().disabled).toBe(true);

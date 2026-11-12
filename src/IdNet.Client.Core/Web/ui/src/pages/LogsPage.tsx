@@ -13,7 +13,7 @@
 // snapshotting location.hash then so a reloaded "#/diagnostics/logs?q=…" — or a legacy "#/logs?q=…" landing through the hash rewrite —
 // restores, and stays mounted afterwards so drafts and loaded pages survive sub-tab switches.
 import { useCallback, useMemo, useState } from "react";
-import { Card, LogConsole, LogManagement } from "@idnet/ui";
+import { LogConsole, LogManagement, Panel, Stack } from "@idnet/ui";
 import type { PageParams, PageResult, WireLogEntry } from "@idnet/ui";
 import { useClient } from "../client";
 import { downloadBlob } from "../transport";
@@ -84,25 +84,40 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
     return res;
   }, [getState, d]);
 
+  const management = {
+    apiJson: api,
+    fetchBlob,
+    toast,
+    hostLabel: "client",
+    logFilePrefix: "idnet-client",
+    archiveFilePrefix: "idnet-client",
+    saveBlob: (name: string, mime: string, blob: Blob) => downloadBlob(name, mime, blob),
+  };
+
   return (
-    <Card id="page-logs">
+    <Panel id="page-logs">
       {bootHash !== null && (
         <>
-          {/* saveBlob (spec #99): in the native shell downloadBlob ships the bytes over the dl-* bridge and resolves true, skipping the strip's
-              anchor click the WebView silently drops; in a browser it resolves false and the anchor path runs untouched. */}
-          <LogManagement apiJson={api} fetchBlob={fetchBlob} toast={toast} hostLabel="client" logFilePrefix="idnet-client" archiveFilePrefix="idnet-client" saveBlob={(name, mime, blob) => downloadBlob(name, mime, blob)} />
-
-          {/* one console, mounted on the first visit — it restores state from the boot-time hash snapshot */}
-          <LogConsole
-            fetchPage={fetchPage}
-            contextFetcher={contextFetcher}
-            follow={followSource}
-            initialHashState={bootHash}
-            hashBase={HASH_BASE}
-            storageKeyPrefix="client-logs"
-          />
+          {/* One console/card (plan #146): download + clean live in the console's own toolbar; the log-level control
+              stays available behind a disclosure so the mock toolbar does not grow a second row. */}
+          <Stack gap="md">
+            <LogConsole
+              fetchPage={fetchPage}
+              contextFetcher={contextFetcher}
+              follow={followSource}
+              initialHashState={bootHash}
+              hashBase={HASH_BASE}
+              storageKeyPrefix="client-logs"
+              compactTime
+              showCount
+              toolbarActions={<LogManagement mode="toolbar" {...management} />}
+            />
+            <Panel title="Log level" subtitle="The client's persisted log level; a startup flag/env still wins at restart.">
+              <LogManagement mode="level" {...management} />
+            </Panel>
+          </Stack>
         </>
       )}
-    </Card>
+    </Panel>
   );
 }

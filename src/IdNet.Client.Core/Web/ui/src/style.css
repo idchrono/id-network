@@ -161,9 +161,6 @@ button.primary.dirty { background: var(--accent); border-color: var(--accent); c
 /* ---- wide-screen dashboard grid + sticky connect (plan client-web-ui-dashboard-redesign items 12–13) — purely additive: below 1200px nothing here applies and .single keeps its single centred column. Only Firewall uses the grid; Connection/Routing/DNS/Updates/Logs/Statistics are not in its selector, so they never see it ---- */
 @media (min-width: 1200px) {
   /* two card columns on Firewall; minmax(0,…) means a track can NEVER be widened by nowrap table content — .table-wrap keeps scrolling inside its own card and no page-level horizontal scrollbar appears. the base .single max-width is now 1480px; these rules only add the two-column grid layout, still centred via margin:auto. Connection left the grid with plan exit-node-picker-in-connection-card: the Exit Node card that filled column 2 became a line of the Connection card, so the hero, the connect bar and that card stack in the plain .single column */
-  #page-firewall.single.page { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s4); max-width: 1480px; align-items: start; }
-  /* Devices takes the whole first row; Access rules + Port forwards share the second row at their natural half widths */
-  #page-firewall.single.page > .section:first-child { grid-column: 1 / -1; }
   /* sticky Connect (hoisted variant): the sub-bar under the hero pins to the viewport top while scrolling — panel background + navbar-style hairline so content scrolls cleanly underneath. z-index stays below modals (40), toasts (50) and the restart overlay (60). The header/nav are not fixed, so any positive offset would leave a peek-through band of moving content above the pinned bar; top: 0 pins flush. Sticky works the same in the flex column ---- */
   #connect-bar { position: sticky; top: 0; z-index: 5; padding: var(--s2) var(--s3); background: var(--panel); border-bottom: 1px solid var(--line); }
 }

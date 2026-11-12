@@ -59,9 +59,9 @@ describe("diagnostics page", () => {
     await openDiagnostics(view);
     const root = view.container.querySelector("#page-diagnostics") as HTMLElement;
 
-    expect([...root.querySelectorAll(".diag-layer-head")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
+    expect([...root.querySelectorAll(".diag-layer h3")].map((h) => h.textContent)).toEqual(["Server", "DNS", "Gateway egress"]);
     expect(root.querySelectorAll(".diag-row").length).toBe(4);
-    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
+    expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass", "warn", "fail", "skip"]);
     const toneOf = (status: string) => [...root.querySelectorAll(".badge")].find((b) => b.textContent === status)?.className; // kit Badge tones replaced the .diag-* colour classes (plan #66 P3)
     expect(toneOf("pass")).toContain("accent");
     expect(toneOf("warn")).toContain("warn");
@@ -69,7 +69,7 @@ describe("diagnostics page", () => {
     expect(toneOf("skip")).toBe("badge"); // neutral — the base class alone
 
     // hint lines appear ONLY on fail rows — the seeded warn row carries one and must not show it
-    const hints = [...root.querySelectorAll(".diag-hint")];
+    const hints = [...root.querySelectorAll(".result-hint")];
     expect(hints.length).toBe(1);
     expect(hints[0].textContent).toContain("provider blocked via tunnel");
     expect(root.querySelector("#diag-empty")).toBeNull();
@@ -113,7 +113,7 @@ describe("diagnostics page", () => {
 
     dyn.state.last = REPORT2; // the foreign run finishes → LastReport gains a new runId
     await act(async () => void (await new Promise((r) => setTimeout(r, 1400)))); // past the page's 1 s completion poll
-    expect([...root.querySelectorAll(".badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
+    expect([...root.querySelectorAll(".diag-row .badge")].map((b) => b.textContent)).toEqual(["pass"]); // REPORT2 rendered
     expect((root.querySelector("#diag-run") as HTMLButtonElement).disabled).toBe(false);
   });
 });

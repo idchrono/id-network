@@ -67,6 +67,6 @@ describe("single-title rule (plan #113 D5; shape per plan #124)", () => {
     const labels = [...c.querySelectorAll(".tab-bar button")].map((b) => b.textContent?.replace(/•|new/g, "").trim());
     expect(labels).toEqual(["Connection", "Profiles", "DNS", "Traffic", "Devices", "Diagnostics"]);
     expect(c.querySelector("#page-connection .tab-bar")).toBeNull(); // the strip is the shell's, not a page's — the page's own anchor is its card title
-    expect(headings(c.querySelector("#page-connection")!)).toContain("Connection"); // multi-card sanity: the card head still titles
+    expect(headings(c.querySelector("#page-connection")!)).toContain("Connection settings"); // multi-card sanity: the settings card still titles
   });
 });

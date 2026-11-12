@@ -1,12 +1,11 @@
-// The DNS settings page (plan #144): the old Connection DNS card, lifted into its own page. The
-// machine-wide `/api/routing` contract and the ordered-chain semantics are unchanged; the page only
-// adds the page header and a visible discard alongside the existing save.
+// DNS settings page (plan #144/#146): composed only from @idnet/ui primitives. The machine-wide /api/routing
+// contract and the ordered-chain semantics are unchanged.
 import { useEffect, useState } from "react";
-import { ApplyBadge, Button, InlineNotice, Input, OrderedListEditor, PageHeader, Section, Select } from "@idnet/ui";
+import { ApplyBadge, Badge, Button, Disclosure, GridToolbar, InlineNotice, Input, OrderedListEditor, PageHeader, Panel, Select, SettingRow, Stack } from "@idnet/ui";
 import { useClient } from "../client";
 import { useRoutingPut } from "../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../store";
-import { dnsEntryTransport, validateDnsEntry } from "../utils";
+import { dnsEntryTransport, dnsModeLineView, validateDnsEntry } from "../utils";
 
 const DNS_PRESETS = ["cloudflare", "google", "adguard"];
 const norm = (v: string) => {
@@ -17,7 +16,7 @@ const norm = (v: string) => {
 export default function DnsPage({ hidden }: { hidden: boolean }) {
   const { d } = useClient();
   const putRouting = useRoutingPut();
-  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, routeMode: x.routeMode }), shallowEqual);
+  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, routeMode: x.routeMode, dns: x.stats?.dns }), shallowEqual);
   const [mode, setMode] = useState(s.dnsMode);
   const [list, setList] = useState<string[]>(() => (s.dnsProviders || []).map(norm));
   const [presetSel, setPresetSel] = useState("cloudflare");
@@ -36,6 +35,7 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
 
   const saved = (s.dnsProviders || []).map(norm);
   const dirty = mode !== s.dnsMode || list.length !== saved.length || list.some((v, i) => v !== saved[i]);
+  const line = dnsModeLineView(s.dns);
   useEffect(() => {
     d({ type: "draft-dirty", key: "dns", dirty });
   }, [d, dirty]);
@@ -63,41 +63,58 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
         subtitle={<>DNS for foreign names while connected — one machine-wide choice for every profile (<code>*.idnet</code> always resolves from the mesh).</>}
         actions={<><ApplyBadge kind="next-connect" />{dirty && <Button variant="ghost" onClick={reset}>discard</Button>}<Button id="save-dns" variant="primary" disabled={!!entryErr} onClick={() => void save()}>save</Button></>}
       />
-      {s.routeMode === "mesh" && <InlineNotice tone="warn" title="Mesh only">DNS steering is inactive while Mesh only — these settings apply to full-tunnel connections.</InlineNotice>}
-      <Section id="dns-card">
-        <Select id="dns-mode" aria-label="DNS for foreign names" value={mode} onChange={(e) => setMode(e.target.value)}>
-          <option value="system">Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)</option>
-          <option value="dns-forwarding">Forward DNS through this device's resolver — list below</option>
-        </Select>
-        {mode === "dns-forwarding" && (
-          <div className="dns-page-chain">
-            <div className="dns-chain-head"><h3>DNS forwarders</h3><span className="dim hint">Tried in order — when one fails, the next takes over.</span></div>
-            {list.length === 0 && <p className="warn-text">No forwarders — a dns-forwarding session will fall back to system DNS at connect.</p>}
-            <OrderedListEditor
-              items={list}
-              ariaLabel="DNS forwarders"
-              getKey={(v, i) => `${i}:${v}`}
-              renderItem={(v) => <span className="dns-provider-name"><span className="dim">{list.indexOf(v) + 1}.</span> <span className="mono">{v}</span> <span className={`dns-entry-chip ${dnsEntryTransport(v) === "DNS" ? "plain" : "doh"}`}>{dnsEntryTransport(v)}</span></span>}
-              onMove={(from, to) => { const next = [...list]; [next[from], next[to]] = [next[to], next[from]]; setList(next); }}
-              onRemove={(i) => setList(list.filter((_, k) => k !== i))}
-              empty={<span className="dim">no forwarders yet</span>}
-            />
-            <div className="dns-provider-add">
-              <Select id="dns-provider" value={presetSel} onChange={(e) => setPresetSel(e.target.value)}>
-                {DNS_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
-                <option value="custom">custom URL or IPv4…</option>
-              </Select>
-              <Input id="dns-provider-url" aria-label="custom forwarder entry" className={(addingCustom ? "" : "hidden") + (entryErr ? " input-error" : "")} placeholder="https://dns.example/dns-query or 192.168.1.1:5300" spellCheck="false" aria-invalid={entryErr ? true : undefined} title={entryErr ?? undefined} value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} />
-              <Button id="dns-provider-add" disabled={!canAdd} onClick={add}>add</Button>
+      <Stack gap="md">
+        {s.routeMode === "mesh" && <InlineNotice tone="warn" title="Mesh only">DNS steering is inactive while Mesh only — these settings apply to full-tunnel connections.</InlineNotice>}
+        <Panel id="dns-card">
+          <SettingRow
+            label="Mode"
+            help="How foreign names are resolved while connected"
+            description={<>Forward mode sends foreign names through the ordered chain below; <code>*.idnet</code> still resolves from the mesh. System mode hands DNS back to the OS.</>}
+          >
+            <Select id="dns-mode" aria-label="DNS for foreign names" value={mode} onChange={(e) => setMode(e.target.value)}>
+              <option value="system">System resolver — no forwarding (*.idnet won't resolve system-wide)</option>
+              <option value="dns-forwarding">Forward DNS through this device's resolver — list below</option>
+            </Select>
+          </SettingRow>
+
+          {mode === "dns-forwarding" && (
+            <div className="dns-page-chain">
+              <Panel
+                inset
+                title="DNS forwarders"
+                subtitle="Tried in order — first working answer wins."
+                actions={<Badge>{list.length}</Badge>}
+              >
+                {list.length === 0 && <InlineNotice tone="warn">No forwarders — a dns-forwarding session will fall back to system DNS at connect.</InlineNotice>}
+                <OrderedListEditor
+                  items={list}
+                  ariaLabel="DNS forwarders"
+                  getKey={(v, i) => `${i}:${v}`}
+                  renderItem={(v) => <span className="ui-inline"><span className="dim">{list.indexOf(v) + 1}.</span><span className="mono">{v}</span><Badge>{dnsEntryTransport(v)}</Badge></span>}
+                  onMove={(from, to) => { const next = [...list]; [next[from], next[to]] = [next[to], next[from]]; setList(next); }}
+                  onRemove={(i) => setList(list.filter((_, k) => k !== i))}
+                  empty={<span className="dim">no forwarders yet</span>}
+                />
+                <GridToolbar>
+                  <Select id="dns-provider" value={presetSel} onChange={(e) => setPresetSel(e.target.value)}>
+                    {DNS_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
+                    <option value="custom">custom URL or IPv4…</option>
+                  </Select>
+                  <Input id="dns-provider-url" aria-label="custom forwarder entry" className={(addingCustom ? "" : "hidden") + (entryErr ? " input-error" : "")} placeholder="https://dns.example/dns-query or 192.168.1.1:5300" spellCheck="false" aria-invalid={entryErr ? true : undefined} title={entryErr ?? undefined} value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} />
+                  <Button id="dns-provider-add" disabled={!canAdd} onClick={add}>add</Button>
+                </GridToolbar>
+                {entryErr && <InlineNotice tone="err">{entryErr}</InlineNotice>}
+              </Panel>
             </div>
-            {entryErr && <p id="dns-provider-url-error" className="warn-text">{entryErr}</p>}
-          </div>
-        )}
-        <details className="hint">
-          <summary>how it works</summary>
-          Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device makes. System: idnet leaves DNS alone — the OS resolvers answer everything as plain :53 (through the tunnel as ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Forwarding: each entry carries its own transport — DoH entries are attributed to this machine's IP at the provider (the ISP only sees TLS), plain DNS servers answer from their own (LAN names included).
-        </details>
-      </Section>
+          )}
+
+          {line && <InlineNotice tone="warn" title={line.text.match(/\d+ DoH error/)?.[0] || "DoH warning"}>{line.text}</InlineNotice>}
+          <InlineNotice tone="info" title="Apply semantics">DNS mode and the forwarder chain apply at the next connect; the warning reflects the live resolver.</InlineNotice>
+          <Disclosure title="How it works" meta="mesh names first · forwarders for the rest">
+            Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device makes. System: idnet leaves DNS alone — the OS resolvers answer everything as plain :53 (through the tunnel as ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Forwarding: each entry carries its own transport — DoH entries are attributed to this machine's IP at the provider (the ISP only sees TLS), plain DNS servers answer from their own (LAN names included).
+          </Disclosure>
+        </Panel>
+      </Stack>
     </div>
   );
 }

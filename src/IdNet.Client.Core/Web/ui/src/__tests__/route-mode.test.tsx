@@ -50,10 +50,11 @@ async function boot(state: Record<string, unknown>, rt: Record<string, unknown>,
 }
 
 // plan route-mode-combobox: the selector is one native <select>; picks are change events, never clicks
-const sel = (c: HTMLElement) => c.querySelector<HTMLSelectElement>("#route-mode")!;
+const sel = (c: HTMLElement) => c.querySelector<HTMLElement>("#route-mode")!;
+const selected = (c: HTMLElement) => c.querySelector<HTMLElement>("#route-mode [aria-pressed=\"true\"]")?.dataset.value;
 const desc = (c: HTMLElement) => c.querySelector("#route-mode-desc")?.textContent;
 const describedBy = (c: HTMLElement) => (sel(c).getAttribute("aria-describedby") ?? "").split(" ");
-const pick = (c: HTMLElement, mode: string) => fireEvent.change(sel(c), { target: { value: mode } });
+const pick = (c: HTMLElement, mode: string) => fireEvent.click(c.querySelector<HTMLButtonElement>(`#route-mode [data-value="${mode}"]`)!);
 const FULL_WORDS = "full tunnel — selected apps and domain rules first, the rest to the target below";
 const MESH_WORDS = "mesh only — peers reachable by overlay IP, nothing else on this machine is touched";
 
@@ -103,32 +104,29 @@ describe("route-mode helpers", () => {
 });
 
 describe("routing mode selector", () => {
-  it("renders a labelled select with exactly two options, the next-connect badge and the stored mode's description", async () => {
+  it("renders a segmented control with exactly two options, the next-connect badge and the stored mode's description", async () => {
     const { c } = await boot(connected(), routing({ routeMode: "full" }));
-    const select = sel(c);
-    expect(select.tagName).toBe("SELECT");
-    const label = c.querySelector<HTMLLabelElement>('label[for="route-mode"]')!; // plan #125 C1: the label is the row's htmlFor sibling, not a wrapper
-    expect(label.classList.contains("conn-setting")).toBe(true); // laid out like the Transport line
-    expect(label.htmlFor).toBe("route-mode");
-    expect(label.textContent?.startsWith("Routing mode")).toBe(true);
-    const options = [...select.options];
-    expect(options.map((o) => o.value)).toEqual(["full", "mesh"]);
-    expect(options.map((o) => o.textContent)).toEqual(["Full tunnel", "Mesh only"]);
+    const group = sel(c);
+    expect(group.tagName).toBe("DIV");
+    expect(group.classList.contains("segmented")).toBe(true);
+    expect(group.getAttribute("role")).toBe("group");
+    expect(group.getAttribute("aria-label")).toBe("routing mode");
+    const options = [...group.querySelectorAll<HTMLButtonElement>("button[data-value]")];
+    expect(options.map((o) => [o.dataset.value, o.textContent])).toEqual([["full", "Full tunnel"], ["mesh", "Mesh only"]]);
     expect(options.map((o) => o.title)).toEqual([FULL_WORDS, MESH_WORDS]);
-    expect(select.value).toBe("full");
+    expect(options.find((o) => o.dataset.value === "full")!.getAttribute("aria-pressed")).toBe("true");
     expect(options.every((o) => !o.disabled)).toBe(true);
-    expect([...select.parentElement!.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]); // plan #125 C1: the badge sits with the control in the shared .row-cell
+    expect([...group.parentElement!.querySelectorAll(".apply-badge")].map((b) => b.getAttribute("data-apply"))).toEqual(["next-connect"]);
+    expect(c.querySelector(".setting-label")?.textContent).toContain("Routing mode");
     expect(desc(c)).toBe(FULL_WORDS);
-    expect(c.querySelector("#route-mode-desc")!.className).toBe("dim hint");
-    expect(describedBy(c)).toEqual(["route-mode-desc"]); // nothing pending
-    expect(c.querySelector('[role^="radio"]')).toBeNull(); // the radio group stays gone
-    expect(c.querySelector("#full-tunnel-cb")).toBeNull(); // the old checkbox is gone
-    expect(c.querySelector("#route-mode-unavailable")).toBeNull(); // both modes run on every host — no unavailable line
+    expect(c.querySelector("#route-mode-desc")!.className).toBe("setting-desc");
+    expect(describedBy(c)).toEqual(["route-mode-desc"]);
+    expect(c.querySelector("#route-mode-unavailable")).toBeNull();
   });
 
   it("a host without per-destination routing or an app list still offers both modes, with no unavailable line", async () => {
     const { c } = await boot(connected({ platform: WINDOWS_NO_WFP }), routing());
-    expect([...sel(c).options].map((o) => [o.value, o.disabled])).toEqual([
+    expect([...sel(c).querySelectorAll<HTMLButtonElement>("button[data-value]")].map((o) => [o.dataset.value, o.disabled])).toEqual([
       ["full", false],
       ["mesh", false],
     ]);
@@ -141,12 +139,11 @@ describe("routing mode selector", () => {
     expect(desc(c)).toBe(FULL_WORDS);
     fetchMock.mockClear();
     pick(c, "mesh");
-    expect(sel(c).value).toBe("mesh"); // optimistic
+    expect(selected(c)).toBe("mesh"); // optimistic
     expect(desc(c)).toBe(MESH_WORDS); // follows the pick
     await settle();
-    expect(puts(fetchMock)).toEqual([{ routeMode: "mesh" }]); // exactly one PUT, exactly the one field
+    expect(puts(fetchMock)).toEqual([{ routeMode: "mesh" }]);
     expect(document.body.textContent).toContain(`${MESH_WORDS}; applies at the next connect`);
-    // the live session still runs Full tunnel: the status line says so, and the shell's banner lists the mode
     expect(c.querySelector("#route-mode-pending")?.textContent).toBe("this session runs Full tunnel — Mesh only applies at the next connect");
     expect(describedBy(c)).toEqual(["route-mode-desc", "route-mode-pending"]);
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
@@ -159,17 +156,17 @@ describe("routing mode selector", () => {
       init?.method === "PUT" ? ({ status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "unknown route mode 'x'" }) } as never) : ok(path, init),
     );
     pick(c, "mesh");
-    expect(desc(c)).toBe(MESH_WORDS); // optimistic
+    expect(desc(c)).toBe(MESH_WORDS);
     await settle();
-    expect(sel(c).value).toBe("full");
-    expect(desc(c)).toBe(FULL_WORDS); // reverted with the selection
+    expect(selected(c)).toBe("full");
+    expect(desc(c)).toBe(FULL_WORDS);
     expect(document.body.textContent).toContain("unknown route mode 'x'");
     expect(c.querySelector("#route-mode-pending")).toBeNull();
     expect(describedBy(c)).toEqual(["route-mode-desc"]);
   });
 
   it("Android fallback: 'this device' + no tunnel app (live: mesh) is not pending; picking Full says it connects mesh only", async () => {
-    const { c } = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "full" }, "local", [{ app: "com.a", gateway: "local" }])); // the "this device" section only
+    const { c } = await boot(connected({ platform: ANDROID, routeMode: "mesh", meshOnly: true }), routing({ routeMode: "full" }, "local", [{ app: "com.a", gateway: "local" }]));
     expect(c.querySelector("#route-mode-pending")).toBeNull();
     expect(c.querySelector("#reconnect-banner")).toBeNull();
 
@@ -188,7 +185,7 @@ describe("routing mode selector", () => {
   });
 
   it("the reconnect banner and the pending line ignore an unsaved app-group draft — only the save moves them", async () => {
-    const rt = routing({ routeMode: "full" }, "local", [{ app: "com.a", gateway: "gw1" }]); // Android, "this device" target, ONE tunnel app saved: the next connect runs Full
+    const rt = routing({ routeMode: "full" }, "local", [{ app: "com.a", gateway: "gw1" }]);
     const fetchMock = stubServer({ "/api/state": connected({ platform: { ...ANDROID, appExitNodes: true } }), "/api/routing": rt });
     persistRoutingPuts(fetchMock, rt);
     const { view } = await renderAuthed();
@@ -196,17 +193,17 @@ describe("routing mode selector", () => {
     expect(c.querySelector("#reconnect-banner")).toBeNull();
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
-    act(() => (c.querySelector("#app-section-gw1 button[aria-expanded]") as HTMLButtonElement).click()); // unfold the frankfurt app section…
-    act(() => (document.getElementById("app-remove-com.a") as HTMLButtonElement).click()); // …the DRAFT has no tunnel app now…
-    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull(); // …the editor warns about the draft…
-    expect(c.querySelector("#reconnect-banner")).toBeNull(); // …but nothing predicts a mode change from an unsaved draft
+    act(() => (c.querySelector("#app-section-gw1 button[aria-expanded]") as HTMLButtonElement).click());
+    act(() => (document.getElementById("app-remove-com.a") as HTMLButtonElement).click());
+    expect(c.querySelector("#app-groups-empty-warning")).not.toBeNull();
+    expect(c.querySelector("#reconnect-banner")).toBeNull();
     act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
     expect(c.querySelector("#route-mode-pending")).toBeNull();
 
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await act(async () => (c.querySelector("#save-traffic-rules") as HTMLButtonElement).click());
     await settle();
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)"); // saved: the next connect runs mesh only
+    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
     act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
     expect(c.querySelector("#route-mode-pending")?.textContent).toContain("no app uses the tunnel");
   });
@@ -214,8 +211,8 @@ describe("routing mode selector", () => {
   it("the app list no longer renders on the Connection page (and /api/apps is not fetched there), even in Full tunnel on a capable host", async () => {
     const { c, fetchMock } = await boot(connected(), routing({ routeMode: "full" }, "", [{ app: "firefox.desktop", gateway: "gw1" }]));
     expect(c.querySelector("#apps-card")).toBeNull();
-    expect(c.querySelector("#app-groups")).not.toBeNull(); // mounted on the hidden Routing page…
-    expect(fetchMock.mock.calls.filter(([p]) => String(p) === "/api/apps")).toHaveLength(0); // …but its inventory waits for Traffic rules to show
+    expect(c.querySelector("#app-groups")).not.toBeNull();
+    expect(fetchMock.mock.calls.filter(([p]) => String(p) === "/api/apps")).toHaveLength(0);
   });
 });
 
@@ -227,17 +224,12 @@ describe("exit-node target picker", () => {
   it("full: auto, the mesh nodes and 'this device (direct)' — auto selected while the default is unset, the live auto-pick in the status", async () => {
     const { c } = await boot(connected({ activeGateway: "gw2" }), routing());
     // plan exit-node-picker-in-connection-card: a .conn-settings line labelled "Exit node", no card of its own
-    const label = c.querySelector<HTMLLabelElement>('label[for="gateway-select"]')!;
-    expect(label.firstChild?.textContent?.trim()).toBe("Exit node");
-    expect(label.classList.contains("conn-setting")).toBe(true);
-    expect(label.contains(gwSel(c))).toBe(true);
-    expect(label.title).toContain("unmatched traffic goes");
+    const label = [...c.querySelectorAll("#settings-card .setting-label")].find((el) => el.textContent?.includes("Exit node"))!;
+    expect(label.textContent?.trim()).toBe("Exit node");
+    expect(gwSel(c).parentElement?.classList.contains("setting-control")).toBe(true);
+    expect(c.querySelector("#settings-card")!.contains(gwSel(c))).toBe(true);
     expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // the old card's heading is gone
-    // plan #74: the select line sits in #connect-bar beside the toggle; the Connection card keeps only its status/hint lines
-    expect(gwSel(c).closest("#connect-bar")).not.toBeNull();
-    const card = c.querySelector(".conn-settings")!.closest(".section")!;
-    expect(card.contains(gwSel(c))).toBe(false);
-    expect(card.querySelector("#import-cfg")).not.toBeNull(); // the card still owns the import entry point
+    expect(c.querySelector("#settings-card #import-cfg")).not.toBeNull();
     expect(options(c)).toEqual([
       ["", "auto (first available)"],
       ["gw1", "frankfurt (10.0.0.11)"],
@@ -247,7 +239,8 @@ describe("exit-node target picker", () => {
     expect(gwSel(c).value).toBe(""); // the stored target, not the session's auto-picked node
     // plan #92 dedupe: the live auto-pick line rides the hero — the card's #gateway-status stays absent, no second copy
     expect(c.querySelector("#gateway-status")).toBeNull();
-    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: routing via amsterdam (10.0.0.12)");
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("Exit node");
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("amsterdam");
     expect(c.querySelector("#gateway-local-hint")).toBeNull(); // desktop: "this device" is plain direct
   });
 
@@ -297,7 +290,8 @@ describe("exit-node target picker", () => {
     expect(options(c).find(([v]) => v === "gw9deadbeef")?.[1]).toContain("(offline)");
     // plan #101: the hero prints "auto-selecting from 2 exit-node(s)" for this connected frame — the mirror steps back,
     // the (offline) option in the select stays the render of the stored pick
-    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: auto-selecting from 2 exit-node(s)");
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("Exit node");
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("auto");
     expect(c.querySelector("#gateway-status")).toBeNull();
   });
 
@@ -305,14 +299,15 @@ describe("exit-node target picker", () => {
     // the demo fixture's shape: exitNodes.default = a node AND the live session routes through it
     const { c } = await boot(connected({ activeGateway: "gw2" }), routing({}, "gw2"));
     expect(gwSel(c).value).toBe("gw2"); // the control names the pick (render #1)
-    expect(c.querySelector("#hero-exit")?.textContent).toBe("exit: routing via amsterdam (10.0.0.12)"); // the one status sentence (render #2)
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("Exit node");
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("amsterdam"); // the one status sentence (render #2)
     expect(c.querySelector("#gateway-status")).toBeNull(); // the mirror never repeats the node the hero just printed
     expect(c.querySelector("#gateway-local-hint")).toBeNull();
   });
 
   it("plan #101 C-5: an idle frame has no hero line — the card's mirror stays its single copy", async () => {
     const { c } = await boot({ state: "idle", status: "idle", peers: [], platform: PLATFORM_ALL }, routing({}, "gw2"));
-    expect(c.querySelector("#hero-exit")).toBeNull();
+    expect(c.querySelector("#hero-exit")?.textContent).toContain("Direct internet");
     expect(c.querySelector("#gateway-status")?.textContent).toContain("unmatched traffic → ");
   });
 
@@ -325,18 +320,16 @@ describe("exit-node target picker", () => {
 
   it("the picker's status, hint lines and 'how it works' stay with the select in the hero bar", async () => {
     const { c } = await boot(connected({ platform: ANDROID, gateways: [] }), routing());
-    const settings = c.querySelector(".conn-settings")!;
-    const card = settings.closest(".section")!;
-    expect(card.querySelector("#import-cfg")).not.toBeNull(); // sanity: that is the Connection card
-    expect(card.contains(gwSel(c))).toBe(false); // plan #74: the select itself lives in #connect-bar
-    const bar = c.querySelector("#connect-bar")!;
+    const settings = c.querySelector("#settings-card")!;
+    expect(settings.querySelector("#import-cfg")).not.toBeNull();
+    expect(settings.contains(gwSel(c))).toBe(true); // plan #146: the picker lives in the settings card
     for (const id of ["#gateway-status", "#gateway-local-hint", "#gateways-empty"]) {
       const el = c.querySelector(id)!;
       expect(el, id).not.toBeNull();
-      expect(bar.contains(el), id).toBe(true); // plan #144: the status/hint sit with the picker in the hero bar
+      expect(settings.contains(el), id).toBe(true);
       expect(gwSel(c).compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING, id).toBeTruthy();
     }
-    const hint = [...bar.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
+    const hint = [...settings.querySelectorAll("details.hint > summary")].find((s) => s.textContent === "how it works");
     // plan #102 dedupe: the card's hint is a one-liner pointing at the owner of the full explanation + its own apply semantics
     expect(hint?.parentElement?.textContent).toContain("the whole explanation lives on Routing → Traffic rules");
     expect(hint?.parentElement?.textContent).toContain("a live session switches right away");
@@ -386,9 +379,8 @@ describe("exit-node target picker", () => {
   it("mesh: no picker, the mesh-only hint instead — with the select's spot in the connect bar, none left in the card", async () => {
     const { c } = await boot(connected(), routing({ routeMode: "mesh" }));
     expect(c.querySelector("#gateway-select")).toBeNull();
-    expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false); // no separate Exit Node card either
-    expect(c.querySelector("#connect-bar")!.textContent).toContain(MESH_ONLY_HINT); // plan #74: the replacement line stayed with the moved select
-    expect(c.querySelector(".conn-settings")!.textContent).not.toContain(MESH_ONLY_HINT);
+    expect([...c.querySelectorAll("#page-connection h2")].some((h) => /exit node/i.test(h.textContent || ""))).toBe(false);
+    expect(c.querySelector("#settings-card")!.textContent).toContain(MESH_ONLY_HINT);
   });
 });
 

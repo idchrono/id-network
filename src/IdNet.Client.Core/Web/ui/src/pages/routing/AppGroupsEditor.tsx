@@ -22,7 +22,7 @@
 // the bar. Off keeps every assignment stored and editable: #app-rules-off says so, an off section's member rows are dimmed (tr.off).
 import { useEffect, useState, type ReactNode } from "react";
 import { appLocalWhy } from "../../components/GatewayOptions";
-import { ApplyBadge, EmptyState, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, EmptyState, IconButton, Input, Panel, SectionHead, SettingLine, Table, TableWrap, Td, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppsResponse } from "../../types";
@@ -160,7 +160,7 @@ export default function AppGroupsEditor() {
   }
 
   return (
-    <div id="app-groups-editor">
+    <Panel id="app-groups-editor">
       {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
       <SectionHead
         className="sub"
@@ -214,7 +214,7 @@ export default function AppGroupsEditor() {
         </p>
       )}
       <TableWrap>
-        <Table id="app-groups" columns={["app", ""]}>
+        <Table id="app-groups" headless columns={["app", ""]}>
           {rows}
         </Table>
       </TableWrap>
@@ -234,6 +234,6 @@ export default function AppGroupsEditor() {
           onClose={() => setPicking(null)}
         />
       )}
-    </div>
+    </Panel>
   );
 }

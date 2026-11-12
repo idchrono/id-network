@@ -38,7 +38,8 @@ describe("hero action slot", () => {
     const fetchMock = stubServer({ "/api/state": IDLE_ERROR, "/api/diag/run": RUN_REPORT });
     const { view } = await renderAuthed();
     const hero = heroOf(view);
-    expect(hero.querySelector("#status")?.textContent).toBe("error: tunnel failure — no route to the server"); // raw line stays as it is
+    expect(hero.querySelector("#status")?.textContent).toBe("Connection lost");
+    expect(hero.querySelector("#hero-facts")?.textContent).toBe("error: tunnel failure — no route to the server"); // the raw state stays visible
 
     const btn = hero.querySelector("#hero-run-diagnostics") as HTMLButtonElement;
     expect(btn).not.toBeNull();
@@ -70,7 +71,7 @@ describe("hero action slot", () => {
 
     act(() => es.emit("state", CONNECTED)); // a live session buries the refusal…
     expect(heroOf(view).querySelector("#hero-connect-error")).toBeNull();
-    expect(heroOf(view).querySelector("#hero-run-diagnostics")).toBeNull(); // …and with it the down-state action row
+    expect(heroOf(view).querySelector("#hero-run-diagnostics")).not.toBeNull(); // the utility remains available while connected
   });
 
   it("malformed-server-key 409: decoded one-liner + the Import config action", async () => {
@@ -89,13 +90,13 @@ describe("hero action slot", () => {
     stubConnectRefusal(409, "a session is already running — disconnect first");
     const { view } = await renderAuthed();
     const hero = heroOf(view);
-    const statusBefore = hero.querySelector("#status")?.textContent;
 
     act(() => (view.container.querySelector<HTMLButtonElement>("#toggle") as HTMLButtonElement).click());
     await settle();
 
     expect(hero.querySelector("#hero-connect-error")).toBeNull(); // no decoded one-liner, no Import config button
-    expect(hero.querySelector("#status")?.textContent).toBe(statusBefore);
+    expect(hero.querySelector("#status")?.textContent).toBe("Connection lost");
+    expect(hero.querySelector("#hero-facts")?.textContent).toBe("a session is already running — disconnect first");
     expect(view.container.querySelector("#toasts")?.textContent).toContain("already running");
   });
 });

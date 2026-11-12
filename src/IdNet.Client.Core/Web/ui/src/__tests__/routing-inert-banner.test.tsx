@@ -67,7 +67,7 @@ describe("Routing page: one inert banner (plan #74)", () => {
     expect(c.querySelector<HTMLButtonElement>("#save-traffic-rules")!.disabled).toBe(false);
 
     act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click()); // switch the mode the way the user does
-    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
     await settle();
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     await settle();
@@ -103,7 +103,7 @@ describe("Routing page: one inert banner (plan #74)", () => {
     const c = await openRouting(connected({ exitNode: true }), routing({ routeMode: "full" }));
     const page = c.querySelector("#page-routing")!;
     const subtabs = c.querySelector("#subtab-rules")!.closest("section")!;
-    const cards = [...page.querySelectorAll(":scope > section > details")];
+    const cards = [...page.querySelectorAll("details")].filter((d) => d.querySelector("#save-local-subnets"));
     expect(cards).toHaveLength(1); // Local subnets (Advertised LANs left the UI in #144)
     for (const card of cards) expect(subtabs.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });

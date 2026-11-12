@@ -26,7 +26,7 @@ import { MESH_ONLY_HINT } from "./meshOnly";
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
 const TITLE = "Full tunnel: where unmatched traffic goes — traffic no app group or domain rule claims";
 
-export default function ExitNodeSetting({ part }: { part: "picker" | "status" }) {
+export default function ExitNodeSetting({ part }: { part: "picker" | "status" | "control" }) {
   const { d, api, toast, selectGateway } = useClient();
   const s = useStore((x) => ({ st: x.st, routeMode: x.routeMode, exitDefault: x.exitDefault }), shallowEqual);
 
@@ -74,37 +74,41 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" })
     return part === "picker" ? <p className="dim hint">{MESH_ONLY_HINT}</p> : null;
   }
 
+  const select = (
+    <Select id="gateway-select" aria-label="exit node" value={target} onChange={(e) => void pickTarget(e.target.value)}>
+      <option value={AUTO_TARGET}>auto (first available)</option>
+      {gateways.map((g) => (
+        <option key={g.nodeId} value={g.nodeId}>
+          {g.name || g.nodeId?.slice(0, 8) || g.nodeId} ({g.overlayIp || ""})
+        </option>
+      ))}
+      {offlineDefault && <option value={offlineDefault}>{gatewayLabel(offlineDefault, gateways)} (offline)</option>}
+      {showLocal && (
+        <option
+          value={LOCAL_EXIT}
+          disabled={!localOffered}
+          title={
+            !localOffered
+              ? `not available on ${st.platform?.name || "this device"}${st.platform?.localExitReason ? ` — ${st.platform.localExitReason.trim()}` : ""}`
+              : appsOnlyLocal
+                ? "only the selected apps use the tunnel"
+                : "this device's own internet — direct, outside the mesh"
+          }
+        >
+          this device (direct)
+        </option>
+      )}
+    </Select>
+  );
+
   if (part === "picker") {
     return (
       <label htmlFor="gateway-select" className="conn-setting" title={TITLE}>
-        Exit node{" "}
-        <Select id="gateway-select" value={target} onChange={(e) => void pickTarget(e.target.value)}>
-          <option value={AUTO_TARGET}>auto (first available)</option>
-          {gateways.map((g) => (
-            <option key={g.nodeId} value={g.nodeId}>
-              {g.name || g.nodeId?.slice(0, 8) || g.nodeId} ({g.overlayIp || ""})
-            </option>
-          ))}
-          {offlineDefault && <option value={offlineDefault}>{gatewayLabel(offlineDefault, gateways)} (offline)</option>}
-          {showLocal && (
-            <option
-              value={LOCAL_EXIT}
-              disabled={!localOffered}
-              title={
-                !localOffered
-                  ? `not available on ${st.platform?.name || "this device"}${st.platform?.localExitReason ? ` — ${st.platform.localExitReason.trim()}` : ""}`
-                  : appsOnlyLocal
-                    ? "only the selected apps use the tunnel"
-                    : "this device's own internet — direct, outside the mesh"
-              }
-            >
-              this device (direct)
-            </option>
-          )}
-        </Select>
+        Exit node {select}
       </label>
     );
   }
+  if (part === "control") return select;
 
   return (
     <>

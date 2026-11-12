@@ -10,11 +10,10 @@ import { useState } from "react";
 import { Button, Section } from "@idnet/ui";
 import type { Profile } from "../types";
 import { useStore } from "../store";
-import ConnectBar from "./connection/ConnectBar";
-import ConnectionCard from "./connection/ConnectionCard";
+import ConnectionHero from "./connection/ConnectionHero";
+import ConnectionSettings from "./connection/ConnectionSettings";
 import ImportModal from "./connection/ImportModal";
 import ProfileModal from "./connection/ProfileModal";
-import StatusHero from "./connection/StatusHero";
 import DnsSummary from "./connection/DnsSummary";
 import { ProfileSelectConnected } from "./connection/ProfileSelect";
 import UpdatePanel from "./updates/UpdatePanel";
@@ -25,9 +24,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-connection" className={"single page" + (hidden ? " hidden" : "")}>
-      <StatusHero onImport={() => setModal({ kind: "import" })}>
-        <ConnectBar />
-      </StatusHero>
+      <ConnectionHero onImport={() => setModal({ kind: "import" })} />
 
       {profiles.length === 0 ? (
         <Section>
@@ -40,7 +37,7 @@ export default function ConnectionPage({ hidden }: { hidden: boolean }) {
       ) : (
         <div className="connection-grid">
           <Section className="col col-main">
-            <ConnectionCard onImport={() => setModal({ kind: "import" })} />
+            <ConnectionSettings onImport={() => setModal({ kind: "import" })} />
           </Section>
           <div className="col col-side">
             <ProfileSelectConnected />

@@ -15,7 +15,7 @@
 // guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field — off-section rules ride along for validation but the server never matches them.
 import { useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
+import { ApplyBadge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, Panel, SectionHead, SettingLine, Table, TableWrap, Td, Th, TrashIcon, Tr } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
@@ -144,7 +144,7 @@ export default function ExitRulesEditor() {
   const test = check.test;
 
   return (
-    <>
+    <Panel id="exit-rules-editor">
       {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
       <SectionHead className="sub" level={3} title="Domain rules">
         {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved */}
@@ -168,7 +168,7 @@ export default function ExitRulesEditor() {
       )}
 
       <TableWrap>
-        <Table id="exit-rules" columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, <Th className="er-gw-col">exit node</Th>, ""]}>
+        <Table id="exit-rules" headless columns={[<Th className="er-pattern-col">pattern (regex, case-insensitive)</Th>, <Th className="er-gw-col">exit node</Th>, ""]}>
           {ruleRows}
         </Table>
       </TableWrap>
@@ -201,6 +201,6 @@ export default function ExitRulesEditor() {
           </span>
         )}
       </GridToolbar>
-    </>
+    </Panel>
   );
 }

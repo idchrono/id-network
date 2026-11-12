@@ -26,7 +26,6 @@ export function ResultRow({ status, title, detail, hint, meta, id, className }: 
         <div className="result-title">{title}</div>
         {detail != null && <div className="result-detail mono dim">{detail}</div>}
         {hint != null && status === "fail" && <p className="result-hint">→ {hint}</p>}
-        {hint != null && status === "warn" && <p className="result-hint">→ {hint}</p>}
       </div>
       {meta != null && <div className="result-meta mono dim">{meta}</div>}
     </div>
