@@ -16,7 +16,7 @@
 // Plan #103 finished that sweep on the intro: the stale "on the server's mesh IP" fragment (#84 moved the fact) and the
 // Basic-auth half-sentence (#220's line owns it) are gone — one sentence, one owner.
 import { useEffect, useRef, useState } from "react";
-import {Badge, Button, Card, Checkbox, EmptyState, Field, Input, ModalFooter, Section, SectionHead, Text} from "@idnet/ui"; // plan #66 P1; P2 forms: the field rows on Field, the checkbox/radio lines on Checkbox; P3: the password badges on Badge; P4: the page strip on Card page, the reveal panel on Section inset + SectionHead
+import { Badge, Button, CheckList, Checkbox, EmptyState, Field, Input, ModalFooter, Panel, Switch, Text } from "@idnet/ui"; // plan #155: the pages are Panels, the once-shown reveal a Panel inset
 import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
@@ -78,7 +78,8 @@ const portOk = (v: string): boolean => {
     return Number.isInteger(n) && n >= 1024 && n <= 65535;
 };
 
-export default function ProxyPage() {
+// Plan #155: `onStatus` lets the Access page render its live state strip without a second fetch.
+export default function ProxyPage({ onStatus }: { onStatus?: (p: ProxySettings | null) => void }) {
     const { api, toast, store } = useAdmin();
     const [data, setData] = useState<ProxySettings | null>(null);
     const [meshIp, setMeshIp] = useState<string | null>(null); // the bind ip while the listener is down (status has no endpoint then)
@@ -121,12 +122,16 @@ export default function ProxyPage() {
         return () => document.removeEventListener("visibilitychange", onVisible);
     }, []);
 
+    // Plan #155: the Access page's state strip mirrors the loaded settings without a second GET.
+    useEffect(() => {
+        onStatus?.(data);
+    }, [data, onStatus]);
+
     if (!data || !form) {
         return (
-            <Card page>
-                <h3>proxy</h3>
+            <Panel title="proxies" subtitle="one username and password for both listeners">
                 {errText ? <p className="error">{errText}</p> : <p className="dim">loading…</p>}
-            </Card>
+            </Panel>
         );
     }
 
@@ -204,8 +209,7 @@ export default function ProxyPage() {
     };
 
     return (
-        <Card page>
-            <h3>proxy</h3>
+        <Panel title="proxies" subtitle="one username and password for both listeners">
             {/* plan #103: the intro says what the proxies are and how to point at them; the Basic-auth fact reads once on
                 its own line under the connection strings, the mesh-only fact once on #proxy-overlay-note below. */}
             <p id="proxy-intro">
@@ -238,9 +242,7 @@ export default function ProxyPage() {
                 </>
             )}
             {once && (
-                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
-                <Section inset id="proxy-once">
-                    <SectionHead title="new credentials — shown once" />
+                <Panel inset id="proxy-once" title="new credentials — shown once">
                     <div className="mesh-url-row rows-grid">
                         <span className="mono row-label" id="proxy-once-url">{once}</span>
                         <div className="row-cell">
@@ -253,11 +255,17 @@ export default function ProxyPage() {
                         </div>
                     </div>
                     <p className="dim">{"The server keeps only a hash — this string cannot be shown again."}</p>
-                </Section>
+                </Panel>
             )}
-            <Checkbox id="proxy-enabled" checked={form.enabled} onChange={(e) => setForm({ ...form, enabled: e.target.checked })}>
-                {" run the SOCKS5 proxy"}
-            </Checkbox>
+            {/* plan #155: the boolean settings are kit Switches (the client's settings convention), not checkboxes */}
+            <Switch
+                id="proxy-enabled"
+                block
+                checked={form.enabled}
+                onChange={(v) => setForm({ ...form, enabled: v })}
+                ariaLabel="run the SOCKS5 proxy"
+                label="run the SOCKS5 proxy"
+            />
             {form.enabled && noCredentials && (
                 <p className="warn" id="proxy-credentials-warning">
                     {"a username and a password are required — saving now will not start the proxy."}
@@ -271,9 +279,14 @@ export default function ProxyPage() {
                     {"the port must be a whole number between 1024 and 65535."}
                 </p>
             )}
-            <Checkbox id="proxy-http-enabled" checked={form.httpEnabled} onChange={(e) => setForm({ ...form, httpEnabled: e.target.checked })}>
-                {" run the HTTP proxy"}
-            </Checkbox>
+            <Switch
+                id="proxy-http-enabled"
+                block
+                checked={form.httpEnabled}
+                onChange={(v) => setForm({ ...form, httpEnabled: v })}
+                ariaLabel="run the HTTP proxy"
+                label="run the HTTP proxy"
+            />
             {form.httpEnabled && noCredentials && (
                 <p className="warn" id="proxy-http-credentials-warning">
                     {"a username and a password are required — saving now will not start the proxy."}
@@ -316,10 +329,9 @@ export default function ProxyPage() {
                 </Checkbox>
             </Field>
             {form.allowMode === "selected" && (
-                // Stays raw in plan #66 P4 too: the row is label-less (just the EmptyState / checkbox list), kit Field
-                // has no label-less variant (its own <label> would pollute the #proxy-devices label address the tests
-                // walk), and Field's `id` (task 08) is moot without a label — the raw .field div is the identical DOM.
-                <div className="field" id="proxy-devices">
+                // plan #155: the list is the kit CheckList primitive (a responsive grid of checkbox lines); it keeps
+                // the #proxy-devices id the tests walk, and no page CSS places the rows.
+                <CheckList id="proxy-devices">
                     {devices.length === 0 ? (
                         <EmptyState>no devices yet.</EmptyState>
                     ) : (
@@ -329,13 +341,13 @@ export default function ProxyPage() {
                             </Checkbox>
                         ))
                     )}
-                </div>
+                </CheckList>
             )}
             <ModalFooter error={errText}>
                 <Button variant="primary" id="proxy-save" disabled={saving} onClick={save}>
                     {saving ? "saving…" : "save"}
                 </Button>
             </ModalFooter>
-        </Card>
+        </Panel>
     );
 }

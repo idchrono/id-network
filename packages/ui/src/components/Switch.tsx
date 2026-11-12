@@ -10,12 +10,13 @@ export interface SwitchProps {
   label?: ReactNode; // optional visible text beside the track
   disabled?: boolean;
   size?: "sm" | "md"; // sm: the dense Traffic group rows; md: settings cards
+  block?: boolean; // its own line in a settings form (the proxy run toggles)
   id?: string;
   title?: string;
   className?: string;
 }
 
-export function Switch({ checked, onChange, ariaLabel, label, disabled, size = "md", id, title, className }: SwitchProps) {
+export function Switch({ checked, onChange, ariaLabel, label, disabled, size = "md", block, id, title, className }: SwitchProps) {
   return (
     <button
       id={id}
@@ -25,7 +26,7 @@ export function Switch({ checked, onChange, ariaLabel, label, disabled, size = "
       aria-label={ariaLabel}
       title={title}
       disabled={disabled}
-      className={cx("switch", size === "sm" && "sm", checked && "on", className)}
+      className={cx("switch", size === "sm" && "sm", block && "block", checked && "on", className)}
       onClick={() => onChange(!checked)}
     >
       <span className="switch-track" aria-hidden="true"><span className="switch-thumb" /></span>

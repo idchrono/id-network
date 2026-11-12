@@ -4,8 +4,6 @@ import "@idnet/ui/responsive.css"; // then the shared responsive zones (kit sinc
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { AdminProvider } from "./store";
-import "./style.css"; // carried over as-is from Web/static — every class name keeps applying unchanged;
-// listed AFTER App's subtree so the bundle CSS order stays themes → ui → responsive → LogConsole.css → style.css (plan #66 P0)
 
 createRoot(document.getElementById("root")!).render(
     <AdminProvider>

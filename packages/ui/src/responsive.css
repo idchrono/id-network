@@ -162,3 +162,15 @@
   :root #toasts { left: var(--s3); right: var(--s3); bottom: calc(var(--s3) + env(safe-area-inset-bottom, 0px)); }
   :root .toast { max-width: none; }
 }
+
+
+/* ---- plan #155: the server page stylesheet retired into these shared zones ---- */
+@media (max-width: 839.98px) {
+  /* the phone Devices audit (#106): device cards get a fixed 3-column action grid so buttons land in the same slots */
+  table.rt.wide td.row-actions { display: grid; grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 599.98px) {
+  /* the shared card-table rules turn tbody/tr into blocks; the totals footer must follow, or it stays a table-footer-group */
+  table.rt tfoot { display: block; }
+  .compact-only { display: block; flex-basis: 100%; }
+}

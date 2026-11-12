@@ -5,39 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex" />
 <title>idnet — join a network</title>
-<style>
-  /* Self-contained on purpose: this page is opened on a phone straight from the camera (no admin session,
-     no app assets assumed). Only layout lives here — the palette is @idnet/ui/themes.css, imported by
-     /src/join.tsx (plan #66 P7, decision 8): dark as before, light with the OS. Tokens: --bg/--panel/
-     --panel-2/--line/--text/--dim/--accent/--accent-dim/--warn/--on-accent/--mono. */
-  * { box-sizing: border-box; }
-  body {
-    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-    background: var(--bg); color: var(--text);
-    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; padding: 24px;
-  }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 22px; width: 100%; max-width: 440px; }
-  h1 { font-size: 18px; margin: 0 0 2px; }
-  h1 .dim { color: var(--dim); font-weight: 400; }
-  p { margin: 8px 0; font-size: 13.5px; color: var(--dim); }
-  .link {
-    font-family: var(--mono); font-size: 12px; background: var(--bg);
-    border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px;
-    word-break: break-all; user-select: all; margin: 12px 0 0;
-  }
-  .act {
-    display: block; width: 100%; text-align: center; text-decoration: none; cursor: pointer;
-    font: inherit; border-radius: 8px; padding: 12px 14px; margin-top: 10px;
-    border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
-  }
-  .act:active { border-color: var(--dim); }
-  .primary { background: var(--accent-dim); border-color: var(--accent-dim); }
-  .primary:active { background: var(--accent); color: var(--on-accent); }
-  .warn { color: var(--warn); }
-</style>
+<!-- Plan #155: no page stylesheet — join.tsx imports the kit stylesheets (themes → ui → responsive) and Vite's
+     single-file build inlines them, so the page still travels as one self-contained file with no app assets assumed. -->
 </head>
 <body>
-<div class="card" id="root"></div>
+<div id="root"></div>
 <script type="module" src="/src/join.tsx"></script>
 </body>
 </html>

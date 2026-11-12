@@ -12,14 +12,14 @@
 // Retry that re-runs the mount load. The disable row carries a warn line saying
 // it signs out EVERY session, this browser included (plan #81 item 11) — before the button is pressed. Errors show the server's {error} text
 // verbatim in the .btns error line (ProxyPage convention); success surfaces as a toast.
-import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Field, Input, ModalFooter, Section, SectionHead } from "@idnet/ui"; // plan #66 P1; P2 forms: the confirm row on Field (htmlFor widening); P4: the page strip on Card page, the disable row on Field id=, the setup panels on Section inset + SectionHead; plan #84 task 06: the 2FA state word on the kit Badge (the ProxyPage password-state idiom)
-import { toCanvas } from "qrcode";
+import { useEffect, useState } from "react";
+import { Badge, Button, Field, Input, ModalFooter, Panel, QrCode } from "@idnet/ui"; // plan #155: the page is a Panel, the setup blocks Panel inset, the QR the kit QrCode
 import { confirmTotp, disableTotp, getSecurityStatus, startTotpSetup } from "../api";
 import type { SecurityStatus, TotpSetupResponse } from "../api";
 import { useAdmin } from "../store";
 
-export default function SecurityPage() {
+// Plan #155: `onStatus` lets the Access page render its live state strip without a second fetch.
+export default function SecurityPage({ onStatus }: { onStatus?: (s: SecurityStatus | null) => void }) {
     const { api, toast } = useAdmin();
     const [status, setStatus] = useState<SecurityStatus | null>(null); // GET /api/security/status on mount
     const [setup, setSetup] = useState<TotpSetupResponse | null>(null); // minted secret shown here until confirmed or cancelled
@@ -27,9 +27,7 @@ export default function SecurityPage() {
     const [disableCode, setDisableCode] = useState("");
     const [busy, setBusy] = useState(false); // one in-flight security call at a time — buttons disable on it
     const [errText, setErr] = useState("");
-    const [qrError, setQrError] = useState<string | null>(null); // canvas → <p>QR unavailable: …</p> like DeviceAddedCard (:419)
     const [staleHint, setStaleHint] = useState(false); // failed confirm with the panel open → the likelier cause is an older QR (plan #82)
-    const canvasRef = useRef<HTMLCanvasElement>(null);
 
     const load = () => {
         // The mount GET, extracted so the failed-status branch can offer exactly this call again via Retry (plan #82).
@@ -41,13 +39,10 @@ export default function SecurityPage() {
         load();
     }, []); // eslint-disable-line react-hooks/exhaustive-deps — mount-only load, ProxyPage's pattern
 
+    // Plan #155: the Access page's state strip mirrors this page's status without a second GET.
     useEffect(() => {
-        // Draw whenever a (re-)minted setup arrives; npm `qrcode` is promise-based, failures surface as text.
-        if (!setup || !canvasRef.current || qrError !== null) return;
-        toCanvas(canvasRef.current, setup.otpauthUri, { errorCorrectionLevel: "M", width: 240 }).catch((e: Error) =>
-            setQrError(e.message),
-        );
-    }, [setup, qrError]);
+        onStatus?.(status);
+    }, [status, onStatus]);
 
     const run = (fn: () => Promise<void>) => {
         setErr("");
@@ -58,7 +53,6 @@ export default function SecurityPage() {
     const openSetup = () =>
         run(async () => {
             try {
-                setQrError(null);
                 setConfirmCode("");
                 setStaleHint(false); // a freshly minted QR makes the stale-QR hint moot
                 setSetup(await startTotpSetup(api)); // re-mints over an unconfirmed pending secret; 409s only while enabled
@@ -95,8 +89,7 @@ export default function SecurityPage() {
 
     if (!status) {
         return (
-            <Card page>
-                <h3>security</h3>
+            <Panel title="two-factor authentication" subtitle="a 6-digit code from an authenticator app on top of the admin token">
                 {errText ? (
                     // plan #82: a failed GET /api/security/status used to be a dead end — Retry re-runs the mount load.
                     <>
@@ -112,13 +105,12 @@ export default function SecurityPage() {
                 ) : (
                     <p className="dim">loading…</p>
                 )}
-            </Card>
+            </Panel>
         );
     }
 
     return (
-        <Card page>
-            <h3>security</h3>
+        <Panel title="two-factor authentication" subtitle="a 6-digit code from an authenticator app on top of the admin token">
             <p id="security-status" className={status.enabled ? undefined : "warn"}>
                 {"Two-factor authentication: "}
                 <Badge tone={status.enabled ? undefined : "err"}>{status.enabled ? "enabled" : "disabled"}</Badge>
@@ -151,28 +143,18 @@ export default function SecurityPage() {
             )}
 
             {!status.enabled && status.hasPendingSetup && !setup && (
-                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
-                <Section inset id="security-pending">
-                    <SectionHead title="setup started — scan then confirm" />
+                <Panel inset id="security-pending" title="setup started — scan then confirm">
                     <p className="warn">A setup was generated but never confirmed, so two-factor authentication is still off.</p>
                     <p className="dim">The QR lived only in that dialog; generate a fresh one to start over — it replaces the pending secret.</p>
                     <Button variant="primary" id="security-regenerate" disabled={busy} onClick={openSetup}>
                         Generate new QR
                     </Button>
-                </Section>
+                </Panel>
             )}
 
             {setup && (
-                // plan #66 P4: the .mesh-card chrome is the kit Section's `inset` sub-panel, the head the kit SectionHead
-                <Section inset id="security-setup">
-                    <SectionHead title="scan this QR with your authenticator app" />
-                    <div className="qr-wrap">
-                        {qrError === null ? (
-                            <canvas ref={canvasRef} width={240} height={240} className="qr" id="security-qr" />
-                        ) : (
-                            <p>{"QR unavailable: " + qrError}</p>
-                        )}
-                    </div>
+                <Panel inset id="security-setup" title="scan this QR with your authenticator app">
+                    <QrCode id="security-qr" value={setup.otpauthUri} label="authenticator setup code" />
                     {staleHint && (
                         // AuthEndpoints blames clock drift on a mismatched code; with this panel open the likelier cause is an
                         // older QR or a re-paired app — say so under the QR and point at Generate new QR (plan #82).
@@ -209,7 +191,7 @@ export default function SecurityPage() {
                             onChange={(e) => setConfirmCode(e.target.value)}
                         />
                     </Field>
-                </Section>
+                </Panel>
             )}
 
             <ModalFooter error={errText} errorId="security-error">
@@ -249,6 +231,6 @@ export default function SecurityPage() {
                     </Button>
                 )}
             </ModalFooter>
-        </Card>
+        </Panel>
     );
 }

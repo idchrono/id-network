@@ -21,7 +21,7 @@
 // Plan #83 item 2: history buckets with no value pass null to the Sparkline, which breaks the polyline at holes —
 // a missing bucket is a gap, not a cliff to zero (peaks keep zero-coalescing; only the plotted series changed).
 import { useEffect, useRef, useState } from "react";
-import { ChipGroup, SectionHead, Sparkline, StatTile, fmtBytes, relTime } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; P4: heads on SectionHead
+import { ChipGroup, Panel, Sparkline, StatTile, SummaryStrip, SummaryTile, fmtBytes, relTime, Stack } from "@idnet/ui"; // plan #66 P1: kit ChipGroup + format module; P3: StatTile + Sparkline; plan #146/#155: Panel, SummaryStrip/SummaryTile and Stack compose the page
 import type { DashboardHost, DashboardHostPoint, DashboardResponse, MeshStatus } from "../types";
 import { useAdmin } from "../store";
 import { applyDeltaResponse, applyFullResponse, DEFAULT_BUCKET_SECONDS, trimHistory, type DashboardCache, type DashboardRange } from "../dashboardCache";
@@ -157,43 +157,49 @@ export default function DashboardPage() {
     const online = active.filter((c) => c.online).length;
     const auth = store.authStatus;
     const uptimeText = auth != null && auth.uptimeSeconds != null ? fmtUptime(auth.uptimeSeconds + (Date.now() - auth.receivedAt) / 1000) : "…";
+    const trafficTotal = data.traffic.rows.reduce((sum, r) => sum + r.current.rxBytes + r.current.txBytes, 0);
+    const revoked = store.clients.filter((c) => c.revoked).length;
     return (
-        <section className="dashboard">
-            <div className="dash-grid mesh-summary">
-                <StatTile stacked id="dash-devices" label="devices" value={`${online} online / ${active.length} total`} />
-                {/* plan #84 task 07: the overlay-IP detail is gone — the mesh card below carries the URL; the tile
-                    keeps its state word (and the disabled reason, which the card does not show). */}
-                <StatTile stacked id="dash-exit" label="exit node" value={(mesh && EXIT_STATE[mesh.state]) ?? "…"}>
-                    {mesh?.state === "disabled" && mesh.reason != null && <p className="dim dash-detail">{mesh.reason}</p>}
-                </StatTile>
-                <StatTile stacked id="dash-uptime" label="server uptime" value={uptimeText} />
-            </div>
-            <SectionHead
+        <Stack gap="md">
+            {/* plan #155: the four facts the landing page answers — devices, exit state, uptime, the month's traffic */}
+            <SummaryStrip>
+                <SummaryTile id="dash-devices" label="devices" value={`${online} online / ${active.length} total`} detail={revoked > 0 ? `${revoked} revoked` : undefined} />
+                <SummaryTile
+                    id="dash-exit"
+                    label="exit node"
+                    value={(mesh && EXIT_STATE[mesh.state]) ?? "…"}
+                    tone={mesh?.state === "up" ? "accent" : "neutral"}
+                    detail={mesh?.state === "disabled" && mesh.reason != null ? mesh.reason : undefined}
+                />
+                <SummaryTile id="dash-uptime" label="server uptime" value={uptimeText} />
+                <SummaryTile id="dash-traffic" label="traffic this month" value={fmtBytes(trafficTotal)} detail={data.traffic.currentMonth} />
+            </SummaryStrip>
+
+            {/* plan #155: the host block is a Panel; its head carries the range chips and the freshness line */}
+            <Panel
                 title="host"
+                subtitle={`sampled every ${bucketSeconds} s · the last ${rangeHours} h`}
                 actions={
                     <>
-                        <span className="dim">updated {relTime(data.generatedAtUtc)}</span>
-                        {/* plan #81 task 06: a poll that failed after a first success keeps the numbers visible but
-                            stops pretending they are live — the reason reads together with the age of the last good one. */}
                         {reason != null && <span className="warn" id="dash-stale">stale — {reason}</span>}
+                        <span className="dim">updated {relTime(data.generatedAtUtc)}</span>
+                        <ChipGroup
+                            className="dash-range"
+                            label="history range"
+                            options={RANGES.map((r) => ({ value: String(r), label: r + "h" }))}
+                            value={String(rangeHours)}
+                            onChange={(v) => setRange(Number(v) as DashboardRange)}
+                        />
                     </>
                 }
             >
-                <ChipGroup
-                    className="dash-range"
-                    label="history range"
-                    options={RANGES.map((r) => ({ value: String(r), label: r + "h" }))}
-                    value={String(rangeHours)}
-                    onChange={(v) => setRange(Number(v) as DashboardRange)}
-                />
-            </SectionHead>
-            <HostCards host={data.host} history={history} generatedAtUtc={data.generatedAtUtc} rangeHours={rangeHours} bucketSeconds={bucketSeconds} />
+                <HostCards host={data.host} history={history} generatedAtUtc={data.generatedAtUtc} rangeHours={rangeHours} bucketSeconds={bucketSeconds} />
+            </Panel>
 
-            {/* plan #84 task 07: the full mesh-access card (moved off the Devices tab) — the address, copy button and
-                stale line live here once; the tile above only counts states. The per-device traffic table it used to
-                sit above now reads next to the device list on Devices. */}
+            {/* plan #84 task 07: the full mesh-access card — the address, copy button and stale line live here once;
+                the summary tile above only counts states. */}
             <MeshAccessCard />
-        </section>
+        </Stack>
     );
 }
 
@@ -204,9 +210,9 @@ export default function DashboardPage() {
 function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }: { host?: DashboardHost | null; history: DashboardHostPoint[]; generatedAtUtc: string; rangeHours: number; bucketSeconds: number }) {
     if (!host) {
         return (
-            <div className="dash-grid">
+            <div className="stat-grid">
                 <StatTile stacked label="host metrics" value={null}>
-                    <p className="dim dash-detail">no samples yet — they appear once the server has sampled this host for a few minutes.</p>
+                    <p className="dim">no samples yet — they appear once the server has sampled this host for a few minutes.</p>
                 </StatTile>
             </div>
         );
@@ -226,7 +232,7 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
     const over = `over the last ${rangeHours} h`;
     const load = host.loadAvg && host.loadAvg.length ? host.loadAvg.map((l) => l.toFixed(2)).join(" · ") : "—";
     return (
-        <div className="dash-grid">
+        <div className="stat-grid">
             <StatTile stacked id="dash-cpu" label="cpu" value={pct(host.cpuPct)}>
                 <Sparkline series={[{ data: hist.map((s) => s.cpuPct ?? null) }]} timestamps={ts} from={from} to={nowMs} gap={gap} ariaLabel={`cpu % ${over} — peak ${peakCpu.toFixed(1)}%`} />
             </StatTile>
@@ -237,7 +243,7 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
                 unknown (null/omitted) renders "— / —" like the other null gauges, also without a sparkline. */}
             {host.swapTotalBytes === 0 ? (
                 <StatTile stacked id="dash-swap" label="swap" value={null}>
-                    <p className="dim dash-detail">no swap configured</p>
+                    <p className="dim">no swap configured</p>
                 </StatTile>
             ) : (
                 <StatTile stacked id="dash-swap" label="swap" value={`${fmtBytes(host.swapUsedBytes)} / ${fmtBytes(host.swapTotalBytes)}`}>
@@ -247,7 +253,7 @@ function HostCards({ host, history, generatedAtUtc, rangeHours, bucketSeconds }:
                 </StatTile>
             )}
             <StatTile stacked id="dash-disk" label="disk free" value={fmtBytes(host.diskFreeBytes)}>
-                <p className="dim dash-detail">of {fmtBytes(host.diskTotalBytes)}{host.diskPath ? ` on ${host.diskPath}` : ""}</p>
+                <p className="dim">of {fmtBytes(host.diskTotalBytes)}{host.diskPath ? ` on ${host.diskPath}` : ""}</p>
             </StatTile>
             <StatTile stacked id="dash-load" label="load avg (1/5/15 m)" value={load} />
         </div>

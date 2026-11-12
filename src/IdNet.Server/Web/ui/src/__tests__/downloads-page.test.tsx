@@ -3,9 +3,8 @@
 // and when the endpoint is off there are zero such anchors anywhere while the off-state explainer still renders.
 import { cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DownloadsResponse, DownloadsSource } from "../types";
-import { downloadsSourceDemo, downloadsSourcePinnedDemo } from "../../demo/fixtures";
-import { ADMIN_TOKEN, DL_DEFAULT_BASE, expireSession, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
+import type { DownloadsResponse } from "../types";
+import { ADMIN_TOKEN, expireSession, renderAtGate, renderAuthed, settle, VALID_CODE } from "./fakeServer";
 
 afterEach(() => {
     cleanup();
@@ -102,7 +101,6 @@ describe("downloads page", () => {
 // cannot touch it while --public-downloads-url pins it, and is warned whenever clients would fetch updates over plain http.
 describe("downloads page — update source for clients", () => {
     const urlInput = () => document.querySelector<HTMLInputElement>("#dl-source-url")!;
-    const publicLink = () => document.querySelector("#dl-public-link")?.textContent ?? "";
     const warning = () => document.querySelector("#dl-source-http-warning");
     const meshHint = () => document.querySelector("#dl-source-default");
     const button = (label: string) => {
@@ -114,19 +112,17 @@ describe("downloads page — update source for clients", () => {
         fetchMock.mock.calls
             .filter(([path, init]) => String(path) === "/api/downloads/source" && (init as RequestInit | undefined)?.method === "PUT")
             .map(([, init]) => JSON.parse(String((init as RequestInit).body)) as unknown);
-    // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed
-    // tick. Since plan #114 the section shows no URL of its own, so the page's share row (fed by that one GET) is the signal.
-    const openSource = async (effective: string) => {
+    // The section's GET only starts once the catalog GET rendered the enabled branch — wait for its answer, not a fixed tick.
+    const openSource = async () => {
         await openTab("Maintenance");
-        await waitFor(() => expect(publicLink()).toContain(effective));
+        await waitFor(() => expect(document.querySelector('#dl-source[data-loaded="1"]')).not.toBeNull());
     };
 
     it("seeds the field from the stored value of an https source without the cleartext warning — and renders no effective-URL echo", async () => {
         const stored = "https://vpn.example.com/downloads/";
         await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openSource(stored);
+        await openSource();
 
-        expect(publicLink()).toContain(stored); // the page's share row is the one copyable render of what clients get (plan #114)
         expect(document.querySelector("#dl-source-effective")).toBeNull(); // the "clients get" line and its copy button are gone
         expect(urlInput().value).toBe(stored); // the field starts from the stored value
         expect(urlInput().disabled).toBe(false);
@@ -135,7 +131,7 @@ describe("downloads page — update source for clients", () => {
 
     it("'use this page's address' fills origin + /downloads/, save PUTs it and clear reverts to the mesh default", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn }); // nothing stored yet → the http mesh root
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
         expect(urlInput().value).toBe("");
         // plan #84 AC3 — unset source + cleartext mesh default: ONE combined hint carrying both halves, never dim hint + warn stacked
         expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
@@ -152,14 +148,12 @@ describe("downloads page — update source for clients", () => {
         await settle();
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }]); // exactly the filled value goes out
         expect(urlInput().value).toBe(pageRoot); // the server's normalized answer seeds the field again
-        expect(publicLink()).toContain(pageRoot); // …and reaches the page's share row — still the one copyable render
         expect(document.querySelector("#dl-source-error")?.textContent).toBe("");
         expect(meshHint()).toBeNull(); // a stored source replaces the mesh default, so its caveat goes
 
         fireEvent.click(button("clear"));
         await settle();
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: pageRoot }, { publicUrl: null }]); // clear sends an explicit null
-        expect(publicLink()).toContain(DL_DEFAULT_BASE); // the share row falls back to the announced mesh root
         expect(urlInput().value).toBe("");
         expect(meshHint()).toBeNull(); // the mesh caveat no longer renders beside the warn — it merged into…
         expect(warning()).not.toBeNull(); // …the single combined hint again
@@ -167,7 +161,7 @@ describe("downloads page — update source for clients", () => {
 
     it("an invalid URL is refused inline with the server's message and the announced source stays as it was", async () => {
         const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
 
         fireEvent.change(urlInput(), { target: { value: "ftp://files.example.com/downloads/" } });
         fireEvent.click(button("save"));
@@ -175,7 +169,6 @@ describe("downloads page — update source for clients", () => {
 
         expect(sourcePuts(fetchMock)).toEqual([{ publicUrl: "ftp://files.example.com/downloads/" }]);
         expect(document.querySelector("#dl-source-error")?.textContent).toContain("is not an absolute http(s) URL");
-        expect(publicLink()).toContain(DL_DEFAULT_BASE); // the announced source is untouched
     });
 
     it("pinned by the server option: the field echoes nothing, sits disabled under the note, and nothing can be sent", async () => {
@@ -184,7 +177,7 @@ describe("downloads page — update source for clients", () => {
             "/api/downloads": downloadsOn,
             "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
         });
-        await openSource(pin); // plan #114 — the pin rides the page's share row; the section itself shows no URL
+        await openSource();
 
         expect(urlInput().value).toBe(""); // no read-only echo of the pin or of the overridden stored value
         expect(urlInput().disabled).toBe(true);
@@ -198,7 +191,7 @@ describe("downloads page — update source for clients", () => {
 
     it("warns with a single hint — the mesh caveat merged into the warn for the unset cleartext default, standalone for a typed http value — naming the consequence, not for https", async () => {
         await renderAuthed({ "/api/downloads": downloadsOn }); // effective = the http://{overlayIp}:{web}/downloads/ mesh default
-        await openSource(DL_DEFAULT_BASE);
+        await openSource();
         // AC3: exactly one of the two hints shows; AC4: the warning names the consequence, not just the mechanism
         expect(document.querySelectorAll("#dl-source-default, #dl-source-http-warning")).toHaveLength(1);
         expect(warning()?.textContent).toContain("plain http");
@@ -239,13 +232,11 @@ describe("downloads page — enabled tab order: upload, versions, update source"
         const stored = "https://vpn.example.com/downloads/";
         await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
         await openTab("Maintenance");
-        await waitFor(() => expect(document.querySelector("#dl-public-link")?.textContent).toContain(stored));
+        await waitFor(() => expect(document.querySelector('#dl-source[data-loaded="1"]')).not.toBeNull());
 
-        const publicLink = document.querySelector("#dl-public-link")!;
         const upload = heading("upload release");
         const table = document.querySelector("table")!;
         const source = heading("update source for clients");
-        expect(precedes(publicLink, upload)).toBe(true); // the shareable answer stays at the top
         expect(precedes(publishBtn(), table)).toBe(true); // the frequent action itself, not just its heading, above the read-only catalog
         expect(precedes(upload, table)).toBe(true);
         expect(precedes(table, source)).toBe(true); // set once → last
@@ -412,11 +403,11 @@ describe("downloads page — publish frees the section, delete is busy", () => {
             if (first) {
                 // row 1 of a release already carries the version through the spanning cell — desktop markup untouched, no duplicate line
                 expect(rows[i].querySelector("td[data-label=\"version\"]")?.getAttribute("rowspan")).toBe(String(count));
-                expect(rows[i].querySelector(".dl-row-version")).toBeNull();
+                expect(rows[i].querySelector(".compact-only")).toBeNull();
             } else {
                 // rows 2..n: style.css hides this line on desktop and shows it inside the compact media query, where the
                 // shared card tables drop the rowSpan cell — the markup contract this file's sibling sweep pins.
-                expect(rows[i].querySelector(".dl-row-version")?.textContent).toBe(`release ${version}`);
+                expect(rows[i].querySelector(".compact-only")?.textContent).toBe(`release ${version}`);
             }
         });
     });
@@ -496,107 +487,6 @@ describe("downloads page — staging leftovers line", () => {
     });
 });
 
-// Plan #82 task 06 — the admin can share the public /downloads/ page itself: the enabled tab's top carries a copy control
-// with the effective root (pin > stored/announced, never a credential or query), and the link stays copyable when the
-// source endpoint answers 503 — falling back to this page's own /downloads/ address. Plan #114 (decision 3 of #104) made
-// that row the screen's ONE copyable render of the effective URL — the "clients get" line and its copy button are gone.
-describe("downloads page — copyable public downloads link", () => {
-    const publicLinkLine = () => document.querySelector("#dl-public-link")?.textContent ?? "";
-    // The kit CopyButton path in a plain-http context: jsdom has no clipboard API, so the execCommand fallback runs and its
-    // off-screen textarea is what the copy really carried — the add-device-flow.test.tsx probe, read at copy time.
-    async function copyCarried(selector: string): Promise<string> {
-        expect((navigator as Navigator & { clipboard?: unknown }).clipboard).toBeUndefined();
-        let copied = "";
-        document.execCommand = vi.fn(() => {
-            copied = document.querySelector("textarea")?.value ?? "";
-            return true;
-        });
-        const btn = document.querySelector<HTMLButtonElement>(selector);
-        if (!btn) throw new Error(`no copy control at ${selector}`);
-        fireEvent.click(btn);
-        await waitFor(() => expect(document.execCommand).toHaveBeenCalledWith("copy"));
-        return copied;
-    }
-    // The source section's GET starts once the catalog rendered the enabled branch — wait for its answer to reach the row.
-    const openSource = async (effective: string) => {
-        await openTab("Maintenance");
-        await waitFor(() => expect(publicLinkLine()).toContain(effective));
-    };
-
-    it("a stored https source: the public link line shows it and its copy control carries exactly that URL — no credential, no query", async () => {
-        const stored = "https://vpn.example.com/downloads/";
-        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": { publicUrl: stored, effectiveBaseUrl: stored, pinned: false } });
-        await openSource(stored);
-
-        expect(publicLinkLine()).toContain(stored);
-        const copied = await copyCarried("#dl-public-link-copy");
-        expect(copied).toBe(stored);
-        expect(copied).not.toMatch(/[?#]/); // nothing rides the public sharing surface
-        expect(copied).not.toContain("@");
-    });
-
-    it("nothing stored: the copy control carries the announced mesh default, not some other address", async () => {
-        await renderAuthed({ "/api/downloads": downloadsOn });
-        await openSource(DL_DEFAULT_BASE);
-
-        expect(publicLinkLine()).toContain(DL_DEFAULT_BASE);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(DL_DEFAULT_BASE);
-    });
-
-    it("pinned by the server option: the copy control carries the pin, not the overridden stored value", async () => {
-        const pin = "https://pinned.example.com/downloads/";
-        await renderAuthed({
-            "/api/downloads": downloadsOn,
-            "/api/downloads/source": { publicUrl: "https://stored.example.com/downloads/", effectiveBaseUrl: pin, pinned: true },
-        });
-        await openSource(pin);
-
-        expect(publicLinkLine()).toContain(pin);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(pin);
-    });
-
-    // Plan #114 — the dedupe pinned to the DEMO fixture variants (demo/fixtures.ts — what demo/plugin.ts answers for
-    // GET /api/downloads/source): whatever the answer, exactly one control copies the effective URL, and the update-source
-    // section renders no copy control of its own.
-    async function onlyShareRowCopies(variant: DownloadsSource, effective: string): Promise<void> {
-        await renderAuthed({ "/api/downloads": downloadsOn, "/api/downloads/source": variant });
-        await openSource(effective);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(effective);
-        expect(document.querySelector("#dl-source-effective, #dl-source-effective-copy")).toBeNull();
-        expect(document.querySelectorAll("#dl-source button[title]")).toHaveLength(0); // copy controls are the section's only titled buttons
-    }
-
-    // The announced variant stores nothing, so the effective root is the mesh default — which fakeServer, mirroring the
-    // server's precedence, answers with its own example mesh root (DL_DEFAULT_BASE): same fact as the fixture's
-    // 10.77.0.1:8787 root, different example address.
-    it("announced demo fixture variant: the share row alone copies the effective URL", async () => {
-        await onlyShareRowCopies(downloadsSourceDemo, DL_DEFAULT_BASE);
-    });
-
-    it("pinned demo fixture variant: the share row alone copies the pin", async () => {
-        await onlyShareRowCopies(downloadsSourcePinnedDemo, downloadsSourcePinnedDemo.effectiveBaseUrl ?? "no pin seeded");
-    });
-
-    it("a 503 on the source endpoint leaves the link copyable — it carries this page's own /downloads/ address", async () => {
-        const { fetchMock } = await renderAuthed({ "/api/downloads": downloadsOn });
-        // The source route answers like a server whose download endpoint is off (503 + {error}); everything else stays fakeServer.
-        vi.stubGlobal(
-            "fetch",
-            vi.fn(async (path: string | URL, init?: RequestInit): Promise<unknown> => {
-                if (String(path) === "/api/downloads/source")
-                    return { status: 503, ok: false, statusText: "Service Unavailable", json: async () => ({ error: "the download endpoint is off" }) };
-                return fetchMock(path, init);
-            }),
-        );
-        await openTab("Maintenance");
-        await waitFor(() => expect(document.querySelector("#dl-source-error")?.textContent).toContain("the download endpoint is off"));
-
-        const fallback = `${window.location.origin}/downloads/`;
-        expect(publicLinkLine()).toContain(fallback);
-        expect(await copyCarried("#dl-public-link-copy")).toBe(fallback);
-    });
-});
-
 /** Routes DELETE /api/downloads/* through a test-held promise (everything else keeps fakeServer), counting calls + catalog GETs. */
 function armDeleteInterceptor(fetchMock: ReturnType<typeof vi.fn>): { deletes: string[]; pending: ((res: unknown) => void)[]; gets(): number } {
     const deletes: string[] = [];
@@ -624,7 +514,7 @@ describe("downloads page — copy dedupe (plan #103)", () => {
         await openTab("Maintenance");
 
         const body = document.body.textContent!;
-        expect(body).toContain("Published client artifacts from /var/lib/idnet/downloads"); // the intro keeps the path
+        expect(body).toContain("client artifacts from /var/lib/idnet/downloads"); // the panel subtitle keeps the path
         expect(body.match(/\/var\/lib\/idnet\/downloads/g)!.length).toBe(1); // the empty state no longer repeats it
 
         const paragraph = document.querySelectorAll("#dl-source p")[0]; // #114 removed the "clients get:" line — the explanation is now the section's first paragraph

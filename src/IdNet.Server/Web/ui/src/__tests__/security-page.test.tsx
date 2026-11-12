@@ -164,7 +164,10 @@ describe("security page", () => {
         await settle();
 
         expect(posts(fetchMock, "/api/security/totp/setup")).toEqual([{}, {}]); // re-minted over the pending secret…
-        expect(toCanvasMock.mock.calls.length).toBe(drawsAfterEnable + 1); // …and the new setup redrew the QR…
+        // the fake server re-mints the identical secret, so the URI is unchanged and the primitive keeps its canvas;
+        // a changed URI is what redraws it (the QrCode effect keys on the value).
+        expect(toCanvasMock.mock.calls.length).toBe(drawsAfterEnable);
+        expect(document.querySelector("#security-qr")?.tagName).toBe("CANVAS");
         expect(text("#security-secret")).toBe(SECURITY_SECRET); // …from the (here identical) freshly minted secret
         expect(text("#security-error")).toBe(""); // …with the failed-confirm error gone
         expect(document.querySelector("#security-setup")).not.toBeNull(); // still in the panel — no trip back to Enable

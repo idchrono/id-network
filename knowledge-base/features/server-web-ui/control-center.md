@@ -1,0 +1,116 @@
+---
+type: Feature
+title: Server web UI Control Center
+description: 'The server admin SPA and the two public pages after #155: every surface composed from @idnet/ui primitives, no page stylesheet, and a demo mode that reproduces the approved mock state by state.'
+tags: [server, web-ui, react, storybook, design-system]
+status: stable
+generated: { by: agent/deepseek-flash, at: 2026-11-12T20:15:00+05:00 }
+sources:
+  - id: plan-155
+    resource: https://github.com/idchrono/id-network/issues/155
+    title: 'Server web UI: Control Center visual rebuild of the admin SPA and public pages'
+  - id: shell
+    resource: src/IdNet.Server/Web/ui/src/App.tsx
+    title: App shell — kit AppHeader/NavBar/gate, the four tabs inside PageShell
+  - id: overview
+    resource: src/IdNet.Server/Web/ui/src/components/OverviewPage.tsx
+    title: Overview — page head, four-fact summary strip, host/mesh/devices/traffic panels
+  - id: access
+    resource: src/IdNet.Server/Web/ui/src/components/AccessPage.tsx
+    title: Access — live state strip, 2FA panel (QR primitive), proxies panel
+  - id: maintenance
+    resource: src/IdNet.Server/Web/ui/src/components/MaintenancePage.tsx
+    title: Maintenance — release/archive strip, downloads and backups panels
+  - id: demo
+    resource: src/IdNet.Server/Web/ui/demo/plugin.ts
+    title: dev-only fixture backend — /api/* + the public /join and /downloads routes, IDNET_UI_DEMO_* state switches
+  - id: kit
+    resource: packages/ui/src/index.ts
+    title: '@idnet/ui — PageShell, PageHeader, Panel, SummaryStrip/SummaryTile, QrCode, LinkButton, CheckList, Table'
+  - id: guard
+    resource: src/IdNet.Server/Web/ui/src/__tests__/page-style-guard.test.ts
+    title: the guard that keeps page stylesheets out
+---
+
+# Purpose
+
+[#155](https://github.com/idchrono/id-network/issues/155) applied the client SPA's #146 methodology to the server: the
+approved Control Center mockup first, then every surface rebuilt from `@idnet/ui` primitives. The rules are the
+project's: interfaces consist of primitives (each with a Storybook story), a primitive that does not match is
+rewritten rather than wrapped, and styles come from primitives and nowhere else — the server's page stylesheet
+(`src/IdNet.Server/Web/ui/src/style.css`) is **deleted**, and the two public entries carry no `<style>`.
+
+Behavior, API, wire shapes, routes and the four-tab IA are unchanged: this was a composition change.
+
+# Interface
+
+## Shell and page rhythm
+
+`App.tsx` keeps the shared kit shell — `AppHeader` (product, live indicator, version, logout), `NavBar` (Overview ·
+Logs · Access · Maintenance) and `TokenGate` — and renders each tab inside `PageShell`, which owns the page column
+(1360 px wide, 820 narrow, 480 card), the padding and the vertical rhythm. No page carries its own width or gap.
+
+## The four admin tabs
+
+| Tab | Composition |
+|---|---|
+| Overview | `PageHeader` → `SummaryStrip` of four `SummaryTile`s (devices · exit node · uptime · traffic this month) → host `Panel` (range chips + freshness line in its head, `StatTile`/`Sparkline` grid) → mesh `Panel` (address + copy) → devices `Panel` (search, an online-first `Switch` and `+ add device` in its head; `Table` body) → device-traffic `Panel` (`Table` with a totals `tfoot`) |
+| Logs | `PageHeader` → one full-width `Panel` holding the kit `LogConsole` with `compactTime`, `showCount` and `toolbarActions={<LogManagement mode="toolbar">}` (one toolbar row: search, level chips, line count, a `Switch` for follow, download, `.gz`, clean 7 d) → a second `Panel` with the log-level control (`GET/PUT /api/logs/level`) outside that row |
+| Access | `PageHeader` → `SummaryStrip` of live states (2FA · SOCKS5 · HTTP · credential; the children report their loaded state up) → the 2FA `Panel` (QR enrolment and setup blocks as `Panel inset`, the QR drawn by `QrCode`) → the proxies `Panel` (status lines, connection strings, form with `Switch` run toggles, the allowed-devices `CheckList` grid; once-shown credentials as `Panel inset`) |
+| Maintenance | `PageHeader` → `SummaryStrip` (releases · latest · archives · download endpoint) → downloads `Panel` (upload, versions table, staging leftovers, update source — the separate public-link row was removed by request after the mock approval) → backups `Panel` (a scheduled-backups `Switch` + config rows, create, archives table) |
+
+## Public pages
+
+- `/join/{token}` — `PageShell width="card" layout="center"` + `Panel` + `Stack`; the app deep link is the `LinkButton`
+  primitive (a real `<a>`), the other actions are `Button`/`CopyButton`; the three states (live, expired, unknown) share
+  the same card.
+- `/downloads/` — `PageShell width="narrow"` + `PageHeader` + one `Panel` per release (artifact `Table`, `ShaCell`) and a
+  `Disclosure` for the older versions; empty and unreachable states use `EmptyState`/a retry `Button`.
+- Both entries import only the kit stylesheets (`themes.css`, `ui.css`, `responsive.css`); Vite's single-file plugin
+  inlines them, so each page stays one self-contained file.
+
+## Demo mode
+
+`npm run dev:demo --workspace @idnet/server-ui` starts Vite with `IDNET_UI_DEMO=1`; `demo/plugin.ts` answers `/api/*`
+from `demo/fixtures.ts` and serves the public routes too (`/join/{token}` + `/status`, `/downloads/` and
+`/downloads/manifest.json`). Sign in with the token `demo` (the server SPA has no `?token=` boot path; the capture
+script seeds `localStorage`). Fixtures are deterministic (fixed seed, timestamps relative to start) and the mock's state
+matrix is switchable:
+
+```bash
+IDNET_UI_DEMO_DEVICES=none      # no device has joined yet
+IDNET_UI_DEMO_SECURITY=pending  # unconfirmed 2FA setup (QR); =on enables it
+IDNET_UI_DEMO_PROXY=off|socks   # proxies stopped / SOCKS5 only (default both)
+IDNET_UI_DEMO_LOGS=none         # empty log file
+IDNET_UI_DEMO_RELEASES=none     # nothing published (admin + public downloads)
+IDNET_UI_DEMO_BACKUPS=none      # no archive
+IDNET_UI_DEMO_PINNED=1          # the pinned update source
+```
+
+`demo/` is in the workspace tsconfig, so fixtures are type-checked against `src/types.ts`; `demo-fixtures.test.ts`
+asserts the wire shapes, determinism and every switch. The demo is dev-only (`apply: "serve"`, never in `npm run build`
+or `npm test`).
+
+## Verification
+
+- `scripts/ui-visual-check-server.mjs` captures the four tabs, the gate, the three join states and the public downloads
+  page at 1440 and 390 from the demo; the captures and mock-vs-implementation sheets live in
+  `docs/design/155-server-control-center/`.
+- `page-style-guard.test.ts` fails if `style.css` returns, if the entry imports a non-kit stylesheet, if a public entry
+  gains `<style>`, if a page imports its own CSS, or if a retired legacy class appears in a `className`.
+- `Server/Composites` in Storybook renders the seven surfaces from the same fixtures (`storybook/demoApi.ts`).
+
+# Dependencies
+
+- Kit primitives and styles: `packages/ui` (`ui.css` zones, `responsive.css` compact/medium/touch zones) — the only home
+  of interface styles.
+- Shared shell: `AppHeader`, `NavBar`, `TokenGate` (used by both SPAs, unchanged by #155).
+- Server endpoints: the existing `/api/*` contract, unchanged; the demo mirrors it.
+
+# Deviations from the mock
+
+- The devices table carries four row actions (details · traffic · rename · revoke), one more than the mock drew; the page
+  column is 1360 px so they fit.
+- `revoked (n)` stays the audit disclosure under the table (`#clients-revoked`).
+- The Logs toolbar row lives inside `LogConsole` (the client's composition), not in a `Panel` head.
+- The shared shell (header, tabs, change-token) is out of scope, as in #146.
