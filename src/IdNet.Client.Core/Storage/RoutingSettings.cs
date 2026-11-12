@@ -14,8 +14,7 @@ namespace IdNet.Client.Storage;
 /// configured locally. Persisted as one JSON object at <c>~/.config/idnet/routing.json</c>, next to profiles.json: the
 /// LAN-bypass subnets (CIDRs that must stay on the physical interface even in full-tunnel mode — LAN, printer, NAS…),
 /// the machine-wide DNS egress choice (<see cref="DnsMode"/> + <see cref="DnsProviders"/>, plan dns-two-mode-unification widened by dns-doh-failover-cache and renamed by dns-forwarding #135 —
-/// one for every profile, applied at connect time), the route mode (<see cref="RouteMode"/>, plan route-mode-selector —
-/// full/mesh since plan full-tunnel-app-domain-rules, applied at connect time; <see cref="MeshOnly"/> is derived from it) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
+/// one for every profile, applied at connect time) and the per-domain exit-node routing block (<see cref="ExitRules"/> +
 /// <see cref="DefaultExitNodeId"/>, plan exit-node-domain-rules; the app assignments <see cref="AppGroups"/> ride in it since plan
 /// traffic-rules-app-groups). Hot-reloaded through a FileSystemWatcher when edited
 /// externally (the CLI's <c>exit-rules</c> command, a hand edit) — the shared compiled <see cref="Policy"/> is swapped
@@ -34,8 +33,6 @@ public sealed class RoutingSettings : IDisposable
     private List<ExitNodeRule> _exitRules;
     private List<string> _domainGroupsOff; // plan static-exit-node-groups: gateways whose DOMAIN rules are switched off (["&lt;nodeId&gt;", "local", …]); a rule whose gateway is listed here stays stored but never compiles into the policy
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
-    private RouteMode? _routeMode; // plan route-mode-selector: the mode as stored in the file — null = no key (full, which is written as no key). A present but unknown value loads as Mesh
-    private string? _warnedRouteMode; // plan full-tunnel-app-domain-rules: the unknown stored value already warned about — one warning per distinct value, not one per watcher event
     private List<AppGroup> _appGroups; // plan static-exit-node-groups: app assignments COLLECTED PER GATEWAY (Name = Gateway, Enabled always null — the off switch lives in _appGroupsOff). Stored flat as ExitNodes.Apps ([{App, Gateway}]); empty = no app assigned.
     private List<string> _appGroupsOff; // plan static-exit-node-groups: gateways whose APP assignments are switched off; may carry "" (the follow-the-target bucket)
     private bool? _appRulesEnabled;    // plan traffic-rules-switches: the App rules section switch — null = on (missing key), false = off; only false lands in the file
@@ -68,7 +65,7 @@ public sealed class RoutingSettings : IDisposable
         }
 
         MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
-        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _routeMode, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path, WarnUnknownRouteMode); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         StartWatcher();
     }
@@ -187,93 +184,6 @@ public sealed class RoutingSettings : IDisposable
         return null;
     }
 
-    /// <summary>Whether connecting joins the mesh only (plan mesh-only-mode) — <see cref="RouteMode"/> is <see cref="RouteMode.Mesh"/>:
-    /// reach peers by their overlay IPs only — no default route, no carve-in routes, no system DNS redirection; everything else on
-    /// the host stays untouched. One machine-wide choice for every profile, applied at CONNECT time only — hot-reloaded into memory
-    /// when the file is edited externally, but a live session keeps the mode it connected with (no mid-session hot-swap, same rule
-    /// as <see cref="DnsMode"/>).</summary>
-    public bool MeshOnly => RouteMode == RouteMode.Mesh;
-
-    /// <summary>The route mode for the next connect (plan route-mode-selector): the stored <c>RouteMode</c> key; a missing key reads
-    /// as <see cref="RouteMode.Full"/>. A present but unknown value reads as <see cref="RouteMode.Mesh"/> with one warning, and the
-    /// next save rewrites it canonically. Connect-time only, like <see cref="MeshOnly"/>.</summary>
-    public RouteMode RouteMode { get { lock (_gate) { return RouteModeLocked(); } } }
-
-    /// <summary>Sets the route mode and persists it. Switching never clears what full tunnel applies — the app list, rules, groups
-    /// and the default exit-node all stay stored. No policy re-apply: the value shapes the next connect only.
-    /// Returns an error message for an undefined value, or null when persisted.</summary>
-    public string? SetRouteMode(RouteMode mode)
-    {
-        if (!Enum.IsDefined(mode))
-        {
-            return $"unknown route mode '{(int)mode}' — use {RouteModes.Names}";
-        }
-
-        lock (_gate)
-        {
-            _routeMode = mode;
-            PersistLocked();
-        }
-        return null;
-    }
-
-    /// <summary>The by-name form for the API/CLI: <c>full | mesh</c> (trimmed, case-insensitive); anything else is rejected with
-    /// <see cref="UnknownRouteModeError"/> before anything is written. Returns an error message, or null when persisted.</summary>
-    public string? SetRouteMode(string? mode) =>
-        RouteModes.Parse(mode) is { } parsed ? SetRouteMode(parsed) : UnknownRouteModeError(mode);
-
-    /// <summary>The rejection text for an unknown route-mode name — shared with the web API.</summary>
-    public static string UnknownRouteModeError(string? mode) => $"unknown route mode '{mode?.Trim()}' — use {RouteModes.Names}";
-
-    private RouteMode RouteModeLocked() => _routeMode ?? RouteMode.Full;
-
-    /// <summary>The file projection of the mode, run by every save: full is written as NO key, mesh as <c>"mesh"</c>. A loaded
-    /// unknown value (already read as mesh) is thereby rewritten canonically. Memory mirrors the file.</summary>
-    private string? RouteModeForFileLocked()
-    {
-        var mesh = RouteModeLocked() == RouteMode.Mesh;
-        _routeMode = mesh ? RouteMode.Mesh : null;
-        return mesh ? RouteModes.Mesh : null;
-    }
-
-    /// <summary>The one warning for a stored route mode this build does not know — logged once per distinct value (the constructor
-    /// and every watcher reload report here; a valid or absent value, reported as null, re-arms it).</summary>
-    private void WarnUnknownRouteMode(string? raw)
-    {
-        lock (_gate)
-        {
-            if (raw is null)
-            {
-                _warnedRouteMode = null;
-                return;
-            }
-
-            if (raw == _warnedRouteMode)
-            {
-                return;
-            }
-
-            _warnedRouteMode = raw;
-        }
-
-        AppLog.Warn($"routing.json: unknown route mode '{raw}' — reading it as mesh only; pick Full tunnel to route internet traffic");
-    }
-
-    /// <summary>The stored <c>RouteMode</c> key as loaded: absent → null (full); a known name → that mode; anything else present →
-    /// <see cref="RouteMode.Mesh"/>, reported through <paramref name="onUnknown"/> (which gets null for a valid or absent value).</summary>
-    private static RouteMode? ReadRouteMode(string? raw, Action<string?>? onUnknown)
-    {
-        if (raw is null)
-        {
-            onUnknown?.Invoke(null);
-            return null;
-        }
-
-        var parsed = RouteModes.Parse(raw);
-        onUnknown?.Invoke(parsed is null ? raw.Trim() : null);
-        return parsed ?? RouteMode.Mesh;
-    }
-
     /// <summary>The data-plane transport for the next connect (plan tcp-data-transport): <see cref="DataTransport.Udp"/>
     /// (every frame as a UDP datagram to the server relay) or <see cref="DataTransport.Tcp"/> (every frame over one TCP
     /// data-link to the coordination server). One machine-wide choice, applied at CONNECT time only — a live session keeps
@@ -282,7 +192,7 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Sets the transport (<c>udp</c> | <c>tcp</c>, case-insensitive) and persists it. Only an explicit tcp lands in
     /// the file — udp removes the key, so a machine that never switches keeps the exact old file shape. No policy re-apply:
-    /// the value shapes the next connect only (like <see cref="SetRouteMode(RouteMode)"/>). Returns an error message, or null when persisted.</summary>
+    /// the value shapes the next connect only. Returns an error message, or null when persisted.</summary>
     public string? SetTransport(string? transport)
     {
         if (ParseTransport(transport) is not { } parsed)
@@ -326,7 +236,7 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The apps that use the tunnel (plan traffic-rules-app-groups): the members of every gateway whose is not
     /// <c>local</c> — a node or not chosen — in gateway order: the per-app tunnel allowlist (EMPTY means no app is selected). Android
     /// bakes it into every <c>VpnService.Builder.Establish()</c> via <c>AddAllowedApplication</c>; Linux marks these apps' cgroup
-    /// scopes. Connect-time only: like <see cref="RouteMode"/>, edits shape the NEXT connect, not the live session.</summary>
+    /// scopes. Connect-time only: edits shape the NEXT connect, not the live session.</summary>
     public IReadOnlyList<string> TunnelApps { get { lock (_gate) { return TunnelAppsOf(_appGroups); } } }
 
     /// <summary>The apps of the "this device" gateway (plan traffic-rules-app-groups, gateway <c>local</c>): they leave outside the tunnel.</summary>
@@ -378,7 +288,7 @@ public sealed class RoutingSettings : IDisposable
     /// gateway is not listed in <see cref="DomainGroupsOff"/> (plan static-exit-node-groups — the section switch of a static per-gateway
     /// group). The observation wish is "≥1 APPLIED rule OR observe flag" — so a bare observe-on with zero applied rules still turns on the
     /// plumbing while expressing NO routing opinion at all. Called with <c>_gate</c> held from every mutation and reload.
-    /// Plan route-mode-selector: the policy is ALWAYS built; the Engine decides per session (only a domain-routing session applies it).
+    /// The policy is ALWAYS built; the Engine decides per session (only a rule-applying session applies it — an exit-node one ignores it).
     /// Plan traffic-rules-switches: the Domain rules switch (<see cref="DomainRulesEnabled"/>) does gate it — off applies no rule at
     /// all (so the observation wish comes from <see cref="ObserveDns"/> alone) while the <c>Default</c> stays; an off gateway's rules
     /// are skipped by <see cref="AppliedRules"/>.</summary>
@@ -408,8 +318,6 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
-        // Route mode (plan route-mode-selector): a wire name; omitted for full.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RouteMode = null,
         // Section switches (plan traffic-rules-switches): written only when off (false) — on is NO key, so every pre-feature and
         // all-on file keeps its exact shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AppRulesEnabled = null,
@@ -585,7 +493,7 @@ public sealed class RoutingSettings : IDisposable
 
             _exitRules.Insert(at, rule);
             PersistLocked();
-            ApplyPolicyLocked(); // plan route-mode-selector: always compiled — the session's route mode decides whether it applies
+            ApplyPolicyLocked(); // always compiled — every rule-applying (non-exit-node) session applies it
         }
         return null;
     }
@@ -624,7 +532,7 @@ public sealed class RoutingSettings : IDisposable
                 added++;
             }
             var skipped = clean.Count - added;
-            if (added > 0) { PersistLocked(); ApplyPolicyLocked(); } // plan route-mode-selector: always compiled — the session's route mode decides whether it applies
+            if (added > 0) { PersistLocked(); ApplyPolicyLocked(); } // always compiled — every rule-applying (non-exit-node) session applies it
             return new(null, added, skipped);
         }
     }
@@ -689,7 +597,7 @@ public sealed class RoutingSettings : IDisposable
         lock (_gate)
         {
             MigrateLegacy(_path); // a hand edit can re-land the retired names — the migration rewrites them the same one-time way
-            var fresh = TryLoadAll(_path, WarnUnknownRouteMode);
+            var fresh = TryLoadAll(_path);
             if (fresh is null)
             {
                 return; // corrupt/partial — keep what we have
@@ -702,7 +610,6 @@ public sealed class RoutingSettings : IDisposable
             _dnsProviders = fresh.Value.Providers;
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
             _appGroups = fresh.Value.AppGroups;     // a hand edit that drops ExitNodes.Apps clears the app assignments (no app assigned)
-            _routeMode = fresh.Value.RouteMode;     // a hand edit that drops the key resets to full at the next connect; a garbled one reads as mesh (warned once)
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
             _domainGroupsOff = fresh.Value.DomainGroupsOff; // a hand edit / CLI write that drops the key turns every domain section back on — same last-good-state rule as rules themselves
@@ -769,11 +676,11 @@ public sealed class RoutingSettings : IDisposable
     /// normalized here: an unknown mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never
     /// reaches connect. App assignments (<see cref="ReadApps"/>): <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>, none when absent.
     /// The switches (plan traffic-rules-switches) load normalized: a section key reads as off only when it is <c>false</c>.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, List<AppGroup> AppGroups, List<string> AppGroupsOff, RouteMode? RouteMode, bool? AppRulesEnabled, bool? DomainRulesEnabled)? TryLoadAll(string path, Action<string?>? onUnknownRouteMode = null)
+    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, null);
+            return ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null);
         }
 
         try
@@ -796,9 +703,6 @@ public sealed class RoutingSettings : IDisposable
                 // App assignments (plan static-exit-node-groups): ExitNodes.Apps is the truth, AppGroupsOff the per-gateway switch; absent = none.
                 ReadApps(shape?.ExitNodes?.Apps),
                 ReadOffList(shape?.ExitNodes?.AppGroupsOff),
-                // Route mode: parsed tolerantly (trimmed, case-insensitive); absent = full; an unknown value reads as mesh,
-                // rewritten canonically on the next save.
-                ReadRouteMode(shape?.RouteMode, onUnknownRouteMode),
                 // Section switches (plan traffic-rules-switches): only an explicit false is off; true is normalized to "no key".
                 StoredEnabled(shape?.AppRulesEnabled),
                 StoredEnabled(shape?.DomainRulesEnabled));
@@ -807,7 +711,7 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start.</summary>
-    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, List<AppGroup>, List<string>, RouteMode?, bool?, bool?) LoadAll(string path, Action<string?>? onUnknownRouteMode = null) => TryLoadAll(path, onUnknownRouteMode) ?? ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, null);
+    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, List<AppGroup>, List<string>, bool?, bool?) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null);
 
     /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
     /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>
@@ -878,8 +782,7 @@ public sealed class RoutingSettings : IDisposable
             FileShape shape;
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
-                var routeMode = RouteModeForFileLocked();
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, routeMode,
+                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport,
                     _appRulesEnabled, _domainRulesEnabled);
             }
 

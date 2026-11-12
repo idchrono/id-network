@@ -15,8 +15,7 @@ public sealed record StatsSessionLive(
     string Profile, string Host, string? Network, bool FullTunnel,
     DateTime StartedUtc, double UptimeSec,
     long TxBytes, long RxBytes, long TxPackets, long RxPackets,
-    long UdpTxBytes, long UdpRxBytes, StatsDrops Drops,
-    bool MeshOnly = false); // plan mesh-only-mode: the session's effective mode — appended optional, so the wire shape only grows; FullTunnel keeps its historical "not an exit node" meaning and persisted StatsSessionRecord rows stay untouched
+    long UdpTxBytes, long UdpRxBytes, StatsDrops Drops); // FullTunnel keeps its historical "not an exit node" meaning; persisted StatsSessionRecord rows stay untouched
 
 /// <summary>A finished session — what the stats history shows (and what survives restarts on disk).</summary>
 public sealed record StatsSessionRecord(
@@ -331,8 +330,7 @@ public sealed class StatsStore : IDisposable
                     cur.TunRxPackets - _sessionBase.TunRxPackets,
                     cur.UdpTxBytes - _sessionBase.UdpTxBytes,
                     cur.UdpRxBytes - _sessionBase.UdpRxBytes,
-                    DropsLocked(cur),
-                    s.MeshOnly); // plan mesh-only-mode: the live frame reports the session's effective mode (Engine.SessionInfo), not the current checkbox — a mid-session flip never rewrites it
+                    DropsLocked(cur));
             }
             var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
             var ping = _ping?.Invoke(); // the control-link heartbeat RTT (plan client-web-ui-server-ping; null while idle/before the first pong)

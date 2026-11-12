@@ -20,7 +20,7 @@ afterEach(() => {
 });
 
 const PLATFORM = { name: "Linux", apps: true, localExit: true };
-const connected = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }], routeMode: "full" };
+const connected = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
 const routing = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
 
 async function boot(overrides: Record<string, unknown> = {}) {
@@ -31,26 +31,16 @@ async function boot(overrides: Record<string, unknown> = {}) {
 }
 
 describe("connection settings (plan #146)", () => {
-  it("Routing mode and Transport are segmented rows with their ApplyBadges", async () => {
+  it("Transport is a segmented row with its ApplyBadge", async () => {
     const c = await boot();
     const card = c.querySelector("#settings-card")!;
     expect(card).not.toBeNull();
-    for (const [id, text] of [["route-mode", "Routing mode"], ["transport-select", "Transport"]] as const) {
-      const control = c.querySelector(`#${id}`)!;
-      expect(control.classList.contains("segmented")).toBe(true);
-      expect(control.parentElement?.classList.contains("setting-control")).toBe(true);
-      expect(control.parentElement?.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
-      expect(card.textContent).toContain(text);
-    }
-    expect(c.querySelectorAll("#settings-card .setting")).toHaveLength(3);
-  });
-
-  it("the mode words live in the setting description", async () => {
-    const c = await boot();
-    const desc = c.querySelector("#route-mode-desc");
-    expect(desc).not.toBeNull();
-    expect(desc!.classList.contains("setting-desc")).toBe(true);
-    expect(desc!.closest("#settings-card")).not.toBeNull();
+    const control = c.querySelector("#transport-select")!;
+    expect(control.classList.contains("segmented")).toBe(true);
+    expect(control.parentElement?.classList.contains("setting-control")).toBe(true);
+    expect(control.parentElement?.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
+    expect(card.textContent).toContain("Transport");
+    expect(c.querySelectorAll("#settings-card .setting")).toHaveLength(2);
   });
 });
 

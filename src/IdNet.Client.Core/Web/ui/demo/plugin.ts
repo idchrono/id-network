@@ -20,7 +20,7 @@
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
-import type { AccessRule, PlatformInfo, PortForward, Profile, RouteMode, WireAppAssignment, WireExitRule } from "../src/types";
+import type { AccessRule, PlatformInfo, PortForward, Profile, WireAppAssignment, WireExitRule } from "../src/types";
 
 type Req = Connect.IncomingMessage;
 type Res = Parameters<Connect.NextHandleFunction>[1];
@@ -179,7 +179,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "POST /api/connect":
     case "POST /api/disconnect":
       if (res === "connect" && s.profiles.length === 0) return [400, { error: "no profile — import a config first" }]; // TunnelApi's answer
-      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle", routeMode: res === "connect" ? ((s.routing.routeMode as RouteMode | undefined) ?? "full") : null }; // the live mode: what was stored at connect, none while idle
+      s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
       broadcastState();
       return [200, {}];
     case "POST /api/gateway/:id": // /api/gateway/select
@@ -266,7 +266,7 @@ export default function demoPlugin(): Plugin {
     // the zero-profiles empty state: nothing imported yet, so nothing to be connected with either
     s.profiles = [];
     s.activeId = null;
-    s.st = { ...s.st, state: "idle", status: "idle", routeMode: null, overlayIp: null, activeGateway: null };
+    s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null };
   }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

@@ -9,7 +9,7 @@
 // are disabled at its edges; a gateway's own switch moves it between domainOff and the on set (its rules stay, dimmed).
 // The uid never reaches the server.
 // Plan traffic-rules-app-groups: the editor is the Traffic rules sub-tab's "Domain rules" section — save / discard live on that
-// sub-tab's ONE bar (#save-traffic-rules, enabled only while something is dirty and the mode is not Mesh only).
+// sub-tab's ONE bar (#save-traffic-rules, enabled only while something is dirty).
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -21,12 +21,10 @@ const STATE = {
   status: "connected",
   peers: [],
   appVersion: "1.0",
-  routeMode: "full",
   gateways: [{ nodeId: "gw-a", name: "exit-a" }, { nodeId: "gw-b", name: "exit-b" }],
 };
 const ROUTING = {
   localSubnets: [],
-  routeMode: "full", // plan full-tunnel-app-domain-rules: the editor acts in Full tunnel
   exitNodes: {
     default: "",
     rules: [
@@ -78,12 +76,12 @@ const puts = () =>
     .map(([, init]) => JSON.parse(String(init!.body)));
 
 describe("exit-rules editor", () => {
-  // plan full-tunnel-app-domain-rules: the rules apply in Full tunnel — so the editor is live there and inert (with the mesh-only hint) in Mesh only
+  // the controls are live on a capable host and inert (with the page-level banner) on one without per-destination routing
   it.each([
-    ["full", false],
-    ["mesh", true],
-  ] as const)("%s: the editor's controls are disabled = %s", async (mode, off) => {
-    fetchMock = stubServer({ "/api/state": STATE, "/api/routing": { ...ROUTING, routeMode: mode } });
+    ["capable host", undefined, false],
+    ["host without per-destination routing", { name: "Android", apps: true, localExit: false }, true],
+  ] as const)("%s: the editor's controls are disabled = %s", async (_name, platform, off) => {
+    fetchMock = stubServer({ "/api/state": platform ? { ...STATE, platform } : STATE, "/api/routing": ROUTING });
     const { c, patterns, toggle, addBtn, deletes, sw, save } = await openRouting();
     expect(c.querySelector("#new-group")).toBeNull(); // the group entity is gone — nothing to create…
     expect(c.querySelector("#add-rule")).toBeNull(); // …no global add either: every "+ add rule" belongs to a section
@@ -97,7 +95,9 @@ describe("exit-rules editor", () => {
     expect(deletes().every((b) => b.disabled === off)).toBe(true);
     // plan #74: the hint left the section — the one page-level #routing-inert banner carries it now
     expect(c.querySelector("#exit-rules-inert")).toBeNull();
-    expect(c.querySelector("#routing-inert")?.textContent ?? null).toBe(off ? "mesh only — internet, DNS and exit routing are untouched" : null);
+    const banner = c.querySelector("#routing-inert")?.textContent ?? null;
+    if (off) expect(banner).toContain("domain rules are not available on Android");
+    else expect(banner).toBeNull();
   });
 
   // plan static-exit-node-groups: the section list is DERIVED — advertised gateways in st.gateways order, then "this device",
@@ -161,7 +161,7 @@ describe("exit-rules editor", () => {
     expect(c.querySelectorAll("#exit-default")).toHaveLength(1); // still there — once, above the sections
   });
 
-  it("save / discard live on the Traffic rules bar: enabled by an edit, never in Mesh only; discard stays available there", async () => {
+  it("save / discard live on the Traffic rules bar: enabled by an edit; discard stays available", async () => {
     const { c, patterns, toggle, save } = await openRouting();
     expect(save().closest("#traffic-rules-bar")).not.toBeNull(); // the sub-tab's bar, not the Domain rules head
     expect(c.querySelector("#exit-rules")!.closest("#routing-panel-rules")!.querySelector("#traffic-rules-bar")).not.toBeNull();
@@ -171,13 +171,6 @@ describe("exit-rules editor", () => {
     expect(save().disabled).toBe(false);
     expect(save().classList.contains("dirty")).toBe(true);
     expect(c.querySelector("#discard-traffic-rules")).not.toBeNull();
-
-    // the unsaved edit survives a switch to Mesh only on the Connection page — it can no longer be saved there, only discarded
-    act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
-    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
-    await settle();
-    act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
-    expect(save().disabled).toBe(true);
     expect(c.querySelector<HTMLButtonElement>("#discard-traffic-rules")!.disabled).toBe(false);
   });
 

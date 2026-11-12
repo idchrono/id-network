@@ -10,8 +10,6 @@
     "leakGuard": false,
     "profile": "golden-live",
     "exitNode": false,
-    "meshOnly": false,
-    "routeMode": "full",
     "transport": "udp",
     "requestedTransport": "udp",
     "subnet": "100.64.0.0/16",

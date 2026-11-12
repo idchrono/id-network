@@ -52,7 +52,7 @@ public static class LinuxProbe
     public static AddrEntry? FindOverlayAddress(IEnumerable<AddrEntry> addrs)
         => addrs.FirstOrDefault(a => a.Iface.StartsWith(TunPrefix, StringComparison.Ordinal));
 
-    /// <summary>Verdict over the policy-routing rules <see cref="NetConfig"/> installs, shaped by the session's route mode
+    /// <summary>Verdict over the policy-routing rules <see cref="NetConfig"/> installs, shaped by the session's base
     /// (plan full-tunnel-app-domain-rules). Flags carry their own story because half-state matters: fwmark present but catch-all
     /// absent is the LOCAL base ("this device" target) working as designed, while table 200 wired and fwmark MISSING is the FM2
     /// self-DoS signature (everything including idnet's own control traffic enters table 200 → tunnel → gone).
@@ -143,26 +143,27 @@ public static class LinuxProbe
             && int.TryParse(value[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var mark) ? mark : null;
     }
 
-    /// <summary>Judge a parsed verdict against what the session's EFFECTIVE route mode should have installed (plan
-    /// full-tunnel-app-domain-rules): Full → the fwmark escape at prio <see cref="Rt.PrioMarked"/> is mandatory on either base; the
+    /// <summary>Judge a parsed verdict against what a full-tunnel session should have installed (plan
+    /// full-tunnel-app-domain-rules): the fwmark escape at prio <see cref="Rt.PrioMarked"/> is mandatory on either base; the
     /// prio-100 rules (catch-all on the TUN base, per-domain /32s on the LOCAL base — the "this device" target, where they may
     /// legitimately be zero yet), the app rules (tunnel apps at <see cref="Rt.PrioAppTunnel"/>, "this device" apps at
     /// <see cref="Rt.PrioDirect"/> and their advertised LANs at <see cref="Rt.PrioAppTunnel"/>, plan traffic-rules-app-groups) and the
-    /// advertised-subnet rules are reported, not required, since the probe cannot see the picked target or the app groups. Mesh →
-    /// NOTHING of ours may exist (the host's own
-    /// routing stays untouched). A null/unknown mode judges as Full. FM2 posture (table wired without the fwmark escape) fails every mode.</summary>
-    public static (bool Ok, string Detail) Assess(RuleVerdict r, string? routeMode) => routeMode switch
+    /// advertised-subnet rules are reported, not required, since the probe cannot see the picked target or the app groups.
+    /// FM2 posture (table wired without the fwmark escape) fails.</summary>
+    public static (bool Ok, string Detail) Assess(RuleVerdict r)
     {
-        "mesh" when !r.FwmarkEscapeToMain && !r.TableWired && !r.LocalAppRuleAtPrio98
-            => (true, "host policy routing untouched (mesh-only)"),
-        "mesh"
-            => (false, $"leftover idnet rules while connected mesh-only — fwmark@{Rt.PrioMarked}:{r.FwmarkEscapeToMain} tunnel@{Rt.PrioTunnel}:{r.TunnelRuleAtPrio100} app@{Rt.PrioAppTunnel}:{r.AppRuleAtPrio97 || r.LocalAppSubnetAtPrio97} local-app@{Rt.PrioDirect}:{r.LocalAppRuleAtPrio98} subnet@{Rt.PrioTunnelSubnet}:{r.TunnelSubnetAtPrio101}"),
-        _ when !r.FwmarkEscapeToMain && r.TableWired
-            => (false, $"FM2 self-loop signature: table-{Rt.Table} wired without the fwmark escape to main at prio {Rt.PrioMarked}"),
-        _ when !r.FwmarkEscapeToMain
-            => (false, $"full-tunnel routing not installed — missing fwmark escape to main at prio {Rt.PrioMarked}"),
-        _ => (true, FullDetail(r)),
-    };
+        if (!r.FwmarkEscapeToMain && r.TableWired)
+        {
+            return (false, $"FM2 self-loop signature: table-{Rt.Table} wired without the fwmark escape to main at prio {Rt.PrioMarked}");
+        }
+
+        if (!r.FwmarkEscapeToMain)
+        {
+            return (false, $"full-tunnel routing not installed — missing fwmark escape to main at prio {Rt.PrioMarked}");
+        }
+
+        return (true, FullDetail(r));
+    }
 
     /// <summary>The healthy full-tunnel sentence: which base the prio-100 slot shows, and which app rules are in place.</summary>
     private static string FullDetail(RuleVerdict r)

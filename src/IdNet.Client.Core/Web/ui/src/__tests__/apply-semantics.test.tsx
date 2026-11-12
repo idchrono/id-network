@@ -39,22 +39,10 @@ describe("pendingReconnect", () => {
     expect(reducer(down, { type: "state-frame", st: connected }).pendingReconnect).toEqual([]); // …the new session spends it
   });
 
-  it("reconnectReasons adds the derived mode mismatch and is empty unless connected", () => {
-    const none = { rules: [], apps: [], domainOff: [], appOff: [] };
-    const base = { st: { ...connected, meshOnly: false, routeMode: "full" as const }, routeMode: "full" as const, exitSaved: none, exitDefault: "", pendingReconnect: ["subnets" as const] };
+  it("reconnectReasons lists the stored reasons in a fixed order and is empty unless connected", () => {
+    const base = { st: connected, pendingReconnect: ["subnets" as const] };
     expect(reconnectReasons(base)).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, routeMode: "mesh" })).toEqual(["subnets", "mode"]); // mode switched to mesh-only mid-session
-    expect(reconnectReasons({ ...base, st: { ...connected, meshOnly: true, routeMode: "mesh" }, routeMode: "mesh" })).toEqual(["subnets"]);
-    // plan full-tunnel-app-domain-rules: Android's "this device" target with no tunnel app connects mesh-only — nothing pending…
-    const android = { ...connected, meshOnly: true, routeMode: "mesh" as const, platform: { name: "Android", apps: true, localExit: false } };
-    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local" })).toEqual(["subnets"]);
-    const savedTunnel = { ...none, apps: [asg("a1", "com.a", "gw1")] };
-    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: savedTunnel })).toEqual(["subnets", "mode"]); // …until a tunnel app is SAVED
-    // plan static-exit-node-groups: only the saved SPLIT counts — an app in the "this device" section carries nothing into the tunnel,
-    // and an off-listed gateway's section carries nothing either
-    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...none, apps: [asg("a2", "com.a", "local")] } })).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, st: android, routeMode: "full", exitDefault: "local", exitSaved: { ...savedTunnel, appOff: ["gw1"] } })).toEqual(["subnets"]);
-    expect(reconnectReasons({ ...base, st: idle, routeMode: "mesh" })).toEqual([]);
+    expect(reconnectReasons({ ...base, st: idle })).toEqual([]);
     expect(reconnectReasons({ ...base, pendingReconnect: ["transport", "dns"] })).toEqual(["dns", "transport"]); // plan tcp-data-transport: fixed order, transport last
   });
 });
@@ -174,7 +162,6 @@ describe("runReconnect", () => {
 
 const ROUTING = {
   localSubnets: [],
-  routeMode: "full", // plan full-tunnel-app-domain-rules: the rule editor below acts in Full tunnel
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }, { id: "r2", pattern: "b\\.com", gateway: "gw2" }], apps: [{ app: "firefox", gateway: "gw1" }], domainOff: [], appOff: [] },
 };
 
@@ -195,11 +182,10 @@ describe("in the app", () => {
     const h2 = (text: string) => [...c.querySelectorAll("h2")].find((h) => h.textContent?.startsWith(text));
     expect(badgesIn(c.querySelector("#page-dns"))).toEqual(["next-connect"]); // DNS page head
     expect(badgesIn(c.querySelector("#save-local-subnets")?.closest("section"))).toEqual(["next-connect"]); // Local subnets
-    expect(badgesIn(c.querySelector("#route-mode")?.parentElement)).toEqual(["next-connect"]); // Routing mode — plan #125 C1: control + badge share the rows-grid .row-cell (was the wrapping label)
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
     expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest("label"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(6); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(5); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -218,18 +204,9 @@ describe("in the app", () => {
     act(() => (c.querySelector('[data-page="diagnostics"]') as HTMLButtonElement).click()); // any other page — Logs became a Diagnostics sub-panel (plan #124)
     expect(c.querySelector("#reconnect-banner")).not.toBeNull(); // shell-level, not per page
     act(() => es.emit("state", { state: "connecting", status: "connecting", peers: [] }));
-    act(() => es.emit("state", { state: "connected", status: "connected", meshOnly: false, routeMode: "full", peers: [] }));
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [] }));
     await settle();
     expect(c.querySelector("#reconnect-banner")).toBeNull();
-  });
-
-  it("a mid-session switch to Mesh only feeds the banner; #mode-pending-note is gone", async () => {
-    const { view } = await renderAuthed();
-    const c = view.container;
-    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
-    await settle();
-    expect(c.querySelector("#mode-pending-note")).toBeNull();
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
   });
 
   it("the Transport selector reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {

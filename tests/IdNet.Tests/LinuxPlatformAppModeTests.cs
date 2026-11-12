@@ -268,41 +268,35 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     }
 
     [Fact]
-    public void Provider_Answers_Per_The_Session_Mode_And_A_Stored_Mode_Switch_Mid_Session_Never_Flips_It()
+    public void Provider_Answers_The_Live_Group_Edits_And_An_Exit_Node_Session_Has_No_App_Routes()
     {
-        // The host's provider (DesktopApp.SessionAppRoutes): the live session's mode, the stored one only while idle.
-        RouteMode? live = null;
-        var stored = RouteMode.Full; // plan full-tunnel-app-domain-rules: the list applies in full tunnel
+        // The host's provider (DesktopApp.SessionAppRoutes): the active app groups, re-read on every call —
+        // plan full-tunnel-app-domain-rules: every non-exit-node session applies the list.
+        var exitNode = false;
         IReadOnlyList<string> list = ["firefox"];
-        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => DesktopApp.SessionAppRoutes(live, false, () => stored, [new AppGroup("Apps", "", list)]);
+        ((IAppSplitTunnel)_platform).AppRoutesProvider = () => DesktopApp.SessionAppRoutes(exitNode, [new AppGroup("Apps", "", list)]);
         LinuxAppScopeWatcher? watcher = null;
         var inner = _platform.AppScopeWatcherFactory;
         _platform.AppScopeWatcherFactory = (routes, slots) => watcher = inner(routes, slots);
 
-        live = RouteMode.Full; // connect: the engine's session exists before the platform's setup runs
-        _platform.SetupFullTunnel(_routing);
+        _platform.SetupFullTunnel(_routing); // connect: the engine's session exists before the platform's setup runs
         Assert.True(_platform.AppModeActive);
-
-        stored = RouteMode.Mesh; // the user picks Mesh only mid-session (applies at the next connect)
-        watcher!.Refresh();      // the scope watcher's ≤ 5 s safety rescan re-reads the provider
         Assert.Equal(["firefox"], _platform.CurrentAppRoutes().TunnelApps.Keys);
-        Assert.Equal([Firefox], watcher.Installed); // live app mode NOT torn down
-        Assert.True(_platform.AppModeActive);
 
-        list = []; // a list edit inside the full-tunnel session still lands live
-        watcher.Refresh();
+        list = []; // an app-group edit inside the session still lands live (the watcher's ≤ 5 s rescan re-reads the provider)
+        watcher!.Refresh();
         Assert.Empty(watcher.Installed);
+        Assert.True(_platform.AppModeActive); // the mode itself holds until reconnect
 
+        list = ["firefox"]; // …and so does adding one back
+        watcher.Refresh();
+        Assert.Equal([Firefox], watcher.Installed);
+
+        exitNode = true; // the next session is an exit node (the provider is all this test drives)
         _platform.TeardownFullTunnel(_routing);
-        live = null; // idle: the stored mode answers
-        Assert.True(_platform.CurrentAppRoutes().IsEmpty);
-
-        list = ["firefox"];
-        live = RouteMode.Mesh; // the next session runs mesh only (the provider is all this test drives)…
-        stored = RouteMode.Full; // …and the user switches to Full tunnel mid-session
         _steps.Clear();
         _platform.SetupFullTunnel(_routing);
-        Assert.True(_platform.CurrentAppRoutes().IsEmpty); // a mesh-only session never turns app mode on
+        Assert.True(_platform.CurrentAppRoutes().IsEmpty); // an exit-node session never turns app mode on
         Assert.Equal([$"SetupFullTunnel {Iface} {Lan}"], _steps);
         Assert.False(_platform.AppModeActive);
     }
@@ -557,15 +551,14 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     }
 
     [Fact]
-    public void Mesh_Only_And_Exit_Node_Sessions_Say_Once_That_The_App_Groups_Are_Ignored()
+    public void Exit_Node_Sessions_Say_Once_That_The_App_Groups_Are_Ignored()
     {
         var normal = new ConnectParams("p", "h", 1, 2, [], "k", "n", null);
 
-        Assert.Contains("mesh-only", LinuxPlatform.AllowlistIgnoredMessage(normal with { MeshOnly = true }, Routes(["firefox"])));
         Assert.Contains("exit-node", LinuxPlatform.AllowlistIgnoredMessage(normal with { ExitNode = true }, Routes(["firefox"])));
-        Assert.StartsWith("app groups ignored: 2 apps in app groups", LinuxPlatform.AllowlistIgnoredMessage(normal with { MeshOnly = true }, Routes(["firefox"], ["code"])));
+        Assert.StartsWith("app groups ignored: 2 apps in app groups", LinuxPlatform.AllowlistIgnoredMessage(normal with { ExitNode = true }, Routes(["firefox"], ["code"])));
         Assert.Null(LinuxPlatform.AllowlistIgnoredMessage(normal, Routes(["firefox"])));                 // a routed session applies them instead
-        Assert.Null(LinuxPlatform.AllowlistIgnoredMessage(normal with { MeshOnly = true }, AppRoutes.Empty)); // nothing routed, nothing to say
+        Assert.Null(LinuxPlatform.AllowlistIgnoredMessage(normal with { ExitNode = true }, AppRoutes.Empty)); // nothing routed, nothing to say
     }
 
     [Fact]
@@ -573,7 +566,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     {
         _allowed.Add("firefox");
 
-        _platform.AnnounceConnect(new ConnectParams("p", "h", 1, 2, [], "k", "n", null, MeshOnly: true));
+        _platform.AnnounceConnect(new ConnectParams("p", "h", 1, 2, [], "k", "n", null));
 
         Assert.Empty(_steps);
         Assert.False(_platform.AppModeActive);

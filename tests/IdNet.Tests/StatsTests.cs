@@ -33,8 +33,8 @@ public class StatsTests : IDisposable
         long queueOverflow = 0, long authFailed = 0, long stale = 0, long accessBlocked = 0, long spoofed = 0) =>
         new(txBytes, rxBytes, txPkts, rxPkts, udpTx, udpRx, noPeer, noExit, unroutable, queueOverflow, authFailed, stale, accessBlocked, spoofed);
 
-    private static Engine.SessionInfo Session(DateTime at = default, bool meshOnly = false) =>
-        new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true, MeshOnly: meshOnly);
+    private static Engine.SessionInfo Session(DateTime at = default) =>
+        new(at == default ? DateTime.UtcNow : at, "office", "192.0.2.10", "work", FullTunnel: true);
 
     // ---- speed window ----------------------------------------------------------------------
 
@@ -128,29 +128,6 @@ public class StatsTests : IDisposable
         Assert.Equal(3, rec.RxPackets);
         Assert.Equal("error: boom", rec.EndReason);
         Assert.True(rec.UptimeSec >= 0);
-    }
-
-    // ---- live session mode (plan mesh-only-mode) --------------------------------------------------
-
-    [Fact]
-    public void Live_Session_Carries_The_Mesh_Only_Mode_From_The_Engine_Session()
-    {
-        var now = 0L;
-        using var store = new StatsStore(PathIn(_dir, "meshonly.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
-        store.SetCounterSource(() => Ts(txBytes: 100));
-        store.BeginSession(Session(meshOnly: true));
-        now = 1000; store.Tick();
-
-        var live = store.Snapshot().Session;
-        Assert.NotNull(live);
-        Assert.True(live!.MeshOnly);  // flows straight from Engine.SessionInfo into the live stats frame…
-        Assert.True(live.FullTunnel); // …while FullTunnel keeps its historical "not an exit node" meaning — mesh-only never rewrites stats semantics
-
-        using var plain = new StatsStore(PathIn(_dir, "fulltunnel.json"), tickInterval: TimeSpan.Zero, nowMs: () => now);
-        plain.SetCounterSource(() => Ts(txBytes: 100));
-        plain.BeginSession(Session());
-        now = 2000; plain.Tick();
-        Assert.False(plain.Snapshot().Session!.MeshOnly); // today's sessions keep the appended default
     }
 
     // ---- drops -------------------------------------------------------------------------------

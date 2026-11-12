@@ -6,7 +6,7 @@ import { cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true }, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }], routeMode: "full" };
+const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true }, gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] };
 const ROUTING = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
 
 async function boot(hash: string) {

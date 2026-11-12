@@ -202,21 +202,21 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         return $"app groups ON: {string.Join(" · ", parts)} — only their new connections follow their group";
     }
 
-    /// <summary>The one info line for a session shape that never routes by app (mesh-only, exit node) while app groups route apps;
+    /// <summary>The one info line for a session shape that never routes by app (exit node) while app groups route apps;
     /// null when there is nothing to say.</summary>
     internal static string? AllowlistIgnoredMessage(ConnectParams p, AppRoutes routes)
     {
         var (tunnel, local) = RoutedApps(routes);
         var count = tunnel.Count + local.Count;
-        if (count == 0 || (!p.MeshOnly && !p.ExitNode))
+        if (count == 0 || !p.ExitNode)
         {
             return null;
         }
 
-        return $"app groups ignored: {Apps(count)} in app groups, but a {(p.MeshOnly ? "mesh-only" : "exit-node")} session never routes this host's own internet traffic by app";
+        return $"app groups ignored: {Apps(count)} in app groups, but an exit-node session never routes this host's own internet traffic by app";
     }
 
-    /// <summary>MeshOnly / exit-node sessions never reach the setup paths, so the app groups cannot apply there — say so once per
+    /// <summary>Exit-node sessions never reach the setup paths, so the app groups cannot apply there — say so once per
     /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.
     /// The plan #137 provider payload is not this platform's business — Linux redirects after the TUN is up and reads the
     /// live session state, so only the (still effective-mode) announce half lands here.</summary>
@@ -423,14 +423,13 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     /// <inheritdoc />
     /// <remarks>Linux reads the kernel's rule table directly — <paramref name="active"/> needs no consulting because the idnet
-    /// rules are identified by priority alone; <paramref name="routeMode"/> selects WHICH shape is healthy (plan
-    /// route-mode-selector), an unknown mode judging as full tunnel.</remarks>
-    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    /// rules are identified by priority alone.</remarks>
+    public DiagProbeResult RoutingProbe(TunnelRouting? active)
     {
         _ = active; // the rule identities do not depend on session parameters
         try
         {
-            var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules(Capture("ip", "rule show")), routeMode);
+            var (ok, detail) = LinuxProbe.Assess(LinuxProbe.ParseRules(Capture("ip", "rule show")));
             return new(ok, detail);
         }
         catch (Exception ex)

@@ -1,5 +1,5 @@
 // The glossary sweep (plan #74 AC4): ONE canonical wording over the rendered pages, pinned through the real App + store
-// against the fake server, in both the Full-tunnel and the Mesh-only frame. Canonical: pickers/selects offer
+// against the fake server, on a capable host and on one without per-destination routing. Canonical: pickers/selects offer
 // "this device (direct)" and "auto (first available)"; the Domain rules column reads "exit node"; every group/rule add
 // button reads "+ add rule"; the token gate's submit reads "Sign in". The retired forms — "this device (own internet)",
 // "+ pattern", a table headed "gateway", the gate submitting "Connect", the retired "+ new group" / "+ new app group"
@@ -20,11 +20,10 @@ const GATEWAYS = [
   { nodeId: "gw2", name: "amsterdam", overlayIp: "10.0.0.12" },
 ];
 const frame = (extra: Record<string, unknown> = {}) => ({
-  state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: GATEWAYS, routeMode: "full", activeGateway: "gw1", ...extra,
+  state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: PLATFORM, gateways: GATEWAYS, activeGateway: "gw1", ...extra,
 });
 const ROUTING = {
   localSubnets: [],
-  routeMode: "full",
   exitNodes: {
     default: "",
     rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
@@ -54,6 +53,8 @@ function expectNoRetiredForms(c: HTMLElement) {
   expect(buttonsWithText(c, "Connect").length, 'gate submit must not read "Connect"').toBe(0);
   expect(buttonsWithText(c, "+ new group").length, 'retired "+ new group" (plan static-exit-node-groups)').toBe(0);
   expect(buttonsWithText(c, "+ new app group").length, 'retired "+ new app group"').toBe(0);
+  expect(body.includes("Routing mode"), 'retired "Routing mode" selector (full tunnel is the only mode)').toBe(false);
+  expect(body.includes("Mesh only"), 'retired "Mesh only" mode copy').toBe(false);
   for (const th of c.querySelectorAll("table thead th")) expect((th.textContent ?? "").trim(), 'a table headed "gateway"').not.toBe("gateway");
 }
 
@@ -107,11 +108,11 @@ describe("glossary sweep (plan #74)", () => {
 
 });
 
-  it("mesh only: controls are disabled but still speak the canonical words; no retired form anywhere", async () => {
-    stubServer({ "/api/state": frame({ routeMode: "mesh", meshOnly: true }), "/api/routing": { ...ROUTING, routeMode: "mesh" }, "/api/apps": APPS });
+  it("a host without per-destination routing: the inert controls still speak the canonical words; no retired form anywhere", async () => {
+    stubServer({ "/api/state": frame({ platform: { name: "Android", apps: true, localExit: false, appExitNodes: true } }), "/api/routing": ROUTING, "/api/apps": APPS });
     const { view } = await renderAuthed();
     const c = view.container;
-    expectNoRetiredForms(c); // the Connection page under mesh only — the picker's place is the dim hint, nothing retired
+    expectNoRetiredForms(c); // the Connection page on Android — nothing retired
 
     click(c, '[data-page="routing"]');
     await settle();

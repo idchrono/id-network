@@ -8,8 +8,8 @@
 // stable across refetches, so a save or a discard never silently folds the table. Plan traffic-rules-switches: the readonly
 // unmatched-traffic mirror (#exit-default) lives at the top of the sub-tab (TrafficRulesPanel) — it is the fallback of App rules too;
 // the target still feeds the test field's dry-run check here; #domain-rules-enabled switches the WHOLE section.
-// Plan full-tunnel-app-domain-rules: the controls act in Full tunnel (the Connection page's Routing mode) and are disabled in Mesh only
-// or on a host without per-destination routing (plan #74: the reason is the page-level #routing-inert banner, no per-section copy).
+// The controls act in every full-tunnel session and are disabled on a host without per-destination routing
+// (plan #74: the reason is the page-level #routing-inert banner, no per-section copy).
 // This is the "Domain rules" section of the Traffic rules sub-tab, under App rules — save / discard live on that sub-tab's ONE bar
 // (TrafficRulesPanel), which covers app assignments, rules and both off-lists together (isTrafficDirty); the nav dot + beforeunload
 // guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
@@ -20,7 +20,7 @@ import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
 import { LOCAL_EXIT, SECTION_OFF_NOTE, checkResultLine, domainSectionIds, gatewayLabel, unmatchedTarget } from "../../utils";
-import { routingInertHint } from "../connection/meshOnly";
+import { routingInertHint } from "../connection/routingInert";
 
 export default function ExitRulesEditor() {
   const { d } = useClient();
@@ -28,7 +28,6 @@ export default function ExitRulesEditor() {
     (x) => ({
       gateways: x.st.gateways,
       target: unmatchedTarget(x.exitDefault), // the unmatched-traffic target picked on the Connection page ("" = auto, "local", a node id) — the dry-run check's default
-      routeMode: x.routeMode,
       platform: x.st.platform,
       exitRules: x.exitRules,
       domainOff: x.domainOff, // plan static-exit-node-groups: the draft's off-listed gateways (per-section switches)
@@ -49,10 +48,10 @@ export default function ExitRulesEditor() {
   };
   const [testDomain, setTestDomain] = useState("");
 
-  // Plan full-tunnel-app-domain-rules (generalizing plan mesh-only-mode): in Mesh only everything exit-routing/DNS-observation is
-  // inert — the engine ignores the rules and the observation wish. The controls disable (plan #74: the why is the page-level
-  // #routing-inert banner) but NO stored value is dropped: picking Full tunnel again restores exactly what was configured.
-  const inert = routingInertHint(s.routeMode, s.platform) !== null;
+  // On a host without per-destination routing everything exit-routing/DNS-observation is inert — the engine ignores the rules
+  // and the observation wish. The controls disable (plan #74: the why is the page-level #routing-inert banner) but NO stored
+  // value is dropped: the rules stay exactly as configured.
+  const inert = routingInertHint(s.platform) !== null;
 
   const gateways = s.gateways;
   const defaultId = s.target;

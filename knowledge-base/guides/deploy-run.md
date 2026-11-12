@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:45:00+05:00}
 sources:
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
@@ -325,8 +325,8 @@ This release ([#5](https://github.com/idchrono/id-network/issues/5)) reads, writ
 - **Re-enter settings on devices that never ran a migrating build:** a desktop that skipped the 2026-09-27 build loses
   its per-profile LAN subnets and DNS choice, an Android phone upgrading straight from the pre-SPA APK loses its
   profiles, rules and port forwards, and a `routing.json` still carrying a top-level `AllowedApps` list, ungrouped exit
-  rules or `RouteMode: apps|domains` reads as defaults (no app groups, no such rules, mesh-only with one warning).
-  Re-create them in the web UI.
+  rules or a bygone `RouteMode` value (`apps|domains`, later `full|mesh`) reads as defaults — the keys are ignored and
+  vanish on the next save. Re-create what matters in the web UI.
 - Container installs are no longer converted by the scripts: every host must already run the binary deploy with
   `/etc/idnet/web.env`.
 

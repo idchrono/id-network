@@ -7,9 +7,9 @@
 //   the saved state;
 // - an off section shows its dim note (#app-rules-off / #domain-rules-off) and stays editable; an off section's header row and its member
 //   rows get the `off` class (dimmed) and the header an "off" tag — still editable;
-// - disabled together with the section in Mesh only; the Domain rules switches also where domain rules are inert (Android-like:
+// - disabled where the rules are inert; the Domain rules switches also where domain rules are inert (Android-like:
 //   localExit false); no App rules switches without platform.apps;
-// - the effective view: the post-save toast, the Android "only the mesh" warning (from the draft), the DNS-observation rule count (from
+// - the effective view: the post-save toast, the Android "no app uses the tunnel" warning (from the draft), the DNS-observation rule count (from
 //   the SAVED rules) and the test field's "domain rules are off" suffix.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -34,7 +34,6 @@ const INVENTORY = [
 ];
 const routing = (extra: Record<string, unknown> = {}, exitNodes: Record<string, unknown> = {}) => ({
   localSubnets: [],
-  routeMode: "full",
   exitNodes: {
     default: "",
     rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],
@@ -45,7 +44,7 @@ const routing = (extra: Record<string, unknown> = {}, exitNodes: Record<string, 
   },
   ...extra,
 });
-const state = (platform: unknown) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, routeMode: "full" });
+const state = (platform: unknown) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS });
 
 type FetchMock = ReturnType<typeof stubServer>;
 
@@ -241,14 +240,6 @@ describe("per-gateway section switches", () => {
 });
 
 describe("disabled states", () => {
-  it("Mesh only: every switch is disabled with the rest of its section", async () => {
-    const { c } = await openTraffic(LINUX, routing({ routeMode: "mesh" }));
-    expect(appSwitch(c)!.disabled).toBe(true);
-    expect(domainSwitch(c)!.disabled).toBe(true);
-    expect(sectionSwitch(c, "domain", "gw1").disabled).toBe(true);
-    expect(sectionSwitch(c, "app", "gw1").disabled).toBe(true);
-  });
-
   it("Android-like (domain rules inert): the Domain rules switches are disabled, the App rules ones are not", async () => {
     const { c } = await openTraffic(ANDROID10);
     expect(domainSwitch(c)!.disabled).toBe(true);
@@ -270,7 +261,7 @@ describe("disabled states", () => {
 });
 
 describe("the effective view", () => {
-  it("Android + this device target: the 'only the mesh' warning follows the draft's section and gateway switches", async () => {
+  it("Android + this device target: the 'no app uses the tunnel' warning follows the draft's section and gateway switches", async () => {
     const { c } = await openTraffic(ANDROID10, routing({}, { default: "local" }));
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull(); // frankfurt (gw1) carries an app into the tunnel
     act(() => appSwitch(c)!.click());
@@ -278,17 +269,7 @@ describe("the effective view", () => {
     act(() => appSwitch(c)!.click());
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
     act(() => sectionSwitch(c, "app", "gw1").click());
-    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — only the mesh is reachable, internet goes direct"); // the only tunnel section is off
-  });
-
-  it("the next-connect banner counts only SAVED active sections (Android, this device)", async () => {
-    // saved: App rules off — the next connect has no tunnel app, so it runs mesh while the live session is full → the mode reason shows
-    const { c } = await openTraffic(ANDROID10, routing({ appRulesEnabled: false }, { default: "local" }));
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
-    act(() => appSwitch(c)!.click()); // switching it back on in the DRAFT changes nothing for the next connect…
-    expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
-    await save(c); // …until it is saved
-    expect(c.querySelector("#reconnect-banner")).toBeNull();
+    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — every connection goes through it"); // the only tunnel section is off
   });
 
   it("the test field: an off draft section sends domainRulesEnabled:false and the result says the rules are off", async () => {

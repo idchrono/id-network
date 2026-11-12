@@ -32,8 +32,6 @@ const string Usage = """
          add <nodeId> allow|block [--ports] e.g. --ports 22,80-90 (default: all ports); a running instance
                                             hot-reloads this file automatically
          remove <ruleId|nodeId>             drop one rule by id — or every rule for that node
-       idnet-client-win route-mode [full|apps|domains|mesh] print or set how this machine routes while connected (applies at the next connect):
-         full = everything via the exit node · apps = only selected apps · domains = per-domain exit rules · mesh = peers only
        idnet-client-win exit-rules …              manage per-domain exit-node routing (%LOCALAPPDATA%\idnet\routing.json):
          list                             show the domain rules switch, the default, groups + rules (switched-off ones marked "(off)"); a running instance hot-reloads this file automatically
          on|off                           switch the domain rules on/off (off keeps every group and rule, not applied); a running client in full tunnel applies it live — enable|disable are aliases

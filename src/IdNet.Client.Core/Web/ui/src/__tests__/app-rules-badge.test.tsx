@@ -28,8 +28,8 @@ const DOMAIN = { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "
 // Signs in on `platform` with `apps` saved and opens Routing (its default sub-tab: Traffic rules).
 async function openAppRules(platform: unknown, apps: unknown[] = APPS) {
   stubServer({
-    "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, routeMode: "full" },
-    "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { ...DOMAIN, apps, appOff: [] } },
+    "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS },
+    "/api/routing": { localSubnets: [], exitNodes: { ...DOMAIN, apps, appOff: [] } },
     "/api/apps": { apps: INVENTORY },
   });
   const { view } = await renderAuthed();

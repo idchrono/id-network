@@ -1,6 +1,6 @@
 // Pure helpers — ported verbatim from the old app.js (same names where they existed) so behavior can be diffed line by line.
 import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
-import type { AccessRule, AppAssignment, CapturedDomain, ExitRule, PeerInfo, PlatformInfo, RouteMode, StateFrame, WireAppAssignment, WireExitRule } from "./types";
+import type { AccessRule, AppAssignment, CapturedDomain, ExitRule, PeerInfo, PlatformInfo, StateFrame, WireAppAssignment, WireExitRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
 export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
@@ -44,40 +44,6 @@ export function gatewayStatusLine(st: Pick<StateFrame, "activeGateway" | "gatewa
   }
   if (gateways.length > 0) return `auto-selecting from ${gateways.length} exit-node(s)`;
   return "";
-}
-
-// ---- route mode (plan route-mode-selector, reduced to two modes by plan full-tunnel-app-domain-rules) ----------------------
-export const ROUTE_MODES: readonly { mode: RouteMode; label: string }[] = [
-  { mode: "full", label: "Full tunnel" },
-  { mode: "mesh", label: "Mesh only" },
-];
-
-export const routeModeLabel = (mode: RouteMode): string => ROUTE_MODES.find((m) => m.mode === mode)?.label ?? mode;
-
-// GET /api/routing's routeMode; anything that isn't a known mode reads as the default, full.
-export function parseRouteMode(data: { routeMode?: string | null }): RouteMode {
-  const m = String(data.routeMode ?? "").trim().toLowerCase();
-  return ROUTE_MODES.some((x) => x.mode === m) ? (m as RouteMode) : "full";
-}
-
-// The mode a connect starting now would run with — DesktopApp.ConnectRouteMode mirrored: on a host without per-destination
-// routing (Android: platform.localExit !== true) the "this device" target with NO tunnel app (RoutingSettings.TunnelApps: the apps of
-// app groups whose gateway is not "this device") leaves nothing for the tunnel to carry, so that connect runs mesh only; an exit-node
-// session keeps the stored mode (it ignores apps and domains either way). Plan traffic-rules-app-groups: it reads the SAVED app groups
-// (exitSaved) — the next connect uses routing.json, never an unsaved draft of the Traffic rules sub-tab. Plan traffic-rules-switches: only
-// the ACTIVE saved groups count (RoutingSettings.ActiveTunnelApps — App rules on AND the group on), so an off section or group carries no app.
-export function nextConnectRouteMode(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): RouteMode {
-  const mode = s.routeMode;
-  if (mode === "mesh" || s.st.exitNode) return mode;
-  if (s.st.platform?.localExit !== true && unmatchedTarget(s.exitDefault) === LOCAL_EXIT && tunnelApps(activeAppSections(s.exitSaved)).length === 0) return "mesh";
-  return mode;
-}
-
-// Does the live session run a different mode than the next connect would? Compared against the EFFECTIVE next-connect mode,
-// so the Android empty-list fallback (live: mesh) never reads as "pending". Idle: never pending.
-export function routeModePending(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault">): boolean {
-  if (s.st.state !== "connected") return false;
-  return s.st.routeMode !== nextConnectRouteMode(s);
 }
 
 // Full tunnel's target for traffic that neither a selected app nor a domain rule claims (plan full-tunnel-app-domain-rules):
@@ -220,7 +186,7 @@ export function wireApps(apps: readonly AppAssignment[]): WireAppAssignment[] {
 }
 
 // The apps that use the tunnel — RoutingSettings.TunnelApps mirrored: the members of every section whose gateway is not "this device"
-// (follow-target included), in section order, each once. Android connects mesh only when the target is "this device" and this is empty.
+// (follow-target included), in section order, each once.
 export function tunnelApps(sections: readonly { gateway: string; apps: readonly string[] }[]): string[] {
   const out: string[] = [];
   for (const g of sections) if (g.gateway !== LOCAL_EXIT) for (const app of g.apps) if (!out.includes(app)) out.push(app);
@@ -234,7 +200,7 @@ export const SECTION_OFF_NOTE = "off — kept, not applied; switch on and save t
 // The app assignments that APPLY (plan static-exit-node-groups — RoutingSettings.ActiveAppGroups mirrored): the App rules section on,
 // an off gateway's section dropped. Takes either the draft (the Store: apps + appOff + appRulesEnabled) or the saved snapshot (exitSaved,
 // whose flag may be absent = on), and folds the flat pairs into per-gateway sections. Every "any app in any section" phrasing goes
-// through it — the toast, the next-connect mode, the Android "only the mesh" warning.
+// through it — the toast and the Android per-app-vpn note.
 export interface AppSectionView {
   gateway: string;
   apps: string[];
@@ -435,7 +401,7 @@ export function trafficSavedMessage(o: {
   if (!sent) return head;
   let apps: string;
   if (p?.apps === true && p.localExit !== true) {
-    if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app uses the tunnel — the next connect reaches only the mesh, internet goes direct";
+    if (unmatchedTarget(o.exitDefault) === LOCAL_EXIT && tunnelApps(sent).length === 0) apps = "no app uses the tunnel — the next connect sends every connection through the mesh";
     else apps = "app rules apply at the next connect" + (p.appExitNodes === true ? " (an app's exit-node switch changes new connections live)" : "");
   } else {
     const before = o.savedAppSections.some((g) => g.apps.length > 0);
@@ -448,16 +414,13 @@ export function trafficSavedMessage(o: {
   return `${head}; ${apps}`;
 }
 
-export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", mode: "routing mode", transport: "transport" };
+export const RECONNECT_REASON_LABEL: Record<ReconnectReason, string> = { dns: "DNS", subnets: "local subnets", transport: "transport" };
 
-// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets saved mid-session) plus
-// "mode" while the live session's mode disagrees with the stored route mode (routeModePending, plan route-mode-selector) —
-// derived, so picking the live mode back clears it. Empty unless connected: an idle client applies everything at its next connect anyway.
-// The mode half reads the SAVED app groups (exitSaved) — an unsaved app edit never raises the banner (plan traffic-rules-app-groups).
-export function reconnectReasons(s: Pick<Store, "st" | "routeMode" | "exitSaved" | "exitDefault" | "pendingReconnect">): ReconnectReason[] {
+// What the reconnect banner lists, in a fixed order: the stored reasons (DNS / local subnets / transport saved mid-session).
+// Empty unless connected: an idle client applies everything at its next connect anyway.
+export function reconnectReasons(s: Pick<Store, "st" | "pendingReconnect">): ReconnectReason[] {
   if (s.st.state !== "connected") return [];
-  const modePending = routeModePending(s);
-  return (["dns", "subnets", "mode", "transport"] as const).filter((r) => (r === "mode" ? modePending : s.pendingReconnect.includes(r)));
+  return (["dns", "subnets", "transport"] as const).filter((r) => s.pendingReconnect.includes(r));
 }
 
 // ---- access rules ---------------------------------------------------------------------------

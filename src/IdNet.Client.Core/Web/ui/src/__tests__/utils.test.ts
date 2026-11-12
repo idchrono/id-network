@@ -25,10 +25,8 @@ import {
   isAppsPartDirty,
   isRuled,
   isTrafficDirty,
-  nextConnectRouteMode,
   parsePortSpecs,
   peerDefaultAction,
-  reconnectReasons,
   routingCheckBody,
   rulePatternSet,
   sectionLabel,
@@ -260,28 +258,6 @@ describe("activeAppSections / tunnelApps", () => {
   });
 });
 
-describe("the next connect reads the SAVED app rules, never the draft", () => {
-  const android = { state: "idle" as const, status: "idle", peers: [], platform: { name: "Android", apps: true, localExit: false } };
-  const saved = (apps: AppAssignment[], appOff: string[] = []): Store =>
-    ({ ...initStore(), st: { ...initStore().st, ...android }, exitDefault: "local", exitSaved: { rules: [], apps, domainOff: [], appOff } });
-
-  it("nextConnectRouteMode: Android + this device + no SAVED tunnel app → mesh; a draft that adds one changes nothing", () => {
-    const s = saved([]);
-    expect(nextConnectRouteMode(s)).toBe("mesh");
-    const withDraft = { ...s, apps: [asg("firefox", "")] } as Store; // the draft is NOT the next connect
-    expect(nextConnectRouteMode(withDraft)).toBe("mesh");
-    expect(nextConnectRouteMode(saved([asg("firefox", "")]))).toBe("full");
-    expect(nextConnectRouteMode(saved([asg("firefox", "local")]))).toBe("mesh"); // a "this device" app carries no tunnel traffic
-    expect(nextConnectRouteMode(saved([asg("firefox", "")], [""]) )).toBe("mesh"); // the follow-target section switched off carries none either
-  });
-
-  it("reconnectReasons: the mode reason follows the saved sections too", () => {
-    const on = { ...initStore(), st: { ...initStore().st, ...android, routeMode: "full" as const, state: "connected" as const }, exitDefault: "local", exitSaved: { rules: [], apps: [asg("firefox", "")], domainOff: [], appOff: [] } };
-    expect(reconnectReasons(on)).toEqual([]);
-    expect(reconnectReasons({ ...on, exitSaved: { rules: [], apps: [asg("firefox", "local")], domainOff: [], appOff: [] } })).toEqual(["mode"]); // the only app left "this device" — the next connect drops to mesh
-  });
-});
-
 describe("trafficSavedMessage (the one toast after a Traffic rules save)", () => {
   const linux = { name: "Linux", apps: true, localExit: true, appExitNodes: true };
   const macos = { name: "macOS", apps: true, localExit: true, appExitNodes: true, appLocal: false };
@@ -306,7 +282,7 @@ describe("trafficSavedMessage (the one toast after a Traffic rules save)", () =>
   it("android: membership at the next connect, node switches live on 10+; this device + no tunnel app reaches only the mesh", () => {
     expect(msg(android, "gw", [], [{ gateway: "gw", apps: ["a"] }])).toBe("traffic rules saved; app rules apply at the next connect (an app's exit-node switch changes new connections live)");
     expect(msg({ ...android, appExitNodes: false }, "gw", [], [{ gateway: "", apps: ["a"] }])).toBe("traffic rules saved; app rules apply at the next connect");
-    expect(msg(android, "local", [{ gateway: "gw", apps: ["a"] }], [])).toBe("traffic rules saved; no app uses the tunnel — the next connect reaches only the mesh, internet goes direct");
+    expect(msg(android, "local", [{ gateway: "gw", apps: ["a"] }], [])).toBe("traffic rules saved; no app uses the tunnel — the next connect sends every connection through the mesh");
   });
 
   it("a host without per-destination routing says the rules are kept, not applied", () => {
@@ -355,9 +331,8 @@ describe("traffic rules switches: dirty tracking, off-lists, the effective view"
   it("the next connect and the toast use the effective SAVED view: an off section or off-listed gateway carries no tunnel app", () => {
     const android = { state: "idle" as const, status: "idle", peers: [], platform: { name: "Android", apps: true, localExit: false } };
     const s = { ...initStore(), st: { ...initStore().st, ...android }, exitDefault: "local", exitSaved: { rules: [], apps: [asg("firefox", "")], domainOff: [], appOff: [""] } };
-    expect(nextConnectRouteMode(s)).toBe("mesh");
     expect(trafficSavedMessage({ platform: { name: "Android", apps: true, localExit: false } as never, exitDefault: "local", savedAppSections: activeAppSections(s.exitSaved), sentAppSections: activeAppSections(s.exitSaved) }))
-      .toContain("the next connect reaches only the mesh");
+      .toContain("sends every connection through the mesh");
   });
 });
 

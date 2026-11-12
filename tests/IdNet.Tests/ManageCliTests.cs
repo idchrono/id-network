@@ -156,7 +156,6 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         Assert.Equal(0, code);
         Assert.Contains("state      : idle", output);
         Assert.Contains("profile    : —", output);
-        Assert.Contains("route mode : —", output);
         Assert.Contains("overlay IP : —", output);
         Assert.Contains("gateway    : —", output);
         Assert.Contains($"web ui     : http://127.0.0.1:{_port}", output);

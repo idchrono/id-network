@@ -203,7 +203,7 @@ public sealed class LinuxDesktopAppInventoryTests : IDisposable
 
         Assert.Null(app.Apps); // → GET /api/apps keeps answering 404 (pinned by the apps-not-supported golden)
         Assert.False(StatePlatform(app).GetProperty("apps").GetBoolean());
-        Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // plan route-mode-selector: the App split segment's disabled reason
+        Assert.Equal(platform.AppSplitUnsupported, StatePlatform(app).GetProperty("appsReason").GetString()); // the App split segment's disabled reason
         Assert.Contains("cgroup v2", StatePlatform(app).GetProperty("appsReason").GetString());
         Assert.False(StatePlatform(app).GetProperty("appExitNodes").GetBoolean()); // plan traffic-rules-app-groups: no app list, no node per app…
         Assert.Equal(JsonValueKind.Null, StatePlatform(app).GetProperty("appExitNodesReason").ValueKind); // …and appsReason already says why

@@ -464,9 +464,9 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     /// marks a stale run, never a live session — the relay installs no rule, so a surviving pair in /etc/pf.conf fails the probe
     /// with the cleanup-routing note in either mode, and a config without one says nothing
     /// (<see cref="MacProbe.AppDirectVerdict"/>).</remarks>
-    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    public DiagProbeResult RoutingProbe(TunnelRouting? active)
     {
-        var escape = EscapeRouteProbe(active, routeMode);
+        var escape = EscapeRouteProbe(active);
         string pfConf;
         try
         {
@@ -483,13 +483,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     private static string ReadPfConf() => File.Exists(PfDnsRedirect.PfConfPath) ? File.ReadAllText(PfDnsRedirect.PfConfPath) : "";
 
-    private DiagProbeResult EscapeRouteProbe(TunnelRouting? active, string? routeMode)
+    private DiagProbeResult EscapeRouteProbe(TunnelRouting? active)
     {
-        if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
-        {
-            return new(true, "host routing untouched by design (mesh-only)"); // no utun default, no escape route expected
-        }
-
         var serverIp = active?.ServerIp ?? _serverIp;
         if (serverIp is null)
         {

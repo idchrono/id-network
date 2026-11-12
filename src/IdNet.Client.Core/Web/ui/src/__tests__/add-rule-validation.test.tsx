@@ -10,7 +10,7 @@ import { renderAuthed, settle, stubServer } from "./fakeServer";
 // One advertised node with one member — the anchor row the "no extra row" checks count against.
 const ROUTING = {
   localSubnets: [],
-  routeMode: "full",
+
   exitNodes: {
     default: "",
     rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }],

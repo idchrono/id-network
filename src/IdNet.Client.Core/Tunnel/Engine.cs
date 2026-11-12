@@ -41,18 +41,9 @@ public sealed record ConnectParams(
     // System (plan client-dns-system-mode) = don't touch system DNS: the providers are ignored, nothing is pinned or redirected.
     // Ignored for an exit-node session (it never full-tunnels itself — decision 6).
     ClientDnsMode DnsMode = ClientDnsMode.System, IReadOnlyList<string>? DohProviders = null,
-    // Plan mesh-only-mode: zero host footprint mode — joins the mesh and makes peers reachable by their overlay IPs ONLY:
-    // no default route, no per-destination carve-ins, no system-DNS redirection. Stored exit-routing values (rules,
-    // observation wishes, advertised subnets, DoH provider routes) are ignored, exactly like an exit-node session ignores
-    // them for its own flows. The combination with ExitNode is refused at connect — nothing is installed before the refusal.
-    bool MeshOnly = false,
     // Plan tcp-data-transport: the data-plane transport. Tcp carries every frame over one TCP data-link to the server
     // (relay-only); against a server without data-links the node silently runs on UDP (MeshNode.ActiveTransport).
     DataTransport Transport = DataTransport.Udp,
-    // Plan route-mode-selector: the EFFECTIVE route mode of this session (after DesktopApp's connect-time fallback). Plan
-    // full-tunnel-app-domain-rules: Full applies the exit rules, DNS observation/capture and the local-exit router (the app
-    // list is a platform concern); Mesh ignores them. The default keeps old call sites and tests on full tunnel.
-    RouteMode RouteMode = RouteMode.Full,
     // Plan full-tunnel-app-domain-rules: a per-app tunnel session — a platform without per-destination routing (Android) whose
     // unmatched target is this device and whose app list is non-empty: only the selected apps enter the tunnel, the rest goes
     // direct. Computed by DesktopApp at connect; the engine only words its log by it (the full-tunnel base stays).
@@ -63,10 +54,10 @@ public sealed record ConnectParams(
     // sites and every non-macOS host keep today's bases and carve-outs.
     bool AppMode = false)
 {
-    /// <summary>Whether this session applies the per-domain exit rules (plan route-mode-selector; plan full-tunnel-app-domain-rules:
-    /// every full-tunnel session), never for an exit-node or a mesh-only session (they ignore stored routing exactly as before).
+    /// <summary>Whether this session applies the per-domain exit rules (plan full-tunnel-app-domain-rules:
+    /// every full-tunnel session does), never for an exit-node session (it ignores stored routing exactly as before).
     /// Gates the rule hooks handed to the MeshNode, DNS observation, the LOCAL-default base, the local-exit router and the "local" pick.</summary>
-    internal bool RulesApply => RouteMode == RouteMode.Full && !ExitNode && !MeshOnly;
+    internal bool RulesApply => !ExitNode;
 }
 
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
@@ -181,9 +172,8 @@ public sealed class Engine
     private int _reconAttempts;                 // failures in the current sequence: reset when a session reaches Connected, and on arm for each fresh failure sequence
 
     /// <summary>A tunnel session's identity + start time — for the stats session record. <see cref="FullTunnel"/> keeps
-    /// its historical meaning "not an exit node" (plan mesh-only-mode risk #2): a mesh-only session records
-    /// FullTunnel=true AND <see cref="MeshOnly"/>=true, so stats semantics never shift under existing rows.</summary>
-    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel, bool MeshOnly = false);
+    /// its historical meaning "not an exit node", so stats semantics never shift under existing rows.</summary>
+    public sealed record SessionInfo(DateTime StartedUtc, string Profile, string Host, string? Network, bool FullTunnel);
 
     /// <summary>The session ended: the final status text IS the end reason
     /// ("disconnected" / "stopped" / "error: …"), plus the node's FINAL traffic counters (read while the node is
@@ -323,7 +313,7 @@ public sealed class Engine
 
         if (!s.Params.RulesApply)
         {
-            return; // plan route-mode-selector: a mesh/exit-node session ignores the policy — an edit has nothing to re-apply on (full tunnel re-applies, plan full-tunnel-app-domain-rules)
+            return; // an exit-node session ignores the policy — an edit has nothing to re-apply on (full tunnel re-applies, plan full-tunnel-app-domain-rules)
         }
 
         AppLog.Info("exit routing: settings changed mid-session — re-applying local DNS plumbing");
@@ -341,13 +331,6 @@ public sealed class Engine
     }
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
-    /// <summary>The LIVE session's effective mode (plan mesh-only-mode) — a settings flip applies at the next connect.</summary>
-    public bool MeshOnly => _session?.Params.MeshOnly ?? false;
-
-    /// <summary>The LIVE session's effective route mode (plan route-mode-selector): what this session actually runs — after the
-    /// connect-time fallback (a mesh-only session reports <see cref="Storage.RouteMode.Mesh"/>).
-    /// Null while idle; a settings change applies at the next connect, so this can differ from the stored mode.</summary>
-    public RouteMode? RouteMode => _session is { } s ? (s.Params.MeshOnly ? Storage.RouteMode.Mesh : s.Params.RouteMode) : null;
 
     /// <summary>The LIVE session's per-app tunnel flag (plan full-tunnel-app-domain-rules, <see cref="ConnectParams.AppsOnlyVpn"/>);
     /// false while idle.</summary>
@@ -379,7 +362,7 @@ public sealed class Engine
 
     /// <summary>The per-flow app-gateway hook a session hands to its MeshNode (plan traffic-rules-app-groups): the platform's
     /// <see cref="IAppFlowGateways.GatewayFor"/>, only for a rule-applying session (<see cref="ConnectParams.RulesApply"/> — every
-    /// full-tunnel one) on a host that can tell a flow's app. Null otherwise — mesh-only and exit-node sessions and hosts without
+    /// full-tunnel one) on a host that can tell a flow's app. Null otherwise — exit-node sessions and hosts without
     /// app identity keep the unchanged pick order at the cost of one null check per packet.</summary>
     internal static Func<FlowKey, string?>? FlowGatewayHookFor(ConnectParams p, IClientPlatform platform) =>
         p.RulesApply && platform is IAppFlowGateways g ? g.GatewayFor : null;
@@ -616,7 +599,7 @@ public sealed class Engine
         var isLocal = nodeIdHex == Gateway.Local;
         if (isLocal && !s.Params.RulesApply)
         {
-            return "'this device' is only available in Full tunnel"; // plan full-tunnel-app-domain-rules: every full-tunnel session accepts it — only mesh-only / exit-node sessions (no local-exit router) refuse
+            return "'this device' is only available in Full tunnel"; // plan full-tunnel-app-domain-rules: every full-tunnel session accepts it — an exit-node session (no local-exit router) refuses
         }
 
         if (nodeIdHex is not null && !isLocal && !s.Node.GetAvailableGateways().Any(g => g.NodeIdHex == nodeIdHex))
@@ -658,13 +641,6 @@ public sealed class Engine
 
     private string? ConnectCore(ConnectParams p)
     {
-        // Plan mesh-only-mode: the impossible role combination is refused at the very top — before the platform check,
-        // endpoint resolution and any TUN creation — so a refused connect leaves NOTHING installed on the host.
-        if (p.MeshOnly && p.ExitNode)
-        {
-            return "mesh only conflicts with the exit-node role";
-        }
-
         // Platform refusals come before anything is installed: a role this OS cannot do is a 409 with a reason, never a half-up tunnel.
         if (p.ExitNode && _platform.ExitNodeUnsupported is { } noExit)
         {
@@ -695,10 +671,9 @@ public sealed class Engine
         // session to system DNS (names resolve as ordinary tunnel traffic), so nothing ever dead-ends. Every (re)connect
         // starts here — an auto-reconnect's teardown has already removed the redirection, so a reconnect re-pins from a
         // clean system resolver.
-        // Decision 6: an exit node never full-tunnels itself. Plan mesh-only-mode: a mesh-only session forces zone-only —
-        // the stored mode is ignored (no provider pin, no re-pin loop, no redirection to install), so its EFFECTIVE mode is
-        // system exactly like an exit-node session's, and the pre-resolution below never runs for it.
-        var dnsMode = p.ExitNode || p.MeshOnly ? ClientDnsMode.System : p.DnsMode;
+        // Decision 6: an exit node never full-tunnels itself — zone-only, the stored mode is ignored (no provider pin,
+        // no re-pin loop, no redirection to install), so its EFFECTIVE mode is system, and the pre-resolution below never runs for it.
+        var dnsMode = p.ExitNode ? ClientDnsMode.System : p.DnsMode;
         List<DohProviderState>? dohProviders = null;
         if (dnsMode.IsForwarding()) // system pins nothing
         {
@@ -788,7 +763,7 @@ public sealed class Engine
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
-            // Plan route-mode-selector: only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — mesh-only / exit-node keep the plain selection pick order.
+            // Only a rule-applying session (plan full-tunnel-app-domain-rules: every full-tunnel one) hands the rule hooks to the node — an exit-node one keeps the plain selection pick order.
             Func<IPAddress?, IReadOnlyList<string>?>? candidatesFor = p.RulesApply && ExitRouting is { } exitPolicy ? ip => exitPolicy.Candidates(ip is null ? null : domains.DomainsFor(ip)) : null;
             // Plan rules-override-gateway-pick: matched rules outrank the Connection-page selection — consulted before it, per destination.
             Func<IPAddress?, IReadOnlyList<string>>? ruleGatewaysFor = p.RulesApply && ExitRouting is { } rulePolicy ? ip => ip is null ? [] : rulePolicy.MatchingRuleGateways(domains.DomainsFor(ip)) : null;
@@ -801,7 +776,7 @@ public sealed class Engine
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
                 LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
                                                     // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
-                FullTunnel: !p.ExitNode && !p.MeshOnly, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves, and mesh-only (plan mesh-only-mode): the node then skips the SO_MARK loop-avoidance, and its relay frames to the server bypass the TUN — peers stay reachable purely through the interface's overlay-subnet route.
+                FullTunnel: !p.ExitNode, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves.
                 Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
                 PreferredGatewayNodeId: p.PreferredExitNodeId,
@@ -849,15 +824,12 @@ public sealed class Engine
             State = TunnelState.Connecting;
             Status = $"connecting to {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})…";
             AppLog.Info($"connect: profile '{p.ProfileLabel}' -> {p.Host} (control :{p.TcpPort}, data udp :{p.UdpPort})" +
-                // Plan mesh-only-mode: the mesh-only token replaces "full tunnel" AND the dns token reports the EFFECTIVE
-                // resolver shape (zone-only — system DNS is never touched), not the stored mode this session ignores.
-                (p.MeshOnly ? " · mesh only · dns zone-only" : !p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") +
+                (!p.ExitNode ? $" · full tunnel · dns {dnsMode.ToWire()}" : "") +
                 (p.Transport == DataTransport.Tcp ? " · tcp" : "") + // plan tcp-data-transport: the REQUESTED transport; "mesh up" reports the effective one once registered
                 (string.IsNullOrEmpty(p.NetworkId) ? "" : $" · network '{p.NetworkId}'") +
                 $" as {node.NodeIdHex}");
             FireStateChanged();
-            // Plan mesh-only-mode: FullTunnel keeps its historical "not an exit node" meaning (stats rows unchanged); MeshOnly rides along as its own slot.
-            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode, p.MeshOnly));
+            SessionStarted?.Invoke(new SessionInfo(session.StartedUtc, p.ProfileLabel, p.Host, p.NetworkId, !p.ExitNode));
             _ = Task.Run(() => PumpAsync(session));
             return null;
         }
@@ -1010,7 +982,7 @@ public sealed class Engine
     /// its answers also feed <c>s.Domains</c> (decision 4).</item>
     /// <item><b>system</b> (plan client-dns-system-mode): zone-only, never redirected, observation forced off — system DNS
     /// stays byte-identical to disconnected and the MeshNode never steers :53; ≥1 exit rule is reported inert. Also the
-    /// effective mode of exit-node and mesh-only sessions.</item>
+    /// effective mode of an exit-node session.</item>
     /// </list>
     /// A doh-mode resolver that cannot bind, or whose redirection cannot be installed after retries, degrades THIS session to
     /// system with a log line instead of leaving system DNS pointed at nothing. Best effort throughout: any failure logs
@@ -1047,21 +1019,20 @@ public sealed class Engine
         }
 
         // An exit-node forwards other members' traffic out its physical NIC — it never full-tunnels itself, so domain
-        // routing does not apply to its local flows and the resolver stays zone-only. A mesh-only session (plan
-        // mesh-only-mode) mirrors that gating exactly: zero host footprint means system DNS stays byte-identical to
-        // disconnected, so stored rules, observation wishes and the DNS mode are ALL ignored — observe/useDoh stay off,
-        // the resolver is forced zone-only and wantRedirect follows from the kind. Observation follows the routing
+        // routing does not apply to its local flows and the resolver stays zone-only: stored rules, observation wishes
+        // and the DNS mode are ALL ignored — observe/useDoh stay off, the resolver is forced zone-only and
+        // wantRedirect follows from the kind. Observation follows the routing
         // wish (plan exit-node-domain-capture): ≥1 rule as before, OR observe-on with zero rules — which keeps the same
         // plumbing while expressing no routing opinion at all (empty candidates = byte-identical pick path). The doh
         // kind waits for DnsRoutingReady: nothing is redirected before routing exists.
         // Plan client-dns-system-mode: a 'system' session touches no DNS at all — observation is forced off (zone-only,
         // nothing redirected), while the routing wish still feeds the inert diagnosis below.
-        // Plan route-mode-selector: observation (and with it observe-only capture and the inert diagnosis) belongs to rule-applying
-        // sessions only — plan full-tunnel-app-domain-rules: every full-tunnel session; RulesApply excludes exit-node and mesh-only.
+        // Observation (and with it observe-only capture and the inert diagnosis) belongs to rule-applying
+        // sessions only — plan full-tunnel-app-domain-rules: every full-tunnel session; RulesApply excludes the exit-node one.
         var wished = s.Params.RulesApply && ExitRouting is { WantsObservation: true };
         var systemMode = s.DnsMode == ClientDnsMode.System;
         var observe = wished && !systemMode;
-        var useDoh = !s.Params.ExitNode && !s.Params.MeshOnly && s.DnsMode.IsForwarding() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
+        var useDoh = s.Params.RulesApply && s.DnsMode.IsForwarding() && s.DohProviders is { Count: > 0 } && s.DnsRoutingReady;
         var kind = useDoh ? ResolverKind.Doh : ResolverKind.ZoneOnly;
         var observeOnly = observe && ExitRouting is { RuleCount: 0 }; // capture mode: recording names, none of them steers anything yet
         var wantRedirect = kind != ResolverKind.ZoneOnly;
@@ -1426,7 +1397,7 @@ public sealed class Engine
             AppLog.Info($"mesh up: {s.Tun.Name} = {ip}/{NetConfig.Prefix(s.Node.OverlaySubnet)} (server v{s.Node.ServerVersion ?? "?"})" + TransportToken(s.Params.Transport, s.Node.ActiveTransport));
 
             // Plan port-forwarding: the session's relay binds the store's rules on the JUST-CONFIGURED overlay IP —
-            // started BEFORE the mesh-only/full-tunnel branching, so mesh-only sessions carry forwards too. The relay
+            // started BEFORE the exit-node/full-tunnel branching, so every session carries forwards. The relay
             // reads the rules LIVE at every apply; the store's Changed event reconciles on every edit. The handler is
             // guarded by the session's liveness (a late event after teardown must not touch a dead relay) and
             // failure-safe: a throwing reconcile goes to the log, never into the session path.
@@ -1464,16 +1435,7 @@ public sealed class Engine
             AppLog.Info(peers.Count == 0 ? "connected devices: none yet" : $"connected devices ({peers.Count}): " +
                 string.Join(", ", peers.Select(x => $"{(string.IsNullOrEmpty(x.Name) ? x.NodeIdHex[..Math.Min(8, x.NodeIdHex.Length)] : x.Name)} {x.OverlayIp}")));
 
-            // Plan mesh-only-mode: zero host footprint — no default route / global rule, no local-exit base, no DoH
-            // provider routes and no per-destination carve-ins (LocalExitRouter is never even created). Peer reachability
-            // needs none of them: ConfigureInterface's overlay-subnet route above already carries it. Teardown paths stay
-            // as-is (best-effort converge over nothing). MeshOnly and ExitNode are mutually exclusive (ConnectCore
-            // refuses the combination), so this branch never steals an exit node's path.
-            if (s.Params.MeshOnly)
-            {
-                AppLog.Info($"mesh only ON: no routes beyond {s.Node.OverlaySubnet} — internet and system DNS untouched");
-            }
-            else if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
+            if (!s.Params.ExitNode) // an exit-node forwards other members' packets out its physical NIC; a default route via this TUN would capture those forwarded packets and loop them back into the mesh (its own PickExitPeer) instead of letting NAT send them out
             {
                 // Plan local-exit-node: effective default "local" → everything exits directly unless carved per-destination into the tunnel.
                 // Plan full-tunnel-app-domain-rules: every full-tunnel session may run LOCAL-default — only when the unmatched target
@@ -1569,7 +1531,7 @@ public sealed class Engine
             s.DnsRoutingReady = true; // plan client-dns-modes: routing + provider routes exist — the doh resolver and its redirection may go live now
 
             EnsureLocalDns(s);
-            if (s.DnsMode.IsForwarding()) // plan mesh-only-mode: a mesh-only session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
+            if (s.DnsMode.IsForwarding()) // an exit-node session's effective mode is ALWAYS system (no provider pin exists), so the re-pin loop below can never start for it
             {
                 _ = Task.Run(() => RepinLoopAsync(s, ct)); // decision 2: periodic provider re-pin over DoH (ends with the session or a degrade)
             }

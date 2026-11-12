@@ -264,7 +264,7 @@ describe("hash routing", () => {
   it("an old #/routing/apps link opens Traffic rules, rewritten IN PLACE to the bare #/routing (and fetches /api/apps on a capable host)", async () => {
     const fetchMock = stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true } },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [], apps: [{ app: "firefox.desktop", gateway: "local" }], domainOff: [], appOff: [] } },
+      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [], apps: [{ app: "firefox.desktop", gateway: "local" }], domainOff: [], appOff: [] } },
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },
     });
     history.replaceState(null, "", "/#/routing/apps");
@@ -291,7 +291,7 @@ describe("accessibility sweep", () => {
     stubServer({
       "/api/state": { state: "connected", status: "connected", peers: [{ nodeId: "aa11", name: "peer-a" }], gateways: [{ nodeId: "gw1", name: "gw" }], appVersion: "1.0", platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true, appPaths: true } }, // apps: true → the app groups editor and its modals join the sweep; appPaths (plan macos-app-groups) → the add-app modal's "add by path" input too
       "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }, { label: "VLC", package: "vlc.desktop" }] },
-      "/api/routing": { localSubnets: [], routeMode: "full", exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [{ app: "firefox.desktop", gateway: "gw1" }], domainOff: [], appOff: [] } },
+      "/api/routing": { localSubnets: [], exitNodes: { default: "", rules: [{ id: "r1", pattern: "a.com", gateway: "gw1" }], apps: [{ app: "firefox.desktop", gateway: "gw1" }], domainOff: [], appOff: [] } },
       "/api/domains": { domains: [{ domain: "x.example.com", count: 3, firstSeenUtc: "2026-01-01T00:00:00Z", lastSeenUtc: "2026-01-01T00:00:01Z", suggestedPattern: "x", domainGroup: "example.com", groupSuggestedPattern: "e" }] },
       "/api/stats": { rxBps: 0, txBps: 0, drops: [{ atUtc: "2026-01-01T00:00:00Z", reason: "r", linkUptimeSec: 1, reconnectAttempt: 1 }] },
     });

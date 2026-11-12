@@ -18,12 +18,6 @@ internal static class ExitRulesCommand
         {
             case "list":
                 {
-                    // Plan route-mode-selector: the route mode — not the retired master switch — decides whether rules apply.
-                    if (store.RouteMode == RouteMode.Mesh) // plan full-tunnel-app-domain-rules: full tunnel applies them
-                    {
-                        Console.WriteLine($"(not applied — route mode is {store.RouteMode.ToWire()}; the settings below are kept, 'route-mode full' applies them)");
-                    }
-
                     // Plan traffic-rules-switches: the Domain rules section switch — off keeps every rule, but applies none.
                     Console.WriteLine($"domain rules: {(store.DomainRulesEnabled ? "on" : "(off — kept, not applied; 'exit-rules on' applies them)")}");
                     Console.WriteLine($"default exit-node: {(store.DefaultExitNodeId is null ? "(auto-pick)" : store.DefaultExitNodeId)}");
@@ -118,11 +112,6 @@ internal static class ExitRulesCommand
                     Console.WriteLine(on
                         ? "domain rules on — a running client in full tunnel applies this live, no reconnect"
                         : "domain rules off — kept, not applied; a running client in full tunnel applies this live, no reconnect");
-                    if (store.RouteMode == RouteMode.Mesh)
-                    {
-                        Console.WriteLine($"(route mode is {store.RouteMode.ToWire()} — 'route-mode full' applies the rules)");
-                    }
-
                     return 0;
                 }
 

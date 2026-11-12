@@ -11,7 +11,7 @@
 //                          swapping keeps the mesh node alive — strictly better, same fd-replacement trick the DNS
 //                          rebuild used pre-Engine).
 //   SetupFullTunnel      → already baked at establish: default route minus local subnets as disallowed routes, decided
-//                          up-front from AnnounceConnect (full tunnel = !ExitNode && !MeshOnly, Engine's own formula).
+//                          up-front from AnnounceConnect (full tunnel = !ExitNode, Engine's own formula).
 //   DNS shape            → also decided up-front: AnnounceConnect carries the EFFECTIVE dns mode + the engine's survivor
 //                          list with its connect-time pins (plan degrade-system-dns-at-establish #137) — Establish bakes
 //                          exactly that and pre-resolves nothing itself (one policy; a degraded session bakes no carrier).
@@ -224,14 +224,14 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     {
         var p = _announced ?? throw new InvalidOperationException("AnnounceConnect never ran — refusing to guess the session shape");
         var service = _service ?? throw new InvalidOperationException("no live VpnService instance attached — connect must be requested while the foreground service runs");
-        bool defaultRoute = !p.MeshOnly && !p.ExitNode; // Engine's own full-tunnel formula (ConnectCore: FullTunnel: !ExitNode && !MeshOnly)
+        bool defaultRoute = !p.ExitNode; // Engine's own full-tunnel formula (ConnectCore: FullTunnel: !ExitNode)
 
         var builder = new VpnService.Builder(service)!;
         int prefix = NetConfig.Prefix(subnet);
         builder.SetSession("idnet")
             .AddAddress($"{ip}", prefix)
             .AddRoute(subnet.Split('/')[0], prefix);
-        // The fd is non-blocking by default on Android and every mesh-only connect died instantly before task-04 found this:
+        // The fd is non-blocking by default on Android and every connect died instantly before task-04 found this:
         // AndroidTun's reader assumes blocking reads (IdNetVpnService comment "netd wiring race was never a race").
         builder.SetBlocking(true);
         if (defaultRoute) builder.AddRoute("0.0.0.0", 0); // capture everything else too
@@ -242,8 +242,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
         // dns-forwarding (plan dns-two-mode-unification, mirrored from IdNetVpnService.ConnectAsync): the phone's resolver is
         // pointed at a resolver answered ON THE TUNNEL FD; foreign names go over DoH from protected sockets with the
-        // providers pinned BEFORE the tunnel existed. System mode touches nothing. Engine forces both exit-node and
-        // mesh-only sessions to system DNS itself.
+        // providers pinned BEFORE the tunnel existed. System mode touches nothing. Engine forces exit-node
+        // sessions to system DNS itself.
         // Plan degrade-system-dns-at-establish #137: what is baked here is exactly what the ENGINE settled on before it
         // announced — the effective mode (a session whose DoH hosts all failed pre-resolution is announced SYSTEM and
         // never enters this branch: no carrier, no responder — the old divergence left the phone's resolver pointing at a
@@ -253,7 +253,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
         // it read the responder's pin map back: the same pins, less truth. A reattach re-bakes the announced shape.
         TunDnsResponder? dns = null;
         IPAddress? carrier = null; // which address the resolver was actually pointed at (null = loopback or no doh)
-        if (!p.MeshOnly && !p.ExitNode && p.DnsMode.IsForwarding())
+        if (!p.ExitNode && p.DnsMode.IsForwarding())
         {
             List<DnsForwarder.Provider>? providers = _announcedDns is { Count: > 0 } announced ? [.. announced] : null;
             if (providers is null)
@@ -348,7 +348,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
         var swTun = System.Diagnostics.Stopwatch.StartNew();
         var pfd = builder.Establish() ?? throw new InvalidOperationException("VpnService.Builder established nothing — another tunnel app holds the slot?");
-        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " mesh-only")}{(dns is not null ? " dns-forwarding" : "")})");
+        AppLog.Info($"tun interface up in {swTun.ElapsedMilliseconds} ms ({ip}/{prefix}{(defaultRoute ? " full-tunnel" : " exit-node")}{(dns is not null ? " dns-forwarding" : "")})");
 
         AndroidTun tun = null!; // declared first so the gone-hook closure below can name it
         tun = new AndroidTun(pfd, "idnet", consume: dns is null ? null : (pkt, len) => dns.Consume(pkt.AsSpan(0, len)),

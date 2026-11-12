@@ -72,9 +72,8 @@ internal static class DiagApi
                     ControlLinkUp: connected,
                     LastControlRxUtc: rtt?.AtUtc,
                     RegistrationAcknowledged: connected,
-                    FullTunnelActive: connected && !engine.MeshOnly,
-                    ControlRttMs: rtt?.LastMs,
-                    RouteMode: engine.RouteMode?.ToWire()); // EFFECTIVE mode after capability degrade / empty-app-list fallback (plan route-mode-selector)
+                    FullTunnelActive: connected,
+                    ControlRttMs: rtt?.LastMs);
             },
             MeshDirectoryProvider = () =>
             {
@@ -110,7 +109,7 @@ internal static class DiagApi
                 var name = active is { Length: > 0 }
                     ? engine.AvailableGateways.FirstOrDefault(g => g.NodeIdHex == active)?.Name
                     : null;
-                return new DiagGatewaySelection(active, name, engine.MeshOnly);
+                return new DiagGatewaySelection(active, name);
             },
             // plan leak-guard-desktop: the lifecycle truth + the exact policy last handed to the platform (drift = stale);
             // null on guard-less hosts (Android, the CI fake) so the check Skips instead of guessing. Probe EXEMPTNESS note:

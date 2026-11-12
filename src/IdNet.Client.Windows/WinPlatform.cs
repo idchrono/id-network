@@ -72,7 +72,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     public void SetupFullTunnel(TunnelRouting r)
     {
         // Without the server address there is no loop-avoidance escape route (no SO_MARK/fwmark on Windows) — refuse
-        // rather than install a tunnel that cuts off the server it depends on. The engine then keeps mesh-only.
+        // rather than install a tunnel that cuts off the server it depends on. The engine then keeps the tunnel up without full-tunnel routing.
         if (r.ServerIp is null)
         {
             throw new Exception("full tunnel on Windows needs the resolved server IP (for the loop-avoidance escape route)");
@@ -210,14 +210,9 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// is DNS-override half-state (plan windows-exit-rules-dns-observation), so the routing verdict reads the override's own
     /// crash-recovery file: absent = nothing installed, present must be parseable AND name a recognized resolver target —
     /// plain 127.0.0.1 or one of the bind-fallback marker aliases 127.0.0.54–58. <paramref name="active"/> plays no part.</remarks>
-    public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null)
+    public DiagProbeResult RoutingProbe(TunnelRouting? active)
     {
         _ = active; // the override state file is self-describing — session parameters add nothing
-        if (routeMode == IdNet.Client.Storage.RouteModes.Mesh)
-        {
-            return new(true, "host adapter DNS untouched by design (mesh-only)"); // plan route-mode-selector: mesh installs no override
-        }
-
         string? json = null;
         try
         {
@@ -413,7 +408,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     /// <summary>Forces <c>System.Diagnostics.Process</c> into the loaded-assemblies set BEFORE the rename-aside.
     /// The single-file bundle resolves some assemblies lazily, keyed to the running image's path — once the exe
     /// is renamed to <c>&lt;exe&gt;.old</c> those loads fail. Measured 2026-10-18 06:35 press: the first-ever
-    /// Process use in a mesh-only session is inside <see cref="RunRestartPlan"/> (nothing spawns a child before
+    /// Process use on the self-restart path is inside <see cref="RunRestartPlan"/> (nothing spawns a child before
     /// it), and the rename had already happened, so the load threw FileNotFoundException
     /// ('System.Diagnostics.Process, Version=10.0.0.0 ...') and — with no catch on the chain — the press vanished
     /// silently, process alive, restart never triggered. Loading the assembly while the exe still sits at its

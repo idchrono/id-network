@@ -451,12 +451,13 @@ public class MacPlatformTests
     {
         var platform = new MacPlatform { PfConfReader = () => StaleAppDirectConf };
 
-        var result = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        var result = platform.RoutingProbe(null);
 
         Assert.False(result.Ok);
         Assert.Contains("stale app-direct pf block", result.Detail);
         Assert.Contains("cleanup-routing", result.Detail);
-        Assert.True(new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh).Ok); // no block, no app mode: untouched
+        // no block: the probe adds nothing of its own — whatever it says, it never mentions app-direct
+        Assert.DoesNotContain("app-direct", new MacPlatform { PfConfReader = () => "" }.RoutingProbe(null).Detail);
     }
 
     [Fact]
@@ -466,12 +467,11 @@ public class MacPlatformTests
         var platform = RelayingPlatform([], pfConf: () => conf);
         platform.InstallAppDirect(AppRouting); // the relay runs — and installs no pf block (#19)
 
-        var clean = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
-        Assert.True(clean.Ok); // the app-mode signature is now a clean pf.conf: nothing to expect, nothing to say
-        Assert.DoesNotContain("app-direct", clean.Detail);
+        var clean = platform.RoutingProbe(null);
+        Assert.DoesNotContain("app-direct", clean.Detail); // the app-mode signature is now a clean pf.conf: nothing to expect, nothing to say
 
         conf = StaleAppDirectConf; // the same stale block an older version left, seen while an app-mode session runs
-        var stale = platform.RoutingProbe(null, IdNet.Client.Storage.RouteModes.Mesh);
+        var stale = platform.RoutingProbe(null);
         Assert.False(stale.Ok);
         Assert.Contains("stale app-direct pf block", stale.Detail);
         Assert.Contains("cleanup-routing", stale.Detail); // the same note as outside app mode — the verdict no longer branches on it

@@ -11,13 +11,12 @@
 //   assignments, off-lists and rules together; a server 400 keeps every draft; an assignment in the follow-target bucket blocks the save
 //   on a host that picks a node per app (message, no request);
 // - capability gating: no platform.apps (Windows-like, Linux cgroup v1, no platform info) → inactive with the reason and /api/apps never
-//   fetched; Android 8–9-like (apps, no appExitNodes) → the target bucket renders (and nowhere else); Mesh only → inert; /api/apps is
+//   fetched; Android 8–9-like (apps, no appExitNodes) → the target bucket renders (and nowhere else); /api/apps is
 //   fetched once, when the Traffic rules sub-tab is first shown on a capable host;
 // - macOS (plan macos-app-groups): appLocal false → the host's reason under the head, "this device" still a listed section;
 //   appPaths → the add-app modal's "add by path" row (absent without it); the macOS host hint.
 import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MESH_ONLY_HINT } from "../pages/connection/meshOnly";
 import { persistRoutingPuts, renderAuthed, settle, stubServer } from "./fakeServer";
 
 afterEach(() => {
@@ -48,11 +47,10 @@ const BASE_APPS = [
 const DOMAIN = { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], domainOff: [] };
 const routing = (apps: unknown[] = BASE_APPS, extra: Record<string, unknown> = {}, exitDefault = "", appOff: string[] = []) => ({
   localSubnets: [],
-  routeMode: "full",
   exitNodes: { ...DOMAIN, default: exitDefault, apps, appOff },
   ...extra,
 });
-const state = (platform: unknown, extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, routeMode: "full", ...extra });
+const state = (platform: unknown, extra: Record<string, unknown> = {}) => ({ state: "connected", status: "connected", peers: [], appVersion: "1.0", platform, gateways: GATEWAYS, ...extra });
 
 type FetchMock = ReturnType<typeof stubServer>;
 
@@ -195,7 +193,7 @@ describe("Traffic rules → app rules: capability gating", () => {
 
   it("android: 'this device' as the target with no tunnel app warns from the DRAFT, and a pick into a node's section clears it", async () => {
     const { c, fetchMock } = await openTraffic(ANDROID10, routing([{ app: "steam.desktop", gateway: "local" }], {}, "local"), { persist: true });
-    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — only the mesh is reachable, internet goes direct");
+    expect(c.querySelector("#app-groups-empty-warning")!.textContent).toBe("no app uses the tunnel — every connection goes through it");
     pickApp(c, "gw1", "chromium.desktop"); // one app into a node's section…
     expect(c.querySelector("#app-groups-empty-warning")).toBeNull();
     act(() => (document.getElementById("app-remove-chromium.desktop") as HTMLButtonElement).click()); // …removed again: the warning is back before any save
@@ -205,18 +203,6 @@ describe("Traffic rules → app rules: capability gating", () => {
     expect(puts(fetchMock)).toEqual([]); // all of it is a draft — the warning is the point, no save happened
   });
 
-  it("mesh only: every app-rule control is inert with the mesh-only hint; folding still works", async () => {
-    const { c } = await openTraffic(LINUX, routing(BASE_APPS, { routeMode: "mesh" }));
-    // plan #74: the hint moved out of the section — one page-level #routing-inert banner carries it
-    expect(c.querySelector("#app-groups-inert")).toBeNull();
-    expect(c.querySelector("#routing-inert")!.textContent).toBe(MESH_ONLY_HINT);
-    for (const id of ["#add-app-gw1", "#add-app-local", "#app-rules-enabled"]) expect(c.querySelector<HTMLButtonElement>(id)!.disabled).toBe(true);
-    expect(appSwitch(c, "gw1").disabled).toBe(true);
-    act(() => chevron(c, "gw1").click());
-    expect(members(c)).toEqual(["firefox.desktop"]);
-    expect((document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).disabled).toBe(true);
-    expect(saveBtn(c).disabled).toBe(true);
-  });
 });
 
 describe("Traffic rules → app rules: the static sections", () => {
@@ -436,12 +422,12 @@ describe("Traffic rules → one Save / Discard bar", () => {
     expect(document.body.textContent).not.toContain("exit-node switch changes new connections live"); // no per-app node here
   });
 
-  it("android: emptying the tunnel with 'this device' as the target toasts the mesh-only next connect", async () => {
+  it("android: emptying the tunnel with 'this device' as the target toasts the full-tunnel next connect", async () => {
     const { c } = await openTraffic(ANDROID10, routing([{ app: "firefox.desktop", gateway: "gw1" }], {}, "local"), { persist: true });
     act(() => chevron(c, "gw1").click());
     act(() => (document.getElementById("app-remove-firefox.desktop") as HTMLButtonElement).click());
     await save(c);
-    expect(document.body.textContent).toContain("no app uses the tunnel — the next connect reaches only the mesh, internet goes direct");
+    expect(document.body.textContent).toContain("no app uses the tunnel — the next connect sends every connection through the mesh");
   });
 
   it("discard (confirmed) restores app assignments, the off-lists and the rules together", async () => {

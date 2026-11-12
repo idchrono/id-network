@@ -28,7 +28,7 @@ public sealed class DiagChecksLeakGuardTests
         public GuardPolicy? SeenExpected { get; private set; }
 
         public DiagProbeResult TunProbe() => new(true, "fake");
-        public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null) => new(true, "fake");
+        public DiagProbeResult RoutingProbe(TunnelRouting? active) => new(true, "fake");
         public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected)
         {
             SeenExpected = expected;
@@ -224,7 +224,7 @@ public sealed class DiagChecksLeakGuardTests
         public bool GuardInstalled => Armed;
 
         public DiagProbeResult TunProbe() => new(false, "fake");
-        public DiagProbeResult RoutingProbe(TunnelRouting? active, string? routeMode = null) => new(true, "fake");
+        public DiagProbeResult RoutingProbe(TunnelRouting? active) => new(true, "fake");
         public LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected) =>
             Armed ? new(true, true, "fake: chain + jump + deny in force") : new(false, true, "fake: nothing installed");
     }

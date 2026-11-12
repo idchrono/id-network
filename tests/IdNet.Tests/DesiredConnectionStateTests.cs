@@ -37,7 +37,7 @@ public sealed class DesiredConnectionStateTests
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), ConnectionStatePath);
-            // Keep every engine-side state file out of the real user config dir (same discipline as MeshOnlyModeTests):
+            // Keep every engine-side state file out of the real user config dir (same discipline as FullTunnelEngineTests):
             App.Engine.CapturedDomainsPath = Path.Combine(Dir, "captured-domains.json");
             App.Engine.DohProviderRoutesStatePath = Path.Combine(Dir, "doh-routes.json");
             App.Engine.LocalExitStatePath = Path.Combine(Dir, "local-exit.json");

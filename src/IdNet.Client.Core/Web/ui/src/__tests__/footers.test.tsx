@@ -16,7 +16,7 @@ afterEach(() => {
 const STATE = {
   state: "connected", status: "connected", peers: [], appVersion: "1.0",
   platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true },
-  gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }], routeMode: "full",
+  gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }],
 };
 const ROUTING = { localSubnets: [], exitNodes: { default: "", rules: [], apps: [], domainOff: [], appOff: [] } };
 const PROFILES = { profiles: [{ id: "p1", name: "home", host: "h", tcpPort: 1, udpPort: 2 }], activeId: "p1" };
