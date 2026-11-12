@@ -47,14 +47,6 @@ export default function LogsPage() {
         };
     }, [api]);
 
-    // ± context for an expanded row: the same endpoint with a tight from/to window around its timestamp (oldest-first, exactly what
-    // LogConsole expects back from a contextFetcher).
-    const contextFetcher = useCallback(async (fromIso: string, toIso: string): Promise<WireLogEntry[]> => {
-        const q = new URLSearchParams({ from: fromIso, to: toIso });
-        const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + q.toString());
-        return Array.isArray(res?.entries) ? res.entries : [];
-    }, [api]);
-
     // Follow source: exactly the committed page request's params (plan #81) — the console hands over its committed state, buildParams
     // rebuilds levels/q/qnot/ci/re/from/to/sort like a committed search, and the poll anchor ADVANCES `from` past the snapshot's window
     // start (inclusive server-side, so the anchor row comes back too — LogConsole dedupes it before prepending). No committed state →
@@ -89,7 +81,6 @@ export default function LogsPage() {
             {/* one console per tab visit — it restores state from the mount-time hash snapshot */}
             <LogConsole
                 fetchPage={fetchPage}
-                contextFetcher={contextFetcher}
                 follow={followSource}
                 initialHashState={bootHash}
                 hashBase={HASH_BASE}

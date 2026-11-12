@@ -2,7 +2,7 @@
 // Logs a Diagnostics sub-panel) below the shared LogManagement strip —
 // the server admin UI's page shape. Driven through the real App over the fakeServer's /api/logs mirror: no sub-tab controls, a lazy boot
 // with exactly ONE minimal request, a committed search mirrored into "#/diagnostics/logs?q=…" (replaceState) that a remount restores, no `sort` in hash
-// or localStorage, the follow poll over own GET /api/logs, the .log download of the committed filters, row-click ±context, and markup parity
+// or localStorage, the follow poll over own GET /api/logs, the .log download of the committed filters, and markup parity
 // of the management strip with the server host's props (LogManagement's own behaviour is proven by the server's log-management.test.tsx), and
 // the spec #99 saveBlob seam: a host hook gets the download's name/mime/bytes and the anchor path is skipped; without it, the anchor path is
 // the untouched default (the download tests above).
@@ -174,7 +174,7 @@ describe("client logs page — follow", () => {
   });
 });
 
-describe("client logs page — download and row detail", () => {
+describe("client logs page — download", () => {
   it("download .log fetches /api/logs/download with auth and the committed filters, saving idnet-client-<stamp>.log", async () => {
     const seed = [row(3, "info", "one"), row(4, "warn", "two")];
     const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
@@ -220,7 +220,7 @@ describe("client logs page — download and row detail", () => {
     await waitFor(() => expect(view.container.textContent).toContain("token rejected — enter a valid token"));
   });
 
-  it("clicking a console row opens the pinned detail pane with ±context from the same endpoint", async () => {
+  it("clicking a console row opens nothing and fires no extra request — the row-detail pane was removed by request", async () => {
     const seed = [row(4, "info", "before one"), row(9, "warn", "boom here"), row(12, "error", "after one")];
     const { view, fetchMock } = await openLogs({ [LOG_SEED_KEY]: seed });
     await commitSearch(view.container, "boom");
@@ -229,15 +229,8 @@ describe("client logs page — download and row detail", () => {
     fireEvent.click(view.container.querySelector(".log-console-row") as HTMLElement);
     await settle();
 
-    const ctx = logCalls(fetchMock).slice(before);
-    expect(ctx).toHaveLength(1); // one context GET with an inclusive window around the anchor's stamp
-    const p = paramsOf(ctx[0]);
-    expect(Date.parse(p.get("from")!)).toBeLessThan(Date.parse(T(9)));
-    expect(Date.parse(p.get("to")!)).toBeGreaterThan(Date.parse(T(9)));
-    const detail = document.querySelector(".log-console-detail")!;
-    expect(detail.textContent).toContain("before one");
-    expect(detail.textContent).toContain("after one");
-    expect(document.querySelector(".lc-ctx-current")!.textContent).toContain("boom here");
+    expect(logCalls(fetchMock).slice(before)).toHaveLength(0); // no context fetch hangs off a row click
+    expect(document.querySelector(".log-console-detail")).toBeNull(); // no detail pane anywhere
   });
 });
 

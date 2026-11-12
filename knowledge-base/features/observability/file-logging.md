@@ -116,7 +116,7 @@ sources:
     title: Admin SPA Logs tab — the same shape as the client page (kit Card page strip + LogManagement + one LogConsole, ~2 s follow poll via sort=newest pages); no paste box; since plan #81 the follow poll carries the committed filter set (levels/q/qnot/ci/re/from/to rebuilt by buildParams, from advanced to the poll anchor)
   - id: kit-logconsole
     resource: packages/ui/src/logconsole/
-    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / detail pane / follow toggle), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
+    title: Shared console modules, part of @idnet/ui since plan #66 P6 (re-exported from its barrel; the old alias and its wiring test are deleted) — types.ts wire shapes, queryState.ts control state + hash round-trip + preset windows (constant sort=newest), highlight.ts match ranges, LogConsole.tsx virtualized viewer (facets / paging / follow toggle — display-only rows), LogManagement.tsx management strip (level bar, .log/.gz downloads — the fetched blob through an optional saveBlob host hook since #99, clean >7 days behind a kit ConfirmProvider dialog); LogConsole.css is component-local (imported by the components, never through index.ts) and carries only the console's own compact facet looks — chips, dialog, buttons, badges and select are the kit primitives
   - id: paging-tests
     resource: tests/IdNet.Tests/SqliteLogStorePagingTests.cs
     title: QueryBackward contract tests against the store — day-crossing cursors, work-cap resume at row boundaries, filter parity with forward Query
@@ -139,8 +139,8 @@ of it both hosts gained realtime level management (`GET/PUT /api/logs/level` per
 (`GET /api/logs/archive`).
 
 Since plan #42 both web UIs show the **same Logs page** — the shared management strip above one shared console — so
-the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console, click
-it for the pinned detail pane (±20 context lines) and note its UTC time window → search the same window on the server
+the operator flow is a time-window search on both hosts: find the warn/error line in the client's Logs console and note
+its UTC time window → search the same window on the server
 admin UI's Logs page → refine with facets/filters/preset windows over paged newest-first queries → download any
 filtered slice (plain `.log` or gzipped). There is no incident modal, copy block or paste box any more.
 
@@ -411,7 +411,7 @@ Row stamps (#106): `.lr-ts` carries the full UTC string (`<span class="lr-ts-ful
 `from=`/`to=`) **and** a `MM-DD HH:MM:SS` slice (`<span class="lr-ts-compact">`) built from the wire string without
 Date parsing (unparseable stamps render verbatim — a row never loses its time); the kit compact zone (`max-width
 599.98px`, `LogConsole.css`) swaps which span shows, so phone rows lead with 19 characters instead of the 24-char ISO
-prefix that ate ~60% of a 360 px screen. The row's `title` and the pinned detail pane keep the full ISO at every
+prefix that ate ~60% of a 360 px screen. The row's `title` keeps the full ISO at every
 width, long lines still x-scroll as before, and the swap is CSS-only — no `matchMedia` in the virtualized path, the
 fixed-row-height windowing math is untouched.
 
@@ -423,8 +423,8 @@ input, the exclude input + ci + re toggles behind a collapsed **"advanced"** `<d
 now in UTC; custom reveals a naive-UTC datetime-local pair), a search button, and — only where the host supplies a
 poll source — a **follow** toggle (~2 s interval prepending deduped newer rows, scroll-position anchored). With a
 committed `q`: every match highlights and a `n/m` counter with prev/next buttons cycles matches across loaded pages.
-Clicking a row opens a pinned detail pane below the list: full message plus ±20 context lines fetched through the
-host's contextFetcher. When the last paged answer carried `nextCursor`, a **load older** button appends the next older
+Rows are display-only — a row click opens nothing (the pinned detail pane and its host `contextFetcher` prop were
+removed by request; the full message stays readable through the row's own x-scroll). When the last paged answer carried `nextCursor`, a **load older** button appends the next older
 page (deduped) without disturbing scroll position.
 
 **Management strip** (`LogManagement.tsx`, rendered above the console by both hosts; host-specific bits — JSON

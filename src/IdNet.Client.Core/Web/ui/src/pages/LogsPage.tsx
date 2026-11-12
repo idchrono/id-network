@@ -2,11 +2,11 @@
 // plan #66 P6; plan #124 collapsed it from a tab into the "#/diagnostics/logs" sub-tab, keeping the #page-logs id) — in the
 // server admin UI's logs-tab card geometry (plan #49): the card holds the management strip (level bar, .log / .gz downloads of
 // the committed filters, "clean older than 7 days" behind the kit Confirm dialog) above ONE console as its direct children. Every query
-// control, page cursor, highlight, row-click detail pane and the follow poll live in the console; this file only wires
+// control, page cursor, highlight and the follow poll live in the console; this file only wires
 // auth'd fetchers around useClient().api against the client's own GET /api/logs (task-02 shape).
 //
 // fetchPage maps PageParams → GET /api/logs?<buildParams output keys> (the console always sends sort=newest, so even an unfiltered load gets
-// the entries-shape answer, never the frozen legacy {lines}). contextFetcher is the same endpoint with from/to around a row's ts. The follow
+// the entries-shape answer, never the frozen legacy {lines}). The follow
 // source polls `from=<lastTs>&sort=newest&limit=200` every ~2 s (the interval lives in LogConsole) — the server host's wrapper, verbatim.
 // The console serializes its committed query into "#/diagnostics/logs?q=…" via replaceState (App's router matchers ignore the "?…" tail).
 // The panel body lazy-mounts the first time the logs sub-tab is visible (entering the app never fires a logs request nobody asked for),
@@ -52,14 +52,6 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
     };
   }, [api]);
 
-  // ± context for an expanded row: the same endpoint with a tight from/to window around its timestamp (oldest-first, exactly what
-  // LogConsole expects back from a contextFetcher).
-  const contextFetcher = useCallback(async (fromIso: string, toIso: string): Promise<WireLogEntry[]> => {
-    const q = new URLSearchParams({ from: fromIso, to: toIso });
-    const res = await api<{ entries?: WireLogEntry[] }>("/api/logs?" + q.toString());
-    return Array.isArray(res?.entries) ? res.entries : [];
-  }, [api]);
-
   // Follow source: newest-since query (`from=<lastTs>&sort=newest&limit small`). `from` is inclusive server-side so the anchor row comes
   // back too — LogConsole dedupes on ts|level|message before prepending. The endpoint answers newest-first; pollNewer's contract is
   // chronological, hence the reverse. Poll ticks (~2 s while toggled) are owned by the console component.
@@ -103,7 +95,6 @@ export default function LogsPage({ hidden }: { hidden: boolean }) {
           <Stack gap="md">
             <LogConsole
               fetchPage={fetchPage}
-              contextFetcher={contextFetcher}
               follow={followSource}
               initialHashState={bootHash}
               hashBase={HASH_BASE}

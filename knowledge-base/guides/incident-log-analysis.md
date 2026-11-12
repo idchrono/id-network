@@ -41,7 +41,7 @@ Retention is fixed at **7 whole UTC days**: rows strictly older than that are de
 Open the client's local web UI → **Diagnostics → Logs** sub-tab (`#/diagnostics/logs`; the old `#/logs` bookmark rewrites in place, plan #124): the management strip (level selector + source badge, **download .log** / **download .gz**, **clean older than 7 days**) above the shared console (see "Using the search console" below).
 
 * Narrow to the problem: uncheck `debug`/`info` in the level facet (or type a *contains* term), pick a preset window (`15m | 1h | 6h | today`) and press **search**; turn **follow** on to watch new lines arrive (~2 s polling).
-* Click the warn/error row (or Tab to it + Enter/Space): a **detail pane** pins below the list with the full message and ±20 context lines from the store, each with its UTC timestamp.
+* Rows are display-only — a click opens nothing (the row click used to pin a detail pane with ±20 context lines; it was removed by request). The full message stays readable through the row's own x-scroll.
 * Note the **UTC window** around it — the row's `tsUtc` give or take the minutes you care about. The committed query also sits in the URL hash (`#/diagnostics/logs?…`), so a client-side search is shareable as a link.
 
 ## 2. Server side: search the same window
@@ -69,7 +69,6 @@ Diagnostics are the **`debug`** level (the old `[diag]` prefix is gone). While a
 * **Highlighting & navigation**: every match of *contains* is marked; a `n/m` counter with prev/next buttons walks matches across loaded pages (Enter / Shift+Enter while the results list has focus does the same). Exclusions never highlight.
 * **Newest-first paging + load older**: every page request carries `sort=newest` and results display newest-first; when more history exists the server hands back an opaque cursor and the console shows **load older**, appending the next older page deduped without disturbing your scroll. Pages are stable snapshots: lines appended to the log after a page was fetched appear above it, never inside already-seen content. Very large scans stop at ~500 000 rows scanned or ~1 s per page and stay resumable via the same button.
 * **Follow toggle** (both pages): polls for newer entries every ~2 s while on, prepending them live; transient poll failures self-recover on the next tick.
-* A row click pins a detail pane below the list: full message plus ±20 context lines from the store.
 * **Clean older than 7 days** (strip): previews what would go (count + oldest line) in a confirm dialog before deleting anything.
 
 ## Raw access and scripting
