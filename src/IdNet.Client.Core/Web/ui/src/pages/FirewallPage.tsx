@@ -2,7 +2,7 @@
 // overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
-import { PageHeader } from "@idnet/ui";
+import { PageHeader, Split, Stack } from "@idnet/ui";
 import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
@@ -78,17 +78,18 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-firewall" className={"single page" + (hidden ? " hidden" : "")}>
-      <Section>
-        <PageHeader
-          title="Devices"
-          subtitle="Peers, access rules and port forwards on this mesh."
-          actions={
-            <>
-              <Button id="add-access-rule-page" variant="ghost" onClick={() => setShowAddRule(true)}>+ add access rule</Button>
-              <Button id="add-port-forward-page" variant="primary" onClick={() => setShowAddForward(true)}>+ add port forward</Button>
-            </>
-          }
-        />
+      <PageHeader
+        title="Devices"
+        subtitle="Peers, access rules and port forwards on this mesh."
+        actions={
+          <>
+            <Button id="add-access-rule-page" variant="ghost" onClick={() => setShowAddRule(true)}>+ add access rule</Button>
+            <Button id="add-port-forward-page" variant="primary" onClick={() => setShowAddForward(true)}>+ add port forward</Button>
+          </>
+        }
+      />
+      <Split ratio="wide-left">
+        <Section>
         {/* plan #125 C3: kit grid-toolbar — the search fills, the chip groups hold their own tracks */}
         <GridToolbar className="peer-bar">
           <Input
@@ -119,7 +120,7 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           {/* .wide (plan #100): the nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
               responsive.css turns the table into cards below 840 and pins the actions column above it.
               plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix */}
-          <Table id="peers" className="wide" columns={["name", "overlay ip", "lan subnets", "status", ""]}>
+          <Table id="peers" className="wide" fixed widths={["minmax(0, 1fr)", "104px", "76px", "124px"]} columns={["name", "overlay ip", "status", ""]}>
             {shownPeers.map((p) => (
               <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
             ))}
@@ -140,8 +141,8 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
             {warn}
           </p>
         )}
-      </Section>
-
+        </Section>
+        <Stack gap="md">
       {/* task 08: the access rules live in their own card so at ≥1200px they form the second column beside Devices */}
       <Section>
         <SectionHead
@@ -237,7 +238,9 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           machine (<code>~/.config/idnet/port-forwards.json</code>) — the CLI's <code>port-forwards</code> command edits
           the same file.
         </Hint>
-      </Section>
+        </Section>
+        </Stack>
+      </Split>
 
       {showAddRule && <AccessRuleModal peers={peers} onClose={() => setShowAddRule(false)} />}
       {showAddForward && <PortForwardModal onClose={() => setShowAddForward(false)} />}
@@ -274,15 +277,9 @@ function PeerRow({
             v{p.version}
           </span>
         ) : null}
+        {(p.lanSubnets || []).length ? <span className="dim mono" title="LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)"> · LAN {(p.lanSubnets || []).join(", ")}</span> : null}
       </Td>
       <Td label="overlay ip" className="mono">{p.overlayIp || "—"}</Td>
-      <Td
-        label="lan subnets"
-        className="mono dim"
-        title={p.gateway ? "LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)" : ""}
-      >
-        {(p.lanSubnets || []).length ? (p.lanSubnets || []).join(", ") : "—"}
-      </Td>
       <Td label="status">
         {p.online ? (
           <Badge tone="accent">online</Badge>

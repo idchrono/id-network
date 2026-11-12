@@ -42,7 +42,6 @@ afterEach(() => {
   localStorage.clear();
 });
 
-const texts = (els: NodeListOf<Element>) => [...els].map((el) => (el.textContent ?? "").trim());
 const optionPairs = (sel: HTMLSelectElement) => [...sel.options].map((o) => [o.value, (o.textContent ?? "").trim()]);
 const click = (root: HTMLElement, sel: string) => act(() => (root.querySelector(sel) as HTMLElement).click());
 const buttonsWithText = (root: HTMLElement | Document, text: string) => [...root.querySelectorAll("button")].filter((b) => (b.textContent ?? "").trim() === text);
@@ -87,7 +86,7 @@ describe("glossary sweep (plan #74)", () => {
     await settle();
 
     // the Domain rules table is headed "exit node", and its mirror cell keeps the matching data-label (responsive convention b)
-    expect(texts(c.querySelectorAll("#exit-rules thead th"))).toEqual(["pattern (regex, case-insensitive)", "exit node", ""]);
+    expect(c.querySelector("#exit-rules thead")).toBeNull(); // plan #146: rule groups are cards, not a table
     click(c, "#domain-section-gw1 button[aria-expanded]"); // unfold the section — the mirror cell renders
     const mirror = c.querySelector("#exit-rules .er-gw-mirror")!;
     expect(mirror.getAttribute("data-label")).toBe("exit node");
@@ -120,7 +119,7 @@ describe("glossary sweep (plan #74)", () => {
     expect(c.querySelector<HTMLInputElement>("#domain-section-enabled-gw1")!.disabled).toBe(true); // …the switch and the add buttons are inert —
     expect((c.querySelector("#add-rule-local") as HTMLButtonElement).disabled).toBe(true); // yet every label still speaks the canonical words
     expect(c.querySelector("#domain-section-local .er-gname")!.textContent).toBe("this device (direct)");
-    expect(texts(c.querySelectorAll("#exit-rules thead th"))).toEqual(["pattern (regex, case-insensitive)", "exit node", ""]);
+    expect(c.querySelector("#exit-rules thead")).toBeNull(); // plan #146: rule groups are cards, not a table
     expectNoRetiredForms(c);
   });
 });

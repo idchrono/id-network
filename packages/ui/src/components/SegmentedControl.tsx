@@ -15,14 +15,15 @@ export interface SegmentedControlProps<T extends string = string> {
   options: readonly SegmentedOption<T>[];
   onChange: (value: T) => void;
   ariaLabel: string;
+  ariaDescribedBy?: string;
   disabled?: boolean;
   id?: string;
   className?: string;
 }
 
-export function SegmentedControl<T extends string = string>({ value, options, onChange, ariaLabel, disabled, id, className }: SegmentedControlProps<T>) {
+export function SegmentedControl<T extends string = string>({ value, options, onChange, ariaLabel, ariaDescribedBy, disabled, id, className }: SegmentedControlProps<T>) {
   return (
-    <div id={id} className={cx("segmented", className)} role="group" aria-label={ariaLabel}>
+    <div id={id} className={cx("segmented", className)} role="group" aria-label={ariaLabel} aria-describedby={ariaDescribedBy}>
       {options.map((option) => {
         const active = option.value === value;
         return (
@@ -31,6 +32,7 @@ export function SegmentedControl<T extends string = string>({ value, options, on
             type="button"
             className={cx("seg-option", active && "active")}
             aria-pressed={active}
+            data-value={option.value}
             title={option.title}
             disabled={disabled || option.disabled}
             onClick={() => onChange(option.value)}

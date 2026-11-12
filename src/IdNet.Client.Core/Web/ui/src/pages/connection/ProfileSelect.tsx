@@ -1,6 +1,6 @@
 // The Connection page's ONE profile pick (plan #144): a dropdown with the active profile, its server and
 // key/network state. Management lives on the Profiles page; this component never renders profile rows.
-import { Badge, Select } from "@idnet/ui";
+import { Badge, Panel, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useSelectProfile } from "../../hooks/useSelectProfile";
 import { shallowEqual, useStore } from "../../store";
@@ -21,15 +21,12 @@ export default function ProfileSelect({ profiles, activeId, liveName, connected,
   const live = !!connected && !!liveName && active.name === liveName;
   const next = !!connected && !!liveName && active.name !== liveName;
   return (
-    <section className="card2 profile-select-card" id="profile-select-card">
-      <div className="card2-head">
-        <h3>Profile</h3>
+    <Panel id="profile-select-card" className="profile-select-card" title="Profile" actions={
+      <>
         <span className="count">{profiles.length}</span>
-        <span className="spacer"></span>
-        <button className="btn-link" type="button" onClick={onManage}>
-          Manage profiles →
-        </button>
-      </div>
+        <button className="btn-link" type="button" onClick={onManage}>Manage profiles →</button>
+      </>
+    }>
       <Select id="profile-select" aria-label="active profile" value={active.id} onChange={(e) => onSelect(e.target.value)}>
         {profiles.map((p) => (
           <option key={p.id} value={p.id}>
@@ -46,7 +43,7 @@ export default function ProfileSelect({ profiles, activeId, liveName, connected,
       <p className="profiles-note">
         {next ? <>The live session uses <b>{liveName}</b>; this selection applies on the next connect.</> : <>Choose the active profile here. Import, rename and delete live on the Profiles page.</>}
       </p>
-    </section>
+    </Panel>
   );
 }
 

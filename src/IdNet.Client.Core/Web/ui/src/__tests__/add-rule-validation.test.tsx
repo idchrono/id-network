@@ -86,7 +86,7 @@ describe("rule editor: dry-run validation of a new draft row", () => {
     fireEvent.change(patterns()[1], { target: { value: "example(" } });
     await wait(400);
     expect(document.querySelectorAll("#exit-rules .er-error")).toHaveLength(1);
-    act(() => (patterns()[1].closest("tr")!.querySelector('button[title="delete this rule"]') as HTMLButtonElement).click()); // delete the errored row
+    act(() => (patterns()[1].closest(".er-member")!.querySelector('button[title="delete this rule"]') as HTMLButtonElement).click()); // delete the errored row
     await wait(400);
     expect(document.querySelectorAll("#exit-rules .er-error")).toHaveLength(0);
   });

@@ -6,6 +6,9 @@ tags: [client, web-ui, react, storybook, design-system]
 status: stable
 generated: { by: agent/deepseek-flash, at: 2026-11-12T02:55:00+05:00 }
 sources:
+  - id: plan-146
+    resource: https://github.com/idchrono/id-network/issues/146
+    title: 'Client web UI: visually rebuild the six views from the mockup, Connection first'
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
     title: 'Client web UI: rebuild the SPA from the Connection Control Center mockup with Storybook primitives'
@@ -89,3 +92,19 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 - `npm run test --workspace @idnet/client-ui` — 46 files / 451 tests (2026-11-12).
 - `npm run build --workspace @idnet/client-ui`, `npm run build-storybook`, `scripts/ui-build.sh` and `dotnet test tests/IdNet.Tests -c Release` are the release gates.
+
+
+# Visual layer (plan #146)
+
+The approved mock is implemented as a client stylesheet, `src/IdNet.Client.Core/Web/ui/src/control-center.css`, imported after `style.css`. It carries the mock's `page-head`, `hero2`, `metrics`, `route`, `card2`/`mini-card`, `segmented`, `policy-strip`, `devices-layout` and diagnostics classes, sourced from the mock's `mock.css`/`app.css` rather than layered ad-hoc rules.
+
+Connection is composed from `ConnectionHero` (state/profile/action, four metric tiles, chart + legend, route chain, diagnostics utility), `ConnectionSettings` (segmented Routing mode/Transport, Exit node control, apply semantics, machine-wide footer), `ProfileSelect`, `DnsSummary` and `UpdatePanel`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition is no longer rendered. Profiles/DNS use the mock page/card/chain geometry; Traffic has the page head, policy strip, sub-tabs and Local subnets; Devices keeps the paired page-head CTAs and two-column peer/rules layout.
+
+Visual evidence is committed under `docs/design/146-control-center/` (six views at 1440×1000 and 390×844) and regenerated with `node scripts/ui-visual-check.mjs` against the demo. Known deviations are recorded in that folder's README: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
+
+
+# Page primitives (plan #146 follow-up)
+
+The four remaining views are composed from Storybook primitives rather than page-specific mock classes: `Panel` (card head/body/footer), `SettingRow` (label + control + explanation), `SummaryStrip`/`SummaryTile`, `Disclosure`, `Stack`/`Split`, `RuleGroup`, and a fixed-width `Table` mode. Their visual rules live in `packages/ui/src/ui.css`; pages only supply content/ids. DNS uses `PageHeader`/`Panel`/`SettingRow`/`OrderedListEditor`/`InlineNotice`/`Disclosure`/`GridToolbar`; Traffic uses `PageHeader`/`SummaryStrip`/`Panel`/`Section`; Devices uses `PageHeader`/`Split`/`Stack`/`Section`/fixed `Table`; Diagnostics uses `PageHeader`/`SummaryStrip`/`Panel`/`ResultRow`. `PagePrimitives.stories.tsx` covers the new primitives in Storybook.
+
+Traffic's App/Domain rule groups are composed from `RuleGroup`/`RuleMember` (chevron, section switch, title/meta, add, and member rows), not a table. Connection cards use `Panel`/`SettingRow`/`Split`/`Stack`; the retired page-specific `control-center.css` was replaced by a kit-owned `connection.css` for the remaining hero/metric/route visuals.

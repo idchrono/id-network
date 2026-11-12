@@ -172,13 +172,13 @@ describe("per-gateway section switches", () => {
     const { c, fetchMock, stored } = await openTraffic(LINUX);
     const cb = sectionSwitch(c, "domain", "gw1");
     expect(cb.getAttribute("aria-label")).toBe("enable section frankfurt");
-    expect(cb.checked).toBe(true);
+    expect(cb.getAttribute("aria-checked")).toBe("true");
     act(() => cb.click());
     act(() => domainRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click()); // unfold the members
     const row = domainRow(c);
     expect(row.classList.contains("off")).toBe(true);
     expect(row.querySelector(".group-off")!.textContent).toBe("off");
-    const members = [...c.querySelectorAll<HTMLTableRowElement>("#exit-rules tbody tr:not(.er-group)")];
+    const members = [...c.querySelectorAll<HTMLElement>("#exit-rules .er-member")];
     expect(members).toHaveLength(1);
     expect(members[0].classList.contains("off")).toBe(true);
     expect(members[0].querySelector<HTMLInputElement>(".er-pattern")!.disabled).toBe(false); // editable while off
@@ -191,14 +191,14 @@ describe("per-gateway section switches", () => {
     expect(body.exitNodes.rules).toHaveLength(1); // its rule is kept
     expect(body.exitNodes.apps).toBeUndefined();
     expect("domainRulesEnabled" in body).toBe(false);
-    expect(sectionSwitch(c, "domain", "gw1").checked).toBe(false);
+    expect(sectionSwitch(c, "domain", "gw1").getAttribute("aria-checked")).toBe("false");
     expect(saveBtn(c).disabled).toBe(true);
 
     cleanup();
     vi.unstubAllGlobals();
     const again = await openTraffic(LINUX, stored());
     expect((stored().exitNodes as { domainOff: string[] }).domainOff).toEqual(["gw1"]); // the persisted document, not just the request
-    expect(sectionSwitch(again.c, "domain", "gw1").checked).toBe(false);
+    expect(sectionSwitch(again.c, "domain", "gw1").getAttribute("aria-checked")).toBe("false");
     expect(domainRow(again.c).classList.contains("off")).toBe(true);
   });
 
@@ -211,7 +211,7 @@ describe("per-gateway section switches", () => {
     act(() => appRow(c).querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     expect(appRow(c).classList.contains("off")).toBe(true);
     expect(appRow(c).querySelector(".group-off")!.textContent).toBe("off");
-    const member = c.querySelector<HTMLElement>('#app-groups tr[data-app="firefox.desktop"]')!;
+    const member = c.querySelector<HTMLElement>('#app-groups [data-app="firefox.desktop"]')!;
     expect(member.classList.contains("off")).toBe(true);
     expect(member.querySelector<HTMLButtonElement>("button")!.disabled).toBe(false);
     expect(appRow(c, "gw2").classList.contains("off")).toBe(false);
@@ -226,8 +226,8 @@ describe("per-gateway section switches", () => {
     await act(async () => c.querySelector<HTMLButtonElement>("#discard-traffic-rules")!.click());
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((b) => b.textContent === "discard")!.click());
     await settle();
-    expect(sectionSwitch(c, "app", "gw2").checked).toBe(true);
-    expect(sectionSwitch(c, "app", "gw1").checked).toBe(false); // the saved off state
+    expect(sectionSwitch(c, "app", "gw2").getAttribute("aria-checked")).toBe("true");
+    expect(sectionSwitch(c, "app", "gw1").getAttribute("aria-checked")).toBe("false"); // the saved off state
     expect(saveBtn(c).disabled).toBe(true);
   });
 

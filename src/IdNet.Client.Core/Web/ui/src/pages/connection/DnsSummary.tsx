@@ -1,6 +1,6 @@
-// The Connection page's compact DNS summary (plan #144): mode, chain and the live DoH warning only.
+// The Connection page's compact DNS summary (plan #144/#146): mode, chain and the live DoH warning only.
 // All editing lives on the DNS page; this card never owns a form.
-import { ApplyBadge, Button, Section, SectionHead } from "@idnet/ui";
+import { Badge, InlineNotice, Panel } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { dnsModeLineView } from "../../utils";
@@ -11,26 +11,24 @@ export default function DnsSummary() {
   const forwarding = s.mode === "dns-forwarding";
   const line = dnsModeLineView(s.dns);
   return (
-    <Section id="dns-summary">
-      <SectionHead
-        title="DNS"
-        actions={
-          <>
-            {line ? null : <ApplyBadge kind="next-connect" />}
-            <Button variant="ghost" onClick={() => d({ type: "page", page: "dns" })}>Manage DNS →</Button>
-          </>
-        }
-      />
-      <p className="dns-summary-mode">{forwarding ? "Forward through this device's resolver" : "Don't touch system DNS"}</p>
+    <Panel id="dns-summary" title="DNS" actions={
+      <>
+        {line && <Badge tone="warn" className="mini-badge">{line.text.match(/\d+ DoH error/)?.[0] || "DoH errors"}</Badge>}
+        <button className="btn-link" type="button" onClick={() => d({ type: "page", page: "dns" })}>Manage DNS →</button>
+      </>
+    }>
+      <p className="mini-line">{forwarding ? "Forward through this device's resolver" : "System resolver — no forwarding"}</p>
       {forwarding ? (
-        <div className="dns-summary-chain">
-          {(s.providers || []).map((p, i) => <span key={`${i}:${p}`} className="badge">{i + 1}. {p}</span>)}
+        <div className="forwarders">
+          {(s.providers || []).map((p, i) => (
+            <span className="forwarder" key={`${i}:${p}`}><b>{i + 1}. {p}</b><span className="kind">{/^\d/.test(p) ? "DNS" : "DOH"}</span></span>
+          ))}
         </div>
       ) : (
-        <p className="dim hint">Foreign names use the OS resolver; <code>*.idnet</code> stays on the mesh.</p>
+        <p className="mini-line dim">Forwarder chain is stored but not used in this mode.</p>
       )}
-      {line && <p className="warn-text hint">{line.text}</p>}
-      {s.routeMode === "mesh" && <p className="warn-text hint">DNS steering is inactive while Mesh only.</p>}
-    </Section>
+      {line && <InlineNotice tone="warn" className="mini-warn">{line.text}</InlineNotice>}
+      {s.routeMode === "mesh" && <InlineNotice tone="warn" className="mini-warn">DNS steering is inactive while Mesh only.</InlineNotice>}
+    </Panel>
   );
 }

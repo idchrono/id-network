@@ -44,6 +44,13 @@ const tsMsOf = (ts?: string | null): number => {
 /** Compact row timestamp for phone-class widths (#106): `MM-DD HH:MM:SS` sliced from the canonical UTC wire string
  *  without Date parsing (the wire is already UTC). Unparseable stamps render verbatim — a row never loses its time.
  *  The full ISO stays in the row's title and in the detail pane; which span is visible is a CSS media switch. */
+const clockTs = (ts?: string | null): string => {
+  if (!ts) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return String(ts);
+  return d.toISOString().slice(11, 23);
+};
+
 const compactTs = (ts?: string | null): string => {
   const m = /^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2}:\d{2})/.exec(String(ts ?? ""));
   return m ? `${m[1]}-${m[2]} ${m[3]}` : String(ts ?? "");
@@ -88,6 +95,12 @@ export interface LogConsoleFollow {
 }
 
 export interface LogConsoleProps {
+  /** Optional actions rendered at the end of the controls strip (client Logs: download/clean). */
+  toolbarActions?: ReactNode;
+  /** Show the current page count in the controls strip. */
+  showCount?: boolean;
+  /** Use the compact HH:MM:SS.mmm timestamp on desktop too (client Logs card). */
+  compactTime?: boolean;
   /** One page of GET /api/logs semantics — each host wraps its own auth'd fetch around this signature. */
   fetchPage: Fetcher;
   /** ± context lines for an expanded row as a chronological window query; absent disables fetching (detail still shows the full message). */
@@ -111,7 +124,7 @@ interface Detail {
 }
 
 export function LogConsole(props: LogConsoleProps) {
-  const { fetchPage, contextFetcher = null, follow = null, initialHashState = "", hashBase = "", storageKeyPrefix } = props;
+  const { fetchPage, contextFetcher = null, follow = null, initialHashState = "", hashBase = "", storageKeyPrefix, toolbarActions, showCount, compactTime } = props;
 
   // draft = live control values; committed = the last SEARCHED state (what results/highlighting/cursors are built from). Only a submit commits.
   const [boot] = useState(() => loadInitial(initialHashState, storageKeyPrefix));
@@ -345,11 +358,20 @@ export function LogConsole(props: LogConsoleProps) {
   const showNoMatch = hasCommittedFilters && entries.length === 0 && errText === "" && !truncated;
 
   return (
-    <div className="log-console">
+    <div className={"log-console" + (compactTime ? " compact-time" : "")}>
       {/* controls commit ONLY on submit (button click or Enter in a field) — no debounce auto-search anywhere */}
       <form className="log-console-controls" onSubmit={(e) => { e.preventDefault(); commit(); }}>
+        <input className="log-console-q" aria-label="contains" placeholder="search log lines…" value={draft.q} onChange={(e) => setDraft((d) => ({ ...d, q: e.target.value }))} />
+        <button
+          type="button"
+          className={"chip log-console-level-all" + (draft.levels.length === ALL_LEVELS.length ? " active" : "")}
+          aria-pressed={draft.levels.length === ALL_LEVELS.length}
+          onClick={() => setDraft((d) => ({ ...d, levels: d.levels.length === ALL_LEVELS.length ? [] : [...ALL_LEVELS] }))}
+        >
+          all
+        </button>
         {ALL_LEVELS.map((lv) => (
-          <label key={lv}>
+          <label key={lv} className="log-console-level">
             <input
               type="checkbox"
               aria-label={`level ${lv}`}
@@ -359,7 +381,6 @@ export function LogConsole(props: LogConsoleProps) {
             {lv}
           </label>
         ))}
-        <input className="log-console-q" aria-label="contains" placeholder="contains" value={draft.q} onChange={(e) => setDraft((d) => ({ ...d, q: e.target.value }))} />
         {/* exclude + ci/re behind a collapsed "advanced" disclosure (plan #74 task 03) — purely visual grouping: the controls stay
             form controls in this form, so Enter still commits and draft/commit/hash/persist semantics are untouched */}
         <details className="log-console-advanced">
@@ -388,6 +409,8 @@ export function LogConsole(props: LogConsoleProps) {
             follow
           </label>
         )}
+        {showCount && <span className="log-console-total">{entries.length} lines</span>}
+        {toolbarActions}
       </form>
 
       <p className="log-console-error">{errText}</p>
@@ -414,7 +437,7 @@ export function LogConsole(props: LogConsoleProps) {
             <div key={`${i}|${entryKey(e)}`} className={rowClass(e)} style={{ height: LOG_ROW_HEIGHT }} data-row={i} onClick={() => onRowClick(e)}>
               <span className="lr-ts" title={e.tsUtc ?? ""}>
                 <span className="lr-ts-full">{e.tsUtc ?? ""}</span>
-                <span className="lr-ts-compact">{compactTs(e.tsUtc)}</span>
+                <span className="lr-ts-compact">{compactTime ? clockTs(e.tsUtc) : compactTs(e.tsUtc)}</span>
               </span>
               {e.level && e.level !== "info" ? <span className="lr-lvl">[{e.level}]</span> : null}
               <span className="lr-msg">{renderMsg(e.message, matchInfo.globalsByRow.get(i))}</span>

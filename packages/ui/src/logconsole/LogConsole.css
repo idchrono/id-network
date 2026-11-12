@@ -71,3 +71,21 @@
    ui.css (plan #66 P6); only the strip's own layout and the override warning's colour live here. */
 .log-mgmt { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
 .log-mgmt-warning { color: var(--warn); font-size: 12.5px; margin: 6px 0; }
+.log-console.compact-time .lr-ts-full { display: none; }
+.log-console.compact-time .lr-ts-compact { display: inline; }
+.log-console-total { margin-left: auto; color: var(--dim); font-size: 11.5px; white-space: nowrap; }
+.log-mgmt-toolbar { display: contents; }
+.log-mgmt-toolbar .log-mgmt-actions { display: flex; gap: var(--s1); flex-wrap: wrap; }
+.log-mgmt-level .log-mgmt-actions { display: none; }
+.log-console-controls > .log-console-level { border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--dim); }
+.log-console-controls > .log-console-level:has(input:checked) { background: var(--accent-dim); border-color: var(--accent-dim); color: var(--text); }
+.log-console-controls > .log-console-level input { display: none; }
+.log-console-level-all { font-size: 12px; }
+.log-console.compact-time .log-console-q { width: 22em; }
+.log-console.compact-time .log-console-controls { gap: 5px; }
+.log-console.compact-time .log-console-q { width: 14em; }
+.log-console.compact-time .log-console-controls > .log-console-level { padding: 2px 6px; }
+.log-console.compact-time .log-console-search { padding: 3px 9px; }
+.log-console.compact-time .log-console-follow { margin-left: 0; }
+.log-console.compact-time .log-console-total { margin-left: auto; }
+.log-console.compact-time .log-mgmt-actions .btn { font-size: 11.5px; padding: 3px 8px; }

@@ -58,13 +58,13 @@ async function openRouting() {
   await settle();
   const c = view.container;
   const patterns = () => [...c.querySelectorAll<HTMLInputElement>("#exit-rules .er-pattern")];
-  const deletes = () => [...c.querySelectorAll<HTMLButtonElement>("#exit-rules tbody .row-actions button.danger")];
+  const deletes = () => [...c.querySelectorAll<HTMLButtonElement>("#exit-rules .er-member button.danger")];
   // one static header row per section; its fold chevron is the only aria-expanded control — folded (false) by default
-  const headers = () => [...c.querySelectorAll("#exit-rules tr.er-group")];
+  const headers = () => [...c.querySelectorAll("#exit-rules .er-group")];
   const section = (gateway: string) => c.querySelector(`#domain-section-${gateway}`)!;
   const toggle = (gateway: string) => section(gateway).querySelector<HTMLButtonElement>("button[aria-expanded]")!;
   const addBtn = (gateway: string) => c.querySelector<HTMLButtonElement>(`#add-rule-${gateway}`)!;
-  const sw = (gateway: string) => c.querySelector<HTMLInputElement>(`#domain-section-enabled-${gateway}`)!;
+  const sw = (gateway: string) => c.querySelector<HTMLButtonElement>(`#domain-section-enabled-${gateway}`)!;
   const save = () => c.querySelector<HTMLButtonElement>("#save-traffic-rules")!;
   return { view, c, patterns, deletes, headers, section, toggle, addBtn, sw, save };
 }
@@ -174,7 +174,7 @@ describe("exit-rules editor", () => {
 
     // the unsaved edit survives a switch to Mesh only on the Connection page — it can no longer be saved there, only discarded
     act(() => (c.querySelector('[data-page="connection"]') as HTMLButtonElement).click());
-    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
     await settle();
     act(() => (c.querySelector('[data-page="routing"]') as HTMLButtonElement).click());
     expect(save().disabled).toBe(true);
@@ -206,7 +206,7 @@ describe("exit-rules editor", () => {
     expect(toggle("gw-a").getAttribute("aria-expanded")).toBe("false"); // …and ONLY that one
     const rows = patterns();
     expect(rows).toHaveLength(1); // only the fresh row renders anywhere — an empty pattern, its gateway inherited
-    expect(rows[0].closest("tr")!.querySelector(".er-gw-mirror")!.textContent).toBe("via exit-b");
+    expect(rows[0].closest(".er-member")!.querySelector(".er-gw-mirror")!.textContent).toBe("via exit-b");
     fireEvent.change(rows[0], { target: { value: "n\\.net" } });
     expect(save().classList.contains("dirty")).toBe(true); // nothing persisted yet, though: save is highlighted until it lands
 
@@ -258,17 +258,17 @@ describe("exit-rules editor", () => {
   it("switching a section off dims its block (kept, editable); on again clears it; the save sends domainOff", async () => {
     const { c, patterns, section, toggle, sw, save } = await openRouting();
     act(() => toggle("gw-a").click());
-    expect(sw("gw-a").checked).toBe(true);
+    expect(sw("gw-a").getAttribute("aria-checked")).toBe("true");
 
     fireEvent.click(sw("gw-a")); // off
-    expect(sw("gw-a").checked).toBe(false);
+    expect(sw("gw-a").getAttribute("aria-checked")).toBe("false");
     expect(section("gw-a").classList.contains("off")).toBe(true); // the header dims with its badge…
     expect(section("gw-a").textContent).toContain("off");
-    expect([...c.querySelectorAll("#exit-rules tbody tr")].filter((r) => r.classList.contains("off") && !r.classList.contains("er-group"))).toHaveLength(3); // …and so do its three member rows
+    expect([...c.querySelectorAll("#exit-rules .er-member")].filter((r) => r.classList.contains("off") && !r.classList.contains("er-group"))).toHaveLength(3); // …and so do its three member rows
     expect(patterns().every((i) => !i.disabled)).toBe(true); // kept, editable — only NOT applied
 
     fireEvent.click(sw("gw-a")); // switch back on — the entry leaves the list…
-    expect(sw("gw-a").checked).toBe(true);
+    expect(sw("gw-a").getAttribute("aria-checked")).toBe("true");
     expect(section("gw-a").classList.contains("off")).toBe(false);
     fireEvent.click(sw("gw-a")); // …and off again, this time for the save
 

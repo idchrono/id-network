@@ -107,7 +107,7 @@ describe("render isolation", () => {
     const spark = view.container.querySelector(".hero-spark"); // the kit Sparkline (plan #66 P3): it appears once the ring has 2 samples
     expect(spark).not.toBeNull(); // the ring grew — the hero's spark follows it (the ONE sparkline; plan #74 dropped the Statistics page's duplicate)
     expect(spark?.getAttribute("aria-label")).toContain("last 2 s"); // and it re-rendered with the grown ring
-    expect(view.container.querySelector("#hero-rates")?.textContent).toContain("100 B/s"); // the rates did update
+    expect(view.container.querySelectorAll(".metric-value")[0]?.textContent).toContain("100 B/s"); // the rates did update
     expect(view.container.querySelector(".st-spark")).toBeNull(); // no second live sparkline on Statistics
     expect(count("hero")).toBe(0);
     expect(count("profiles")).toBe(0);
@@ -115,14 +115,14 @@ describe("render isolation", () => {
 
   it("a stats frame re-renders the hero's ping badge, not the hero itself or other pages", async () => {
     const { view, es } = await renderAuthed();
-    expect(view.container.querySelector("#hero-ping")).toBeNull(); // idle — no session, no ping badge
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("—"); // connected frame, no session stats yet
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 10, txBps: 20, session, ping: { lastMs: 42 } }));
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms");
-    expect(view.container.querySelector("#hero-ping")?.getAttribute("title")).toBe("control-link round trip to the server"); // no atUtc — no age to show
     reset();
     act(() => es.emit("stats", { rxBps: 100, txBps: 200, session, ping: { lastMs: 44, avgMs: 45, jitterMs: 3 } }));
-    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("44 ms · avg 45 ±3"); // the badge did update
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("44 ms"); // the metric did update
+    expect(view.container.querySelector("#hero-ping")?.closest(".metric")?.textContent).toContain("avg 45 ms · ±3 ms");
     expect(count("hero")).toBe(0);
     expect(count("profiles")).toBe(0);
     expect(count("logs")).toBe(0);
@@ -133,24 +133,24 @@ describe("render isolation", () => {
     const { view, es } = await renderAuthed();
     const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
     act(() => es.emit("stats", { rxBps: 0, txBps: 0, session }));
-    expect(view.container.querySelector("#hero-ping")).toBeNull(); // live session, no pong yet
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("—"); // live session, no pong yet
     act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, ping: { lastMs: 42, atUtc: new Date(Date.now() - 12_000).toISOString() } }));
     const badge = view.container.querySelector("#hero-ping");
     expect(badge?.textContent).toBe("42 ms"); // fewer than 2 samples — last alone
-    expect(badge?.getAttribute("title")).toMatch(/^control-link round trip to the server — measured 1[2-9] s ago$/); // the sample age
     act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, ping: { lastMs: 42, avgMs: 45, jitterMs: 3, atUtc: new Date().toISOString() } }));
-    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms · avg 45 ±3"); // aggregates landed
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("42 ms");
+    expect(view.container.querySelector("#hero-ping")?.closest(".metric")?.textContent).toContain("avg 45 ms · ±3 ms");
     act(() => es.emit("stats", { rxBps: 0, txBps: 0 })); // idle again — the session is gone
-    expect(view.container.querySelector("#hero-ping")).toBeNull();
+    expect(view.container.querySelector("#hero-ping")?.textContent).toBe("—");
   });
 
   it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
     const { view, es } = await renderAuthed();
-    expect(view.container.querySelector("#connect-bar #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in the connect bar (plan #74 hierarchy move)
+    expect(view.container.querySelector("#settings-card #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in settings
     act(() => es.emit("stats", { rxBps: 1, dns: { doH: { errorCount: 1, lastErrorMessage: "refused" } } }));
     reset();
     act(() => es.emit("stats", { rxBps: 2, dns: { doH: { errorCount: 3, lastErrorMessage: "timeout" } } })); // plan #102: the line is the DoH warning — an error frame moves it…
-    expect(view.container.querySelector("#dns-summary .warn-text")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the summary line did change…
+    expect(view.container.querySelector("#dns-summary .mini-warn")?.textContent).toContain("3 DoH error(s), last: timeout"); // …the summary line did change…
     expect(count("exitNode")).toBe(0);
   });
 

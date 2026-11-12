@@ -29,6 +29,8 @@ const CLEAN_OLDER_THAN_DAYS = 7; // POST /api/logs/clean's fixed horizon — mir
 const CLEAN_PREVIEW_LIMIT = 500; // bounded preview page for the confirm dialog; a full page or `truncated` reads "N+"
 
 export interface LogManagementProps {
+  /** full = actions + level bar; toolbar = actions only (inside LogConsole controls); level = level bar only. */
+  mode?: "full" | "toolbar" | "level";
   /** The host's auth'd JSON wrapper: resolves the parsed body, throws with the endpoint's {error} text on non-ok. */
   apiJson: <T = unknown>(path: string, init?: { method?: string; body?: string }) => Promise<T>;
   /** Raw auth'd fetch for an attachment route; null means 401 — the host already bounced to its gate. */
@@ -60,16 +62,16 @@ function currentFilterParams(): string {
   return q.toString();
 }
 
-export function LogManagement(props: LogManagementProps) {
+export function LogManagement({ mode = "full", ...props }: LogManagementProps) {
   // the kit Confirm dialog with its own provider — the strip is embeddable standalone, no host wiring required
   return (
     <ConfirmProvider>
-      <LogManagementStrip {...props} />
+      <LogManagementStrip mode={mode} {...props} />
     </ConfirmProvider>
   );
 }
 
-function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefix, archiveFilePrefix, saveBlob }: LogManagementProps) {
+function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefix, archiveFilePrefix, saveBlob, mode = "full" }: LogManagementProps) {
   const ask = useConfirm(); // kit Confirm: promise-based, focus starts on cancel, Escape/backdrop resolve false
   const [levelInfo, setLevelInfo] = useState<{ level: string; source: string } | null>(null);
   const [cleaning, setCleaning] = useState(false); // preview→confirm→POST round trip in flight — button disabled meanwhile
@@ -77,6 +79,7 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
   const refocusClean = useRef(false); // the dialog closed while the trigger was disabled — focus it once it re-enables
 
   useEffect(() => {
+    if (mode === "toolbar") return; // toolbar mode only contributes the download/clean buttons
     void apiJson<{ level?: unknown; source?: unknown }>("/api/logs/level")
       .then((res) => {
         if (typeof res?.level === "string") setLevelInfo({ level: res.level, source: String(res.source ?? "") });
@@ -84,7 +87,7 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
       .catch(() => {
         /* no route (old host) or a failed read → the bar stays hidden rather than lying about state */
       });
-  }, [apiJson]);
+  }, [apiJson, mode]);
 
   useEffect(() => {
     if (!cleaning && refocusClean.current) {
@@ -163,12 +166,12 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
   }, [fetchBlob, saveBlob, toast]);
 
   return (
-    <div id="logs-management" className="log-mgmt">
-      <div className="btns log-mgmt-actions">
-        <Button id="logs-download" variant="ghost" title="the last committed search's content as plain text" onClick={() => void fetchAttachment("download", `${logFilePrefix}-${stamp()}.log`)}>
-          download .log
+    <div id={mode === "level" ? "logs-level-management" : "logs-management"} className={"log-mgmt log-mgmt-" + mode}>
+      {mode !== "level" && <div className="btns log-mgmt-actions">
+        <Button id="logs-download" variant="ghost" title="the last committed search's content as plain text" type="button" onClick={() => void fetchAttachment("download", `${logFilePrefix}-${stamp()}.log`)}>
+          {mode === "toolbar" ? "download" : "download .log"}
         </Button>
-        <Button id="logs-archive" variant="ghost" title="the same filtered content gzip-compressed" onClick={() => void fetchAttachment("archive", `${archiveFilePrefix}-${stamp()}.log.gz`)}>
+        <Button id="logs-archive" variant="ghost" title="the same filtered content gzip-compressed" type="button" onClick={() => void fetchAttachment("archive", `${archiveFilePrefix}-${stamp()}.log.gz`)}>
           download .gz
         </Button>
         <Button
@@ -178,24 +181,25 @@ function LogManagementStrip({ apiJson, fetchBlob, toast, hostLabel, logFilePrefi
           className="ghost"
           disabled={cleaning}
           title={"delete persisted log lines older than " + CLEAN_OLDER_THAN_DAYS + " days — shows what would go first"}
+          type="button"
           onClick={() => void cleanOldLogs()}
         >
-          {cleaning ? "checking…" : `clean older than ${CLEAN_OLDER_THAN_DAYS} days`}
+          {cleaning ? "checking…" : mode === "toolbar" ? `clean ${CLEAN_OLDER_THAN_DAYS}d` : `clean older than ${CLEAN_OLDER_THAN_DAYS} days`}
         </Button>
-      </div>
+      </div>}
 
-      {levelInfo && (
+      {mode !== "toolbar" && (mode === "level" || levelInfo) && (
         <div className="field log-mgmt-level" id="logs-level-bar">
           <label htmlFor="logs-level">
             {`${hostLabel} log level `}
-            <Badge id="logs-level-source">{`source: ${levelInfo.source}`}</Badge>
+            {levelInfo && <Badge id="logs-level-source">{`source: ${levelInfo.source}`}</Badge>}
           </label>
-          <Select id="logs-level" value={levelInfo.level} onChange={(e) => void changeLevel(e.target.value)}>
+          <Select id="logs-level" value={levelInfo?.level ?? "info"} onChange={(e) => void changeLevel(e.target.value)}>
             {LEVEL_TOKENS.map((l) => (
               <option key={l} value={l}>{l}</option>
             ))}
           </Select>
-          {(levelInfo.source === "flag" || levelInfo.source === "env") && (
+          {levelInfo && (levelInfo.source === "flag" || levelInfo.source === "env") && (
             <p className="log-mgmt-warning" id="logs-level-warning">
               {"a startup override (--log-level / IDNET_LOG_LEVEL) wins again at the next restart — this change applies now, until then."}
             </p>

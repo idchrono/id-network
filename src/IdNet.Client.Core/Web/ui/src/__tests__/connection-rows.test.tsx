@@ -30,36 +30,27 @@ async function boot(overrides: Record<string, unknown> = {}) {
   return view.container;
 }
 
-describe("connection rows-grid (plan #125 C1)", () => {
-  it("both machine-wide lines are rows of ONE kit rows-grid inside the Advanced details", async () => {
+describe("connection settings (plan #146)", () => {
+  it("Routing mode and Transport are segmented rows with their ApplyBadges", async () => {
     const c = await boot();
-    const grid = c.querySelector(".conn-settings details.conn-advanced .rows-grid");
-    expect(grid, "rows-grid wrapper inside the advanced details").not.toBeNull();
-    // the stacked-lines selector still reads the wrapper (page-polish's .conn-setting anchor)
-    expect(grid!.classList.contains("conn-setting")).toBe(true);
+    const card = c.querySelector("#settings-card")!;
+    expect(card).not.toBeNull();
     for (const [id, text] of [["route-mode", "Routing mode"], ["transport-select", "Transport"]] as const) {
-      const label = c.querySelector<HTMLLabelElement>(`label[for="${id}"]`);
-      expect(label, `htmlFor sibling label for #${id}`).not.toBeNull();
-      expect(label!.parentElement).toBe(grid); // label is a grid item, not a control wrapper
-      expect(label!.classList.contains("row-label")).toBe(true);
-      expect(label!.classList.contains("conn-setting")).toBe(true); // the pinned line class stays on the label
-      const cell = label!.nextElementSibling;
-      expect(cell!.classList.contains("row-cell")).toBe(true);
-      const control = c.querySelector(`#${id}`);
-      expect(control!.parentElement).toBe(cell); // control + badge share the cell
-      expect(cell!.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
-      expect(label!.textContent).toContain(text);
-      expect(label!.title).toContain("applies at the next connect"); // the wrapped label's tooltip migrated
+      const control = c.querySelector(`#${id}`)!;
+      expect(control.classList.contains("segmented")).toBe(true);
+      expect(control.parentElement?.classList.contains("setting-control")).toBe(true);
+      expect(control.parentElement?.querySelector(".apply-badge")?.getAttribute("data-apply")).toBe("next-connect");
+      expect(card.textContent).toContain(text);
     }
-    expect(c.querySelector("#route-mode")!.closest(".rows-grid")).toBe(c.querySelector("#transport-select")!.closest(".rows-grid"));
+    expect(c.querySelectorAll("#settings-card .setting")).toHaveLength(3);
   });
 
-  it("the mode words and the pending line are full-width row-span rows, ids intact", async () => {
+  it("the mode words live in the setting description", async () => {
     const c = await boot();
     const desc = c.querySelector("#route-mode-desc");
     expect(desc).not.toBeNull();
-    expect(desc!.closest(".row-span")).not.toBeNull();
-    expect(desc!.closest(".rows-grid")).toBe(c.querySelector(".conn-settings .rows-grid"));
+    expect(desc!.classList.contains("setting-desc")).toBe(true);
+    expect(desc!.closest("#settings-card")).not.toBeNull();
   });
 });
 
@@ -73,15 +64,15 @@ describe("traffic-rule bands share the grid contract (plan #125 C1)", () => {
     const { view } = await renderAuthed();
     await settle();
     const c = view.container;
-    const bands = [...c.querySelectorAll("#exit-rules .er-group-cell")];
+    const bands = [...c.querySelectorAll("#exit-rules .ui-rule-head")];
     expect(bands.length).toBeGreaterThanOrEqual(2); // the two long/short-named gateway bands
     for (const cell of bands) {
       const kids = [...cell.children];
       expect(kids).toHaveLength(5); // no wrapper divs: the cells ARE the grid items
       expect(kids[0].tagName).toBe("BUTTON"); // fold chevron
-      expect(kids[1].classList.contains("group-switch")).toBe(true); // the section switch
+      expect(kids[1].getAttribute("role")).toBe("switch"); // the section switch
       expect(kids[2].classList.contains("er-gname")).toBe(true); // the 1fr name track
-      expect(kids[3].classList.contains("er-gmeta")).toBe(true); // badges + count ride together
+      expect(kids[3].classList.contains("ui-rule-meta")).toBe(true); // badges + count ride together
       expect(kids[4].tagName).toBe("BUTTON"); // "+ add rule" — the last track, shared across bands
       expect(kids[4].id).toMatch(/^add-rule-/);
     }
@@ -112,12 +103,11 @@ describe("hero + onboarding action tracks (plan #125 C2)", () => {
   it("the overlay-IP copy button is the line's own grid cell, not a flex sibling trailing the text", async () => {
     const c = await boot({ "/api/state": { ...connected, overlayIp: "10.77.0.1" } });
     const copy = c.querySelector("#hero-ip-copy");
-    expect(copy, "the connected hero renders the overlay IP line").not.toBeNull();
-    const line = copy!.closest("p.hero-action-line");
-    expect(line, "the IP line carries the action-track grid class").not.toBeNull();
-    expect(line!.children).toHaveLength(2); // text cell | action cell
-    expect(line!.firstElementChild!.textContent).toContain("overlay IP");
-    expect(line!.lastElementChild).toBe(copy);
+    expect(copy, "the connected hero renders the overlay IP metric").not.toBeNull();
+    const metric = copy!.closest(".metric");
+    expect(metric, "the IP copy sits in its metric tile").not.toBeNull();
+    expect(metric!.querySelector("#hero-ip")?.textContent).toBe("10.77.0.1");
+    expect(metric!.textContent).toContain("Overlay IP");
   });
 
   it("first run: the import button keeps its slot next to the onboarding copy", async () => {

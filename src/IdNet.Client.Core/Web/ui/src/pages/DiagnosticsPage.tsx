@@ -12,7 +12,7 @@
 // page polls GET /api/diag/last until the cached report's runId changes, which is exactly the runner's completion moment
 // (LastReport is published before the in-flight slot frees); a hard give-up keeps a lost client from spinning forever.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, EmptyState, Hint, NavBar, Section, SectionHead, Spinner } from "@idnet/ui";
+import { Badge, Button, EmptyState, Hint, NavBar, PageHeader, Stack, SummaryStrip, SummaryTile, Spinner } from "@idnet/ui";
 import { useClient } from "../client";
 import { useStore, type DiagSub } from "../store";
 import { downloadBlob } from "../transport";
@@ -130,8 +130,26 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     void run();
   }, [hidden, runRequested, d, run]);
 
+  const summary = report
+    ? report.layers?.flatMap((l) => l.checks).reduce((a, c) => { a[c.status] += 1; return a; }, { pass: 0, warn: 0, fail: 0, skip: 0 } as Record<string, number>)
+    : null;
+  const actions = (
+    <>
+      {report && (
+        <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
+          download report
+        </Button>
+      )}
+      <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
+        {running && <Spinner />}
+        {running ? "running…" : "Run diagnostics"}
+      </Button>
+    </>
+  );
+
   return (
     <div id="page-diagnostics" className={"single page" + (hidden ? " hidden" : "")}>
+      <PageHeader title="Diagnostics" subtitle="The doctor walks the connection bottom-up; a failed gate check skips everything above it." actions={actions} />
       {/* the sub-tab strip (the RoutingPage pattern): all three panels stay mounted, an inactive one only gets .hidden —
           the report, the stats drafts and the logs console survive every switch (plan #124) */}
       <NavBar
@@ -145,23 +163,15 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
       />
 
       <div id="diag-panel-checks" role="tabpanel" data-diag-panel="checks" aria-labelledby="subtab-checks" className={diagSub === "checks" ? undefined : " hidden"}>
-        <Section>
-          <SectionHead
-            title="Diagnostics"
-            actions={
-              <>
-                {report && (
-                  <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
-                    download report
-                  </Button>
-                )}
-                <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
-                  {running && <Spinner />}
-                  {running ? "running…" : "Run diagnostics"}
-                </Button>
-              </>
-            }
-          />
+        <Stack gap="md">
+          {summary && (
+            <SummaryStrip>
+              <SummaryTile label="Pass" value={summary.pass} tone="accent" />
+              <SummaryTile label="Warnings" value={summary.warn} tone="warn" />
+              <SummaryTile label="Failures" value={summary.fail} tone={summary.fail ? "err" : "neutral"} />
+              <SummaryTile label="Last run" value={fmtTime(report?.startedUtc)} detail={fmtDiagDuration(report?.durationMs)} />
+            </SummaryStrip>
+          )}
           {!report && running && Object.keys(live).length > 0 && (
             // first-ever run (nothing cached to overlay): list the checks exactly as their progress frames land
             <ul id="diag-live">
@@ -192,7 +202,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
             half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
             <span className="mono"> idnet doctor</span>.
           </Hint>
-        </Section>
+        </Stack>
       </div>
 
       <div id="diag-panel-stats" role="tabpanel" data-diag-panel="stats" aria-labelledby="subtab-stats" className={diagSub === "stats" ? undefined : " hidden"}>

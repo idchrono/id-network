@@ -8,6 +8,7 @@
     ".": "./src/index.ts",
     "./themes.css": "./src/themes.css",
     "./ui.css": "./src/ui.css",
-    "./responsive.css": "./src/responsive.css"
+    "./responsive.css": "./src/responsive.css",
+    "./connection.css": "./src/connection.css"
   }
 }

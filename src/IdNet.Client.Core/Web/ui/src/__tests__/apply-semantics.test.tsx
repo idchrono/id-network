@@ -199,7 +199,7 @@ describe("in the app", () => {
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
     expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest("label"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
-    expect(c.querySelectorAll(".apply-badge")).toHaveLength(7); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
+    expect(c.querySelectorAll(".apply-badge")).toHaveLength(6); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {
       // icon-only badge: the kind words survive as the accessible name, not as a visible text chip
@@ -226,7 +226,7 @@ describe("in the app", () => {
   it("a mid-session switch to Mesh only feeds the banner; #mode-pending-note is gone", async () => {
     const { view } = await renderAuthed();
     const c = view.container;
-    fireEvent.change(c.querySelector("#route-mode")!, { target: { value: "mesh" } });
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#route-mode [data-value="mesh"]')!);
     await settle();
     expect(c.querySelector("#mode-pending-note")).toBeNull();
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(routing mode)");
@@ -235,14 +235,15 @@ describe("in the app", () => {
   it("the Transport selector reads routing.json, PUTs the choice and feeds the banner mid-session", async () => {
     const { view } = await renderAuthed();
     const c = view.container;
-    const sel = () => c.querySelector<HTMLSelectElement>("#transport-select")!;
-    expect(sel().value).toBe("udp"); // the ROUTING fixture has no transport key — a pre-feature file reads as udp
-    expect([...sel().options].map((o) => o.textContent)).toEqual(["UDP", "TCP"]);
-    fireEvent.change(sel(), { target: { value: "tcp" } });
+    const sel = () => c.querySelector("#transport-select")!;
+    const picked = () => sel().querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.dataset.value;
+    expect(picked()).toBe("udp"); // the ROUTING fixture has no transport key — a pre-feature file reads as udp
+    expect([...sel().querySelectorAll("button[data-value]")].map((o) => o.textContent)).toEqual(["UDP", "TCP"]);
+    fireEvent.click(sel().querySelector<HTMLButtonElement>('button[data-value="tcp"]')!);
     await settle();
     const puts = fetchMock.mock.calls.filter(([p, init]) => p === "/api/routing" && init?.method === "PUT").map(([, init]) => JSON.parse(String(init!.body)));
     expect(puts).toEqual([{ transport: "tcp" }]); // exactly the one field — nothing else in routing.json is rewritten
-    expect(sel().value).toBe("tcp");
+    expect(picked()).toBe("tcp");
     expect(c.querySelector("#reconnect-banner")?.textContent).toContain("(transport)"); // a live session keeps its transport
   });
 
@@ -253,9 +254,9 @@ describe("in the app", () => {
     fetchMock.mockImplementation(async (path: string, init?: RequestInit) =>
       init?.method === "PUT" ? ({ status: 400, ok: false, statusText: "Bad Request", json: async () => ({ error: "unknown transport" }) } as never) : ok(path, init),
     );
-    fireEvent.change(c.querySelector("#transport-select")!, { target: { value: "tcp" } });
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#transport-select [data-value="tcp"]')!);
     await settle();
-    expect(c.querySelector<HTMLSelectElement>("#transport-select")!.value).toBe("udp");
+    expect(c.querySelector('#transport-select [aria-pressed="true"]')?.getAttribute("data-value")).toBe("udp");
     expect(document.body.textContent).toContain("unknown transport");
     expect(c.querySelector("#reconnect-banner")).toBeNull();
   });
@@ -265,8 +266,8 @@ describe("in the app", () => {
     stubServer({ "/api/routing": { ...ROUTING, transport: "tcp" }, "/api/state": { state: "idle", status: "idle", peers: [] } });
     const { view } = await renderAuthed();
     const c = view.container;
-    expect(c.querySelector<HTMLSelectElement>("#transport-select")!.value).toBe("tcp");
-    fireEvent.change(c.querySelector("#transport-select")!, { target: { value: "udp" } });
+    expect(c.querySelector('#transport-select [aria-pressed="true"]')?.getAttribute("data-value")).toBe("tcp");
+    fireEvent.click(c.querySelector<HTMLButtonElement>('#transport-select [data-value="udp"]')!);
     await settle();
     expect(c.querySelector("#reconnect-banner")).toBeNull(); // idle: the next connect applies it anyway
   });

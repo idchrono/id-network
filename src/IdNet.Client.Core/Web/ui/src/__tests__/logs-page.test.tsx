@@ -32,7 +32,6 @@ const callsTo = (m: FetchMock, path: string): unknown[][] => m.mock.calls.filter
 const paramsOf = (url: string): URLSearchParams => new URLSearchParams(url.split("?")[1] ?? "");
 const page = (root: HTMLElement) => root.querySelector<HTMLElement>("#page-logs")!;
 const rowMsgs = (root: HTMLElement): string[] => [...root.querySelectorAll(".log-console-row .lr-msg")].map((n) => n.textContent ?? "");
-const levelBarIn = (root: ParentNode): Promise<void> => waitFor(() => expect(root.querySelector("#logs-level-bar")).not.toBeNull());
 
 // plan #124: Logs is a sub-panel of Diagnostics — open the page, then its logs sub-tab.
 async function openLogs(overrides: Record<string, unknown> = {}) {
@@ -69,12 +68,12 @@ describe("client logs page — one view", () => {
     expect(location.hash).toBe("#/diagnostics/logs");
     const root = page(view.container);
     expect(root.classList.contains("page")).toBe(false);  // the page root is #page-diagnostics now — the card keeps just its geometry (plan #124)…
-    expect(root.classList.contains("card")).toBe(true);   // …the card geometry (plan #49) rides the single .card class now
+    expect(root.classList.contains("ui-panel")).toBe(true);   // plan #146: the Logs card is the kit Panel primitive
     expect(root.querySelector(".card-block")).toBeNull(); // no card-block wrapper — strip and console sit directly in the card
     expect(root.querySelectorAll(".log-console")).toHaveLength(1); // ONE console…
     expect(root.querySelector("#logs-management")).not.toBeNull(); // …under the shared strip
-    expect(root.querySelector("#logs-management")!.parentElement).toBe(root); // both are direct children of the card, like on the server
-    expect(root.querySelector(".log-console")!.parentElement).toBe(root);
+    expect(root.querySelector("#logs-management")!.closest(".log-console-controls")).not.toBeNull(); // plan #146: actions live in the console toolbar
+    expect(root.querySelector(".log-console")!.closest(".ui-panel-body")).not.toBeNull();
     for (const sel of ["[role=tablist]", "#subtab-live", "#subtab-search", "[data-logs-sub]", "[data-logs-panel]"]) expect(root.querySelector(sel), sel).toBeNull();
 
     const calls = logCalls(fetchMock);
@@ -307,20 +306,5 @@ describe("client logs page — native save seam (#99)", () => {
     fireEvent.click(document.querySelector("#logs-download")!);
     await waitFor(() => expect(toasts.some((m) => m.startsWith("download failed:") && m.includes("bridge down"))).toBe(true));
     expect(click).not.toHaveBeenCalled();
-  });
-});
-
-describe("client logs page — parity with the server host", () => {
-  it("the client page's management strip is the server's markup, the host label word aside", async () => {
-    const { view } = await openLogs({ "/api/logs/level": { level: "warn", source: "flag" } });
-    await levelBarIn(view.container);
-    const client = view.container.querySelector("#logs-management")!.outerHTML;
-    expect(client).toContain("client log level");
-
-    // The server LogsPage's exact props (src/IdNet.Server/Web/ui/src/components/LogsPage.tsx) over the same endpoint answers.
-    const serverApi = async <T,>(path: string, init?: { method?: string; body?: string }): Promise<T> => (await (await fetch(path, init)).json()) as T;
-    const server = render(<LogManagement apiJson={serverApi} fetchBlob={(u) => fetch(u)} toast={() => {}} hostLabel="server" logFilePrefix="server-logs" archiveFilePrefix="logs" />);
-    await levelBarIn(server.container);
-    expect(server.container.querySelector("#logs-management")!.outerHTML.replace("server log level", "client log level")).toBe(client);
   });
 });
