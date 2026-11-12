@@ -174,6 +174,7 @@ public sealed class TunDnsResponder : IDisposable
     private readonly DiagThrottle _diagThrottle = new(); // repeatable failure lines: 1 per 30 s per kind, `(+N suppressed)`
     private readonly IPAddress? _carrier; // resolver-carrier address for loopback-rejecting devices (null = 127.0.0.1 only)
     private readonly Dictionary<string, IReadOnlyList<IPAddress>>? _pins; // normalized provider host → pre-resolved ips
+    private readonly Action<string, IReadOnlyList<IPAddress>, int>? _onForwardedAnswer; // plan android-dns-observation #160: the IP→domain observer fed with forwarded answers (the desktop DnsServer's hook, same shape)
 
     /// <param name="directory">Live name→IP source (the client's mesh peer list, plus the own-name seam).</param>
     /// <param name="forwarder">The shared DoH forwarder for foreign names (ordered providers, breaker, cache — plan
@@ -193,15 +194,20 @@ public sealed class TunDnsResponder : IDisposable
     /// <param name="carrierAddress">Queries aimed at this address are answered like loopback ones (and replied from
     /// it) — for devices whose VpnService refuses a loopback DNS server, where the platform carries the resolver on
     /// an address of its own instead (task-05 spike). Null keeps the canonical 127.0.0.1-only behavior.</param>
+    /// <param name="onForwardedAnswer">Optional observer for successful forwards that carry A records (plan
+    /// android-dns-observation #160): question name, the A ips, the longest A TTL — fed exactly like the desktop
+    /// <see cref="DnsServer"/>'s hook so the phone's resolver answers reach the session's IP→domain map. Zone
+    /// answers, the pinned provider-host guard and NXDOMAIN/SERVFAIL never fire it; an observer fault is swallowed.</param>
     public TunDnsResponder(IDeviceDirectory directory, DnsForwarder? forwarder, Action<byte[]> write,
         IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? providerPins = null, Action<string>? diag = null,
-        IPAddress? carrierAddress = null)
+        IPAddress? carrierAddress = null, Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null)
     {
         _carrier = carrierAddress;
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _forwarder = forwarder;
         _write = write ?? throw new ArgumentNullException(nameof(write));
         _diag = diag;
+        _onForwardedAnswer = onForwardedAnswer;
         if (providerPins is not null)
         {
             _pins = new Dictionary<string, IReadOnlyList<IPAddress>>(StringComparer.Ordinal);
@@ -310,6 +316,7 @@ public sealed class TunDnsResponder : IDisposable
                 var viaDoh = await _forwarder.ForwardAsync(query).ConfigureAwait(false);
                 if (viaDoh is not null)
                 {
+                    NoteForwardedAnswer(name, viaDoh);
                     return viaDoh;
                 }
             }
@@ -318,6 +325,43 @@ public sealed class TunDnsResponder : IDisposable
 
         _diagThrottle.Log(_diag, "dns-doh-servfail", $"dns: {name} -> SERVFAIL (DoH failed — no plain-UDP fallback, plan dns-two-mode-unification)");
         return DnsWire.BuildResponse(id, name, qtype, DnsWire.RcodeServFail, rd, 0, null);
+    }
+
+    /// <summary>Fires the host's IP→domain observer with one successful forward that carries A records — the exact
+    /// semantics of the desktop <see cref="DnsServer"/> hook (plan android-dns-observation #160): NOERROR only, the
+    /// A records, the TTL longest of them ("the mapping lives as long as its longest-lived answer"). Best effort:
+    /// an observer fault must not break reply delivery.</summary>
+    private void NoteForwardedAnswer(string name, byte[] response)
+    {
+        if (_onForwardedAnswer is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!DnsWire.TryParseResponse(response, out _, out var rcode, out _, out var answers) || rcode != DnsWire.RcodeNoError)
+            {
+                return; // NXDOMAIN/SERVFAIL carry no usable A data
+            }
+
+            List<IPAddress>? ips = null;
+            var ttl = 0;
+            foreach (var a in answers)
+            {
+                if (a.Type == DnsWire.TypeA && a.A is { } ip)
+                {
+                    (ips ??= []).Add(ip);
+                    ttl = Math.Max(ttl, a.Ttl);
+                }
+            }
+
+            if (ips is not null)
+            {
+                _onForwardedAnswer(name, [.. ips], ttl);
+            }
+        }
+        catch { /* observation is a side channel — the phone's reply is what matters */ }
     }
 
     /// <summary>A 12-byte FORMERR response (no question section to echo — the query was unparseable); the id is

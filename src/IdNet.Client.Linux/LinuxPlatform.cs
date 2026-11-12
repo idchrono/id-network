@@ -219,8 +219,12 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     /// <summary>Exit-node sessions never reach the setup paths, so the app groups cannot apply there — say so once per
     /// connect (plan linux-per-app-split-tunnel). Replaces the interface's default no-op; nothing is installed here.
     /// The plan #137 provider payload is not this platform's business — Linux redirects after the TUN is up and reads the
-    /// live session state, so only the (still effective-mode) announce half lands here.</summary>
-    public void AnnounceConnect(ConnectParams p, IReadOnlyList<IdNet.Core.Dns.DnsForwarder.Provider>? dohProviders = null)
+    /// live session state, so only the (still effective-mode) announce half lands here. Plan android-dns-observation
+    /// #160: the widened signature carries the session's observation sink — Linux observes through the engine's own
+    /// redirected resolver, so it is ignored here (keeping the old signature would silently fall back to the
+    /// interface's no-op default and lose this platform's note).</summary>
+    public void AnnounceConnect(ConnectParams p, IReadOnlyList<IdNet.Core.Dns.DnsForwarder.Provider>? dohProviders = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)
     {
         if (AllowlistIgnoredMessage(p, SafeAppRoutes()) is { } note)
         {

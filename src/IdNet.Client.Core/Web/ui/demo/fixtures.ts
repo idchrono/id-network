@@ -5,8 +5,8 @@
 // start, so relative times read the same each run. The host the demo pretends to be is picked by DEMO_PLATFORMS.
 // Plan internet-filter #161: `IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert` seeds the Internet filter into the
 // routing fixture (default: whitelist — the card and the hero line render the list states; "inert" is whitelist with
-// the engine's DNS-mode-'system' inert reasons in the stats frame). The android/android9 hosts carry
-// platform.filterDomains false + the reason (the domain-side lock).
+// the engine's DNS-mode-'system' inert reasons in the stats frame). Since #160 the Android hosts observe DNS too
+// (the on-fd responder feeds the IP→domain map), so no demo host carries the filterDomains lock anymore.
 import type {
   AccessRule,
   AppEntry,
@@ -48,8 +48,9 @@ export interface DemoState {
 // capability-gated states (plans traffic-rules-app-groups + static-exit-node-groups): linux (cgroup v2: per-app nodes), android (10+:
 // per-app nodes, domain rules inert), android9 (apps ride the follow-target bucket), macos (plan macos-app-groups: bundle ids + CLI tools
 // by path, "this device" disabled with its reason until the reflection ships), linux-v1 and windows (no app list: the section is inactive).
-// Plan internet-filter #161: the Android hosts carry platform.filterDomains false + the VpnService reason — the Internet filter
-// card locks the domain side with it (Android v1 enforces IP/CIDR entries only; #160 tracks Android DNS observation).
+// Plan internet-filter #161 shipped the Android hosts with platform.filterDomains false (CIDR-only v1); #160's DNS
+// observation removed it — the lock in InternetFilterCard is still the generic platform-driven thing (its vitest pins
+// it), no demo host reaches it now.
 export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
   linux: { name: "Linux", localExit: true, apps: true, appExitNodes: true },
   "linux-v1": { name: "Linux", localExit: true, apps: false, appsReason: "per-app routing needs cgroup v2 (this host mounts cgroup v1)", appExitNodes: false },
@@ -59,8 +60,6 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     localExitReason: "VpnService routes are fixed at connect",
     apps: true,
     appExitNodes: true,
-    filterDomains: false,
-    filterDomainsReason: "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today",
   },
   android9: {
     name: "Android",
@@ -69,8 +68,6 @@ export const DEMO_PLATFORMS: Record<string, PlatformInfo> = {
     apps: true,
     appExitNodes: false,
     appExitNodesReason: "choosing an exit node per app needs Android 10 or newer",
-    filterDomains: false,
-    filterDomainsReason: "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today",
   },
   macos: {
     name: "macOS",

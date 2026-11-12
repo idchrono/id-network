@@ -84,7 +84,8 @@ public class TunDnsResponderTests
     }
 
     private static TunDnsResponder Responder(Sink sink, DohClient? doh, string? pinned = null, IPAddress[]? pinnedIps = null,
-        Action<string>? diag = null, IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? extraPins = null)
+        Action<string>? diag = null, IReadOnlyDictionary<string, IReadOnlyList<IPAddress>>? extraPins = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null)
     {
         var peers = new List<MeshPeer> { new("aa", "Alice PC", "100.64.0.10", false, "1.0") };
         var directory = new MeshDeviceDirectory(() => peers);
@@ -107,7 +108,7 @@ public class TunDnsResponderTests
             }
         }
 
-        return new TunDnsResponder(directory, forwarder, sink.Write, pins, diag);
+        return new TunDnsResponder(directory, forwarder, sink.Write, pins, diag, null, onForwardedAnswer);
     }
 
     /// <summary>Consumes <paramref name="queries"/> one by one and waits until the responder wrote that many answers.</summary>
@@ -543,5 +544,95 @@ public class TunDnsResponderTests
         tcp[9] = 6; // and the same as TCP (the mesh's own protocol)
         Assert.False(r.Consume(tcp));
         Assert.Empty(sink.All);
+    }
+
+    // ---- the onForwardedAnswer observation hook (plan android-dns-observation #160) -------------------------
+
+    [Fact]
+    public void Forwarded_Answer_Feeds_The_Observer_With_Name_Ips_And_The_Longest_Ttl()
+    {
+        var sink = new Sink();
+        var seen = new List<(string Name, IReadOnlyList<IPAddress> Ips, int Ttl)>();
+        var handler = new ScriptedHandler(req =>
+        {
+            var body = req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            var ans = DnsWire.BuildAnswerResponse(body, DnsWire.RcodeNoError,
+            [
+                (DnsWire.TypeA, 10, IPAddress.Parse("198.51.100.1"), null),
+                (DnsWire.TypeA, 99, IPAddress.Parse("198.51.100.2"), null), // the mapping lives as long as its longest-lived answer
+            ]);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(ans) };
+        });
+        using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
+        using var r = Responder(sink, doh, onForwardedAnswer: (n, ips, ttl) => { lock (seen) { seen.Add((n, ips, ttl)); } });
+
+        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "forwarded.example", DnsWire.TypeA)]);
+
+        var rec = Assert.Single(seen);
+        Assert.Equal("forwarded.example", rec.Name);
+        Assert.Equal(["198.51.100.1", "198.51.100.2"], rec.Ips.Select(i => i.ToString()).ToArray());
+        Assert.Equal(99, rec.Ttl);
+    }
+
+    [Fact]
+    public void Zone_And_Pinned_Host_Answers_Never_Feed_The_Observer()
+    {
+        var sink = new Sink();
+        var seen = new List<string>();
+        using var doh = DohClient(AnswerIp, out _);
+        using var r = Responder(sink, doh, pinned: "doh.test", pinnedIps: [IPAddress.Parse("198.51.100.53")],
+            onForwardedAnswer: (n, _, _) => { lock (seen) { seen.Add(n); } });
+
+        ConsumeAll(r, sink, [
+            DnsWire.BuildQuery(1, "alice-pc.work.idnet", DnsWire.TypeA), // zone answer — the mesh is not an observation
+            DnsWire.BuildQuery(2, "doh.test", DnsWire.TypeA),            // the recursion-guard answer is not a forward either
+        ]);
+
+        lock (seen)
+        {
+            Assert.Empty(seen);
+        }
+    }
+
+    [Fact]
+    public void Servfail_And_No_A_Answers_Never_Feed_The_Observer()
+    {
+        var sink = new Sink();
+        var seen = new List<string>();
+        var handler = new ScriptedHandler(req =>
+        {
+            var body = req.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            Assert.True(DnsWire.TryParseQuery(body, out var id, out var name, out var qtype, out _));
+            if (name.StartsWith("noanswer", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(DnsWire.BuildAnswerResponse(body, DnsWire.RcodeNoError, [])) }; // NOERROR, zero records
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new ByteArrayContent([]) }; // failed chain → SERVFAIL
+        });
+        using var doh = new DohClient(DohUrl, TimeSpan.FromSeconds(2), retries: 0, useSocketMark: false, diag: null, handler);
+        using var r = Responder(sink, doh, onForwardedAnswer: (n, _, _) => { lock (seen) { seen.Add(n); } });
+
+        ConsumeAll(r, sink, [
+            DnsWire.BuildQuery(1, "noanswer.example", DnsWire.TypeA),
+            DnsWire.BuildQuery(2, "dead.example", DnsWire.TypeA),
+        ]);
+
+        lock (seen)
+        {
+            Assert.Empty(seen);
+        }
+    }
+
+    [Fact]
+    public void An_Observer_Fault_Still_Delivers_The_Reply()
+    {
+        var sink = new Sink();
+        using var doh = DohClient(AnswerIp, out _);
+        using var r = Responder(sink, doh, onForwardedAnswer: (_, _, _) => throw new InvalidOperationException("observer blew up"));
+
+        ConsumeAll(r, sink, [DnsWire.BuildQuery(1, "host.example", DnsWire.TypeA)]);
+
+        Assert.Equal(AnswerIp.ToString(), ReadFirstA(sink.All[0]).FirstA); // observation is a side channel — the phone's reply is what matters
     }
 }

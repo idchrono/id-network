@@ -796,22 +796,36 @@ public sealed class Engine
         // SETTLED on — the effective mode (System after a degrade) and the survivors WITH their connect-time pins.
         // A one-shot platform bakes exactly this and never re-resolves: one pre-resolution policy, one source of
         // survivors/pins, so a degraded session bakes no carrier and no responder pointing on anything.
-        _platform.AnnounceConnect(p with { DnsMode = dnsMode }, dohProviders?.Select(ps => new DnsForwarder.Provider(ps.Url, ps.Pins, ps.PlainEndpoint)).ToList());
+        // Plan android-dns-observation #160: the session's IP→domain map is created here (not below) so the announce can
+        // hand a one-shot platform its observation sink — such a platform runs its OWN resolver (Android answers the
+        // phone on the tunnel fd; the engine's loopback resolver stays unpointed), and the sink records forwarded answers
+        // exactly like the desktop DnsServer hook: the wish is read LIVE on every answer (decision 4 — a hot flip of the
+        // rules/filter/observe flag needs no re-bake).
+        var domains = new IpDomainMap();
+        void RecordObservedAnswer(string name, IReadOnlyList<IPAddress> ips, int ttlSeconds)
+        {
+            if (p.RulesApply && (ExitRouting is { WantsObservation: true } || InternetFilter is { WantsObservation: true }))
+            {
+                domains.Record(name, ips, ttlSeconds);
+            }
+        }
+
+        _platform.AnnounceConnect(p with { DnsMode = dnsMode }, dohProviders?.Select(ps => new DnsForwarder.Provider(ps.Url, ps.Pins, ps.PlainEndpoint)).ToList(), RecordObservedAnswer);
 
         ITun tun;
         try { tun = _platform.CreateTun(); }
-        catch (Exception ex) { return $"cannot create TUN device: {ex.Message}"; }
+        catch (Exception ex) { domains.Dispose(); return $"cannot create TUN device: {ex.Message}"; }
 
         try
         {
             var cts = new CancellationTokenSource();
 
-            // Per-domain exit routing (plan exit-node-domain-rules): this session's IP→domain map plus a closure that reads
+            // Per-domain exit routing (plan exit-node-domain-rules): this session's IP→domain map was created before the
+            // announce (plan android-dns-observation #160 — its sink feeds it), and the pick-path closures below read
             // the SHARED policy live — hot reloads and auto-reconnects both keep working without reseeding anything. A null
             // delegate (no policy wired) leaves the pick path byte-identical to before this feature existed. The default is
             // applied through this same hook on every connect/reconnect; _preferredGatewayNodeId stays untouched so a runtime
             // UI selection remains a distinct override that clears back to rules/default.
-            var domains = new IpDomainMap();
             // Plan exit-node-domain-capture: mirror this session's capture registry to disk for one-shot CLI readers, and start a FRESH round — the previous connect's list is cleared before anything resolves here.
             var captureLog = new DomainCaptureLog(domains, CapturedDomainsPath ?? ConfigPaths.File(CapturedDomainsFile.FileName));
             captureLog.FlushNow(); // empty file now; debounced writes follow as names resolve (≤1/s)
@@ -1189,7 +1203,7 @@ public sealed class Engine
                     try
                     {
                         dns = new DnsServer(directory, dnsPort, m => AppLog.Debug($"[dns] {m}"), DnsServer.ForwardMode.Doh, forwarder: forwarder, bind: dnsBind,
-                            onForwardedAnswer: (name, ips, ttl) => { if (s.Params.RulesApply && ExitRouting is { WantsObservation: true }) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips
+                            onForwardedAnswer: (name, ips, ttl) => { if (s.Params.RulesApply && (ExitRouting is { WantsObservation: true } || InternetFilter is { WantsObservation: true })) { s.Domains?.Record(name, ips, ttl); } }, reuseAddress: s.DnsBindReuse); // decision 4: observation reads the live wish — no rebuild when it flips. Plan internet-filter #161 follow-up (#160 task 03): the wish is the COMBINED one — the resolver is armed for the filter's domain list too, and its answers must be recorded even with zero exit rules
                     }
                     catch { forwarder.Dispose(); throw; } // a failed bind must not leak the forwarder (the server owns it only once constructed)
                 }

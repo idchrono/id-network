@@ -4,7 +4,7 @@ title: Domain capture mode (observe-only DNS + bulk rules)
 description: Turn on DNS observation with zero exit rules, record every resolved domain for the session, and create exit-rules in one shot from what was captured.
 tags: [client, tunnel, dns, gateway]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash, at: 2026-11-13T01:05:00+05:00 }
 sources:
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
@@ -59,7 +59,7 @@ Per-domain exit routing ([concept](exit-node-domain-routing.md)) is opt-in per m
 
 The whole point is that capture mode expresses **no routing opinion at all**: it installs the observation plumbing while every candidate list stays empty, so the pick path is byte-identical to today's zero-rule behavior. You watch first, then decide what to route.
 
-Capture runs in the **Full tunnel** [connection shape](full-tunnel.md), like the rules: every Full-tunnel session that is not an exit-node session observes when wished. An exit-node session never observes or records, whatever `ObserveDns` says. A fresh machine connects full tunnel with target auto, so turning `ObserveDns` on (with `dns-forwarding`) is all it takes — everything keeps leaving through the mesh while names are captured. Android cannot capture (no per-destination routing; the controls are disabled with `platform.localExitReason`).
+Capture runs in the **Full tunnel** [connection shape](full-tunnel.md), like the rules: every Full-tunnel session that is not an exit-node session observes when wished. An exit-node session never observes or records, whatever `ObserveDns` says. A fresh machine connects full tunnel with target auto, so turning `ObserveDns` on (with `dns-forwarding`) is all it takes — everything keeps leaving through the mesh while names are captured. Android's Traffic rules and Capture sections stay disabled (no per-destination routing — `platform.localExitReason`), so the capture UI never shows there; since [#160](https://github.com/idchrono/id-network/issues/160) the phone's on-fd responder feeds the same underlying map, which the [internet filter](internet-filter.md)'s domain lists judge.
 
 # How it works
 
