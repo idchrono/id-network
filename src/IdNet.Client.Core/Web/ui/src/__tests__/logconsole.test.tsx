@@ -1,5 +1,5 @@
 // Component tests for the kit LogConsole (logconsole/LogConsole — log-search-console task 06, in @idnet/ui since plan #66 P6) driven by scripted fake
-// fetchPage/contextFetcher/follow sources — mount loads exactly once with minimal params, commits sync the hash, windowing renders a fixed
+// fetchPage/follow sources — mount loads exactly once with minimal params, commits sync the hash, windowing renders a fixed
 // slice of a 5000-row dataset that programmatic scroll moves through deterministically, match cycling spans loaded pages, cursor paging and
 // follow polling dedupe on ts|level|message, and server errors pass through verbatim. The server UI mirrors a smoke subset.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -222,7 +222,7 @@ describe("LogConsole follow polling", () => {
   });
 });
 
-describe("LogConsole errors + row detail", () => {
+describe("LogConsole errors", () => {
   it("surfaces the server's invalid-regex error text verbatim in the error slot", async () => {
     const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => { throw new Error("bad 're' — invalid pattern"); });
     render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-err" />);
@@ -230,29 +230,15 @@ describe("LogConsole errors + row detail", () => {
     expect(p.className).toContain("log-console-error");
   });
 
-  it("row click opens the pinned detail pane with ±context from contextFetcher; second click closes", async () => {
-    const target = row(20, "warn", "boom here");
-    const ctxBefore = row(19, "info", "before one");
-    const ctxAfter = row(21, "error", "after one");
-    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([target])); // display [target]
-    const contextFetcher = vi.fn(async (from: string, to: string): Promise<WireLogEntry[]> => {
-      expect(Date.parse(from)).toBeLessThan(Date.parse(target.tsUtc!)); // a real window around the anchor…
-      expect(Date.parse(to)).toBeGreaterThan(Date.parse(target.tsUtc!)); // …in both directions
-      return [ctxBefore, target, ctxAfter]; // chronological, like the filtered endpoint answers
-    });
-    const { container } = render(<LogConsole fetchPage={fetchPage} contextFetcher={contextFetcher} storageKeyPrefix="lc-detail" />);
+  it("row click opens nothing — the row-detail pane was removed by request", async () => {
+    const fetchPage = vi.fn(async (_p: PageParams): Promise<PageResult> => ok([row(20, "warn", "boom here")]));
+    const { container } = render(<LogConsole fetchPage={fetchPage} storageKeyPrefix="lc-nodetail" />);
     await screen.findByText("boom here");
 
     fireEvent.click(container.querySelector(".log-console-row") as HTMLElement);
-    const full = await screen.findByText("boom here", { selector: ".lc-full" }); // detail <pre> carries the untruncated message
-    expect(full).toBeTruthy();
-    await waitFor(() => expect(contextFetcher).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(/before one/)).toBeTruthy();
-    expect(screen.getByText(/after one/)).toBeTruthy();
-    expect((document.querySelector(".lc-ctx-current") as HTMLElement).textContent).toContain("boom here"); // anchor marked in its own slice
-
-    fireEvent.click(container.querySelector(".log-console-row") as HTMLElement); // second click collapses
-    await waitFor(() => expect(document.querySelector(".log-console-detail")).toBeNull());
+    expect(fetchPage).toHaveBeenCalledTimes(1); // one mount load only — no context request on click
+    expect(container.querySelector(".log-console-detail")).toBeNull();
+    expect(container.querySelectorAll(".log-console-row").length).toBe(1); // the row list is untouched
   });
 });
 

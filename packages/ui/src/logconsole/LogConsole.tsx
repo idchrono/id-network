@@ -12,10 +12,8 @@
 // renders only [scrollTop/ROW − OVERSCAN, (scrollTop+viewH)/ROW + OVERSCAN] between two spacer divs. jsdom reports clientHeight 0, so an
 // unmeasured container falls back to FALLBACK_VIEWPORT_H which mirrors the CSS height of .log-console-list — keep all three numbers aligned.
 //
-// Row expansion design decision: the clicked row's detail (full message + ±CONTEXT_LINES context lines via contextFetcher) renders in a
-// PINNED DETAIL PANE BELOW the virtualized strip instead of inline under the row. Inline blocks would break the fixed-row-height invariant
-// that makes measurement-free windowing honest; an absolutely-positioned overlay floats over content and steals clicks. The pinned pane
-// keeps every row exactly LOG_ROW_HEIGHT tall while still reading as "detail for this entry", and one-click-to-toggle semantics hold.
+// Rows are display-only: a row click opens nothing (the pinned row-detail pane and its ±context fetch were removed by request —
+// the full message stays readable through the row's own x-scroll).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { ChipGroup } from "../components/ChipGroup";
@@ -30,8 +28,6 @@ export const LOG_ROW_HEIGHT = 24;
 const OVERSCAN = 20; // rows rendered above/below the visible slice
 const FALLBACK_VIEWPORT_H = 480; // unmeasured (jsdom) viewport — mirrors .log-console-list's CSS height
 const FOLLOW_POLL_MS = 2000; // follow cadence when enabled (~2 s per plan)
-const CONTEXT_LINES = 20; // ± context lines fetched around an expanded row
-const CONTEXT_WINDOW_MS = 30 * 60_000; // wall-clock window asked of contextFetcher before slicing to CONTEXT_LINES each side
 const PRESET_CHIPS: readonly TimePreset[] = ["15m", "1h", "6h", "today", "custom"];
 
 /** The dedupe key every merge path shares (ts|level|message), like the existing client LogsPage mergeEntries. Exported for tests. */
@@ -43,7 +39,7 @@ const tsMsOf = (ts?: string | null): number => {
 };
 /** Compact row timestamp for phone-class widths (#106): `MM-DD HH:MM:SS` sliced from the canonical UTC wire string
  *  without Date parsing (the wire is already UTC). Unparseable stamps render verbatim — a row never loses its time.
- *  The full ISO stays in the row's title and in the detail pane; which span is visible is a CSS media switch. */
+ *  The full ISO stays in the row's title; which span is visible is a CSS media switch. */
 const clockTs = (ts?: string | null): string => {
   if (!ts) return "";
   const d = new Date(ts);
@@ -103,8 +99,6 @@ export interface LogConsoleProps {
   compactTime?: boolean;
   /** One page of GET /api/logs semantics — each host wraps its own auth'd fetch around this signature. */
   fetchPage: Fetcher;
-  /** ± context lines for an expanded row as a chronological window query; absent disables fetching (detail still shows the full message). */
-  contextFetcher?: ((fromIso: string, toIso: string) => Promise<WireLogEntry[]>) | null;
   /** Polling follow source; null/undefined hides the toggle entirely. */
   follow?: LogConsoleFollow | null;
   /** The host's current URL hash (`#/logs?q=…`) or bare query string to restore state from on mount. */
@@ -115,16 +109,8 @@ export interface LogConsoleProps {
   storageKeyPrefix: string;
 }
 
-/** Expanded-row detail pane payload: the anchor entry plus its fetched ±context slice (null while in flight). */
-interface Detail {
-  key: string;
-  entry: WireLogEntry;
-  lines: WireLogEntry[] | null;
-  ctxErr: string;
-}
-
 export function LogConsole(props: LogConsoleProps) {
-  const { fetchPage, contextFetcher = null, follow = null, initialHashState = "", hashBase = "", storageKeyPrefix, toolbarActions, showCount, compactTime } = props;
+  const { fetchPage, follow = null, initialHashState = "", hashBase = "", storageKeyPrefix, toolbarActions, showCount, compactTime } = props;
 
   // draft = live control values; committed = the last SEARCHED state (what results/highlighting/cursors are built from). Only a submit commits.
   const [boot] = useState(() => loadInitial(initialHashState, storageKeyPrefix));
@@ -137,7 +123,6 @@ export function LogConsole(props: LogConsoleProps) {
   const [loading, setLoading] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [matchIndex, setMatchIndex] = useState<number | null>(null); // global index into matchInfo.rowsFlat
-  const [detail, setDetail] = useState<Detail | null>(null);
   const [followOn, setFollowOn] = useState(false);
   const [tailPaused, setTailPaused] = useState(false); // dim "tail paused — retrying…" line while the follow polls keep failing (plan #81)
   const [scroll, setScroll] = useState({ top: 0, h: 0 });
@@ -155,7 +140,6 @@ export function LogConsole(props: LogConsoleProps) {
     setLoading(true);
     setErr("");
     setMatchIndex(null);
-    setDetail(null);
     try {
       const res = await fetchPage(buildParams(s, undefined, Date.now()));
       const rows = Array.isArray(res?.entries) ? res.entries : [];
@@ -306,30 +290,6 @@ export function LogConsole(props: LogConsoleProps) {
     cycle(e.shiftKey ? -1 : 1);
   };
 
-  // ---- row expansion ----------------------------------------------------------------
-  const onRowClick = (entry: WireLogEntry): void => {
-    const key = entryKey(entry);
-    if (detail && detail.key === key) { setDetail(null); return; } // second click collapses
-    setDetail({ key, entry, lines: null, ctxErr: "" });
-    if (!contextFetcher || !entry.tsUtc) return;
-    const t = tsMsOf(entry.tsUtc);
-    if (Number.isNaN(t)) return;
-    contextFetcher(new Date(t - CONTEXT_WINDOW_MS).toISOString(), new Date(t + CONTEXT_WINDOW_MS).toISOString()).then((rows) => {
-      const list = Array.isArray(rows) ? rows : []; // chronological window answer
-      let idx = -1;
-      for (let i = list.length - 1; i >= 0; i--) if (entryKey(list[i]) === key) { idx = i; break; }
-      if (idx < 0) { idx = 0; while (idx < list.length && tsMsOf(list[idx].tsUtc) < t) idx++; } // anchor absent from the filtered answer → insertion point
-      const hasSelf = idx < list.length && entryKey(list[idx]) === key;
-      const before = list.slice(Math.max(0, idx - CONTEXT_LINES), idx);
-      const self = hasSelf ? [list[idx]] : [entry]; // keep the anchor IN the slice so it renders marked as current
-      const after = list.slice(idx + 1, idx + 1 + CONTEXT_LINES);
-      const merged = [...before, ...self, ...after];
-      setDetail((d) => (d && d.key === key ? { ...d, lines: merged } : d)); // a newer click wins over this stale response
-    }).catch((e: unknown) => {
-      setDetail((d) => (d && d.key === key ? { ...d, ctxErr: errTextOf(e) } : d));
-    });
-  };
-
   // ---- rendering ---------------------------------------------------------------------
   const renderMsg = (message: string, globals: number[] | undefined): ReactNode => {
     const ranges = highlight(message, committed); // q/ci/re straight off the committed query — qnot never highlights by construction
@@ -434,7 +394,7 @@ export function LogConsole(props: LogConsoleProps) {
         {visible.map((e, k) => {
           const i = start + k;
           return (
-            <div key={`${i}|${entryKey(e)}`} className={rowClass(e)} style={{ height: LOG_ROW_HEIGHT }} data-row={i} onClick={() => onRowClick(e)}>
+            <div key={`${i}|${entryKey(e)}`} className={rowClass(e)} style={{ height: LOG_ROW_HEIGHT }} data-row={i}>
               <span className="lr-ts" title={e.tsUtc ?? ""}>
                 <span className="lr-ts-full">{e.tsUtc ?? ""}</span>
                 <span className="lr-ts-compact">{compactTime ? clockTs(e.tsUtc) : compactTs(e.tsUtc)}</span>
@@ -449,20 +409,6 @@ export function LogConsole(props: LogConsoleProps) {
 
       {cursor && (
         <button type="button" className="log-console-older" disabled={loadingOlder} onClick={() => void loadOlder()}>{loadingOlder ? "loading…" : "load older"}</button>
-      )}
-
-      {/* pinned detail pane for the clicked row — see header comment for why this is NOT rendered inside the virtualized strip */}
-      {detail && (
-        <div className="log-console-detail">
-          <pre className="lc-full">{detail.entry.message}</pre>
-          <p className="lc-ctx-head">{detail.ctxErr || (detail.lines === null ? `fetching ±${CONTEXT_LINES} context lines…` : `±${CONTEXT_LINES} context lines around ${detail.entry.tsUtc ?? "?"}`)}</p>
-          {(detail.lines ?? []).map((e, i) => (
-            // key on position: a context slice may legitimately contain identical repeated lines
-            <div key={`${String(e.tsUtc)}|${i}`} className={`lc-ctx-row${e.level === "debug" || e.level === "warn" || e.level === "error" ? ` lr-${e.level}` : ""}${entryKey(e) === detail.key ? " lc-ctx-current" : ""}`}>
-              {`${e.tsUtc ?? ""} ${e.level && e.level !== "info" ? `[${e.level}] ` : ""}${e.message}`}
-            </div>
-          ))}
-        </div>
       )}
     </div>
   );

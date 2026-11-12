@@ -5,10 +5,10 @@ import type { PageParams, PageResult, WireLogEntry } from "./types";
 // The shared log console (plan log-search-console, in the kit since plan #66 P6) on a scripted
 // fetcher: newest-first rows with level colouring, manual search (submit only), the kit-ChipGroup
 // time presets, match cycling (prev/next / Enter in the list), the no-match note for a committed search
-// that returns nothing, the truncated banner + load-older cursor, the pinned row-detail pane
-// (contextFetcher) and the polling follow toggle. Since plan #74 task 03 exclude + ci/re sit in the
+// that returns nothing, the truncated banner + load-older cursor, and the polling follow toggle.
+// Since plan #74 task 03 exclude + ci/re sit in the
 // collapsed "advanced" disclosure — open it here to watch draft/commit stay submit-only. Check the
-// controls, hits and detail against both toolbar themes.
+// controls and hits against both toolbar themes.
 const at = (sec: number, ms = 123): string => new Date(Date.UTC(2026, 10, 5, 6, 0) + sec * 1000).toISOString().slice(0, -5) + `.${String(ms).padStart(3, "0")}Z`;
 
 const ROWS: WireLogEntry[] = [
@@ -34,7 +34,6 @@ const meta = {
       return ok(p.cursor ? ROWS.slice(ROWS.length - 20) : q);
     }) satisfies ((p: PageParams) => Promise<PageResult>),
     storageKeyPrefix: "story-logconsole",
-    contextFetcher: async () => ROWS,
   },
 } satisfies Meta<typeof LogConsole>;
 
