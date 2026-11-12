@@ -18,7 +18,8 @@
 // switches as optional booleans (absent / null keeps, another type is a 400 that writes nothing); switched-off sections are the
 // domainOff / appOff gateway lists; the check skips rules under gateways listed in domainOff and answers rulesOff:true when the body
 // switches Domain rules off. Plan internet-filter #161: the check mirrors the internetFilter draft validation into filterErrors, and
-// PUT validates the block with RoutingApi's wording (an android host 400s a request carrying domain entries — platform.filterDomains false).
+// PUT validates the block with RoutingApi's wording (the android host's filterDomains-lock 400 branch is still emulated —
+// since #160 no demo platform carries the lock, the card's lock state is pinned in vitest).
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
@@ -254,7 +255,8 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       }
       // plan internet-filter #161: a present internetFilter key replaces the whole block (RoutingApi's tri-state); null
       // keeps like an absent one. Mode + per-entry validation mirror RoutingApi's exact 400 wording, and a platform
-      // without DNS-name visibility (Android v1 — filterDomains false) refuses a request that would carry domain entries.
+      // without DNS-name visibility refuses a request that would carry domain entries (generic since #160 — Android
+      // observes too, the branch survives for any future lock-carrying platform).
       if (b.internetFilter === null) delete b.internetFilter;
       if (b.internetFilter !== undefined) {
         if (typeof b.internetFilter !== "object" || Array.isArray(b.internetFilter)) return [400, { error: "internetFilter must be an object of mode, domains and cidrs" }];

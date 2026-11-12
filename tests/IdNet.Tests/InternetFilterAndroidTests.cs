@@ -14,19 +14,18 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Plan internet-filter #161 on Android (v1 = CIDR only): the VpnService data path runs the SAME engine pick +
-/// verdict hook as the desktops, so an Android-shaped platform (no local-exit routing, no DNS name observation —
-/// <see cref="IClientPlatform.FilterDomainsUnsupported"/> set) needs no fork: IP/CIDR whitelist/blacklist verdicts refuse
-/// and allow in the tunnel, the session's DoH/plain-DNS egress stays exempt under a whitelist, and the platform's reason
-/// is exactly what the write gate 400s with and <c>/api/state.platform.filterDomainsReason</c> surfaces (the gate itself is
-/// proven in DesktopWebApiTests; this proves the Android shape reaches it). The real <c>AndroidPlatform</c> is the
-/// net10.0-android assembly the host runner cannot load — its override is a one-liner with these exact semantics, in the
-/// AppVpnMembershipTests discipline of testing the platform-free half.</summary>
+/// <summary>Plan internet-filter #161 on Android, opened up by #160's DNS observation: the VpnService data path runs the
+/// SAME engine pick + verdict hook as the desktops, so an Android-shaped platform (no local-exit routing, domains
+/// observed through the on-fd responder — the real <c>AndroidPlatform</c> no longer sets
+/// <see cref="IClientPlatform.FilterDomainsUnsupported"/>) needs no fork: IP/CIDR and domain whitelist/blacklist
+/// verdicts refuse and allow in the tunnel, the session's DoH/plain-DNS egress stays exempt under a whitelist, and the
+/// write gate lets domain entries through with <c>/api/state.platform.filterDomains</c> true (the sink → map → verdict
+/// half is proven in AndroidDnsObservationTests; the observation wiring itself — TunDnsResponder's hook — in
+/// TunDnsResponderTests). The real <c>AndroidPlatform</c> is the net10.0-android assembly the host runner cannot load —
+/// these shapes are its semantics, in the AppVpnMembershipTests discipline of testing the platform-free half.</summary>
 [Collection("engine-session")] // real Engines on the process-wide AppLog + Console-adjacent state — serialized
 public sealed class InternetFilterAndroidTests
 {
-    private const string AndroidReason = "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today";
-
     private static readonly IPAddress Internet = IPAddress.Parse("203.0.113.9");
     private static readonly IPAddress InCidr = IPAddress.Parse("10.1.2.3");
     private static readonly IPAddress DohPin = IPAddress.Parse("203.0.113.53");
@@ -95,20 +94,18 @@ public sealed class InternetFilterAndroidTests
     // ---- the platform voice: gate + state surface on the Android shape ------------------------------------------------------
 
     [Fact]
-    public async Task Android_Shape_Rejects_Domain_Writes_And_Surfaces_The_Reason()
+    public async Task Android_Shape_Accepts_Domain_Writes_And_Reports_Domains_Observable()
     {
+        // Plan android-dns-observation #160: the Android platform no longer withholds the domain side — the write gate
+        // passes a filter carrying domain entries and the state surface reports them matchable.
         await using var web = new AndroidWeb();
 
-        var res = await web.PutAsync("""{"internetFilter":{"mode":"whitelist","domains":["^mail\\."],"cidrs":["8.8.8.8/32"]}}""");
-        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
-        Assert.Contains(AndroidReason, await res.Content.ReadAsStringAsync()); // the write gate 400s with the platform's exact words
-
-        Assert.Equal(HttpStatusCode.OK, (await web.PutAsync("""{"internetFilter":{"mode":"whitelist","cidrs":["10.0.0.0/8"]}}""")).StatusCode); // CIDR-only passes — the whole v1 method
+        Assert.Equal(HttpStatusCode.OK, (await web.PutAsync("""{"internetFilter":{"mode":"whitelist","domains":["^mail\\."],"cidrs":["8.8.8.8/32"]}}""")).StatusCode); // domains ride through like on every other platform
 
         using var state = JsonDocument.Parse(await (await web.SendAsync(HttpMethod.Get, "/api/state")).Content.ReadAsStringAsync());
         var platform = state.RootElement.GetProperty("platform");
-        Assert.False(platform.GetProperty("filterDomains").GetBoolean());
-        Assert.Equal(AndroidReason, platform.GetProperty("filterDomainsReason").GetString()); // what the UI's lock + tooltip read
+        Assert.True(platform.GetProperty("filterDomains").GetBoolean()); // no lock: the on-fd responder observes
+        Assert.True(!platform.TryGetProperty("filterDomainsReason", out var r) || r.ValueKind == JsonValueKind.Null); // and no reason to show
     }
 
     [Fact]
@@ -204,9 +201,9 @@ public sealed class InternetFilterAndroidTests
         }
     }
 
-    /// <summary>The Android shape the host runner can exercise: no per-destination routing, no domain filtering — both
-    /// refused with the real <c>AndroidPlatform</c>'s wording — and a TUN pair the test injects through and reads refusals
-    /// from (the engine's writes surface here exactly like the VpnService fd would).</summary>
+    /// <summary>The Android shape the host runner can exercise: no per-destination routing (refused with the real
+    /// <c>AndroidPlatform</c>'s wording; #160 left its domain side open) — and a TUN pair the test injects through and
+    /// reads refusals from (the engine's writes surface here exactly like the VpnService fd would).</summary>
     private sealed class AndroidShapedPlatform : IClientPlatform
     {
         private readonly object _gate = new();
@@ -218,7 +215,6 @@ public sealed class InternetFilterAndroidTests
 
         public string Name => "android-shaped";
         public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
-        public string? FilterDomainsUnsupported => AndroidReason;
 
         public ITun CreateTun()
         {

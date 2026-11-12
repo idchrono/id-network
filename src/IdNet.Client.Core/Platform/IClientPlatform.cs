@@ -38,8 +38,16 @@ public interface IClientPlatform
     /// engine's survivor list WITH its connect-time pins — DoH entries resolved, dead hosts already dropped, plain
     /// entries carrying their endpoint; null whenever the effective mode is not forwarding. This is the ONE source of
     /// survivors/pins: a one-shot platform bakes exactly this and never pre-resolves providers itself, so a session
-    /// the engine degraded to system (every DoH host dead at pre-resolution) bakes no DNS server and no responder.</summary>
-    void AnnounceConnect(IdNet.Client.Tunnel.ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null) { }
+    /// the engine degraded to system (every DoH host dead at pre-resolution) bakes no DNS server and no responder.<br/>
+    /// Plan android-dns-observation #160: <paramref name="onObservedAnswer"/> is the session's DNS observation sink —
+    /// question name, the A-record IPs, the longest A TTL. A platform whose resolver answers OUTSIDE the engine's
+    /// loopback server (Android answers the phone on the tunnel fd) calls it with every forwarded answer so those
+    /// answers reach the session's IP→domain map, exactly like the desktop <c>DnsServer</c> hook; the engine gates
+    /// recording on the live observation wish, so the platform just forwards answers whenever its resolver produces
+    /// them. Desktops ignore the parameter (their resolver is the engine's own).</summary>
+    void AnnounceConnect(IdNet.Client.Tunnel.ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)
+    { }
 
     /// <summary>The hook Engine hands to <c>MeshNode.Options.ProtectSocket</c>: exempt one of THIS session's own sockets
     /// from the tunnel it just created, called before each control/data connect (Android: <c>VpnService.protect(fd)</c>

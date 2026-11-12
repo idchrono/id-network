@@ -58,6 +58,7 @@
     <Compile Remove="Cli\DiagCommand.cs" />
     <Compile Remove="Cli\DisconnectCommand.cs" />
     <Compile Remove="Cli\ExitRulesCommand.cs" />
+    <Compile Remove="Cli\InternetFilterCommand.cs" />
     <Compile Remove="Cli\OneShotClient.cs" />
     <Compile Remove="Cli\PeersCommand.cs" />
     <Compile Remove="Cli\PortForwardsCommand.cs" />

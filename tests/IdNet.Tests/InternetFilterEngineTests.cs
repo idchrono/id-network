@@ -129,6 +129,41 @@ public sealed class InternetFilterEngineTests
     // ---- hot swap: the shared policy changes verdicts on the next packet, no reconnect -------------------------------------
 
     [Fact]
+    public async Task Blacklist_Domains_Record_And_Refuse_With_Zero_Exit_Rules()
+    {
+        // Plan internet-filter #161 follow-up (#160 task 03): the FILTER's domain wish alone arms observation — a
+        // forwarding session with zero exit rules must RECORD what its resolver forwards (the pre-fix record gate checked
+        // only the exit-rules wish and threw these answers away) and refuse the named IP by the next packet.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new FilterPlatform();
+        var engine = NewEngine(platform);
+        engine.InternetFilter = new InternetFilterPolicy();
+        engine.InternetFilter.Set(InternetFilterMode.Blacklist, ["^blocked\\."], []); // no CIDR entries: only a recorded NAME can refuse
+        try
+        {
+            Assert.Null(engine.Connect(ConnectParams(fx, ClientDnsMode.DnsForwarding, ["https://dns.example/dns-query"])));
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { RedirectInstalled: true } && platform.SessionIp is not null, cts.Token, 15_000);
+            Assert.True(engine.DnsStatus!.ObservationActive); // the wish arms the resolver (#161)…
+            Assert.Null(engine.DnsStatus.FilterInertReason); // …and nothing about this session is inert
+
+            using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)); // a real lookup through the engine resolver
+            await probe.SendAsync(DnsWire.BuildQuery(7, "blocked.example", DnsWire.TypeA), new IPEndPoint(IPAddress.Loopback, engine.DnsStatus.Port));
+            await WaitUntilAsync(() => engine.DnsStatus!.MappedNames >= 1, cts.Token, 10_000); // …and its forwarded answer was recorded (pre-fix: this timed out)
+
+            platform.Inject(Udp(platform.SessionIp!, 44001, CidrTarget, 443)); // 198.51.100.7 — what FakeProvider answered for the blocked name
+            var written = await platform.ReadUntilAsync(1, TimeSpan.FromSeconds(5), cts.Token);
+            Assert.Single(written);
+            Assert.Equal((byte)1, written[0][9]); // ICMP admin-prohibited — the NAME rule refused without a single CIDR
+            Assert.Equal(3, written[0][20]);
+            Assert.Equal(1, written[0][21]);
+
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
     public async Task Hot_Swap_Changes_Verdicts_On_The_Next_Packet_Without_Reconnecting()
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));

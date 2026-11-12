@@ -58,6 +58,7 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     private ConnectParams? _announced;      // the session shape announced before CreateTun — what Establish bakes
     private IReadOnlyList<DnsForwarder.Provider>? _announcedDns; // plan degrade-system-dns-at-establish #137: the engine's survivor list WITH pins (DoH resolved, dead hosts dropped, plain entries carrying their endpoint) — the only DNS shape Establish knows
+    private Action<string, IReadOnlyList<IPAddress>, int>? _announcedAnswer; // plan android-dns-observation #160: the session's observation sink — wired into the on-fd responder's answer hook at Establish (the engine gates recording on the live wish)
     private DeferredTun? _deferred;         // this session's TUN stand-in (created by CreateTun)
     private ParcelFileDescriptor? _pfd;     // the live tunnel fd (null between sessions); closing it tears the interface down
     private AndroidTun? _tun;               // current inner device behind the probe wrapper (responder writes land here)
@@ -118,11 +119,9 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
 
-    /// <summary>Plan internet-filter #161 (v1 = CIDR only): the domain rules judge DNS-observed names, and the VpnService
-    /// tunnel observes none (Android DNS follow-up #160 will change that) — <c>PUT /api/routing</c> refuses a filter write
-    /// carrying domain entries with this reason, the UI locks the domain lists, and the IP/CIDR side enforces in the same
-    /// verdict hook every other platform uses.</summary>
-    public string? FilterDomainsUnsupported => "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today";
+    // Plan internet-filter #161 shipped a v1 CIDR-only override here; #160's DNS observation removed it — dns-forwarding
+    // sessions observe through the on-fd responder (see Establish's onForwardedAnswer) and the interface's default (null)
+    // lets domain entries through the write gate like on every other platform.
 
     /// <summary>Plan traffic-rules-app-groups: a group's own exit node needs the flow-owner lookup
     /// (<c>ConnectivityManager.GetConnectionOwnerUid</c>, API 29) — Android 8–9 keep app groups without a node choice.</summary>
@@ -134,13 +133,17 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     /// degrade-system-dns-at-establish #137): the announced <c>DnsMode</c> is the EFFECTIVE one — a session whose DoH hosts
     /// all died at pre-resolution is announced as SYSTEM and its Establish bakes no carrier and no responder — and
     /// <paramref name="dohProviders"/> is the ONE source of the DNS shape this platform bakes: the platform pre-resolves
-    /// nothing itself (the old own-resolve was a second, divergent policy — dead hosts parked with empty pins).</summary>
-    public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)
+    /// nothing itself (the old own-resolve was a second, divergent policy — dead hosts parked with empty pins).
+    /// Plan android-dns-observation #160: <paramref name="onObservedAnswer"/> is kept too — Establish hands it to the
+    /// on-fd <see cref="TunDnsResponder"/> so the phone's forwarded answers reach the session's IP→domain map.</summary>
+    public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null,
+        Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)
     {
         lock (_gate)
         {
             _announced = p;
             _announcedDns = dohProviders;
+            _announcedAnswer = onObservedAnswer;
         }
     }
 
@@ -317,7 +320,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
                     DeviceDirectoryFactory?.Invoke() ?? new MeshDeviceDirectory(() => []),
                     forwarder,
                     pkt => { var t = _tun; if (t is not null) try { t.Write(pkt); } catch { /* tunnel gone */ } }, // reads THIS field live so a Swap keeps working
-                    providerPins: hostPins, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier);
+                    providerPins: hostPins, m => AppLog.Debug($"[dns] {m}"), carrierAddress: carrier,
+                    onForwardedAnswer: _announcedAnswer); // plan android-dns-observation #160: forwarded answers reach the session's IP→domain map through the engine's sink (the sink itself gates on the live observation wish — a session with no wish records nothing)
             }
         }
 

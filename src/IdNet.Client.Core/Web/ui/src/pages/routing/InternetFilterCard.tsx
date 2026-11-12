@@ -11,9 +11,10 @@
 // neighbour, failures silent); the save is blocked while a marked entry stands, with the same messages the save's 400
 // would carry.
 // Disabled states, each with its visible reason: no connected full-tunnel session / an exit-node session (the filter
-// never judges those — the routingInertHint "kept, not applied" pattern) and platform.filterDomains === false (Android
-// v1: the domain side locks with platform.filterDomainsReason, CIDR entries stay usable; a save that would carry domain
-// entries is refused here exactly as the PUT would 400 it). While the engine says the domain rules are inert for THIS
+// never judges those — the routingInertHint "kept, not applied" pattern) and platform.filterDomains === false (the
+// generic platform lock: the domain side locks with platform.filterDomainsReason, CIDR entries stay usable; a save
+// that would carry domain entries is refused here exactly as the PUT would 400 it — no platform sets the lock since
+// #160 gave Android DNS observation, the branch survives pinned in vitest). While the engine says the domain rules are inert for THIS
 // session (stats dns.filterInertReason — e.g. DNS mode 'system'), the card quotes it next to the list like the
 // exit-rules inert note. The refusal counter (stats cumulative drops.refusedFilter) rides the head.
 // The unsaved-changes guard: the UnsavedDot registry is pinned to the three card drafts (store.test.ts), so this card
@@ -154,7 +155,7 @@ export default function InternetFilterCard() {
       : null;
   const inert = inertReason !== null;
 
-  // The Android v1 domain lock (#160 tracks its DNS observation): platform.filterDomains === false locks the domain
+  // The platform-driven domain lock (generic since #160 — Android observes DNS too and no longer locks): platform.filterDomains === false locks the domain
   // rows and any save that would carry domain entries — the exact refusal the PUT repeats ("domain filtering is not
   // available on <OS> — <reason>"); the IP/CIDR side stays fully usable.
   const domainsLocked = s.platform?.filterDomains === false;

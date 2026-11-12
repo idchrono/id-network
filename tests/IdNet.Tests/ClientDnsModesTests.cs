@@ -1196,7 +1196,8 @@ public sealed class ClientDnsModesTests
 
         public string Name => "one-shot";
 
-        public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)
+        public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null,
+            Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)
         {
             lock (_gate)
             {

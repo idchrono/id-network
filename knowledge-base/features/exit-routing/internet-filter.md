@@ -1,14 +1,17 @@
 ---
 type: Domain
 title: Internet filter (All / WhiteList / BlackList egress control)
-description: 'Client-side per-session Internet filter: mode all refuses every internet destination, whitelist/blacklist judge domain regexes and IP/CIDR lists after the app assignments and before the exit rules; refused flows are answered with TCP RST / ICMP admin-prohibited, LAN/mesh/advertised-LAN and the DNS forwarders are never judged; routing.json block, hot-reloaded, CLI, API slot, doctor check; Android v1 = CIDR only.'
+description: 'Client-side per-session Internet filter: mode all refuses every internet destination, whitelist/blacklist judge domain regexes and IP/CIDR lists after the app assignments and before the exit rules; refused flows are answered with TCP RST / ICMP admin-prohibited, LAN/mesh/advertised-LAN and the DNS forwarders are never judged; routing.json block, hot-reloaded, CLI, API slot, doctor check; every platform observes DNS answers — Android through the in-tunnel responder since #160.'
 tags: [client, tunnel, firewall, dns]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T22:15:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T00:45:00+05:00 }
 sources:
   - id: spec-161
     resource: https://github.com/idchrono/id-network/issues/161
     title: 'Internet filter: All / WhiteList / BlackList client egress control with domain + CIDR lists'
+  - id: spec-160
+    resource: https://github.com/idchrono/id-network/issues/160
+    title: 'Android: DNS observation feeding IpDomainMap (unblock domain-based Internet filter)'
   - id: policy
     resource: src/IdNet.Client.Core/Tunnel/InternetFilterPolicy.cs
     title: Compiled shared policy — verdicts, WantsObservation, fingerprint no-op
@@ -52,7 +55,8 @@ compiled once per apply), **CIDRs** are IPv4 ranges (`a.b.c.d/prefix`, canonical
 short-circuits before the name lookup, so the filter **works without DNS observation for pure-IP traffic**; the domain side
 needs the observation the exit rules already drive (see `Engine + observation wish` below).
 
-Active while a **full-tunnel session runs**, on every platform (Android CIDR-only). It is deliberately *not* a
+Active while a **full-tunnel session runs**, on every platform — Android included (its on-fd responder observes answers
+since [#160](https://github.com/idchrono/id-network/issues/160), below). It is deliberately *not* a
 [leak guard](leak-guard.md) (which blocks ALL direct egress at the OS) and deliberately client-side (no server involvement).
 
 # Where it sits in the pick
@@ -88,7 +92,10 @@ policy object is shared and re-read live, like the exit rules).
 `Engine.InternetFilter` (the shared `InternetFilterPolicy`) is handed to the session at connect — exit-node sessions get
 `null` (they forward for others and never filter their own traffic, the spec's rule). Like the exit rules, a filter with
 domain entries **wishes** DNS observation (`WantsObservation`): `EnsureLocalDns` arms the local resolver when the rules
-block *or* the filter wants it. A `dns-forwarding` session with domain rules and no running resolver (system DNS mode, or
+block *or* the filter wants it. Since #160 the **recording** gate reads that same combined wish too — desktop answers
+forwarded by the resolver and Android answers forwarded by the on-fd responder reach the `IpDomainMap` (before the fix a
+filter-only wish armed the resolver but its record gate checked only the exit-rules wish, silently throwing the answers
+away). A `dns-forwarding` session with domain rules and no running resolver (system DNS mode, or
 a degraded session) leaves the domain side **inert**: the engine says so once per apply in the log, in
 `DnsStatus.FilterInertReason` (the 1 Hz frame), in the CLI `list` note and in the doctor — while CIDR rules keep enforcing.
 
@@ -105,17 +112,25 @@ refused app cannot poison names by dialling the resolver directly through the tu
 
 GET always carries `internetFilter: {mode, domains, cidrs}`. PUT accepts `internetFilter` **per key tri-state** (present
 replaces the whole block, absent keeps it — same convention as the DNS keys); validation mirrors the store's wordings, a
-400 saves nothing. A platform without domain filtering (below) 400s a write carrying `domains` with its reason.
+400 saves nothing. A domain-blind platform (the generic `FilterDomainsUnsupported` member — no platform sets it since
+#160) 400s a write carrying `domains` with its reason.
 `POST /api/routing/check` grows `internetFilter` (draft validation → `filterErrors: [{field, index, message}]`, plus
 `internetFilter: {verdict}` when `ip` and/or `domain` are given). `/api/state.platform` surfaces `filterDomains` +
 `filterDomainsReason`. Refusals count in `/api/stats` `drops.refusedFilter`.
 
-# Android (v1 = CIDR only)
+# Android (domain filtering live since #160)
 
-The VpnService tunnel observes no DNS answers ([#160](https://github.com/idchrono/id-network/issues/160) will change that),
-so `AndroidPlatform.FilterDomainsUnsupported` says so: the API refuses domain entries with that reason, the UI locks the
-domain lists, and the **CIDR side enforces through the identical verdict hook** — the pick step and refusal sink are
-platform-free (see `InternetFilterAndroidTests`), so no data-path fork exists. Desktop platforms leave the member null.
+The VpnService session answers the phone's lookups inside the tunnel, and the on-fd `TunDnsResponder` now feeds its
+forwarded answers (NOERROR A records, TTL = max of the A TTLs — the desktop `DnsServer` semantics) into the session's
+IP→domain map through the sink the engine hands every one-shot platform at
+`IClientPlatform.AnnounceConnect(..., onObservedAnswer)`; the sink itself gates on the live combined wish, so the
+platform just forwards whatever its resolver produces. `AndroidPlatform`'s v1 override of
+`IClientPlatform.FilterDomainsUnsupported` is therefore **gone** (interface default `null`): the API accepts domain
+entries, the UI shows the lists unlocked, and the domain side enforces through the identical verdict hook — the pick
+step and refusal sink are platform-free (sink → map → verdict proven by `AndroidDnsObservationTests`, the responder's
+answer hook by `TunDnsResponderTests`, the shapes by `InternetFilterAndroidTests`). A `system`-mode phone builds no
+responder at Establish, so its sink never fires: domain entries are inert with the honest `FilterInertReason`, exactly
+like a degraded desktop session.
 
 # CLI
 

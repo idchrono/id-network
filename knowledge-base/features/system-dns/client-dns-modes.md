@@ -4,8 +4,11 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T00:55:00+05:00}
 sources:
+  - id: issue-160-dns-observation
+    resource: https://github.com/idchrono/id-network/issues/160
+    title: 'Android: DNS observation feeding IpDomainMap — TunDnsResponder gains onForwardedAnswer, AnnounceConnect carries the sink, the record gate reads the combined (exit-rules OR filter) wish'
   - id: plan-144
     resource: https://github.com/idchrono/id-network/issues/144
     title: 'Client web UI: rebuild the SPA with Storybook primitives'
@@ -210,11 +213,15 @@ name** so old callers learn the names died. Removing the migration itself is tra
      session to `system` (`DegradeToSystem`) — the provider routes are disposed, their IPs handed back to the local-exit
      router, and the matrix re-runs once (`EnsureLocalDns` loops at most two passes). Reconnect to retry dns-forwarding.
 4. **Observation composes** ([exit routing](../exit-routing/exit-node-domain-routing.md),
-   [capture mode](../exit-routing/domain-capture-mode.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
-   whenever the policy wishes observation in a Full-tunnel (non-exit-node) session (`RulesApply` — since plan
-   full-tunnel-app-domain-rules EVERY full-tunnel session applies it) — read live, so flipping
-   rules/capture needs no rebuild and no second resolver.
-   Observation is **forwarder-fed only** now: the former gateway-mode forwarding resolver (and its captured upstreams) is gone,
+   [capture mode](../exit-routing/domain-capture-mode.md), [internet filter](../exit-routing/internet-filter.md)): the DoH resolver's `onForwardedAnswer` feeds `s.Domains`
+   whenever the policy wishes observation — the exit-rules wish OR the internet filter's — in a Full-tunnel (non-exit-node)
+   session (`RulesApply` — since plan full-tunnel-app-domain-rules EVERY full-tunnel session applies it; the RECORD gate
+   reads the same combined wish live since #160, fixing the filter-only-wish gap where answers armed the resolver but were
+   thrown away) — read live, so flipping
+   rules/capture/filter needs no rebuild and no second resolver.
+   Since #160 Android's in-tunnel responder feeds THE SAME map — its answers reach it through the sink carried by
+   `AnnounceConnect` (the phone resolves on the tunnel fd, so the desktop-shaped loopback resolver observes nothing there
+   by construction). Observation is **forwarder-fed only** now on every platform: the former gateway-mode forwarding resolver (and its captured upstreams) is gone,
    so observing what this machine resolves requires `dns-forwarding` (either transport feeds the answer the same way).
 5. **Re-pin** every `DohRepinInterval` (30 min), **per DoH provider** (plain entries hold their endpoint — the loop
    skips them): the provider's own hostname is resolved **over DoH
@@ -276,6 +283,9 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
   and foreign names over the `DnsForwarder`'s transports — DoH clients and plain UDP clients alike — on
   **protected sockets** (`VpnService.protect` — direct egress outside the tunnel), chain order and breaker included.
   **No plain-UDP fallback** — the whole chain failing answers SERVFAIL, the same posture as the desktop resolver.
+  Since plan [#160](https://github.com/idchrono/id-network/issues/160) the responder carries an `onForwardedAnswer` hook
+  (Establish passes the sink announced by the engine): every forwarded NOERROR answer feeds the session's `IpDomainMap`,
+  making DNS-name rules — the [internet filter](../exit-routing/internet-filter.md)'s domain lists — judge phone traffic.
 - **The carrier ladder**: rung 1 is the canonical `AddDnsServer("127.0.0.1")`; some devices (proven on Samsung One UI)
   reject loopback tunnel DNS servers outright from `VpnService.check`, so the platform falls back to carrying the resolver
   on an UNOWNED address inside the overlay subnet (queries then arrive as ordinary routed packets; our own interface IP
@@ -296,13 +306,14 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DohProviderRoutes` | `SetPins(IReadOnlyList<(Url, Pins)>)`, `Apply`, `Owns`, `Applied`, `Dispose`, `CleanupLeftovers` | direct host routes only, grouped by owning provider (a re-pin moves only its owner's routes); `SetPins` only removes stale routes — adds wait for `Apply`, after the local-exit router released its own |
 | `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed`, `ProviderUrls` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)` |
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself |
-| `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores the payload) |
+| `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null, Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Plan #160: the third parameter is the session's DNS-observation sink (question name, A-record IPs, TTL) — a platform answering outside the engine's resolver (Android on the tunnel fd) forwards its forwarded answers there; the engine gates recording on the live combined wish. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores both payloads) |
 | `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| https URL \| `IPv4[:port]`); `Error` is THE rejection wording shared by `SetDns`, the API and the UI (`validateDnsEntry` mirrors it verbatim) |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport (#135): 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; `SourceRangeWidth = 16` — on macOS sockets bind inside 53500..53515 by default so the pf redirect's exclusion lets their queries escape |
 | `DnsServer` (Core) | `Counters` (6-tuple incl. `CacheHits`, `StaleHits`) | cache hits never counted as forwards; 0 outside a DoH session |
 | `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
 | `DnsServer` (Core) | `ForwardMode { Direct, Doh }` | `Doh` forwards foreign names over the attached forwarder (no survivors = SERVFAIL); `Direct` (the default) answers the zone only and REFUSES everything else. The forwarding/`Tunnel` kinds and the plain-upstream path are gone (the enum name `Doh` outlives the transport — #134 scope) |
 | `TunDnsResponder` (Core) | `Consume(byte[] ipPacket)` | Android's tunnel-fd DNS answering (zone + pinned host + protected DoH; true = consumed) |
+| `TunDnsResponder` (Core) | ctor `onForwardedAnswer: Action<string, IReadOnlyList<IPAddress>, int>? = null` | plan #160: forwarded NOERROR A answers (name, IPs, longest A TTL — the desktop `DnsServer` hook's semantics; zone/pinned/SERVFAIL answers never fire it, observer faults are swallowed) go to the session's observation sink; the engine gates recording on the live wish |
 | `Engine` | `DnsObservationStatus.DnsMode` / `DnsProviders` / `DnsPinned` (per entry, aligned) / `DoH` / `CacheHits` / `StaleHits` / `ProviderForwards` | effective mode (`"dns-forwarding"` | `"system"` — a degraded session reports `system`, empty list); the frame's entry list carries the stored text (a plain entry's "pin" is its own address); `Mode` stays `"doh"` or `"zone-only"` (the wire shape #134 may retarget); the counter tail is the 1 Hz stats frame's |
 | `Engine` | `DnsObservationStatus.ObservationActive` / `ObservationInertReason` | observation health: whether resolved names are actually reaching the exit rules, and — when rules want them but nothing observes — the reason the once-per-apply `exit-rules inert: …` log line quoted (Routing page's amber label) |
 | `Engine` (internal test seams) | `ProviderHostResolver(url, ct)`, `DohClientFactory(url, pins, diag)`, `SocketMarkEscapes`, `DohRepinInterval`, `DohRoutesStatePath`, `LocalExitStatePath` | production keeps the defaults; the forwarder's `transportFactory` adapter feeds the seam DoH URLs but builds plain transports itself |
