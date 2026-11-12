@@ -4,6 +4,7 @@
 //   npm run dev:demo -- --port 5199 --strictPort     (any vite CLI args pass through)
 //   IDNET_UI_DEMO_PLATFORM=android9 npm run dev:demo  (the host to pretend to be — fixtures.ts DEMO_PLATFORMS; default linux)
 //   IDNET_UI_DEMO_PROFILES=none npm run dev:demo      (a fresh install: no profile imported yet, idle — plan import-only-profiles #20)
+//   IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert npm run dev:demo (the Internet filter seed — fixtures.ts, plan internet-filter #161; default whitelist)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -16,7 +17,8 @@
 // Plan traffic-rules-switches: GET always answers appRulesEnabled / domainRulesEnabled as booleans (missing = on); PUT takes the section
 // switches as optional booleans (absent / null keeps, another type is a 400 that writes nothing); switched-off sections are the
 // domainOff / appOff gateway lists; the check skips rules under gateways listed in domainOff and answers rulesOff:true when the body
-// switches Domain rules off.
+// switches Domain rules off. Plan internet-filter #161: the check mirrors the internetFilter draft validation into filterErrors, and
+// PUT validates the block with RoutingApi's wording (an android host 400s a request carrying domain entries — platform.filterDomains false).
 // Not emulated: the Android native bridge (/__idnet/*), self-update.
 import type { Connect, Plugin } from "vite";
 import { createDemoState, logText, statsFrame, type DemoLogEntry, type DemoState } from "./fixtures";
@@ -90,10 +92,57 @@ function pagedLogs(q: URLSearchParams, logs: DemoLogEntry[]): Reply {
 // POST /api/routing/check — validate each pattern as a JS regex and report the first rule matching the test domain (rules under a gateway
 // the body lists in domainOff are validated but never match; domainRulesEnabled:false adds rulesOff — plans traffic-rules-switches +
 // static-exit-node-groups).
+// Plan internet-filter #161: a body carrying internetFilter gets the save path's validation mirrored with RoutingApi's own
+// wording — the check stops at the first bad entry per array (usable flips), messages prefixed domain #N / cidr #N — and
+// answers filterErrors [{field, index, message}] next to the rule errors.
+interface FilterDraft {
+  mode?: string | null;
+  domains?: string[] | null;
+  cidrs?: string[] | null;
+}
+const FILTER_MODES = ["off", "all", "whitelist", "blacklist"];
+const CIDR_SHAPE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/;
+
+function filterErrorsOf(draft: FilterDraft): { field: string; index?: number; message: string }[] {
+  const out: { field: string; index?: number; message: string }[] = [];
+  const mode = String(draft.mode ?? "").trim();
+  if (mode && !FILTER_MODES.includes(mode)) out.push({ field: "mode", message: `unknown internet-filter mode '${mode}' — use all, whitelist, blacklist or off` });
+  let usable = true;
+  const domains = (draft.domains ?? []).map((v) => String(v ?? "").trim());
+  for (let i = 0; i < domains.length && usable; i++) {
+    const p = domains[i];
+    if (p === "") {
+      usable = false;
+      out.push({ field: "domains", index: i, message: "domain #" + (i + 1) + ": the pattern must not be empty" });
+    } else if (p.length > 512) {
+      usable = false;
+      out.push({ field: "domains", index: i, message: `domain #${i + 1}: the pattern is longer than 512 characters` });
+    } else {
+      try {
+        new RegExp(p, "i");
+      } catch (e) {
+        usable = false;
+        out.push({ field: "domains", index: i, message: `domain #${i + 1}: bad regex '${p}': ${(e as Error).message}` });
+      }
+    }
+  }
+  const cidrs = (draft.cidrs ?? []).map((v) => String(v ?? "").trim());
+  for (let i = 0; i < cidrs.length && usable; i++) {
+    const m = CIDR_SHAPE.exec(cidrs[i]);
+    const octetsOk = m !== null && m.slice(1, 5).every((o) => Number(o) <= 255) && Number(m[5]) <= 32;
+    if (!octetsOk) {
+      usable = false;
+      out.push({ field: "cidrs", index: i, message: `cidr #${i + 1}: '${cidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'` });
+    }
+  }
+  return out;
+}
+
 function routingCheck(s: DemoState, b: Body): Reply {
   const rules = (b.rules as { pattern: string; gateway: string }[] | undefined) ?? [];
   const off = new Set(((b.domainOff as string[] | undefined) ?? []).map((g) => String(g).trim()).filter(Boolean));
   const rulesOff = b.domainRulesEnabled === false ? { rulesOff: true } : {};
+  const filterErrors = b.internetFilter ? filterErrorsOf(b.internetFilter as FilterDraft) : [];
   const errors: { index: number; message: string }[] = [];
   const res = rules.map((r, index) => {
     try {
@@ -104,10 +153,10 @@ function routingCheck(s: DemoState, b: Body): Reply {
     }
   });
   const domain = typeof b.domain === "string" ? b.domain : "";
-  if (!domain) return [200, { errors, ...rulesOff }];
+  if (!domain) return [200, { errors, filterErrors, ...rulesOff }];
   const hit = res.findIndex((re, i) => !off.has((rules[i].gateway ?? "").trim()) && re?.test(domain));
   const fallback = (b.default as string | undefined) ?? s.st.activeGateway ?? null;
-  return [200, { errors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) }, ...rulesOff }];
+  return [200, { errors, filterErrors, match: { ruleIndex: hit < 0 ? null : hit, gateway: hit < 0 ? fallback : rules[hit].gateway, candidates: (s.st.gateways ?? []).map((g) => g.nodeId) }, ...rulesOff }];
 }
 
 // GET /api/routing as RoutingApi answers it since plan traffic-rules-switches: the section switches are always booleans (a stored
@@ -202,6 +251,21 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       for (const key of ["appRulesEnabled", "domainRulesEnabled"] as const) {
         if (b[key] === null) delete b[key];
         else if (key in b && typeof b[key] !== "boolean") return [400, { error: `${key} must be true or false` }];
+      }
+      // plan internet-filter #161: a present internetFilter key replaces the whole block (RoutingApi's tri-state); null
+      // keeps like an absent one. Mode + per-entry validation mirror RoutingApi's exact 400 wording, and a platform
+      // without DNS-name visibility (Android v1 — filterDomains false) refuses a request that would carry domain entries.
+      if (b.internetFilter === null) delete b.internetFilter;
+      if (b.internetFilter !== undefined) {
+        if (typeof b.internetFilter !== "object" || Array.isArray(b.internetFilter)) return [400, { error: "internetFilter must be an object of mode, domains and cidrs" }];
+        const draft = b.internetFilter as FilterDraft;
+        const fmode = draft.mode === undefined || draft.mode === null ? "" : String(draft.mode).trim();
+        if (fmode && !FILTER_MODES.includes(fmode)) return [400, { error: `unknown internet-filter mode '${fmode}' — use all, whitelist, blacklist or off` }];
+        const ferr = filterErrorsOf(draft);
+        if (ferr.length > 0) return [400, { error: ferr[0]!.message }];
+        const fdomains = (draft.domains ?? []).map((v) => String(v ?? "").trim()).filter((v) => v !== "");
+        if (fdomains.length > 0 && s.st.platform?.filterDomains === false)
+          return [400, { error: `domain filtering is not available on ${s.st.platform.name ?? "this platform"} — ${(s.st.platform.filterDomainsReason ?? "").trim()}` }];
       }
       // per-key like RoutingApi: the exit block merges (an absent default/rules/apps/domainOff/appOff keeps the stored one)
       const next = { ...s.routing, ...b, exitNodes: b.exitNodes ? { ...s.routing.exitNodes, ...(b.exitNodes as object) } : s.routing.exitNodes };

@@ -941,6 +941,156 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Single(en2.GetProperty("rules").EnumerateArray()); // …sent alongside, in the same write
     }
 
+    // ---- /api/routing: the internet filter (plan internet-filter #161) --------------------------------------------------
+
+    [Fact]
+    public async Task Internet_Filter_Roundtrips_Set_Keeps_Absent_Keys_And_Clears()
+    {
+        // GET always emits the slot — off with empty lists when the block is unset…
+        var fresh = await GetJsonAsync("/api/routing");
+        var slot = fresh.GetProperty("internetFilter");
+        Assert.Equal("off", slot.GetProperty("mode").GetString());
+        Assert.Equal(0, slot.GetProperty("domains").GetArrayLength());
+        Assert.Equal(0, slot.GetProperty("cidrs").GetArrayLength());
+
+        // …a full set round-trips, CIDRs canonicalized…
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"mode":"whitelist","domains":[" ^mail\\. "],"cidrs":["203.0.113.7/24","203.0.113.0/24"]}}""")).StatusCode);
+        var set = (await GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("whitelist", set.GetProperty("mode").GetString());
+        Assert.Equal(new[] { @"^mail\." }, set.GetProperty("domains").EnumerateArray().Select(d => d.GetString()));
+        Assert.Equal(new[] { "203.0.113.0/24" }, set.GetProperty("cidrs").EnumerateArray().Select(c => c.GetString())); // duplicates collapse, host bits masked — the store's canonical form
+
+        // …a partial PUT keeps the absent keys…
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"cidrs":["198.51.100.0/24"]}}""")).StatusCode);
+        var partial = (await GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("whitelist", partial.GetProperty("mode").GetString());
+        Assert.Equal(new[] { @"^mail\." }, partial.GetProperty("domains").EnumerateArray().Select(d => d.GetString()));
+        Assert.Equal(new[] { "198.51.100.0/24" }, partial.GetProperty("cidrs").EnumerateArray().Select(c => c.GetString()));
+
+        // …an empty list clears just its own list…
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"domains":[]}}""")).StatusCode);
+        var cleared = (await GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("whitelist", cleared.GetProperty("mode").GetString());
+        Assert.Equal(0, cleared.GetProperty("domains").GetArrayLength());
+        Assert.Equal(1, cleared.GetProperty("cidrs").GetArrayLength());
+
+        // …and mode "off" clears the whole block (the lists ride the block, not a hidden shelf).
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"mode":"off"}}""")).StatusCode);
+        var off = (await GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("off", off.GetProperty("mode").GetString());
+        Assert.Equal(0, off.GetProperty("domains").GetArrayLength());
+        Assert.Equal(0, off.GetProperty("cidrs").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Internet_Filter_Bad_Entry_Is_400_Naming_It_And_Nothing_Is_Stored()
+    {
+        var badRegex = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"mode":"blacklist","domains":["ok[.]","("],"cidrs":["8.8.8.8/32"]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badRegex.StatusCode);
+        Assert.Contains("domain #2: ", await badRegex.Content.ReadAsStringAsync()); // the store's per-entry wording, 1-based
+
+        var badCidr = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"mode":"blacklist","domains":[],"cidrs":["203.0.113.0/33"]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badCidr.StatusCode);
+        Assert.Contains("cidr #1: ", await badCidr.Content.ReadAsStringAsync());
+
+        var badMode = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":{"mode":"everything"}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, badMode.StatusCode);
+        Assert.Contains("unknown internet-filter mode 'everything'", await badMode.Content.ReadAsStringAsync());
+
+        var notObject = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"internetFilter":"blacklist"}""");
+        Assert.Equal(HttpStatusCode.BadRequest, notObject.StatusCode);
+
+        // none of it stored anything:
+        var slot = (await GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("off", slot.GetProperty("mode").GetString());
+        Assert.Equal(0, slot.GetProperty("domains").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Internet_Filter_Check_Dry_Run_Reports_Errors_And_Draft_Verdicts()
+    {
+        // A draft is validated with the save path's rules — per-entry errors in filterErrors…
+        var bad = await CheckAsync("""{"internetFilter":{"mode":"whitelist","domains":["^mail\\.","("],"cidrs":["1.1.1.1/33"]}}""");
+        var errors = bad.GetProperty("filterErrors").EnumerateArray().ToList();
+        Assert.Single(errors); // the first error stops the scan, like the save path
+        Assert.Equal("domains", errors[0].GetProperty("field").GetString());
+        Assert.Equal(1, errors[0].GetProperty("index").GetInt32());
+        Assert.StartsWith("domain #2: ", errors[0].GetProperty("message").GetString());
+
+        // …and a good draft answers the verdict for a test domain or IP — the spec's whitelist example: the listed domain
+        // allows, everything else blocks; the CIDR side judges with no DNS at all.
+        var draft = """{"internetFilter":{"mode":"whitelist","domains":["^bad\\."],"cidrs":["198.51.100.0/24"]},""";
+        Assert.Equal("allow", (await CheckAsync(draft + """ "domain":"bad.example"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString());
+        Assert.Equal("block", (await CheckAsync(draft + """ "domain":"good.example"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString());
+        Assert.Equal("allow", (await CheckAsync(draft + """ "ip":"198.51.100.5"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString()); // a listed CIDR allows with no DNS at all
+        Assert.Equal("block", (await CheckAsync(draft + """ "ip":"8.8.8.8"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString()); // fail-closed: unmapped and unlisted
+
+        var black = """{"internetFilter":{"mode":"blacklist","domains":["^bad\\."],"cidrs":["198.51.100.0/24"]},""";
+        Assert.Equal("block", (await CheckAsync(black + """ "ip":"198.51.100.5"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString());
+        Assert.Equal("allow", (await CheckAsync(black + """ "ip":"8.8.8.8"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString());
+        Assert.Equal("block", (await CheckAsync(black + """ "domain":"bad.example","ip":"8.8.8.8"}""")).GetProperty("internetFilter").GetProperty("verdict").GetString()); // the name alone condemns
+
+        Assert.False((await CheckAsync("""{"internetFilter":{"mode":"all"}}""")).TryGetProperty("internetFilter", out _)); // no test target → no verdict (nulls ride off the wire, like match)
+        var badIp = await CheckAsync("""{"internetFilter":{"mode":"all"},"ip":"not-an-ip"}""");
+        Assert.Equal("ip", badIp.GetProperty("filterErrors").EnumerateArray().Single().GetProperty("field").GetString());
+
+        // nothing was persisted — the draft never touched the store:
+        Assert.Equal("off", ((await GetJsonAsync("/api/routing")).GetProperty("internetFilter")).GetProperty("mode").GetString());
+    }
+
+    [Fact]
+    public async Task Internet_Filter_Domains_Refused_Where_Names_Are_Blind()
+    {
+        await using var blocked = new PlatformWeb(new FilterBlindPlatform());
+
+        var domains = await blocked.PutRoutingAsync("""{"internetFilter":{"mode":"whitelist","domains":["^mail\\."],"cidrs":["8.8.8.8/32"]}}""");
+        Assert.Equal(HttpStatusCode.BadRequest, domains.StatusCode);
+        Assert.Contains("the VPN profile resolves nothing observable", await domains.Content.ReadAsStringAsync());
+
+        // a CIDR-only write — the whole method that DOES work there — passes…
+        Assert.Equal(HttpStatusCode.OK, (await blocked.PutRoutingAsync("""{"internetFilter":{"mode":"blacklist","cidrs":["8.8.8.8/32"]}}""")).StatusCode);
+        var slot = (await blocked.GetJsonAsync("/api/routing")).GetProperty("internetFilter");
+        Assert.Equal("blacklist", slot.GetProperty("mode").GetString());
+        Assert.Equal(new[] { "8.8.8.8/32" }, slot.GetProperty("cidrs").EnumerateArray().Select(c => c.GetString()));
+
+        // …and clearing an existing domain list is not "adding a domain entry" — it passes too.
+        Assert.Null(blocked.App.Routing.SetInternetFilter("whitelist", ["^mail\\."], null)); // behind-the-API seed: the platform gate belongs to the write path only
+        Assert.Equal(HttpStatusCode.OK, (await blocked.PutRoutingAsync("""{"internetFilter":{"domains":[]}}""")).StatusCode);
+
+        // and /api/state.platform carries the reason, mirrored like localExitReason:
+        var platform = (await blocked.GetJsonAsync("/api/state")).GetProperty("platform");
+        Assert.False(platform.GetProperty("filterDomains").GetBoolean());
+        Assert.Equal("the VPN profile resolves nothing observable", platform.GetProperty("filterDomainsReason").GetString());
+    }
+
+    /// <summary>An Android-shaped stub (plan internet-filter #161): everything the per-app stub can do, plus the one voice the
+    /// filter needs — domain filtering unsupported with a concrete reason.</summary>
+    private sealed class FilterBlindPlatform : IClientPlatform
+    {
+        public string Name => "filter-blind";
+        public string? FilterDomainsUnsupported => "the VPN profile resolves nothing observable";
+        public ITun CreateTun() => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public string? ExitNodeUnsupported => "not needed in this test";
+        public void SetupExitNodeNat() => throw new NotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new NotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => "not needed in this test";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new NotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new NotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
+        public void RemoveDirectRoute(IPAddress destination) { }
+        public void RemoveTunnelRoute(IPAddress destination) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
+    }
+
     // ---- /api/routing: app assignments (plan static-exit-node-groups) -------------------------------
 
     private async Task<JsonElement> GetJsonAsync(string path)

@@ -87,13 +87,25 @@ public sealed class MeshNode : IAsyncDisposable
     /// because the outbound path holds the packet as a span of the TUN pump's pooled buffer: the span is valid only during the call, so
     /// the sink must consume it synchronously (hand it to the relay / write it to the TUN) and must not throw. Null (every host but macOS app mode) = today's
     /// pick order — a <c>local</c> answer falls through — at the cost of one null check per full-tunnel packet.</param>
+    /// <param name="FilterVerdictFor">Optional internet-filter verdict (plan internet-filter #161): the host answers
+    /// "block this internet-bound destination?" for a full-tunnel, non-DNS packet's destination IP (true = refuse it).
+    /// Consulted AFTER the app-assignment step — an app's gateway BYPASSES the filter — and before the rule gateways, and
+    /// never for a mesh member, an overlay-space destination or an address inside a live advertised LAN subnet (those are
+    /// the mesh path's own decisions; the filter only speaks for the internet-bound pick). Null = filter off: one null
+    /// check per packet, the pick byte-identical to before this feature.</param>
+    /// <param name="FilterRefuse">Sink for a destination <see cref="FilterVerdictFor"/> blocked (plan internet-filter #161):
+    /// handed the offending packet to synthesize and inject the ACTIVE refusal (TCP RST / ICMP admin-prohibited — the
+    /// host's <c>EgressRefusal</c>) back into the session TUN. Called on the packet path once per blocked packet after
+    /// the <c>RefusedFilterBlocked</c> count; like <see cref="LocalEgress"/> the span is valid only during the call and
+    /// the sink must not throw. Null with a verdict hook wired = counted silent drop (tests).</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
-        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null);
+        TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
+        Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -670,7 +682,13 @@ public sealed class MeshNode : IAsyncDisposable
             // instead of a peer; not wired = one more null check, then today's order.
             if (Volatile.Read(ref _localEgress) is { } localEgress && !isDns)
             {
-                peer = PickEgressPeer(span, ip, out var reflect);
+                peer = PickEgressPeer(span, ip, out var reflect, out var refused);
+                if (refused)
+                {
+                    RefuseFiltered(span); // plan internet-filter #161: active refusal, counted — neither a delivery nor a silent drop
+                    return;
+                }
+
                 if (reflect)
                 {
                     _stats.Reflected(); // not a drop: the minute `stats:` heartbeat counts it separately
@@ -680,9 +698,15 @@ public sealed class MeshNode : IAsyncDisposable
             }
             else
             {
+                var refused = false;
                 peer = _opt.FlowGatewayFor is not null && !isDns
-                    ? PickFlowExitPeer(span, ip)
-                    : PickExitPeer(ip); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+                    ? PickFlowExitPeer(span, ip, out refused)
+                    : PickExitPeer(ip, null, isDns, out refused); // the policy's rule for this destination (plan exit-node-domain-rules), when one exists
+                if (refused)
+                {
+                    RefuseFiltered(span); // plan internet-filter #161
+                    return;
+                }
             }
 
             if (peer is null)
@@ -746,22 +770,39 @@ public sealed class MeshNode : IAsyncDisposable
         _exitTraffic[peer.NodeIdHex] = t with { RxBytes = t.RxBytes + bytes };
     }
 
+    /// <summary>The pick with the unchanged order — for callers a refusal cannot apply to (state reads) or that simply
+    /// delegate a refused packet onward; the packet path in <c>OnTunPacketAsync</c> takes the out-refused overload.</summary>
+    private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null) => PickExitPeer(destinationIp, flow, false, out _);
+
     /// <summary>Pick the exit peer for internet-bound traffic: the exit node the flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>,
     /// plan traffic-rules-app-groups — only with a <paramref name="flow"/>, only while that node advertises, and never for a
-    /// destination inside a live advertised LAN subnet) → first advertised gateway among the destination's matching
-    /// rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user intent outranks the selection) →
-    /// the advertiser of a LAN subnet containing the destination (plan exit-node-lan-access, longest prefix wins — it is the only gateway that can reach that address) →
-    /// preferred gateway (if set and still advertising) → first policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
+    /// destination inside a live advertised LAN subnet) → <b>the internet filter's verdict (plan internet-filter #161 — after the
+    /// app step, before any rule: a block answers with <paramref name="refused"/> = true and no peer)</b> → first advertised gateway
+    /// among the destination's matching rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user
+    /// intent outranks the selection) → the advertiser of a LAN subnet containing the destination (plan exit-node-lan-access, longest
+    /// prefix wins — it is the only gateway that can reach that address) → preferred gateway (if set and still advertising) → first
+    /// policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
     /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
     /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
     /// <see cref="Options.PreferredGatewayNodeId"/>. Without a flow (no hook, DNS, non-TCP/UDP, the state read) the first step
-    /// is skipped and the order below is exactly the pre-app-groups one.</summary>
-    private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null)
+    /// is skipped and the order below is exactly the pre-app-groups one. A DNS packet to a configured resolver (<paramref name="dns"/>)
+    /// never asks the filter — the plain-DNS forwarders stay reachable by construction (plan internet-filter #161).</summary>
+    private Peer? PickExitPeer(IPAddress? destinationIp, FlowKey? flow, bool dns, out bool refused)
     {
+        refused = false;
+
         // Plan traffic-rules-app-groups: the app's own exit node outranks the rules and the selection below.
         if (flow is { } f && AppFlowPeer(f) is { } app)
         {
             return app;
+        }
+
+        // Plan internet-filter #161: with no gateway opinion from the app, an internet-bound destination answers to the
+        // filter before any rule or selection can claim it — the blocked packet goes to the refusal sink, not to a peer.
+        if (!dns && FilterBlocks(destinationIp))
+        {
+            refused = true;
+            return null;
         }
 
         // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the subnet check below.
@@ -834,13 +875,16 @@ public sealed class MeshNode : IAsyncDisposable
     /// (<see cref="FragmentAffinity"/>) and a later fragment follows it while that node still advertises — otherwise the datagram would
     /// leave through two exits and be lost. Everything else (other protocols, a fragment the hook did not route) takes the unchanged
     /// order.</summary>
-    private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip)
+    private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip) => PickFlowExitPeer(pkt, ip, out _);
+
+    private Peer? PickFlowExitPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool refused)
     {
+        refused = false;
         if (IpV4.TryFlow(pkt, out var flow))
         {
             if (!IpV4.TryFragment(pkt, out var key, out _))
             {
-                return PickExitPeer(ip, flow); // a whole datagram
+                return PickExitPeer(ip, flow, false, out refused); // a whole datagram
             }
 
             if (AppFlowPeer(flow) is { } app)
@@ -849,13 +893,16 @@ public sealed class MeshNode : IAsyncDisposable
                 return app;
             }
 
-            return PickExitPeer(ip); // a first fragment without an app opinion: what PickExitPeer(ip, flow) answers, without asking the host twice
+            return PickExitPeer(ip, null, false, out refused); // a first fragment without an app opinion: what PickExitPeer(ip, flow) answers, without asking the host twice
         }
 
-        return IpV4.TryFragment(pkt, out var tail, out var first) && !first
-            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId && TryGetAdvertisedGateway(nodeId, out var pinned)
-            ? pinned
-            : PickExitPeer(ip);
+        if (IpV4.TryFragment(pkt, out var tail, out var first) && !first
+            && _fragmentAffinity?.Lookup(tail, Environment.TickCount64) is { } nodeId && TryGetAdvertisedGateway(nodeId, out var pinned))
+        {
+            return pinned;
+        }
+
+        return PickExitPeer(ip, null, false, out refused);
     }
 
     /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan macos-app-groups):
@@ -865,12 +912,13 @@ public sealed class MeshNode : IAsyncDisposable
     /// rule and a node app beats a local rule — then <see cref="RuleOrDefaultEgress"/>. A first fragment's local verdict, and its
     /// app's node, are remembered in <see cref="FragmentAffinity"/> (local as <see cref="LocalGatewayId"/>) so the later fragments of
     /// the datagram follow it; a later fragment without a remembered verdict takes the rule / default order.</summary>
-    private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local)
+    private Peer? PickEgressPeer(ReadOnlySpan<byte> pkt, IPAddress ip, out bool local, out bool refused)
     {
         local = false;
+        refused = false;
         if (IpV4.IsOverlaySpace(ip) || InAdvertisedSubnet(LanCidr.ToUInt32(ip)))
         {
-            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip) : PickExitPeer(ip); // mesh space / an advertised LAN: never reflected
+            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip, out refused) : PickExitPeer(ip, null, false, out refused); // mesh space / an advertised LAN: never reflected — and the filter never speaks for these (its own guard) either
         }
 
         if (!IpV4.TryFlow(pkt, out var flow))
@@ -890,6 +938,12 @@ public sealed class MeshNode : IAsyncDisposable
                 }
             }
 
+            if (FilterBlocks(ip)) // plan internet-filter #161: after every app/affinity answer, before the rules — same step as the ports path
+            {
+                refused = true;
+                return null;
+            }
+
             return RuleOrDefaultEgress(ip, out local);
         }
 
@@ -899,6 +953,12 @@ public sealed class MeshNode : IAsyncDisposable
         if (!local && answer is not null)
         {
             TryGetAdvertisedGateway(answer, out app); // an offline / unknown node: no opinion
+        }
+
+        if (!local && app is null && FilterBlocks(ip)) // plan internet-filter #161: an app gateway BYPASSES the filter; without that opinion the filter speaks before the rules
+        {
+            refused = true;
+            return null;
         }
 
         var peer = local || app is not null ? app : RuleOrDefaultEgress(ip, out local);
@@ -1000,6 +1060,26 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         return false;
+    }
+
+    /// <summary>The internet-filter consultation (plan internet-filter #161): no hook wired — no opinion, one null check,
+    /// the pick byte-identical to before this feature. The two guards keep the filter honest about its own turf: an
+    /// overlay-space destination belongs to the mesh path (a dead peer IP is a <c>no-peer</c> drop, not a refusal), and a
+    /// destination a live advertised LAN subnet claims reaches only through its advertiser — the same guard the app step
+    /// uses. Everything internet-bound then takes the host's verdict for the destination.</summary>
+    private bool FilterBlocks(IPAddress? destinationIp) =>
+        _opt.FilterVerdictFor is { } verdict && destinationIp is not null
+        && !IpV4.IsOverlaySpace(destinationIp) && !InAdvertisedSubnet(LanCidr.ToUInt32(destinationIp))
+        && verdict(destinationIp);
+
+    /// <summary>A destination the internet filter blocked (plan internet-filter #161): counted, then handed to the host's
+    /// refusal sink, which synthesizes the active refusal (TCP RST / ICMP admin-prohibited) into the session TUN — the
+    /// packet is NEVER sent to a peer. With no sink wired this is the counted silent drop the <c>Options</c> doc promises
+    /// (tests). No per-packet log line — a retrying client would flood it; the minute heartbeat shows the counter.</summary>
+    private void RefuseFiltered(ReadOnlySpan<byte> pkt)
+    {
+        _stats.RefusedFilterBlocked(); // visible in /api/stats and the minute `stats:` heartbeat
+        _opt.FilterRefuse?.Invoke(pkt); // the sink owns synthesis + delivery and must not throw (Options doc)
     }
 
     /// <summary>True when the node is a CURRENTLY advertised exit gateway — directory membership plus the live flag, so a
@@ -1775,7 +1855,8 @@ public sealed class MeshNode : IAsyncDisposable
         var t = _stats.Snapshot();
         return $"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
             + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}"
-            + $", reflected={_stats.ReflectedPackets}"; // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
+            + $", reflected={_stats.ReflectedPackets}" // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
+            + $", refused-filter={t.RefusedFilterBlocked}"; // plan internet-filter #161: refusals (always 0 unless the filter is armed)
     }
 
     // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------

@@ -3,6 +3,10 @@
 // server. Requires Google Chrome and a running demo:
 //   npm run dev:demo --workspace @idnet/client-ui -- --port 5201 --strictPort
 //   node scripts/ui-visual-check.mjs
+// Plan internet-filter #161 env knobs (deterministic per-state captures from an env-switched demo — the state itself
+// comes from IDNET_UI_DEMO_FILTER / IDNET_UI_DEMO_PLATFORM of the RUNNING demo, this only picks what lands where):
+//   UI_VIEWS=routing,connection   capture only these views (default: all six)
+//   UI_SHOT_SUFFIX=filter-all     write <view>-<size>-filter-all.png instead of overwriting the default captures
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +14,8 @@ import { join } from "node:path";
 
 const base = process.env.UI_DEMO_URL || "http://localhost:5201";
 const out = join(process.cwd(), "docs/design/146-control-center");
-const views = ["connection", "profiles", "dns", "routing", "firewall", "diagnostics"];
+const views = (process.env.UI_VIEWS || "connection,profiles,dns,routing,firewall,diagnostics").split(",").map((v) => v.trim()).filter(Boolean);
+const suffix = process.env.UI_SHOT_SUFFIX ? (process.env.UI_SHOT_SUFFIX.startsWith("-") ? process.env.UI_SHOT_SUFFIX : `-${process.env.UI_SHOT_SUFFIX}`) : "";
 const sizes = [{ name: "1440", width: 1440, height: 1000 }, { name: "390", width: 390, height: 844 }];
 mkdirSync(out, { recursive: true });
 
@@ -66,7 +71,7 @@ async function capture(view, size) {
       captureBeyondViewport: true,
       clip: { x: 0, y: 0, width: Math.ceil(content.width), height: Math.ceil(content.height), scale: 1 },
     }, sessionId);
-    const file = join(out, `${view}-${size.name}.png`);
+    const file = join(out, `${view}-${size.name}${suffix}.png`);
     writeFileSync(file, Buffer.from(shot.data, "base64"));
     console.log(`${file} ${Math.ceil(content.width)}x${Math.ceil(content.height)}`);
     ws.close();

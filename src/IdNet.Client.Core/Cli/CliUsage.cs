@@ -117,6 +117,15 @@ public static class CliUsage
             "one rule per captured domain — pattern matches that domain + its subdomains",
             "only; idempotent re-runs; every rule joins the section of the given nodeId",
         ]),
+        (false, "internet-filter …", ["manage the internet filter (~/.config/idnet/routing.json):"]),
+        (true, "list",
+        [
+            "show the mode and the domain/CIDR lists (with a note when domain rules",
+            "are inert on this machine); a running instance hot-reloads this file",
+        ]),
+        (true, "mode all|whitelist|blacklist|off", ["set the methodology (off clears the lists)"]),
+        (true, "add <entry>", ["one entry — a.b.c.d/prefix joins the CIDR list, anything else is a domain regex"]),
+        (true, "remove <entry>", ["drop one entry by its exact text from whichever list holds it"]),
         (false, "port-forwards …",
         [
             "manage port forwards (~/.config/idnet/port-forwards.json) — a running",

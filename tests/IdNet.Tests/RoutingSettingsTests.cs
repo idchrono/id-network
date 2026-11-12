@@ -1,6 +1,8 @@
 using IdNet.Client.App;
 using IdNet.Client.Storage;
+using IdNet.Client.Tunnel;
 using IdNet.Core.Mesh;
+using System.Net;
 using Xunit;
 using AppGroup = IdNet.Client.Tunnel.AppGroup;
 
@@ -1672,6 +1674,124 @@ public class RoutingSettingsTests
                 File.Delete(path);
             }
         }
+    }
+
+    // ---- internet filter (plan internet-filter #161) --------------------------------------------------
+
+    [Fact]
+    public void Internet_Filter_Absent_Is_Off_And_The_File_Keeps_Its_Old_Shape()
+    {
+        var path = TempPath();
+        try
+        {
+            var r = new RoutingSettings(path);
+            Assert.Equal(InternetFilterMode.Off, r.InternetFilterState.Mode);
+            Assert.Empty(r.FilterPolicy.Current.Domains);
+            Assert.Equal(FilterVerdict.Allow, r.FilterPolicy.VerdictFor(IPAddress.Parse("8.8.8.8"), null));
+            r.SetObserveDns(true); // some OTHER key saves — the filter key stays absent…
+            Assert.DoesNotContain("InternetFilter", File.ReadAllText(path)); // …so an unset filter never changes the file shape
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Internet_Filter_Roundtrips_And_Mode_Off_Clears_The_Block()
+    {
+        var path = TempPath();
+        try
+        {
+            Assert.Null(new RoutingSettings(path).SetInternetFilter("Whitelist", ["(^|\\.)example\\.com$"], ["203.0.113.7/24"]));
+            var r = new RoutingSettings(path);
+            Assert.Equal(InternetFilterMode.Whitelist, r.InternetFilterState.Mode); // mode parses case-insensitively
+            Assert.Equal(["(^|\\.)example\\.com$"], r.InternetFilterState.Domains);
+            Assert.Equal(["203.0.113.0/24"], r.InternetFilterState.Cidrs); // canonical form lands on disk
+            Assert.Contains("203.0.113.0/24", File.ReadAllText(path));
+
+            Assert.Null(r.SetInternetFilter("off", null, null)); // off clears the block…
+            var reloaded = new RoutingSettings(path);
+            Assert.Equal(InternetFilterMode.Off, reloaded.InternetFilterState.Mode);
+            Assert.DoesNotContain("InternetFilter", File.ReadAllText(path)); // …and the key itself — the pre-feature shape
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetInternetFilter_Rejects_The_Bad_Entry_And_Writes_Nothing()
+    {
+        var path = TempPath();
+        try
+        {
+            var r = new RoutingSettings(path);
+            Assert.Null(r.SetInternetFilter("blacklist", ["a\\."], ["10.0.0.0/8"]));
+            var before = File.ReadAllText(path);
+
+            Assert.Contains("bad regex", r.SetInternetFilter(null, ["("], null)); // un-compilable regex names the entry
+            Assert.Contains("not a valid IPv4 CIDR", r.SetInternetFilter(null, null, ["203.0.113.0/33"]));
+            Assert.Contains("unknown internet-filter mode", r.SetInternetFilter("greylist", null, null));
+
+            Assert.Equal(before, File.ReadAllText(path)); // one bad entry rejects the whole write — the file is untouched
+            Assert.Equal(["a\\."], r.InternetFilterState.Domains); // and the live filter kept its stored state
+            Assert.Equal(InternetFilterMode.Blacklist, r.FilterPolicy.Mode);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void SetInternetFilter_Keeps_Absent_Slots_And_Empty_List_Clears_Its_Own()
+    {
+        var path = TempPath();
+        try
+        {
+            var r = new RoutingSettings(path);
+            Assert.Null(r.SetInternetFilter("blacklist", ["a\\."], ["10.0.0.0/8"]));
+            Assert.Null(r.SetInternetFilter(null, ["b\\."], null)); // domains replace; the mode and CIDRs KEEP what is stored
+            Assert.Equal(InternetFilterMode.Blacklist, r.InternetFilterState.Mode);
+            Assert.Equal(["b\\."], r.InternetFilterState.Domains);
+            Assert.Equal(["10.0.0.0/8"], r.InternetFilterState.Cidrs);
+
+            Assert.Null(r.SetInternetFilter(null, [], null)); // a present empty list clears that list only
+            Assert.Empty(r.InternetFilterState.Domains);
+            Assert.Equal(["10.0.0.0/8"], r.InternetFilterState.Cidrs);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Internet_Filter_External_Edit_Hot_Swaps_The_Policy_And_A_Dropped_Key_Turns_It_Off()
+    {
+        var path = TempPath();
+        try
+        {
+            var r = new RoutingSettings(path);
+            var changed = 0;
+            r.FilterPolicy.Changed += () => Interlocked.Increment(ref changed);
+
+            await HandEditAsync(path, """{"InternetFilter":{"Mode":"all","Cidrs":["203.0.113.0/24"]}}""", () => r.FilterPolicy.Mode == InternetFilterMode.All);
+            Assert.Equal(1, changed);
+            Assert.Equal(FilterVerdict.Block, r.FilterPolicy.VerdictFor(IPAddress.Parse("8.8.8.8"), null));
+
+            await HandEditAsync(path, "{}", () => r.FilterPolicy.Mode == InternetFilterMode.Off); // removing the key turns the filter fully off…
+            Assert.Equal(2, changed);
+            Assert.Equal(FilterVerdict.Allow, r.FilterPolicy.VerdictFor(IPAddress.Parse("8.8.8.8"), null)); // …hot, no reconnect
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void Internet_Filter_Hand_Edit_Loads_Leniently_What_Writes_Would_Reject()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"InternetFilter":{"Mode":"whitelist","Domains":["("],"Cidrs":["bogus","10.0.0.0/8"]}}""");
+            var r = new RoutingSettings(path); // loading a bad entry never throws — only writes validate
+            Assert.Equal(InternetFilterMode.Whitelist, r.InternetFilterState.Mode);
+            Assert.Equal(0, r.FilterPolicy.DomainCount); // the un-compilable regex is skipped by the policy, not a crash
+            Assert.Equal(1, r.FilterPolicy.CidrCount);
+            Assert.Equal(FilterVerdict.Allow, r.FilterPolicy.VerdictFor(IPAddress.Parse("10.9.9.9"), null)); // the good CIDR still applies
+            Assert.Equal(FilterVerdict.Block, r.FilterPolicy.VerdictFor(IPAddress.Parse("8.8.8.8"), null));
+        }
+        finally { File.Delete(path); }
     }
 
     private static async Task HandEditAsync(string path, string json, Func<bool> reloaded)

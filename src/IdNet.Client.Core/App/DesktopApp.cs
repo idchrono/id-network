@@ -156,6 +156,7 @@ public sealed class DesktopApp
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
         Engine.ExitRouting = Routing.Policy; // same pattern (plan exit-node-domain-rules): hot reloads reach the live session, incl. DNS-plumbing re-apply
+        Engine.InternetFilter = Routing.FilterPolicy; // plan internet-filter #161: one shared policy — hot reloads change verdicts on the next packet, no reconnect
         Engine.Forwards = PortForwards; // plan port-forwarding: one shared store — the relay reads the rules live at every apply, so mid-session edits reach it without reconnect
 
         Engine.StateChanged += () => StateChanged?.Invoke();
@@ -281,6 +282,8 @@ public sealed class DesktopApp
                 exitNodeReason = e.Platform.ExitNodeUnsupported,
                 localExit = e.Platform.LocalExitUnsupported is null, // plan local-exit-node: can this OS do per-destination routing? The UI hides/explains the "local" option accordingly.
                 localExitReason = e.Platform.LocalExitUnsupported,
+                filterDomains = e.Platform.FilterDomainsUnsupported is null, // plan internet-filter #161: can this OS match DNS names at all? The SPA locks the domain lists (CIDR side stays usable) with the reason while it cannot.
+                filterDomainsReason = e.Platform.FilterDomainsUnsupported,
                 apps = Apps is not null, // plan linux-per-app-split-tunnel: GET /api/apps answers (Android; Linux on cgroup v2) — the SPA's gate for the per-app card
                 appsReason = Apps is null ? AppsUnsupported : null, // plan route-mode-selector: why the app list is unavailable, when the host knows (Linux cgroup v1); null = no specific reason (the SPA shows a generic text) — plan full-tunnel-app-domain-rules: explains the Routing → Apps sub-tab
                 appExitNodes = Apps is not null && appExitNodesUnsupported is null, // plan traffic-rules-app-groups: can an app group name its own exit node (Linux cgroup v2, Android 10+)?

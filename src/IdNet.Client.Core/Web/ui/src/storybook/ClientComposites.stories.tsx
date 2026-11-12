@@ -40,7 +40,9 @@ const ROUTING = {
   dnsMode: "dns-forwarding",
   dnsProviders: ["cloudflare", "google"],
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
-};
+  // plan internet-filter #161 — the composite renders the Internet filter card with a populated blacklist
+  internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
+} as const;
 const OFFER = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d" };
 const REPORT = {
   runId: "r1",
@@ -64,6 +66,9 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
     updateAvailable: true,
     accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
     portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],
+    // plan internet-filter #161: the applied filter + its refusal counter (stats drops.refusedFilter) for the card + strip tile
+    internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
+    stats: { rxBps: 120_000, txBps: 15_000, session: { uptimeSec: 3600, rxBytes: 9e8, txBytes: 8e7, rxPackets: 1e6, txPackets: 9e5 }, cumulative: { drops: { accessBlocked: 3, refusedFilter: 486 } } },
   });
 }
 
@@ -117,6 +122,7 @@ export const ConnectionHero: Story = { render: () => <Providers page="connection
 export const UpdatePanelStory: Story = { name: "UpdatePanel", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const RuleGroupList: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
+export const InternetFilter: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const PeerTable: Story = { render: () => <Providers page="firewall"><FirewallPage hidden={false} /></Providers> };
 export const DiagnosticLayer: Story = { render: () => <Providers page="diagnostics"><DiagnosticsPage hidden={false} /></Providers> };
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };

@@ -9,6 +9,7 @@ import type {
   CapturedDomain,
   DiagStatus,
   ExitRule,
+  InternetFilterBlock,
   PageName,
   PeerInfo,
   PortForward,
@@ -68,6 +69,11 @@ export interface Store {
   // everything stored and editable, but none of it applies once saved. Default on.
   appRulesEnabled: boolean;
   domainRulesEnabled: boolean;
+  // Plan internet-filter #161: the server truth of the internetFilter block (GET /api/routing, always present). The
+  // Internet filter card keeps its OWN entry draft (the CidrListCard/DnsCard pattern) and re-syncs it on routingRev;
+  // this field is what a save patches (useRoutingPut's body keys ARE store fields) and what the Connection hero reads
+  // for the mode-"all" status line — the APPLIED truth, never an unsaved draft.
+  internetFilter: InternetFilterBlock;
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
   // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
   // Plan #74: the three card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
@@ -229,6 +235,7 @@ export function initStore(): Store {
     appOff: [],
     appRulesEnabled: true, // plan traffic-rules-switches: both sections on until /api/routing says otherwise
     domainRulesEnabled: true,
+    internetFilter: { mode: "off", domains: [], cidrs: [] }, // plan internet-filter #161: no block reads as off
     routingRev: 0,
     draftDirty: { localSubnets: false, advertisedLans: false, dns: false },
     exitSaved: { rules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true },
@@ -250,7 +257,12 @@ export function initStore(): Store {
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
 // capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled">;
+export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled"> & {
+  // plan internet-filter #161: App's routingSettingsFrom ALWAYS carries the normalized block (an absent wire key reads
+  // as off with empty lists); optional here only so snapshots built by hand (the store tests) may leave it out — an
+  // absent key keeps the stored block, the exitSaved switches' convention.
+  internetFilter?: InternetFilterBlock;
+};
 
 export type Action =
   // auth / shell
@@ -271,7 +283,7 @@ export type Action =
   | { type: "active-id"; id: string | null }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "internetFilter">> }
   // exit-rules editor (working set — nothing persists until save; plan static-exit-node-groups: sections are static, a rule IS its gateway)
   | { type: "add-rule"; gateway: string; pattern: string } // "+ add rule" opened from a section: the row inherits its gateway and lands at the end of that block
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

@@ -25,6 +25,8 @@ import type {
   AppAssignment,
   CapturedDomain,
   ExitRule,
+  InternetFilterBlock,
+  InternetFilterMode,
   PageName,
   PeerInfo,
   PortForward,
@@ -74,6 +76,18 @@ const NAV: NavBarItem[] = [
 // capture add-only merge — both must read a freshly fetched doc exactly the same way for the snapshot and the dirty comparison to agree.
 // `gateways` is the live state frame's advertisement — it fixes the section order; the off-lists count as naming their gateway too,
 // so a switched-off section never loses its header (and its way back on) while its rules or assignments are still stored.
+// Plan internet-filter #161: normalize the GET /api/routing internetFilter block into the store shape — an unknown or
+// missing mode reads as "off" (the tolerance routing.json itself applies), list items are kept as trimmed strings,
+// non-strings dropped. The Internet filter card splits the two classified halves back into ONE entry list.
+const FILTER_MODES: InternetFilterMode[] = ["off", "all", "whitelist", "blacklist"];
+const filterList = (v: string[] | null | undefined): string[] =>
+  (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "");
+
+function internetFilterFrom(wire: RoutingResponse["internetFilter"]): InternetFilterBlock {
+  const mode = wire && typeof wire.mode === "string" && FILTER_MODES.includes(wire.mode as InternetFilterMode) ? (wire.mode as InternetFilterMode) : "off";
+  return { mode, domains: filterList(wire?.domains), cidrs: filterList(wire?.cidrs) };
+}
+
 function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string }[] | null): RoutingSettings {
   const rules = ((data.exitNodes && data.exitNodes.rules) || []).map((r) => ({ id: r.id || "", pattern: r.pattern, gateway: r.gateway, uid: nextUid() })); // uid is client-only — stripped again on save
   const domainOff = [...((data.exitNodes && data.exitNodes.domainOff) || [])];
@@ -95,6 +109,7 @@ function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string 
     appOff,
     appRulesEnabled: data.appRulesEnabled !== false, // plan traffic-rules-switches: the section switches
     domainRulesEnabled: data.domainRulesEnabled !== false,
+    internetFilter: internetFilterFrom(data.internetFilter), // plan internet-filter #161: absent block = off with empty lists
   };
 }
 

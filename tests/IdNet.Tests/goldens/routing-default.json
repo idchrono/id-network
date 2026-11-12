@@ -23,6 +23,11 @@
       "apps": [],
       "domainOff": [],
       "appOff": []
+    },
+    "internetFilter": {
+      "mode": "off",
+      "domains": [],
+      "cidrs": []
     }
   }
 }

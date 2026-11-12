@@ -118,6 +118,12 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     public string? LocalExitUnsupported => "VpnService bakes routes at Establish time — Android has no per-destination route management without root";
 
+    /// <summary>Plan internet-filter #161 (v1 = CIDR only): the domain rules judge DNS-observed names, and the VpnService
+    /// tunnel observes none (Android DNS follow-up #160 will change that) — <c>PUT /api/routing</c> refuses a filter write
+    /// carrying domain entries with this reason, the UI locks the domain lists, and the IP/CIDR side enforces in the same
+    /// verdict hook every other platform uses.</summary>
+    public string? FilterDomainsUnsupported => "the VpnService tunnel does not observe DNS answers, so domain rules cannot match on Android yet — IP/CIDR entries enforce today";
+
     /// <summary>Plan traffic-rules-app-groups: a group's own exit node needs the flow-owner lookup
     /// (<c>ConnectivityManager.GetConnectionOwnerUid</c>, API 29) — Android 8–9 keep app groups without a node choice.</summary>
     public string? AppExitNodesUnsupported => Build.VERSION.SdkInt >= BuildVersionCodes.Q ? null : "choosing an exit node per app needs Android 10 or newer";

@@ -1,8 +1,10 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core.Protocol;
 
 namespace IdNet.Client.Web.Api;
 
@@ -20,11 +22,18 @@ internal static class RoutingApi
     /// a node per app).</summary>
     private sealed record WireAppDto(string? App, string? Gateway);
 
+    /// <summary>The <c>internetFilter</c> slot as the web UI sends/receives it (plan internet-filter #161): the methodology
+    /// plus the two entry lists. On the wire <c>mode</c> is always present (<c>"off"</c> when unset); on PUT every key is
+    /// its own tri-state — present replaces, absent keeps.</summary>
+    private sealed record InternetFilterDto(string? Mode, List<string>? Domains, List<string>? Cidrs);
+
     /// <summary>The dry-run body of <c>POST /api/routing/check</c>: an unsaved working set of rules, an optional default
     /// gateway and an optional test domain. Nothing in it is persisted. Plan static-exit-node-groups: the draft's
     /// <c>domainOff</c> gateway list drops the rules of switched-off static sections from the match, and a draft
-    /// <c>domainRulesEnabled: false</c> answers <c>rulesOff: true</c>.</summary>
-    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain, List<string>? DomainOff = null, bool? DomainRulesEnabled = null);
+    /// <c>domainRulesEnabled: false</c> answers <c>rulesOff: true</c>. Plan internet-filter #161: a draft
+    /// <c>internetFilter</c> block is validated with the save path's rules and — with a test domain and/or <c>ip</c> —
+    /// answers the draft verdict; the CIDR side judges without any DNS.</summary>
+    private sealed record CheckDto(List<ExitRuleDto?>? Rules, string? Default, string? Domain, List<string>? DomainOff = null, bool? DomainRulesEnabled = null, InternetFilterDto? InternetFilter = null, string? Ip = null);
 
     /// <summary>The PUT body's slots are all "present sets, absent keeps" — but for the exit block that tri-state is PER KEY: its
     /// <c>default</c>/rules/<c>apps</c>/<c>domainOff</c>/<c>appOff</c> keys each keep their stored value when absent (the UI's traffic-rules save
@@ -52,6 +61,14 @@ internal static class RoutingApi
                 apps = app.Routing.AppGroups.SelectMany(g => g.Apps.Select(a => new { app = a, gateway = g.Gateway })), // flat assignments in gateway order (plan static-exit-node-groups); the STORED view, switched-off gateways included; [] when none
                 domainOff = app.Routing.DomainGroupsOff, // gateways whose domain rules are switched off (plan static-exit-node-groups); [] when none
                 appOff = app.Routing.AppGroupsOff,       // gateways whose app assignments are switched off; may name "" — the follow-the-target bucket; [] when none
+            },
+            // Plan internet-filter #161: always present — mode "off" with empty lists when the block is unset, so the SPA
+            // never has to distinguish "feature missing" from "filter off".
+            internetFilter = new
+            {
+                mode = app.Routing.InternetFilterState.Mode.ToWire(),
+                domains = app.Routing.InternetFilterState.Domains,
+                cidrs = app.Routing.InternetFilterState.Cidrs,
             },
         }))),
 
@@ -121,6 +138,79 @@ internal static class RoutingApi
                         }
 
                         appOff = OffList(aoffn!);
+                    }
+                }
+
+                // The internet filter (plan internet-filter #161): its own per-key tri-state block — a present key replaces
+                // ([] clears the list), absent keeps the stored value, and mode "off" clears the whole block. Everything is
+                // validated HERE, before any slot is written (a 400 saves nothing); the store call below only lands it.
+                // A host without DNS name visibility (Android — IClientPlatform.FilterDomainsUnsupported) refuses a request
+                // that would carry domain entries; CIDR-only writes pass.
+                string? filterMode = null;
+                List<string>? filterDomains = null;
+                List<string>? filterCidrs = null;
+                if (body.TryGetPropertyValue("internetFilter", out var iff) && iff is not null)
+                {
+                    if (iff is not JsonObject ifo)
+                    {
+                        return ApiResponse.Err("internetFilter must be an object of mode, domains and cidrs", ApiStatus.BadRequest);
+                    }
+
+                    if (ifo.TryGetPropertyValue("mode", out var fmode) && fmode is not null && fmode.GetValueKind() != JsonValueKind.Null)
+                    {
+                        filterMode = fmode.GetValue<string>();
+                        if (InternetFilterModes.TryParse(filterMode) is null)
+                        {
+                            return ApiResponse.Err($"unknown internet-filter mode '{filterMode.Trim()}' — use all, whitelist, blacklist or off", ApiStatus.BadRequest);
+                        }
+                    }
+
+                    if (ifo.TryGetPropertyValue("domains", out var fdom) && fdom?.GetValueKind() is not (null or JsonValueKind.Null)) // present array replaces ([] clears); absent/null keeps stored
+                    {
+                        if (StringListError(fdom!, "internetFilter.domains") is { } fdErr)
+                        {
+                            return ApiResponse.Err(fdErr, ApiStatus.BadRequest);
+                        }
+
+                        filterDomains = StringList(fdom!);
+                        if (filterDomains.Count > 0 && app.Engine.Platform.FilterDomainsUnsupported is { } why)
+                        {
+                            return ApiResponse.Err($"domain filtering is not available on {app.Engine.Platform.Name} — {why}", ApiStatus.BadRequest);
+                        }
+                    }
+
+                    if (ifo.TryGetPropertyValue("cidrs", out var fcidr) && fcidr?.GetValueKind() is not (null or JsonValueKind.Null))
+                    {
+                        if (StringListError(fcidr!, "internetFilter.cidrs") is { } fcErr)
+                        {
+                            return ApiResponse.Err(fcErr, ApiStatus.BadRequest);
+                        }
+
+                        filterCidrs = StringList(fcidr!);
+                    }
+
+                    // Value validation mirrors the store's SetInternetFilter wording exactly — the UI shows the same line
+                    // whether it checks or saves, and a bad entry 400s before any slot in this body was written.
+                    if (filterDomains is not null)
+                    {
+                        for (var i = 0; i < filterDomains.Count; i++)
+                        {
+                            if (RoutingSettings.ValidatePattern(filterDomains[i]) is { } perr)
+                            {
+                                return ApiResponse.Err($"domain #{i + 1}: {perr}", ApiStatus.BadRequest);
+                            }
+                        }
+                    }
+
+                    if (filterCidrs is not null)
+                    {
+                        for (var i = 0; i < filterCidrs.Count; i++)
+                        {
+                            if (!LanCidr.TryParse(filterCidrs[i], out _))
+                            {
+                                return ApiResponse.Err($"cidr #{i + 1}: '{filterCidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'", ApiStatus.BadRequest);
+                            }
+                        }
                     }
                 }
 
@@ -208,6 +298,14 @@ internal static class RoutingApi
                     return ApiResponse.Err(derr, ApiStatus.BadRequest);
                 }
 
+                // The filter block, fully validated above — SetInternetFilter keeps absent parts, writes canonical CIDRs,
+                // and swapping the policy hot-applies the live session (plan internet-filter #161, no reconnect).
+                if ((filterMode is not null || filterDomains is not null || filterCidrs is not null)
+                    && app.Routing.SetInternetFilter(filterMode, filterDomains, filterCidrs) is { } ferr)
+                {
+                    return ApiResponse.Err(ferr, ApiStatus.BadRequest);
+                }
+
                 // The other four slots: present sets, absent keeps — plain value semantics.
                 if (body.TryGetPropertyValue("localSubnets", out var ls) && ls is not null)
                 {
@@ -259,9 +357,62 @@ internal static class RoutingApi
             }
 
             var domain = (body.Domain ?? "").Trim();
+
+            // Plan internet-filter #161: the draft filter gets the save path's validation (same per-entry wording, nothing
+            // persisted), and — when a test domain and/or IPv4 address is given — its verdict. The CIDR side judges without
+            // any DNS; a bare test domain probes as if it had just resolved (a domain hit allows under a whitelist even
+            // with no CIDR match).
+            var filterErrors = new List<object>();
+            object? filterAnswer = null;
+            if (body.InternetFilter is { } draft)
+            {
+                var mode = InternetFilterModes.TryParse(draft.Mode);
+                if (mode is null && (draft.Mode ?? "").Trim().Length > 0)
+                {
+                    filterErrors.Add(new { field = "mode", message = $"unknown internet-filter mode '{draft.Mode!.Trim()}' — use all, whitelist, blacklist or off" });
+                }
+
+                var fDomains = (draft.Domains ?? []).Select(d => (d ?? "").Trim()).ToList();
+                var fCidrs = (draft.Cidrs ?? []).Select(c => (c ?? "").Trim()).ToList();
+                var usable = mode is not null || string.IsNullOrWhiteSpace(draft.Mode);
+                for (var i = 0; i < fDomains.Count && usable; i++)
+                {
+                    if (RoutingSettings.ValidatePattern(fDomains[i]) is { } perr)
+                    {
+                        usable = false;
+                        filterErrors.Add(new { field = "domains", index = i, message = $"domain #{i + 1}: {perr}" });
+                    }
+                }
+
+                for (var i = 0; i < fCidrs.Count && usable; i++)
+                {
+                    if (!LanCidr.TryParse(fCidrs[i], out _))
+                    {
+                        usable = false;
+                        filterErrors.Add(new { field = "cidrs", index = i, message = $"cidr #{i + 1}: '{fCidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'" });
+                    }
+                }
+
+                var ipText = (body.Ip ?? "").Trim();
+                IPAddress? probeIp = null;
+                if (ipText.Length > 0 && !IPAddress.TryParse(ipText, out probeIp))
+                {
+                    usable = false;
+                    filterErrors.Add(new { field = "ip", message = $"'{ipText}' is not an IPv4 address" });
+                }
+
+                if (usable && (domain.Length > 0 || ipText.Length > 0))
+                {
+                    var probe = new InternetFilterPolicy();
+                    probe.Set(mode ?? InternetFilterMode.Off, fDomains, fCidrs);
+                    var verdict = probe.VerdictFor(probeIp ?? IPAddress.Any, domain.Length > 0 ? [domain] : null);
+                    filterAnswer = new { verdict = verdict == FilterVerdict.Block ? "block" : "allow" };
+                }
+            }
+
             if (domain.Length == 0)
             {
-                return ApiResponse.Ok(new { errors, rulesOff });
+                return ApiResponse.Ok(new { errors, rulesOff, filterErrors, internetFilter = filterAnswer });
             }
 
             var def = (body.Default ?? "").Trim();
@@ -286,7 +437,7 @@ internal static class RoutingApi
                 ["gateway"] = gateway,
                 ["candidates"] = new JsonArray([.. policy.Candidates(domains).Select(c => (JsonNode?)JsonValue.Create(c))]),
             };
-            return ApiResponse.Ok(new { errors, match, rulesOff }); // rulesOff: the match is still computed — the UI marks it "not applied"
+            return ApiResponse.Ok(new { errors, match, rulesOff, filterErrors, internetFilter = filterAnswer }); // rulesOff: the match is still computed — the UI marks it "not applied"
         })
         { ConsumesJson = true },
     ];
@@ -387,6 +538,29 @@ internal static class RoutingApi
     }
 
     private static List<string> DnsList(JsonNode node) => [.. ((JsonArray)node).Select(n => n!.GetValue<string>())];
+
+    /// <summary>Shape check of a present <c>internetFilter.domains</c>/<c>internetFilter.cidrs</c> node (plan internet-filter #161):
+    /// an array of strings passes ([] clears the list); any other shape returns the 400 message naming the path/index.
+    /// Values themselves are validated by the same store rules the save path uses — one wording, one place.</summary>
+    private static string? StringListError(JsonNode node, string path)
+    {
+        if (node is not JsonArray array)
+        {
+            return $"{path} must be an array of strings";
+        }
+
+        for (var i = 0; i < array.Count; i++)
+        {
+            if (array[i] is null || array[i]!.GetValueKind() != JsonValueKind.String)
+            {
+                return $"{path}[{i}] must be a string";
+            }
+        }
+
+        return null;
+    }
+
+    private static List<string> StringList(JsonNode node) => [.. ((JsonArray)node).Select(n => n!.GetValue<string>().Trim())];
 
     /// <summary>Shape check of a present <c>domainOff</c>/<c>appOff</c> node (plan static-exit-node-groups): an array of strings passes;
     /// any other shape (non-array, null element, non-string element) returns the 400 message naming the path.</summary>

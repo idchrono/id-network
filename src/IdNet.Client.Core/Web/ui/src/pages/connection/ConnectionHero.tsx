@@ -116,7 +116,7 @@ function DiagButton() {
 
 export default function ConnectionHero() {
   const { api, toast, doConnect } = useClient();
-  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError }), shallowEqual);
+  const s = useStore((x) => ({ st: x.st, profiles: x.profiles, activeId: x.activeId, connectError: x.connectError, filterMode: x.internetFilter.mode }), shallowEqual);
   const [busy, setBusy] = useState(false);
   const up = s.st.state === "connected";
   const connecting = s.st.state === "connecting";
@@ -132,9 +132,15 @@ export default function ConnectionHero() {
   const profileName = up ? liveName || sel?.name : sel?.name;
   const server = sel ? `${sel.host}:${sel.tcpPort}` : "import a config to get started";
   const guardBlocked = !!s.st.leakGuard && !up;
+  // Plan internet-filter #161: with the SAVED methodology All the live session really does refuse every internet
+  // destination — the hero says what the user feels (the leak-guard status-line pattern, the felt truth over the raw
+  // engine line). Only mode all, only while connected; an unsaved card draft never shows here.
+  const filterAll = up && s.filterMode === "all";
   const facts = guardBlocked
     ? "connection lost — internet stays blocked by the leak guard (LAN only); retries continue, press Disconnect to restore"
-    : err ? (s.connectError || s.st.status || "the last connect was refused") : "";
+    : filterAll
+      ? "internet blocked — LAN only"
+      : err ? (s.connectError || s.st.status || "the last connect was refused") : "";
 
   const act = async () => {
     if (busy || connecting) return;

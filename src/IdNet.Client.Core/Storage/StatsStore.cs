@@ -8,7 +8,8 @@ namespace IdNet.Client.Storage;
 /// <summary>Locally-observed loss: local drops by reason + decrypt failures + stale sessions. End-to-end UDP
 /// loss has no ACK in the protocol, so it is NOT measured — the UI says so instead of faking a rate.</summary>
 public sealed record StatsDrops(long NoPeer, long NoExit, long Unroutable, long QueueOverflow, long RxAuthFailed, long StaleSessions, long AccessBlocked, // per-peer access rules (plan mesh-inter-device-access)
-    long SpoofedSource = 0); // inbound source-IP anti-spoofing (plan server-socks5-proxy)
+    long SpoofedSource = 0, // inbound source-IP anti-spoofing (plan server-socks5-proxy)
+    long RefusedFilter = 0); // internet filter refused it (plan internet-filter #161) — paired with an active TCP RST / ICMP admin-prohibited
 
 /// <summary>The live session's counters (fresh node per session, so totals are since session start).</summary>
 public sealed record StatsSessionLive(
@@ -89,7 +90,7 @@ public sealed class StatsStore : IDisposable
     private TrafficStats _sessionBase = Zero; // counters at session start (0 for a fresh node)
 
     private long _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets, _cumUdpTxBytes, _cumUdpRxBytes;
-    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource;
+    private long _cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource, _cumRefusedFilter;
     private long _cumControlDrops, _cumSessions;
     private readonly List<StatsSessionRecord> _sessions = new();
     private readonly List<StatsDrop> _drops = new();
@@ -245,7 +246,7 @@ public sealed class StatsStore : IDisposable
             _cumTxBytes = 0; _cumRxBytes = 0; _cumTxPackets = 0; _cumRxPackets = 0;
             _cumUdpTxBytes = 0; _cumUdpRxBytes = 0;
             _cumNoPeer = 0; _cumNoExit = 0; _cumUnroutable = 0; _cumQueueOverflow = 0;
-            _cumRxAuthFailed = 0; _cumStaleSessions = 0; _cumAccessBlocked = 0; _cumSpoofedSource = 0;
+            _cumRxAuthFailed = 0; _cumStaleSessions = 0; _cumAccessBlocked = 0; _cumSpoofedSource = 0; _cumRefusedFilter = 0;
             _cumControlDrops = 0; _cumSessions = 0;
             _sessions.Clear();
             _drops.Clear();
@@ -419,6 +420,7 @@ public sealed class StatsStore : IDisposable
         _cumNoPeer = d.NoPeer; _cumNoExit = d.NoExit; _cumUnroutable = d.Unroutable;
         _cumQueueOverflow = d.QueueOverflow; _cumRxAuthFailed = d.RxAuthFailed; _cumStaleSessions = d.StaleSessions;
         _cumAccessBlocked = d.AccessBlocked; _cumSpoofedSource = d.SpoofedSource;
+        _cumRefusedFilter = d.RefusedFilter; // plan internet-filter #161: a pre-feature journal file reads it as 0
         _sessions.AddRange(file.Sessions);
         TrimLocked(_sessions);
         _drops.AddRange(file.Drops);
@@ -442,6 +444,7 @@ public sealed class StatsStore : IDisposable
         _cumStaleSessions += cur.StaleSessions - l.StaleSessions;
         _cumAccessBlocked += cur.DropAccessBlocked - l.DropAccessBlocked;
         _cumSpoofedSource += cur.DropSpoofedSource - l.DropSpoofedSource;
+        _cumRefusedFilter += cur.RefusedFilterBlocked - l.RefusedFilterBlocked; // plan internet-filter #161
     }
 
     private StatsDrops DropsLocked(TrafficStats cur) => new(
@@ -452,13 +455,14 @@ public sealed class StatsStore : IDisposable
         cur.RxAuthFailed - _sessionBase.RxAuthFailed,
         cur.StaleSessions - _sessionBase.StaleSessions,
         cur.DropAccessBlocked - _sessionBase.DropAccessBlocked,
-        cur.DropSpoofedSource - _sessionBase.DropSpoofedSource);
+        cur.DropSpoofedSource - _sessionBase.DropSpoofedSource,
+        cur.RefusedFilterBlocked - _sessionBase.RefusedFilterBlocked);
 
     private StatsCumulative CumulativeLocked() => new(
         _cumTxBytes, _cumRxBytes, _cumTxPackets, _cumRxPackets,
         _cumUdpTxBytes, _cumUdpRxBytes,
         _cumControlDrops, _cumSessions,
-        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource));
+        new StatsDrops(_cumNoPeer, _cumNoExit, _cumUnroutable, _cumQueueOverflow, _cumRxAuthFailed, _cumStaleSessions, _cumAccessBlocked, _cumSpoofedSource, _cumRefusedFilter));
 
     private static void TrimLocked<T>(List<T> list)
     {
