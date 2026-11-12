@@ -15,7 +15,7 @@
 // guard live in UnsavedDot. A debounced dry-run check (useRoutingCheck) outlines rows whose pattern the server rejects and answers
 // the "test domain" field — off-section rules ride along for validation but the server never matches them.
 import { useMemo, useState, type ReactNode } from "react";
-import { ApplyBadge, Badge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, Panel, RuleGroup, RuleMember, SectionHead, SettingLine, TrashIcon } from "@idnet/ui";
+import { ApplyBadge, Badge, ChevronDownIcon, ChevronUpIcon, EmptyState, GridToolbar, IconButton, Input, Panel, RuleGroup, RuleMember, SectionHead, Switch, TrashIcon } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useRoutingCheck } from "../../hooks/useRoutingCheck";
 import { shallowEqual, useStore } from "../../store";
@@ -134,17 +134,19 @@ export default function ExitRulesEditor() {
     <Panel id="exit-rules-editor">
       {/* a section head inside the Traffic rules sub-tab — kit SectionHead level=3 (.sub = mid-card spacing); its save / discard live on the sub-tab's bar */}
       <SectionHead className="sub" level={3} title="Domain rules">
-        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved */}
-        <SettingLine className="section-switch">
-          <Input
-            type="checkbox"
+        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; applies to the live session once saved;
+            plan #156: a ui/Switch — the row keeps the .toggle-line look, but a <div>, as a <button> gets no implicit label activation */}
+        <div className="toggle-line section-switch">
+          <Switch
             id="domain-rules-enabled"
+            ariaLabel="Domain rules"
+            label="on"
             checked={s.domainOn}
             disabled={inert}
-            onChange={(e) => d({ type: "set-domain-rules-enabled", on: e.target.checked })}
-          />{" "}
-          on <ApplyBadge kind="live" />
-        </SettingLine>
+            onChange={(on) => d({ type: "set-domain-rules-enabled", on })}
+          />
+          <ApplyBadge kind="live" />
+        </div>
         <span className="dim">Per-domain exit-node routing — regex rules (first matching rule wins), grouped by the static exit-node sections below</span>
       </SectionHead>
 

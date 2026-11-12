@@ -3,7 +3,7 @@
 // /api/update — this build's stamp, the server's latest announced one, and a state line. Update runs POST /api/update/run (download → verify against the
 // authenticated announcement hash → replace + restart) and is enabled only while an offer stands; an error toasts, a
 // success hands over to the shell's restart overlay (store `restarting`) until the new build answers the SSE link.
-// The auto-update checkbox persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
+// The auto-update switch persists via POST /api/update/settings — it writes ONLY update-settings.json; a CLI/env
 // override (--auto-update / IDNET_AUTO_UPDATE, service installs) still wins at runtime, so the poll may show a value
 // different from the last flip while one stands (documented precedence: flag > env > file). Content diet: the body is
 // collapsed behind a one-line state summary — the summary row carries state text only, no apply button (plan #90
@@ -15,7 +15,7 @@
 // to, refreshed on every connect and persisted (update-settings.json). Nothing here edits it: the card shows the mono URL with
 // an "HTTP — not protected by TLS" badge while it is an http root, and says "no source yet" until a connect announces one.
 import { useCallback, useEffect, useState } from "react";
-import { ApplyBadge, Badge, Button, Checkbox, Hint, Section, SectionHead } from "@idnet/ui";
+import { ApplyBadge, Badge, Button, Hint, Section, SectionHead, Switch } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
 import type { UpdateResponse } from "../../types";
@@ -150,16 +150,19 @@ export default function UpdatesCard() {
             )}
           </p>
         )}
-        {/* plan #66 P2: the checkbox row rides the kit Checkbox — the control leads its text inside the label, as the plain row did */}
-        <Checkbox
-          id="auto-update-toggle"
-          checked={!!u?.autoUpdate}
-          disabled={!u || savingAuto}
-          onChange={(e) => void setAuto(e.target.checked)}
-        >
-          {" "}auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
+        {/* plan #66 P2 → #156: the auto-update line rides the kit ui/Switch — the control leads its text, the
+            explanation and the badge stay outside the button, the .check div keeps the line's block margin */}
+        <div className="check">
+          <Switch
+            id="auto-update-toggle"
+            ariaLabel="auto-update"
+            checked={!!u?.autoUpdate}
+            disabled={!u || savingAuto}
+            onChange={(on) => void setAuto(on)}
+          />{" "}
+          auto-update — apply new versions without asking (off by default; --auto-update / IDNET_AUTO_UPDATE override this file){" "}
           <ApplyBadge kind="live" />
-        </Checkbox>
+        </div>
         <Hint>
           New versions come only from this source — the downloads address announced by the server this client last connected to, refreshed on every connect. This
           client reads its manifest.json at start, about every six hours, on "check now", and whenever the connected server announces a release. Every artifact is

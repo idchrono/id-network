@@ -22,7 +22,7 @@
 // the bar. Off keeps every assignment stored and editable: #app-rules-off says so, an off section's member rows are dimmed (tr.off).
 import { useEffect, useState, type ReactNode } from "react";
 import { appLocalWhy } from "../../components/GatewayOptions";
-import { ApplyBadge, EmptyState, IconButton, Input, Panel, RuleGroup, RuleMember, SectionHead, SettingLine, TrashIcon } from "@idnet/ui";
+import { ApplyBadge, EmptyState, IconButton, Panel, RuleGroup, RuleMember, SectionHead, Switch, TrashIcon } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import type { AppEntry, AppsResponse } from "../../types";
@@ -171,17 +171,18 @@ export default function AppGroupsEditor() {
           </>
         }
       >
-        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's single badge */}
-        <SettingLine className="section-switch">
-          <Input
-            type="checkbox"
+        {/* plan traffic-rules-switches: the section switch — a draft saved by the bar; when it applies is the h3's single badge;
+            plan #156: a ui/Switch — the row keeps the .toggle-line look, but a <div>, as a <button> gets no implicit label activation */}
+        <div className="toggle-line section-switch">
+          <Switch
             id="app-rules-enabled"
+            ariaLabel="App rules"
+            label="on"
             checked={s.appRulesEnabled}
             disabled={inert}
-            onChange={(e) => d({ type: "set-app-rules-enabled", on: e.target.checked })}
-          />{" "}
-          on
-        </SettingLine>
+            onChange={(on) => d({ type: "set-app-rules-enabled", on })}
+          />
+        </div>
         <span className="dim">apps whose whole traffic goes one way — through an exit node or out this device</span>
       </SectionHead>
       {!s.appRulesEnabled && (

@@ -198,7 +198,7 @@ describe("in the app", () => {
     expect(badgesIn(c.querySelector("#route-mode")?.parentElement)).toEqual(["next-connect"]); // Routing mode — plan #125 C1: control + badge share the rows-grid .row-cell (was the wrapping label)
     expect(badgesIn(c.querySelector("#transport-select")?.parentElement)).toEqual(["next-connect"]); // Transport (plan tcp-data-transport), same cell
     expect(badgesIn(h2("Traffic rules"))).toEqual(["on-save"]); // the Traffic rules sub-tab's one Save bar (plan traffic-rules-app-groups; the App rules section adds its ONE badge per host only where it is active — plan #74, pinned per platform fixture in app-rules-badge.test.tsx)
-    expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest("label"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
+    expect(badgesIn(c.querySelector("#domain-rules-enabled")?.closest(".toggle-line"))).toEqual(["live"]); // the Domain rules section switch (plan traffic-rules-switches) — live once saved
     expect(c.querySelectorAll(".apply-badge")).toHaveLength(6); // nothing else carries one (Advertised LANs and the auto-update toggle are gone in #144)
     const PHRASE: Record<string, string> = { live: "live", "next-connect": "next connect", "on-save": "on save", "re-register": "next re-registration" };
     for (const b of c.querySelectorAll<HTMLElement>(".apply-badge")) {

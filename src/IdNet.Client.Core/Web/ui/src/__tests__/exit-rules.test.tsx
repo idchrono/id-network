@@ -89,7 +89,7 @@ describe("exit-rules editor", () => {
     expect(c.querySelector("#add-rule")).toBeNull(); // …no global add either: every "+ add rule" belongs to a section
     expect(addBtn("gw-a").disabled).toBe(off);
     expect(sw("gw-a").disabled).toBe(off); // the gateway's own section switch
-    expect((c.querySelector("#domain-rules-enabled") as HTMLInputElement).disabled).toBe(off);
+    expect((c.querySelector("#domain-rules-enabled") as HTMLButtonElement).disabled).toBe(off);
     expect(save().disabled).toBe(true); // clean: nothing to save in either mode
     act(() => toggle("gw-a").click()); // folding stays available either way
     expect(patterns()).toHaveLength(3); // the members render (disabled or not) once unfolded

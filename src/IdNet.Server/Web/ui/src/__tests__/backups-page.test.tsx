@@ -127,6 +127,25 @@ describe("backups page form", () => {
         expect(fieldInput("directory (optional)").value).toBe("/mnt/bk");
     });
 
+    it("the schedule-enable line is a ui/Switch and flipping it puts enabled into the PATCH (plan #156)", async () => {
+        const { fetchMock } = await renderAuthed();
+        const srv = armBackups(fetchMock);
+        await openTab("Maintenance");
+
+        const sw = document.querySelector<HTMLElement>("#backups-enabled")!;
+        expect(sw.tagName).toBe("BUTTON");
+        expect(sw.getAttribute("role")).toBe("switch");
+        expect(sw.getAttribute("aria-checked")).toBe("false"); // PAYLOAD_1.config.enabled === false
+        fireEvent.click(sw);
+        expect(sw.getAttribute("aria-checked")).toBe("true");
+        srv.set({ config: { enabled: true, intervalHours: 24, keep: 7, directory: "" }, running: false, backups: [FIRST] }); // a real server stores the PATCH
+        fireEvent.click(pageButton("save settings")!);
+        await settle();
+
+        const patch = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/backups/config" && (init as RequestInit | undefined)?.method === "PATCH");
+        expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({ enabled: true }); // only the flipped field rides
+    });
+
     it("save settings on a pristine form toasts \"nothing to save\" and sends no PATCH", async () => {
         const { fetchMock } = await renderAuthed();
         armBackups(fetchMock);
