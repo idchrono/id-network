@@ -39,12 +39,26 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public void ConfigureInterface(string iface, IPAddress ip, string subnet) => NetConfig.ConfigureInterface(iface, ip, subnet);
 
-    /// <summary>The TUN base (catch-all at prio 100), plus app mode on top when the allowlist is non-empty.</summary>
+    /// <summary>The TUN base (catch-all at prio 100), plus app mode on top when the allowlist is non-empty. Plan
+    /// service-start-cleanup-drain #148: a killed run can leave the prio-100 slot holding more than the idempotent teardown's
+    /// single delete converges (the catch-all plus per-domain into-tunnel /32s), so the catch-all re-add can die with
+    /// <c>File exists</c> — drain idnet's own rule forms once (foreign prio-100 rules survive) and retry; a second failure
+    /// surfaces to the engine's loud line.</summary>
     public void SetupFullTunnel(TunnelRouting r)
     {
         _localSubnets = r.LocalSubnets;
         var appMode = BeginAppSession(r); // decided (and refused without an overlay IP) before anything is installed
-        Routing.SetupFullTunnel(r.Interface, r.LocalSubnets);
+        try
+        {
+            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets);
+        }
+        catch (Exception ex) when (ex.Message.Contains("File exists", StringComparison.Ordinal))
+        {
+            AppLog.Warn($"full-tunnel base install hit a leftover routing rule ({ex.Message}) — draining idnet's own routing leftovers and retrying once");
+            Routing.CleanupRouting(); // best effort, never throws; drains only the command forms idnet owns
+            Routing.SetupFullTunnel(r.Interface, r.LocalSubnets); // converges; a second File exists propagates to the engine
+        }
+
         if (appMode)
         {
             StartAppMode(r);

@@ -110,6 +110,7 @@ public static class LeakGuard
         }
 
         rules.Add($"-t filter -A {Chain} -o lo -j ACCEPT");
+        rules.Add($"-t filter -A {Chain} -d 127.0.0.0/8 ! -o lo -j ACCEPT"); // dns-forwarding (plan #135): IDNETDNS's REDIRECT lands on 127.0.0.1:port while filter/OUTPUT still sees the physical NIC as oif, so `-o lo` above never matches the rewritten query — without this it hits the DROP (issue #147); `! -o lo` leaves the unchanged lo path (127.0.0.53 stubs) to the rule above
         foreach (var cidr in v4)
         {
             rules.Add($"-t filter -A {Chain} -d {cidr} -j ACCEPT"); // LAN (directly-connected ∪ LocalSubnets)

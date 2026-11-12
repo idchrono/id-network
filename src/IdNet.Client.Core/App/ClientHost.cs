@@ -201,6 +201,14 @@ public static class ClientHost
 
             var profile = app.ImportConfig(cfg.ToJson());
 
+            // Plan service-start-cleanup-drain (#148): the docs (deploy-run §cleanup-routing, leak-guard debris table) promise that
+            // cleanup-routing runs on every service start before connecting — routing debris a killed previous run left (a stale
+            // prio-100 catch-all included) must never be connected on top of. The one-shot command above was the only call site;
+            // the single-instance guard has already run, so whatever is here is debris, never a live session's rules. Every
+            // platform's CleanupRouting is best-effort by contract (never throws), so a start can never fail over the drain.
+            o.Platform.CleanupRouting();
+            AppLog.Info("service start: drained any routing leftovers a previous run left (best effort)");
+
             var err = app.RequestConnect(profile);
             if (err is not null)
             {
