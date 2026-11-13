@@ -312,6 +312,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       observeDns: true,
       dnsMode: "dns-forwarding",
       dnsProviders: ["cloudflare", "google", "adguard", "192.168.1.1"], // a plain forwarder (plan dns-forwarding #135) — the chip renders in demo
+      systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the DNS page's detected row renders in demo
       transport: "udp",
       exitNodes: { default: id(0), rules, apps: appAssignments, domainOff: [id(14)], appOff: [id(14)] },
       internetFilter: { ...FILTER_SEEDS[filterKey] }, // plan internet-filter #161 — always present, like the real GET

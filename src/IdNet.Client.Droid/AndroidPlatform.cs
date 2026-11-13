@@ -444,6 +444,100 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
 
     private void DisposeDnsLocked(string why) { var d = _dns; _dns = null; DisposeDns(d, why); }
 
+    // ---- system DNS (plan system-dns #167) ---------------------------------------------------------------------------
+
+    private static readonly object SystemDnsGate = new();
+    private static IReadOnlyList<SystemDnsServer>? _systemDnsCache;
+    private static DateTime _systemDnsCachedAtUtc;
+
+    /// <summary>The phone's CURRENT DNS servers: the active network's <c>LinkProperties.DnsServers</c> — the only public
+    /// view of what the system resolver actually dials (plan system-dns #167). API 31+ only: below that the question
+    /// has no public answer, and "no active network", "no servers", "old Android" are all the honest empty list —
+    /// never an exception, never a guess. Addresses ride the shared grammar filter (IPv4, non-loopback), the source is
+    /// the network's transport. Cached for a few seconds: the web UI re-reads it on every routing fetch, and
+    /// LinkProperties is a binder call. The engine's expansion at connect needs no extra permission — the DNS list is
+    /// public on an unconnected phone; it is exactly what a future bake should dial.</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns()
+    {
+        lock (SystemDnsGate)
+        {
+            if (_systemDnsCache is not null && DateTime.UtcNow - _systemDnsCachedAtUtc < TimeSpan.FromSeconds(5))
+            {
+                return _systemDnsCache;
+            }
+
+            var result = DetectSystemDnsUncached();
+            _systemDnsCache = result;
+            _systemDnsCachedAtUtc = DateTime.UtcNow;
+            return result;
+        }
+    }
+
+    private static IReadOnlyList<SystemDnsServer> DetectSystemDnsUncached()
+    {
+        try
+        {
+            if (!OperatingSystem.IsAndroidVersionAtLeast(31))
+            {
+                return []; // Android 8–10 keep the resolver's servers to themselves — no public accessor before getLinkProperties
+            }
+
+            if (global::Android.App.Application.Context.GetSystemService(global::Android.Content.Context.ConnectivityService)
+                    is not ConnectivityManager cm)
+            {
+                return [];
+            }
+
+            var network = cm.ActiveNetwork; // null before any network exists (airplane mode, very early boot)
+            if (network is null)
+            {
+                return [];
+            }
+
+            if (cm.GetLinkProperties(network)?.DnsServers is not { Count: > 0 } servers)
+            {
+                return [];
+            }
+
+            var source = SystemDnsTransport(cm, network);
+            var list = new List<SystemDnsServer>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var server in servers)
+            {
+                // IPv4 through the shared grammar — one filter everywhere: IPv6/loopback/any out, what remains is a
+                // valid plain forwarder entry by construction, exactly like on desktop.
+                var text = server is Java.Net.Inet4Address ? server.HostAddress ?? "" : "";
+                if (text.Length > 0 && DnsForwarderGrammar.TryParseEntry(text, out var kind, out _) && kind == DnsEntryKind.Plain && seen.Add(text))
+                {
+                    list.Add(new SystemDnsServer(text, source));
+                }
+            }
+
+            return list;
+        }
+        catch (Exception e)
+        {
+            AppLog.Debug($"system-dns: detection unavailable: {e.Message}"); // the never-throw contract
+            return [];
+        }
+    }
+
+    private static string SystemDnsTransport(ConnectivityManager cm, Android.Net.Network network)
+    {
+        try
+        {
+            var caps = cm.GetNetworkCapabilities(network);
+            if (caps?.HasTransport(TransportType.Wifi) == true) return "Wi-Fi";
+            if (caps?.HasTransport(TransportType.Cellular) == true) return "Cellular";
+        }
+        catch
+        {
+            // the source label is cosmetic — a lost round-trip costs the label, not the servers
+        }
+
+        return "network";
+    }
+
     // ---- leak guard (plan android-leak-guard, #126) ---------------------------------------------------------------
     // Android's block is not a firewall but the VpnService itself: while the connect desire stands a BLOCKING tunnel owns
     // the default route, so user traffic either rides the mesh or black-holes into a tunnel with no reader behind it —

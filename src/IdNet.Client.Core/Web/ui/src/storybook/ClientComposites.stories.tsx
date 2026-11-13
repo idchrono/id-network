@@ -63,6 +63,7 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
     st: STATE as never,
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
+    systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
     updateAvailable: true,
     accessRules: [{ id: "ar1", nodeId: "aa11", action: "block", ports: [{ start: 22, end: 22 }] }],
     portForwards: [{ id: "pf1", listenPort: 8080, targetIp: "10.0.0.2", targetPort: 80 }],

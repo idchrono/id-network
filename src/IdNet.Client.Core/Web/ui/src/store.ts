@@ -16,6 +16,7 @@ import type {
   Profile,
   StateFrame,
   StatsFrame,
+  SystemDnsServer,
 } from "./types";
 import { appendAppsBySection, appendRulesBySection, appSectionIds, domainSectionIds, exitRuleKey, nextUid, pushRateSample, type RateSample } from "./utils";
 import { isNativeMode } from "./transport";
@@ -59,6 +60,7 @@ export interface Store {
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
+  systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (like advertisedSubnets: server truth), never a working set, never PUT
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitRules: ExitRule[]; // {uid,id,pattern,gateway} — canonical layout (plan static-exit-node-groups): each gateway's static section block in section order
@@ -227,6 +229,7 @@ export function initStore(): Store {
     observeDns: false,
     dnsMode: "system",
     dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
+    systemDns: [], // plan system-dns #167: nothing detected until GET /api/routing says otherwise
     transport: "udp", // udp is the historical data plane — the default until /api/routing says otherwise
     exitDefault: "",
     exitRules: [],
@@ -262,6 +265,9 @@ export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" |
   // as off with empty lists); optional here only so snapshots built by hand (the store tests) may leave it out — an
   // absent key keeps the stored block, the exitSaved switches' convention.
   internetFilter?: InternetFilterBlock;
+  // plan system-dns #167: the detected servers — App's routingSettingsFrom ALWAYS carries them; optional for the same
+  // hand-built-snapshot reason, an absent key keeping the stored view.
+  systemDns?: SystemDnsServer[];
 };
 
 export type Action =

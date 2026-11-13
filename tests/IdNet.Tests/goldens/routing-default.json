@@ -18,6 +18,7 @@
       "google",
       "adguard"
     ],
+    "systemDns": [],
     "exitNodes": {
       "rules": [],
       "apps": [],

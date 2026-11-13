@@ -809,6 +809,131 @@ public sealed class ClientDnsModesTests
         finally { engine.Shutdown(); }
     }
 
+    // ---- the `system` alias (plan system-dns #167) --------------------------------------------------------------------
+
+    [Fact]
+    public async Task System_Alias_Expands_In_Place_To_Detected_Plain_Servers()
+    {
+        // The alias rides the ordinary plain path — dialed by number, order-preserving: the survivors the session
+        // settles on and the one-shot platform bakes are the detected servers in place of the alias, then the rest of the chain.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(),
+            _ => throw new InvalidOperationException("plain entries are dialed by number — no hostname resolution anywhere"));
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system", "1.1.1.1"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            var established = platform.Established!;
+            Assert.Equal(ClientDnsMode.DnsForwarding, established.Mode); // survivors exist — no degrade
+            Assert.Equal(["192.168.1.1", "8.8.8.8", "1.1.1.1"], established.Providers.Select(p => p.Entry)); // expansion in place, chain order kept
+            Assert.All(established.Providers, p => Assert.NotNull(p.Endpoint)); // every one rides the dial-by-number path
+            Assert.Equal(Ip("192.168.1.1"), established.Providers[0].Endpoint!.Address); // :53 implied — the text names the endpoint
+            Assert.Equal(53, established.Providers[0].Endpoint!.Port);
+            await WaitUntilAsync(() => engine.State == TunnelState.Connected && engine.DnsStatus is { DnsProviders: ["192.168.1.1", "8.8.8.8", "1.1.1.1"] }, cts.Token, 15_000);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Alias_Dedupes_Against_Hand_Written_Plain_Servers()
+    {
+        // One address, one dial: the expansion collapses against the chain exactly like hand-written entries —
+        // duplicate to the FIRST occurrence, and the trailing hand-written `1.1.1.1` gives its turn away to the alias's.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("1.1.1.1", "Ethernet"), new SystemDnsServer("9.9.9.9", "Ethernet")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(), _ => throw new InvalidOperationException());
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["8.8.8.8", "system", "1.1.1.1"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            Assert.Equal(["8.8.8.8", "1.1.1.1", "9.9.9.9"], platform.Established!.Providers.Select(p => p.Entry));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Alias_Without_Detection_Drops_Beside_A_Live_Entry()
+    {
+        // Undetectable system DNS (the seam's honest empty list): the alias alone drops, the chain lives on its
+        // hand-written server — one dead entry must not sink the session, the rule every entry already obeys.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform(); // SystemDns default: detects nothing
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(), _ => throw new InvalidOperationException());
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system", "1.1.1.1"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            Assert.Equal(ClientDnsMode.DnsForwarding, platform.Established!.Mode);
+            Assert.Equal(["1.1.1.1"], platform.Established.Providers.Select(p => p.Entry));
+            Assert.Contains(AppLog.Entries(), e => e.Level == IdNet.Core.Logging.LogLevel.Warn && e.Message.Contains("system DNS could not be detected"));
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task Sole_Undetectable_System_Alias_Degrades_The_Session()
+    {
+        // A chain of nothing else leaves zero survivors — the existing degrade path, unchanged: the session connects
+        // on system DNS (the irony is exactly the point: the machine's own servers, just not one we can name).
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform();
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(), _ => throw new InvalidOperationException());
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            Assert.Equal(ClientDnsMode.System, platform.Established!.Mode);
+            Assert.Empty(platform.Established.Providers);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task System_Detection_Runs_Once_Per_Connect()
+    {
+        // One snapshot per connect: a second alias in the chain re-expands the SAME list and dedupe leaves no second dial.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("1.1.1.1", "Wi-Fi")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(), _ => throw new InvalidOperationException());
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["system", "system"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            Assert.Equal(["1.1.1.1"], platform.Established!.Providers.Select(p => p.Entry));
+            Assert.Equal(1, platform.SystemDnsCalls); // asked once, not once per alias
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
+    [Fact]
+    public async Task A_Chain_Without_The_Alias_Never_Ask_The_Platform()
+    {
+        // Detection is lazy: no `system` in the chain — the platform seam stays untouched.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        await using var fx = MeshServerFixture.Create();
+        var platform = new OneShotPlatform { SystemDns = [new SystemDnsServer("1.1.1.1", "Wi-Fi")] };
+        var engine = NewMultiEngine(platform, new Dictionary<string, System.Net.Http.HttpMessageHandler>(), _ => [Ip("203.0.113.53")]);
+        try
+        {
+            Assert.Null(ConnectMulti(engine, fx, ["1.1.1.1", "google"]));
+            await WaitUntilAsync(() => platform.Established is not null, cts.Token, 15_000);
+            Assert.Equal(0, platform.SystemDnsCalls);
+            await engine.DisconnectAsync();
+        }
+        finally { engine.Shutdown(); }
+    }
+
     [Fact]
     public async Task Empty_Provider_Chain_At_Connect_Degrades_To_System()
     {
@@ -1194,7 +1319,17 @@ public sealed class ClientDnsModesTests
 
         public int Redirects;
 
+        /// <summary>Plan system-dns #167: what the `system` alias expands to on this fake, and how often the engine asked.</summary>
+        public IReadOnlyList<SystemDnsServer> SystemDns { get; set; } = [];
+        public int SystemDnsCalls;
+
         public string Name => "one-shot";
+
+        public IReadOnlyList<SystemDnsServer> DetectSystemDns()
+        {
+            Interlocked.Increment(ref SystemDnsCalls);
+            return SystemDns;
+        }
 
         public void AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null,
             Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)

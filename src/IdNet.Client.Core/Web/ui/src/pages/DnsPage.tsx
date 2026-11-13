@@ -7,7 +7,7 @@ import { useRoutingPut } from "../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../store";
 import { dnsEntryTransport, dnsModeLineView, validateDnsEntry } from "../utils";
 
-const DNS_PRESETS = ["cloudflare", "google", "adguard"];
+const DNS_PRESETS = ["cloudflare", "google", "adguard", "system"]; // plan system-dns #167: the alias is an ordinary chain entry; connect expands it
 const norm = (v: string) => {
   const t = String(v || "").trim();
   return DNS_PRESETS.includes(t.toLowerCase()) ? t.toLowerCase() : t;
@@ -16,7 +16,7 @@ const norm = (v: string) => {
 export default function DnsPage({ hidden }: { hidden: boolean }) {
   const { d } = useClient();
   const putRouting = useRoutingPut();
-  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, routingRev: x.routingRev, dns: x.stats?.dns }), shallowEqual);
+  const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, systemDns: x.systemDns, routingRev: x.routingRev, dns: x.stats?.dns }), shallowEqual);
   const [mode, setMode] = useState(s.dnsMode);
   const [list, setList] = useState<string[]>(() => (s.dnsProviders || []).map(norm));
   const [presetSel, setPresetSel] = useState("cloudflare");
@@ -51,6 +51,13 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
     setList([...list, candidate]);
     if (addingCustom) { setCustomUrl(""); setPresetSel("cloudflare"); }
   };
+
+  // plan system-dns #167: the detected servers are a read-only mirror; add only inserts the alias literal — once per
+  // chain, the preset-dedupe rule (the engine would dedupe addresses anyway, the UI just never offers it twice).
+  const systemAdded = list.some((v) => v.toLowerCase() === "system");
+  const addSystem = () => {
+    if (!systemAdded) setList([...list, "system"]);
+  };
   const save = async () => {
     if (await putRouting({ dnsMode: mode, dnsProviders: list }, "DNS settings saved — applied at the next connect"))
       d({ type: "reconnect-pending", reason: "dns" });
@@ -84,6 +91,18 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
                 subtitle="Tried in order — first working answer wins."
                 actions={<Badge>{list.length}</Badge>}
               >
+                {s.systemDns.length === 0 ? (
+                  <InlineNotice tone="info" title="System DNS">Could not detect this machine's DNS servers — a saved <code>system</code> entry expands when a network provides them.</InlineNotice>
+                ) : (
+                  <SettingRow label="System DNS" help="What this machine uses right now" description={<>The <code>system</code> entry follows these servers at every connect.</>}>
+                    <span className="ui-inline" id="dns-system-row">
+                      {s.systemDns.map((srv, i) => (
+                        <span key={`${i}:${srv.address}`} className="ui-inline"><span className="mono">{srv.address}</span><span className="dim">· {srv.source}</span></span>
+                      ))}
+                      <Button id="dns-system-add" disabled={systemAdded} onClick={addSystem}>{systemAdded ? "added" : "add"}</Button>
+                    </span>
+                  </SettingRow>
+                )}
                 {list.length === 0 && <InlineNotice tone="warn">No forwarders — a dns-forwarding session will fall back to system DNS at connect.</InlineNotice>}
                 <OrderedListEditor
                   items={list}
@@ -96,7 +115,7 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
                 />
                 <GridToolbar>
                   <Select id="dns-provider" value={presetSel} onChange={(e) => setPresetSel(e.target.value)}>
-                    {DNS_PRESETS.map((p) => <option key={p} value={p}>{p}</option>)}
+                    {DNS_PRESETS.map((p) => <option key={p} value={p}>{p === "system" ? "system — this machine's DNS" : p}</option>)}
                     <option value="custom">custom URL or IPv4…</option>
                   </Select>
                   <Input id="dns-provider-url" aria-label="custom forwarder entry" className={(addingCustom ? "" : "hidden") + (entryErr ? " input-error" : "")} placeholder="https://dns.example/dns-query or 192.168.1.1:5300" spellCheck="false" aria-invalid={entryErr ? true : undefined} title={entryErr ?? undefined} value={customUrl} onChange={(e) => setCustomUrl(e.target.value)} />

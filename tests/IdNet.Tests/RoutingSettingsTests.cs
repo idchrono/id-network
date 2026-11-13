@@ -857,7 +857,7 @@ public class RoutingSettingsTests
             Assert.Contains("unknown DNS mode 'split' — use dns-forwarding or system", r.SetDns("split", null)); // strict mode parse…
             Assert.Contains("use dns-forwarding or system", r.SetDns("tunnel-doh", null));  // …removed names are refused with the same hint (plan dns-two-mode-unification)…
             Assert.Contains("use dns-forwarding or system", r.SetDns("gateway", null));     // …both of them
-            Assert.Contains("unknown DNS forwarder 'ftp://nope/' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself, shared #135 wording…
+            Assert.Contains("unknown DNS forwarder 'ftp://nope/' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["google", "ftp://nope/"])); // the FIRST bad entry names itself, shared #135 wording…
             Assert.Contains("unknown DNS forwarder '' — use", r.SetDns(null, [" "]));    // …and a blank entry is a bad entry (no silent default reset any more)
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.System, r.DnsMode);  // …a rejection changes nothing on disk or in memory…
             Assert.Equal(["cloudflare", "google", "adguard"], r.DnsProviders);  // …the never-set chain stays
@@ -873,6 +873,38 @@ public class RoutingSettingsTests
             Assert.Null(r.SetDns(null, null));  // …an all-absent write is a persisted no-op that keeps both slots
             Assert.Equal(IdNet.Client.Tunnel.ClientDnsMode.DnsForwarding, r.DnsMode);
             Assert.Empty(r.DnsProviders);
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public void System_Alias_Entry_Stores_Round_Trips_And_Survives_The_Load_Filter() // plan system-dns #167: the grammar accepts the alias,
+    {
+        // the store keeps it verbatim (it never resolves anything), and a hand-written file keeps it through the load filter.
+        var path = TempPath();
+        try
+        {
+            using (var r = new RoutingSettings(path))
+            {
+                Assert.Null(r.SetDns("dns-forwarding", ["system", " System ", "cloudflare"])); // trimmed, case kept as saved — every reader parses case-insensitively
+                Assert.Equal(["system", "System", "cloudflare"], r.DnsProviders);
+                Assert.Contains("\"DnsProviders\":[\"system\",\"System\",\"cloudflare\"]", File.ReadAllText(path).Replace(" ", ""));
+            }
+
+            using (var reloaded = new RoutingSettings(path))
+            {
+                Assert.Equal(["system", "System", "cloudflare"], reloaded.DnsProviders); // the alias is a stored entry like any other
+            }
+
+            File.WriteAllText(path, """{"DnsMode":"dns-forwarding","DnsProviders":["system","dns.example.com","bogus"]}""");
+            using var reread = new RoutingSettings(path); // the load filter keeps the alias and drops the hostnames (plan dns-forwarding #135 grammar)
+            Assert.Equal(["system"], reread.DnsProviders);
         }
         finally
         {
@@ -979,7 +1011,7 @@ public class RoutingSettingsTests
             Assert.Equal(["192.168.1.1", "192.168.1.1:5300", "cloudflare"], r.DnsProviders);
             Assert.Contains("\"192.168.1.1:5300\"", File.ReadAllText(path)); // …and round-trips verbatim, order kept
 
-            Assert.Contains("unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["dns.example.com"])); // a hostname is refused…
+            Assert.Contains("unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", r.SetDns(null, ["dns.example.com"])); // a hostname is refused…
             Assert.Contains("unknown DNS forwarder '127.0.0.1'", r.SetDns(null, ["127.0.0.1"]));                    // …loopback is…
             Assert.Contains("unknown DNS forwarder '::1'", r.SetDns(null, ["::1"]));                                // …IPv6 is…
             Assert.Contains("unknown DNS forwarder '1.2.3.4:99999'", r.SetDns(null, ["1.2.3.4:99999"]));            // …an out-of-range port is…

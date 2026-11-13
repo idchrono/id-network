@@ -166,11 +166,18 @@ describe("routing-settings + discard (the working set and the snapshot)", () => 
     domainRulesEnabled: true,
   };
 
+  it("plan system-dns #167: routing-settings maps systemDns as server truth; the default is not-detected, an absent key keeps the stored view", () => {
+    expect(store().systemDns).toEqual([]); // fresh store: nothing detected yet
+    const withKey = reducer(store(), { type: "routing-settings", settings: { ...settings, systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }] } });
+    expect(withKey.systemDns).toEqual([{ address: "192.168.1.1", source: "Wi-Fi" }]);
+    const without = reducer(withKey, { type: "routing-settings", settings });
+    expect(without.systemDns).toEqual([{ address: "192.168.1.1", source: "Wi-Fi" }]); // hand-built snapshot without the key — the internetFilter's keep convention
+  });
+
   it("routing-settings fills the working set AND the snapshot; discard restores everything with fresh uids", () => {
     const s = reducer(store(), { type: "routing-settings", settings });
     expect(s.exitSaved).toMatchObject({ rules: s.exitRules, apps: s.apps, domainOff: ["gwB"], appOff: [""], appRulesEnabled: false, domainRulesEnabled: true });
-    expect(isTrafficDirty(s)).toBe(false);
-    const edited = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b.example" });
+    expect(isTrafficDirty(s)).toBe(false);    const edited = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b.example" });
     expect(isTrafficDirty(edited)).toBe(true);
     const d = reducer(edited, { type: "discard-exit-edits" });
     expect(d.exitRules.map((r) => r.pattern)).toEqual(["a"]);

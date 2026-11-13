@@ -4,7 +4,7 @@ title: Android client (IdNet.Client.Droid)
 description: '.NET for Android client: a WebView shell over the shared Client.Core stack (SPA via request interception, no HTTP listener), VpnService platform, app rules as tunnel membership, in-tunnel DNS modes, the /__idnet/dl-* blob-download bridge to SAF, and the join-link flow.'
 tags: [android, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T00:50:00+05:00}
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T15:56:00+05:00}
 sources:
   - id: issue-160-dns-observation
     resource: https://github.com/idchrono/id-network/issues/160
@@ -237,7 +237,7 @@ Unchanged client-side choice, mirroring [client DNS modes](../features/system-dn
 
 ## Configuration storage (shared JSON stores)
 
-All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, dnsMode/dnsProviders (the ordered mixed forwarder list), localSubnets, preferred-exit-node default, and the app assignments — `ExitNodes.Apps` (+ `AppGroupsOff`) with package names here, desktop-ids on Linux, which shares them since plan linux-per-app-split-tunnel), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app section sends apps elsewhere.
+All state lives as the shared Client.Core JSON files under the app-private files dir — `profiles.json`, `routing.json` (transport, dnsMode/dnsProviders (the ordered mixed forwarder list — presets, https URLs, plain `IPv4[:port]` and the live `system` alias expanded at connect, plan [#167](https://github.com/idchrono/id-network/issues/167)), localSubnets, preferred-exit-node default, and the app assignments — `ExitNodes.Apps` (+ `AppGroupsOff`) with package names here, desktop-ids on Linux, which shares them since plan linux-per-app-split-tunnel), `access-rules.json`, `port-forwards.json`, `stats.json`. The app keeps no settings in SharedPreferences. Unknown keys in these files are ignored and fall back to defaults; every app stays in the tunnel until the user picks "this device" as the target or an app section sends apps elsewhere.
 
 ## Joining a mesh (the one-time join link — still the primary flow)
 
