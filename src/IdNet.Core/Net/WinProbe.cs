@@ -228,4 +228,36 @@ public static class WinProbe
             ? (true, true, "outbound blocked, allow-list matches" + (detail.Length > 0 ? "; " + detail : ""))
             : (true, false, "stale: " + string.Join(", ", stale.Take(4)) + (stale.Count > 4 ? $" (+{stale.Count - 4} more)" : "") + (detail.Length > 0 ? "; " + detail : ""));
     }
+
+    /// <summary>DNS-redirection reality on Windows (plan #171, the doctor's <c>system-dns-path</c>): the adapter-DNS
+    /// override IS the redirection, so the probe is a pure comparison of every UP adapter's DNS server list against the
+    /// resolver address the session points them at. Present = at least one UP adapter carries a list; points = every
+    /// carrying adapter lists EXACTLY the resolver address — a partial set (the documented mid-session adapter churn:
+    /// a NIC that came up after the override) answers false, which is precisely the "works until some app asks the
+    /// old server" shape. Adapters without a DNS list (DHCP default, machine resolver) follow the machine setting and
+    /// are not a mismatch. The Windows guard never filters loopback (it is outside the WFP scope), hence guard = true.</summary>
+    public static (bool ChainPresent, bool PointsAtResolver, int? ToPort, bool GuardAllowsRedirected, string Detail) AssessDnsRedirect(
+        IEnumerable<(string Name, IReadOnlyList<string> Dns)> upAdapters, string resolverAddress)
+    {
+        var carrying = upAdapters.Where(a => a.Dns.Count > 0).ToList();
+        if (carrying.Count == 0)
+        {
+            return (false, false, null, true, "no UP adapter carries a DNS server list (all follow the machine setting)");
+        }
+
+        string? badName = null;
+        string? badDns = null;
+        foreach (var a in carrying)
+        {
+            if (!(a.Dns.Count == 1 && string.Equals(a.Dns[0], resolverAddress, StringComparison.OrdinalIgnoreCase)))
+            {
+                (badName, badDns) = (a.Name, string.Join(",", a.Dns));
+                break;
+            }
+        }
+
+        return badName is null
+            ? (true, true, null, true, $"{carrying.Count} DNS-carrying adapter(s) → {resolverAddress}")
+            : (true, false, null, true, $"adapter '{badName}' → {badDns} (expected {resolverAddress} only)");
+    }
 }

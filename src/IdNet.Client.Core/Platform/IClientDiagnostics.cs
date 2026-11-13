@@ -16,6 +16,21 @@ public sealed record DiagProbeResult(bool Ok, string Detail);
 /// family has no guard to observe.</summary>
 public sealed record LeakGuardObserved(bool Installed, bool AllowListMatches, string Detail);
 
+/// <summary>What a desktop platform's DNS-redirection probe OBSERVED (plan #171): where this machine's system DNS
+/// actually goes while a <c>dns-forwarding</c> session claims it goes to the client's resolver.
+/// <see cref="ChainPresent"/> = the OS-level redirection exists at all (Linux: the <c>IDNETDNS</c> nat chain with its
+/// REDIRECT and the OUTPUT jump; Windows: at least one UP adapter carries a DNS server list);
+/// <see cref="PointsAtResolver"/> = it points at THIS session's resolver (Linux: REDIRECT --to-ports equals
+/// <c>resolverPort</c>; Windows: every DNS-carrying UP adapter lists exactly <c>resolverAddress</c> — a partial set is
+/// the documented mid-session adapter-churn gap and answers false); <see cref="ToPort"/> = the observed redirect port
+/// where the mechanism has one (null on Windows, where the adapter list carries no port);
+/// <see cref="GuardAllowsRedirected"/> = the installed leak guard does NOT drop the redirected packets (Linux: the
+/// loopback-dst ACCEPT line — its absence is the pre-#147 shape that silently killed DNS; Windows: loopback is outside
+/// the WFP filter, so always true). <see cref="Detail"/> is the compact one-liner of observed facts. Null from the
+/// probe = this platform has no probeable redirection (macOS today, Android always — the consumer must treat it as
+/// unknown, never as healthy).</summary>
+public sealed record DnsRedirectObserved(bool ChainPresent, bool PointsAtResolver, int? ToPort, bool GuardAllowsRedirected, string Detail);
+
 /// <summary>The optional read-only diagnostics seam implemented ALONGSIDE <see cref="IClientPlatform"/> by the desktop
 /// platforms (plan diagnostics-doctor-page step 2). Kept separate from the main seam on purpose: the session-critical interface
 /// must not bloat with doctor-only members, and Android (whose VpnService state the engine already owns) simply does not
@@ -52,4 +67,12 @@ public interface IClientDiagnostics
     /// allow-list, named in <see cref="LeakGuardObserved.Detail"/>); null compares nothing and only answers whether the
     /// block stands. Null return = no guard family on this platform.</summary>
     LeakGuardObserved? LeakGuardProbe(GuardPolicy? expected);
+
+    /// <summary>The system-DNS redirection reality for a <c>dns-forwarding</c> session (plan #171): Linux reads the
+    /// <c>IDNETDNS</c> nat chain, the nat OUTPUT jump and the guard's loopback-dst ACCEPT line; Windows compares every
+    /// UP DNS-carrying adapter's server list against the resolver address the session points the adapters at.
+    /// <paramref name="resolverAddress"/>/<paramref name="resolverPort"/> are the session's live bind
+    /// (loopback:port) — the answer only means something for THAT resolver. A default no-probe answers null: the
+    /// platform is unknown to the doctor, never silently healthy.</summary>
+    DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort) => null;
 }

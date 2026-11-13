@@ -19,9 +19,10 @@ public static class DiagSuite
         new ControlSessionCheck(), // ControlPlane · gate (#3)
         new MeshDnsCheck(),        // Dns · gate (#4) — zone resolution before provider egress
         new DohReachabilityCheck(), // Dns (#5)
-        new TunRoutingCheck(),     // TunRouting · gate (#6) — iface+routing must hold before anything rides them
-        new PeerPathCheck(),       // DataPlane (#7) — peer paths/drops before betting on full-tunnel egress
-        new GatewayEgressCheck(),  // GatewayEgress (#8)
-        new DataPlaneHealthCheck(), // Health (#9)
+        new SystemDnsPathCheck(),  // Dns (#6) — end-to-end system DNS path verdict (plan #171)
+        new TunRoutingCheck(),     // TunRouting · gate (#7) — iface+routing must hold before anything rides them
+        new PeerPathCheck(),       // DataPlane (#8) — peer paths/drops before betting on full-tunnel egress
+        new GatewayEgressCheck(),  // GatewayEgress (#9)
+        new DataPlaneHealthCheck(), // Health (#10)
     ];
 }

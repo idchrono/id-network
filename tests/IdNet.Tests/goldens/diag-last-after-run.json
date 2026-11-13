@@ -74,6 +74,14 @@
             "status": "skip",
             "detail": "skipped — blocked by failed gate 'control-session'",
             "durationMs": -1
+          },
+          {
+            "id": "system-dns-path",
+            "layer": "dns",
+            "title": "System DNS reaches the internet through the session resolver",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
           }
         ]
       },
