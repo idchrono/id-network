@@ -195,17 +195,68 @@ public static class LinuxProbe
 
     // ---- leak guard verdict (plan leak-guard-desktop task 07) ----------------------------------------------------
 
+    /// <summary>Brings one <c>iptables -S</c> line back to the installer's dialect so the probes can compare captured rules
+    /// against the builder's own fragments (issue #175): <c>iptables</c> stores rules normalized — it makes the protocol's
+    /// match module explicit (<c>-p tcp</c> saves as <c>-p tcp -m tcp</c>) and always writes the prefix length of a
+    /// destination (a bare <c>-d 203.0.113.9</c> saves as <c>-d 203.0.113.9/32</c>) — so raw substring compares against
+    /// the install-dialect fragments miss on EVERY host-IP entry, forever. This drops <c>-m &lt;match&gt;</c> pairs and
+    /// strips <c>/32</c> from dotted-quad IPv4 after <c>-d</c>/<c>-s</c>; every other token and every other prefix length
+    /// (<c>/8</c>, <c>/4</c>, a LAN's <c>/24</c>) survives verbatim. Comparison fragments run through the same function,
+    /// so a LanCidr spelled as an explicit <c>/32</c> still matches its saved form. Audit (issue #175): the guard's OUTPUT
+    /// attach is a bare jump and the loopback ACCEPT of <c>GuardAllows</c> round-trips verbatim, so neither depended on
+    /// this; <see cref="ParseRules"/>/<see cref="ParseAddresses"/> read iproute2 output, not iptables, and stay untouched.</summary>
+    internal static string NormalizeSavedRule(string line)
+    {
+        var tokens = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var kept = new List<string>(tokens.Length);
+        for (var i = 0; i < tokens.Length; i++)
+        {
+            if (tokens[i] == "-m" && i + 1 < tokens.Length)
+            {
+                i++; // the saved form's explicit match module ("-p tcp -m tcp") — absent from the installer's form
+                continue;
+            }
+
+            if ((tokens[i] == "-d" || tokens[i] == "-s") && i + 1 < tokens.Length)
+            {
+                kept.Add(tokens[i]);
+                var address = tokens[++i];
+                if (address.EndsWith("/32", StringComparison.Ordinal) && IsDottedQuadV4(address[..^3]))
+                {
+                    address = address[..^3]; // how the saved form renders what the installer wrote as a bare address
+                }
+
+                kept.Add(address);
+                continue;
+            }
+
+            kept.Add(tokens[i]);
+        }
+
+        return string.Join(' ', kept);
+    }
+
+    /// <summary>Strict four-part decimal IPv4 — the only form whose <c>/32</c> iptables-save adds and
+    /// <see cref="NormalizeSavedRule"/> strips (v6 <c>/128</c>s and anything unparseable pass through untouched).</summary>
+    private static bool IsDottedQuadV4(string address)
+    {
+        var parts = address.Split('.');
+        return parts.Length == 4 && parts.All(p => p.Length is > 0 and <= 3 && p.All(char.IsAsciiDigit));
+    }
+
     /// <summary>Judge the installed Linux leak guard: <paramref name="chainDump"/> is <c>iptables -S IDNETGUARD</c> stdout
     /// (null = chain absent — the command fails), <paramref name="outputRules"/> the <c>iptables -S OUTPUT</c> dump. The
     /// block stands when the chain exists, its final catch-all DROP is in it and OUTPUT actually jumps to it.
     /// <paramref name="expected"/> (the policy the app last handed the guard, null = only ask whether it stands) is
     /// matched against the builder's OWN key fragments — <c>-o &lt;tun&gt;</c>, <c>-d &lt;cidr&gt;</c>, <c>-d &lt;ip&gt; -p tcp
-    /// --dport &lt;port&gt;</c> — so the probe always asks exactly what <c>LeakGuard.InstallCommands</c> installs. v6 is
+    /// --dport &lt;port&gt;</c> — so the probe always asks exactly what <c>LeakGuard.InstallCommands</c> installs; BOTH
+    /// sides meet in that dialect via <see cref="NormalizeSavedRule"/> (issue #175 — comparing the raw saved output to
+    /// install-dialect fragments reported every host-IP allow missing on real hosts). v6 is
     /// reported in the detail but never required: Install skips the ip6tables twin silently where ip6tables is absent.</summary>
     public static (bool Installed, bool AllowListMatches, string Detail) AssessGuard(
         string? chainDump, string outputRules, GuardPolicy? expected)
     {
-        var lines = (chainDump ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0 && l.StartsWith("-A ", StringComparison.Ordinal)).ToList();
+        var lines = (chainDump ?? "").Split('\n').Select(l => NormalizeSavedRule(l.Trim())).Where(l => l.Length > 0 && l.StartsWith("-A ", StringComparison.Ordinal)).ToList();
         var chainPresent = chainDump is not null && lines.Count > 0;
         var denyPresent = lines.Any(l => l.EndsWith("-j DROP", StringComparison.Ordinal));
         var jumpPresent = outputRules.Contains($"-j {LeakGuard.Chain}", StringComparison.Ordinal);
@@ -229,7 +280,11 @@ public static class LinuxProbe
             return (true, true, $"{lines.Count} rules, deny in force (intent not compared)");
         }
 
-        bool Allows(string fragment) => lines.Any(l => l.Contains(fragment, StringComparison.Ordinal) && l.EndsWith("-j ACCEPT", StringComparison.Ordinal));
+        bool Allows(string fragment)
+        {
+            var needle = NormalizeSavedRule(fragment); // fragments are written in the installer's dialect (#175) — both sides converge there
+            return lines.Any(l => l.Contains(needle, StringComparison.Ordinal) && l.EndsWith("-j ACCEPT", StringComparison.Ordinal));
+        }
 
         var missing = new List<string>();
         if (expected.TunnelInterface is { Length: > 0 } tun && !Allows($"-o {tun} "))
@@ -308,7 +363,11 @@ public static class LinuxProbe
             }
         }
 
-        var jumpPresent = outputRules.Contains($"-A OUTPUT -j {DnsRedirect.Chain}", StringComparison.Ordinal);
+        // The jump lives in the saved dialect (#175): Install appends it match-scoped ("-A OUTPUT -p udp -m udp --dport 53 -j IDNETDNS"),
+        // so a line ENDS with the chain target — matching a bare "-A OUTPUT -j IDNETDNS" substring instead never matched what the
+        // installer writes, failing system-dns-path forever. Lenient on purpose: any jump to the chain (bare form included, which
+        // an older installer left and which works — the chain filters by dport itself) counts.
+        var jumpPresent = outputRules.Split('\n').Any(l => NormalizeSavedRule(l.Trim()).EndsWith($"-j {DnsRedirect.Chain}", StringComparison.Ordinal));
         var chainPresent = redirect is not null && toPort is not null;
         if (!chainPresent)
         {

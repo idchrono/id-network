@@ -12,15 +12,19 @@ public class DnsRedirectProbeTests
 {
     private const string ChainOk =
         """
-        -A IDNETDNS -m mark --mark 0x49444e4/0xffffffff -j RETURN
+        -A IDNETDNS -m mark --mark 0x4944/0xffffffff -j RETURN
         -A IDNETDNS -d 100.64.0.0/10 -j RETURN
         -A IDNETDNS -p udp -m udp --dport 53 -j REDIRECT --to-ports 15353
         -A IDNETDNS -p tcp -m tcp --dport 53 -j REDIRECT --to-ports 15353
         """;
 
+    // Verbatim `iptables -t nat -S` output (iptables 1.8.11 nf_tables) of what DnsRedirect.Install writes — the jump is
+    // match-scoped and saved with its explicit -m module (#175: the probe used to ask for a bare "-A OUTPUT -j IDNETDNS"
+    // the installer never creates, so a healthy redirect read as "OUTPUT jump MISSING" on every real host).
     private const string OutputJump = """
         -P OUTPUT ACCEPT
-        -A OUTPUT -j IDNETDNS
+        -A OUTPUT -p udp -m udp --dport 53 -j IDNETDNS
+        -A OUTPUT -p tcp -m tcp --dport 53 -j IDNETDNS
         """;
 
     private const string GuardWithLoopbackAllow = """
@@ -42,6 +46,25 @@ public class DnsRedirectProbeTests
         Assert.True(points);
         Assert.Equal(15353, toPort);
         Assert.True(allows); // the #147 twin is in place
+    }
+
+    [Fact] // #175, the evidence shape: the REAL save-dialect jump (per-protocol, -m-inserted) must read as healthy —
+    // the field runs showed "REDIRECT → :15353, OUTPUT jump MISSING" forever while DNS actually worked
+    public void Linux_Real_Save_Dialect_Jump_Reports_Ok()
+    {
+        var (present, points, toPort, _, detail) = LinuxProbe.AssessDnsRedirect(ChainOk, OutputJump, null, resolverPort: 15353);
+        Assert.True(present);
+        Assert.True(points, detail);
+        Assert.Equal(15353, toPort);
+        Assert.Contains("OUTPUT jump ok", detail);
+    }
+
+    [Fact] // the leniency by design: a bare jump an older installer left routes :53 into the chain too (it filters by
+    // dport itself) — the probe asks "does OUTPUT send its DNS into the chain", not "in exactly which spelling"
+    public void Linux_Bare_Jump_Still_Counts()
+    {
+        var bare = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETDNS";
+        Assert.True(LinuxProbe.AssessDnsRedirect(ChainOk, bare, null, 15353).PointsAtResolver);
     }
 
     [Fact]
