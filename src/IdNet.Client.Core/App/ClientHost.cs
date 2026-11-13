@@ -189,6 +189,15 @@ public static class ClientHost
             catch (Exception e) { AppLog.Error($"deep link: import failed: {e.Message}"); }
         });
 
+        // Plan leak-guard-yields-this-device (#172): the OS egress block survives process death (on Windows even the
+        // reboot), and before this change only the --config drain below touched it — an interactive start whose
+        // unmatched-traffic target is "this device" could therefore hold a dead predecessor's block forever. Drain the
+        // guard leftovers HERE — unconditionally at every start but TARGET-GATED: with "this device" any standing block
+        // is debris by definition and goes; with a tunnel intent standing NOTHING is touched (the #148 posture — the
+        // block is that desire's own, only Disconnect / cleanup-routing may lift it). Best-effort, never throws, runs
+        // before the service connect below and before the desire restore can dial.
+        app.ReconcileLeakGuardForLocalTarget();
+
         // ---- service mode: --config FILE|URL — import + connect immediately --------------------
         // A URL (plan join-links) is the server's one-time join link — the config is fetched over HTTP (the server
         // burns the link on this fetch); a FILE path keeps the offline / old-server fallback.

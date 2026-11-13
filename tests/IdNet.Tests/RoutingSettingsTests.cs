@@ -1826,6 +1826,65 @@ public class RoutingSettingsTests
         finally { File.Delete(path); }
     }
 
+    [Fact]
+    public void Changed_Fires_On_The_Save_Thread_With_The_Applied_State()
+    {
+        var path = TempPath();
+        try
+        {
+            using var r = new RoutingSettings(path);
+            var fired = 0;
+            string? seenDuringEvent = "<unset>";
+            r.Changed += () => { Interlocked.Increment(ref fired); seenDuringEvent = r.DefaultExitNodeId; }; // reading the store from the handler must not deadlock
+
+            Assert.Null(r.SetDefaultExitNode("gw-1"));
+            Assert.True(Volatile.Read(ref fired) >= 1, "an in-process save must raise Changed");
+            Assert.Equal("gw-1", seenDuringEvent); // the handler sees the just-applied default
+
+            Assert.Null(r.SetDefaultExitNode(null));
+            Assert.True(Volatile.Read(ref fired) >= 2, "every persisting setter funnels the event through the save choke point");
+            Assert.Null(seenDuringEvent); // the next event saw the cleared default
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Changed_Fires_On_External_Reload_But_Not_At_Construction()
+    {
+        var path = TempPath();
+        try
+        {
+            File.WriteAllText(path, """{"LocalSubnets":["192.168.1.0/24"],"ExitNodes":{"Default":"gw-1"}}""");
+            var seen = 0;
+            var r = new RoutingSettings(path);
+            r.Changed += () => Interlocked.Increment(ref seen);
+            Assert.Equal(0, seen); // the constructor's initial load never fires
+
+            await HandEditAsync(path, """{"LocalSubnets":["192.168.1.0/24"],"ExitNodes":{"Default":"gw-9"}}""", () => r.DefaultExitNodeId == "gw-9");
+            var deadline = DateTime.UtcNow.AddSeconds(2); // the reload's event rides the same debounced thread — wait it out, no sleeps
+            while (Volatile.Read(ref seen) == 0 && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50);
+            }
+
+            Assert.True(seen >= 1, "a successful hot reload raises Changed");
+
+            // A corrupt rewrite keeps the last-good state AND raises nothing (the early return fires no event).
+            var before = seen;
+            File.WriteAllText(path, "{ not json at all");
+            await Task.Delay(700); // watcher debounce is 150 ms — this wait PINS the absence of an event, nothing else races it
+            Assert.Equal("gw-9", r.DefaultExitNodeId);
+            Assert.Equal(before, Volatile.Read(ref seen));
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
     private static async Task HandEditAsync(string path, string json, Func<bool> reloaded)
     {
         File.WriteAllText(path + ".tmp", json);

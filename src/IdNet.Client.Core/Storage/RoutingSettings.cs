@@ -61,6 +61,18 @@ public sealed class RoutingSettings : IDisposable
     /// into rule-applying sessions only.</summary>
     public InternetFilterPolicy FilterPolicy { get; } = new();
 
+    /// <summary>Fires after a settled settings change (plan leak-guard-yields-this-device #172): synchronously at an
+    /// in-process save (the <see cref="PersistLocked"/> choke point — memory is authoritative, so a failed disk write
+    /// does not suppress it) and after a <em>successful</em> hot reload of an external edit (a corrupt/partial read
+    /// that keeps the last-good state fires nothing; the constructor's initial load never fires). An in-process save
+    /// normally produces a second event a watcher-debounce later, when our own atomic write is read back — there is no
+    /// self-suppression, so subscribers must be idempotent. Subscribers run on the mutating thread, under the settings
+    /// gate where the mutation held it — the same convention as <see cref="ExitRoutingPolicy.Changed"/> — so reading
+    /// <see cref="DefaultExitNodeId"/> and friends from a handler sees the just-applied state. A throwing subscriber
+    /// propagates (policy-event convention); handlers must be quick and never write routing.json back (that would
+    /// loop).</summary>
+    public event Action? Changed;
+
     public RoutingSettings(string? path = null)
     {
         _path = path ?? DefaultPath;
@@ -714,6 +726,10 @@ public sealed class RoutingSettings : IDisposable
             _internetFilter = fresh.Value.InternetFilter;         // plan internet-filter #161: a hand edit / CLI write that drops the InternetFilter key turns the filter off — the swap just below applies it live
             ApplyPolicyLocked();
             ApplyFilterLocked();
+
+            // Plan leak-guard-yields-this-device #172: an external edit that actually replaced the last-good state is a
+            // settled change too — one Changed per settled reload (the early return above on a failed read fires nothing).
+            Changed?.Invoke();
         }
     }
 
@@ -910,6 +926,11 @@ public sealed class RoutingSettings : IDisposable
             WriteFile(_path, shape);
         }
         catch (Exception) { /* disk problem — memory stays authoritative; the next save retries */ }
+
+        // Plan leak-guard-yields-this-device #172: the one event choke point for in-process changes — every persisting
+        // setter funnels here, fired after the state settled regardless of whether the disk write succeeded
+        // (memory is authoritative; a subscriber reacts to the intent, not to the disk).
+        Changed?.Invoke();
     }
 
     // An empty off-list or app list serializes as NO key (WhenWritingNull on the property takes an actual null) — a file without them stays minimal.

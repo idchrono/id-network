@@ -874,4 +874,4 @@ More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunn
 
 # Leak guard
 
-Full tunnel's premise — internet rides the tunnel — is what the **leak guard** enforces in the OS firewall (plan [#123](https://github.com/idchrono/id-network/issues/123)): a full-tunnel connect arms it, the "this device" target never does (its internet is not the tunnel's job to carry), and a live switch of the target off the tunnel path lifts a standing block (see [leak guard](leak-guard.md)).
+Full tunnel's premise — internet rides the tunnel — is what the **leak guard** enforces in the OS firewall (plan [#123](https://github.com/idchrono/id-network/issues/123)): a full-tunnel connect arms it, the "this device" target never does (its internet is not the tunnel's job to carry) — and since [#172](https://github.com/idchrono/id-network/issues/172) the guard YIELDS to it actively: a press under that target, an idle target switch (the `RoutingSettings.Changed` event, no session needed) and a start with it as default each lift any standing block (see [leak guard](leak-guard.md)).

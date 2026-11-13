@@ -194,6 +194,7 @@ public sealed class DesktopApp
         Engine.ConnectFailed += OnDesiredConnectFailure;   // typed outcome of any failed async connect attempt — supervisor's own, a user's or an in-session reconnect pump's (the latter only matters at budget exhaustion)
         Engine.StateChanged += () => DesiredWakeUp();      // the other half of that wake-up pair: state settling at Idle after a failure — and every auto-reconnect loop end fires one too
         Engine.StateChanged += ReevaluateLeakGuard;        // plan leak-guard-desktop: a settled session REFRESHES the guard (the live TUN interface + DoH pins materialize at Connected), and a live gateway/mode switch that moves the effective target off the tunnel path removes it (the engine fires this event when such a change settles)
+        Routing.Changed += ReevaluateLeakGuard;            // plan leak-guard-yields-this-device #172: the exit target can also move with NO session to fire an engine event (the idle picker persists routing.json) — every settled routing change re-checks the guard; the removal is latched-idempotent, the install half only rides the session edge
         _ = Task.Run(() => RunDesiredSupervisorAsync(_desiredCts.Token));       // long-lived with this app; cancelled silently in Dispose, race-free against Engine.Shutdown (ClientHost tears the engine down first)
     }
 
@@ -619,6 +620,7 @@ public sealed class DesktopApp
     private GuardPolicy? _guardPolicy; // the exact policy last handed to Install — the doctor's "stale?" question compares kernel reality against THIS
     private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
     private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
+    private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false after a lift was attempted). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
 
     /// <summary>Does a connect starting NOW need the guard: this platform implements the seam and the effective
     /// unmatched-traffic target is the tunnel — the "this device" target never guards (its internet is not the
@@ -633,10 +635,53 @@ public sealed class DesktopApp
         return Routing.DefaultExitNodeId != Gateway.Local;
     }
 
+    /// <summary>Plan leak-guard-yields-this-device #172: the ONE lift decision — the effective target is off the tunnel
+    /// path, so any standing block must go. Best-effort and latched: nothing happens once a lift has already been
+    /// attempted since the last Install (the seam contract makes Remove converge a quiet state, but the latch keeps
+    /// per-event noise at zero). Resets the lifecycle fields either way. Never throws (runs on platform-event and
+    /// routing-event paths).</summary>
+    private void LiftLeakGuardBlock(string restoredLine)
+    {
+        _guardProfile = null;
+        _guardPolicy = null;
+        _guardArmed = false;
+        var guard = Guard;
+        if (guard is null || !_guardBlockMayStand)
+        {
+            return;
+        }
+
+        _guardBlockMayStand = false;
+        try
+        {
+            guard.Remove();
+            AppLog.Info($"leak guard: {restoredLine} — block lifted, internet restored");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Warn($"leak guard: removal reported: {ex.Message} — cleanup-routing drains anything left");
+        }
+    }
+
     /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
     /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
     /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
     public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy);
+
+    /// <summary>Plan leak-guard-yields-this-device #172: the client-start entry — the OS block survives process death
+    /// (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148). When
+    /// the effective unmatched-traffic target is "this device", any block standing at start is debris by definition and
+    /// gets drained before anything else runs; with a tunnel intent standing NOTHING is touched — the block is the
+    /// desire's own, and only Disconnect / cleanup-routing may lift it. Never throws.</summary>
+    public void ReconcileLeakGuardForLocalTarget()
+    {
+        if (Guard is null || LeakGuardQualifies())
+        {
+            return; // no seam, or the tunnel intent stands — the block (if any) is wanted
+        }
+
+        LiftLeakGuardBlock("start with the 'this device' target found a standing block");
+    }
 
     /// <summary>Arm the block at the Connect press, before the dial (the decision record: NOT first-Connected — between
     /// the press and the first packet there is already no honest route to keep open). Best-effort: a throw is logged as
@@ -646,8 +691,17 @@ public sealed class DesktopApp
         _guardProfile = null;
         _guardArmed = false;
         var guard = Guard;
-        if (guard is null || !LeakGuardQualifies())
+        if (guard is null)
         {
+            return;
+        }
+
+        if (!LeakGuardQualifies())
+        {
+            // Plan leak-guard-yields-this-device #172: the press CONVERGES, it does not merely skip — a block armed under
+            // an earlier tunnel-target desire (or left by a dead predecessor) is debris the moment the intent says
+            // "this device", and every desired-state retry funnels here, so the orphaned-flag window is closed.
+            LiftLeakGuardBlock("the target is 'this device' while a block stood");
             return;
         }
 
@@ -657,6 +711,7 @@ public sealed class DesktopApp
             _guardPolicy = BuildGuardPolicy(p, tunnelInterface: null, liveDoh: null);
             guard.Install(_guardPolicy);
             _guardArmed = true;
+            _guardBlockMayStand = true;
             AppLog.Info("leak guard armed: internet blocked, LAN stays reachable — until Disconnect (the tunnel is the exception)");
         }
         catch (Exception ex)
@@ -677,6 +732,7 @@ public sealed class DesktopApp
         try
         {
             Guard?.Remove();
+            _guardBlockMayStand = false; // an explicit Disconnect ALWAYS attempts the removal (pre-#172 semantics kept — the user's own "restore my internet" intent) and the seam is converged after it
         }
         catch (Exception ex)
         {
@@ -684,10 +740,12 @@ public sealed class DesktopApp
         }
     }
 
-    /// <summary>The <see cref="Engine.StateChanged"/> half (plan leak-guard-desktop): the edge INTO a Connected session
-    /// re-converges the guard with the now-known TUN interface and live DoH pins; a target/mode switch that moves the
-    /// effective path off the tunnel removes the block while it stands. A session LEAVING Connected never removes it —
-    /// the whole point is surviving the drop. Never throws: it runs on engine event paths.</summary>
+    /// <summary>The <see cref="Engine.StateChanged"/> half (plan leak-guard-desktop) AND the <see cref="RoutingSettings.Changed"/>
+    /// half (plan leak-guard-yields-this-device #172): the edge INTO a Connected session re-converges the guard with the
+    /// now-known TUN interface and live DoH pins; any settle that finds the effective target off the tunnel path lifts a
+    /// standing block — armed by this process or orphaned before it — without needing a session event, so flipping the
+    /// exit target to "this device" while idle restores the internet at once. A session LEAVING Connected never removes
+    /// it — the whole point is surviving the drop. Never throws: it runs on engine and routing event paths.</summary>
     internal void ReevaluateLeakGuard() // internal: the state events that drive it are exercised end-to-end by the lifecycle tests' fakes, which can also drive this seam directly
     {
         var guard = Guard;
@@ -701,13 +759,12 @@ public sealed class DesktopApp
         _guardLive = live;
         try
         {
-            if (_guardArmed && !LeakGuardQualifies())
+            if (!LeakGuardQualifies())
             {
-                guard.Remove(); // the target moved off the tunnel path while the block stood — internet restored (the live SelectGateway("local") switch)
-                _guardArmed = false;
-                _guardProfile = null;
-                _guardPolicy = null;
-                AppLog.Info("leak guard: the effective target is off the tunnel path now — block lifted, internet restored");
+                // the target moved (or was found) off the tunnel path — lift whatever may stand, latched so the repeated
+                // routing events one save produces cost at most one Remove (the live SelectGateway("local") switch and
+                // the idle picker persist both land here)
+                LiftLeakGuardBlock("the effective target is off the tunnel path now");
                 return;
             }
 
@@ -718,6 +775,7 @@ public sealed class DesktopApp
                 _guardPolicy = BuildGuardPolicy(p, Engine.TunInterfaceName, Engine.DohProviderAddresses);
                 guard.Install(_guardPolicy); // idempotent converge
                 _guardArmed = true;
+                _guardBlockMayStand = true;
             }
         }
         catch (Exception ex)

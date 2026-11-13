@@ -33,10 +33,15 @@ public sealed class LeakGuardLifecycleTests
         public readonly DesktopApp App;
         public readonly GuardPlatform Platform;
 
-        public Fixture()
+        public Fixture(string? defaultExitBeforeStart = null)
         {
             Dir = Directory.CreateTempSubdirectory("idnet-leak-guard-").FullName;
             Platform = new GuardPlatform();
+            if (defaultExitBeforeStart is not null)
+            {
+                File.WriteAllText(Path.Combine(Dir, "routing.json"), "{\"ExitNodes\":{\"Default\":\"" + defaultExitBeforeStart + "\"}}"); // the target stands at start: no changed event ever fires (the #172 press-reconcile pin)
+            }
+
             App = new DesktopApp(Path.Combine(Dir, "profiles.json"), Path.Combine(Dir, "stats.json"),
                 Path.Combine(Dir, "rules.json"), Path.Combine(Dir, "port-forwards.json"), Path.Combine(Dir, "routing.json"), Platform,
                 Path.Combine(Dir, "update-settings.json"), Path.Combine(Dir, "connection-state.json"),
@@ -259,5 +264,74 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p)); // …the next press arms again (AC: back under a dial re-arms)
         Assert.Equal(2, fx.Platform.Installs);
         await Task.CompletedTask;
+    }
+
+    // ---- plan leak-guard-yields-this-device #172: convergence on the "this device" intent -------------------------
+
+    [Fact]
+    public void Idle_Target_Switch_To_This_Device_Lifts_The_Block_At_Once()
+    {
+        // Spec AC1/AC2 (idle picker persist, no session, no engine event, no manual re-evaluation): the
+        // RoutingSettings.Changed subscription lifts the standing block within the save itself.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+        Assert.True(fx.LeakGuardFlag());
+
+        Assert.Null(fx.App.Routing.SetDefaultExitNode(Gateway.Local)); // the picker's persist half, nothing else
+        Assert.Equal(1, fx.Platform.Removes);                          // …lifted by the changed event itself…
+        Assert.False(fx.LeakGuardFlag());                              // …and /api/state tells the truth
+    }
+
+    [Fact]
+    public async Task Press_With_Local_Target_Lifts_Standing_Debris_Once_And_Keeps_Quiet()
+    {
+        // Spec AC3 (the orphaned-flag hole): a block armed by a predecessor meets the first "this device" press —
+        // the press now CONVERGES: one best-effort Remove, zero installs; further presses/retries stay silent.
+        using var fx = new Fixture(defaultExitBeforeStart: Gateway.Local); // the target stood "this device" from the start — no changed event ever fires
+        var p = fx.AddDeadProfile("local", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(0, fx.Platform.Installs);
+        Assert.Equal(1, fx.Platform.Removes);  // the process-start debris posture: the FIRST reconcile removes…
+        Assert.False(fx.LeakGuardFlag());      // …and the flag was honest the whole time
+
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles before the retry half is observed
+        Assert.Null(fx.App.RequestConnect(p)); // a supervisor retry / repeated press: nothing may stand → no Remove, no Install
+        Assert.Equal(1, fx.Platform.Removes);
+        Assert.Equal(0, fx.Platform.Installs);
+    }
+
+    [Fact]
+    public async Task External_Routing_Edit_To_This_Device_Lifts_The_Block_Back()
+    {
+        // Spec AC: the hot-reload watcher path (a CLI write / hand edit of routing.json) lifts the standing block too —
+        // same event contract, no process involvement beyond the watcher.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(1, fx.Platform.Installs);
+
+        var path = Path.Combine(fx.Dir, "routing.json");
+        File.WriteAllText(path + ".tmp", "{\"ExitNodes\":{\"Default\":\"local\"}}");
+        File.Move(path + ".tmp", path, overwrite: true); // atomic rewrite like any editor / the CLI
+
+        await ControlClient.WaitUntilAsync(() => fx.Platform.Removes >= 1, CancellationToken.None, 10_000); // watcher debounce is 150 ms — the wait is conditional, no sleeps
+        Assert.Equal(1, fx.Platform.Removes);            // exactly one Remove for the reload (+ its follow-on event — the latch keeps the rest silent)
+        Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public async Task Tunnel_Target_Repeated_Presses_Never_Remove()
+    {
+        // Spec AC5: the tunnel-intent posture is untouched — presses and retries under a tunnel target arm, never lift.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p));
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settles (a state event mid-test would blur the counts otherwise)
+        Assert.Null(fx.App.RequestConnect(p));
+        Assert.Equal(2, fx.Platform.Installs);
+        Assert.Equal(0, fx.Platform.Removes);
     }
 }

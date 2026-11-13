@@ -4,8 +4,11 @@ title: Local exit node (direct-internet gateway)
 description: '"local" as a first-class exit-node choice — per-destination kernel routing sends matching domains out this machine''s own internet instead of the mesh, driven by DNS observation.'
 tags: [client, tunnel, routing, gateway]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:32:00+05:00 }
+generated: { by: agent/172-qwen3.8-flash-next, at: 2026-11-13T18:42:00+05:00 }
 sources:
+  - id: issue-172
+    resource: https://github.com/idchrono/id-network/issues/172
+    title: 'Leak guard must yield to exit-node "this device" — the local target actively restores plain internet'
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
@@ -84,4 +87,5 @@ The router's second job ([LAN access through an exit node](lan-subnet-access.md)
 - Only a **Full tunnel** session (not exit-node, platform with per-destination routing) creates the router. An exit-node session runs the plain full-tunnel base and the stored default and rules are ignored there.
 - Built on [exit-node domain routing](exit-node-domain-routing.md): same observation map (its `Changed` event + `LiveIps()` drive this), same policy object (`FirstRuleMatch` is the intent decision that never appends the default — a rule opinion must be told apart from the fallback).
 - [routing.json](routing-settings.md) stores it unchanged: `"local"` is just another non-empty gateway string (validation stays shape-only, as before); no new keys.
+- The [leak guard](leak-guard.md) YIELDS to this target (#172): "this device" promises plain internet, so a connect press under it, an idle exit-target switch onto it (the picker persist → `RoutingSettings.Changed`), and a client start whose default is it each LIFT an OS block an earlier tunnel-target desire left standing — the guard never merely "skips arming" against this choice; it restores.
 - No protocol/server changes. Android cannot route per destination: VpnService bakes routes at `Establish()`, so its rule controls are disabled and "this device" works only as the per-app tunnel described above.
