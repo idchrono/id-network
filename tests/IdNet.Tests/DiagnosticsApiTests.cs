@@ -196,12 +196,39 @@ public class DiagnosticsApiTests
     }
 
     [Fact]
+    public async Task Report_Downloads_As_Markdown_Attachment_And_Rejects_Unauthorized()
+    {
+        // plan #171: the one-file AI-ready report route — same auth wall as every diag route, an honest Markdown
+        // attachment even on a never-doctored idle app.
+        using var fx = new Fixture();
+        using var unauth = new HttpClient { BaseAddress = new Uri(fx.Web.BaseUrl) };
+        using var anon = await unauth.GetAsync("/api/diag/report");
+        Assert.Equal(HttpStatusCode.Unauthorized, anon.StatusCode);
+
+        using var res = await fx.SendAsync(HttpMethod.Get, "/api/diag/report");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal("text/markdown; charset=utf-8", res.Content.Headers.ContentType!.ToString());
+        var disposition = res.Content.Headers.ContentDisposition!.ToString();
+        Assert.StartsWith("attachment", disposition, StringComparison.Ordinal);
+        Assert.Contains("filename=\"idnet-diag-", disposition, StringComparison.Ordinal);
+        Assert.EndsWith(".md\"", disposition, StringComparison.Ordinal);
+        var body = await res.Content.ReadAsStringAsync();
+        Assert.StartsWith("# idnet diagnostic report", body, StringComparison.Ordinal);
+        Assert.Contains("## state", body, StringComparison.Ordinal);
+        Assert.Contains("## dns", body, StringComparison.Ordinal);
+        Assert.Contains("## doctor", body, StringComparison.Ordinal);
+        Assert.Contains("no run yet", body, StringComparison.Ordinal); // the idle app has never run the suite — honest, not broken
+        Assert.Contains("not probeable", body, StringComparison.Ordinal); // the test platform implements no diagnostics seam
+    }
+
+    [Fact]
     public void Registry_Appends_The_Diagnostics_Area_At_The_End_Of_All()
     {
         var paths = ClientApiRegistry.All.Select(r => $"{r.Method} {r.Path}").ToList();
         var area = ClientApiRegistry.Diagnostics.Select(r => $"{r.Method} {r.Path}");
         Assert.Equal(area, paths.TakeLast(ClientApiRegistry.Diagnostics.Count)); // historical order intact; diag APPENDS at the end
         Assert.DoesNotContain(paths.Take(paths.Count - ClientApiRegistry.Diagnostics.Count), p => p.Contains("/api/diag", StringComparison.Ordinal));
+        Assert.Contains("GET /api/diag/report", ClientApiRegistry.Diagnostics.Select(r => $"{r.Method} {r.Path}")); // plan #171 route rides the area it belongs to
     }
 
     private static async Task<Stream> ContentAsync(Fixture fx, HttpMethod method, string path)

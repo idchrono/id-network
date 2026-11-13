@@ -109,7 +109,7 @@ public class CliHelpTests : IDisposable
         var (output, error, code) = await RunCliAsync(() => DiagCommand.RunAsync(["doctor", flag, "--web-port", closed.ToString()], Binary));
 
         Assert.Equal(0, code);
-        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json]", output);
+        Assert.Contains($"usage: {Binary} doctor [--web-port N] [--web-token T | $IDNET_WEB_TOKEN] [--json | report [file]]", output); // plan #171: the verb grew its download sibling
         Assert.Contains("checklist", output); // says what the command does
         Assert.Equal("", error);
     }

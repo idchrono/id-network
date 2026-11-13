@@ -523,7 +523,13 @@ public sealed class Engine
         // Internet filter (plan internet-filter #161): why this session's filter DOMAIN rules cannot match (their names
         // are not observed) — null whenever the domain list is empty, wants nothing, or observation runs. The CIDR side
         // keeps enforcing while it is set; it rides the same 1 Hz frame.
-        string? FilterInertReason = null);
+        string? FilterInertReason = null,
+        // Plan #171: receive-loop faults the resolver swallowed (non-zero alongside a live session = the loop kept
+        // listening through socket errors it used to die on) — the diagnostic report's first tell for a dead resolver.
+        long? ReceiveErrors = null,
+        // Plan #171: the address the resolver is REALLY bound to (Windows' bind-selector can pick a 127.0.0.5x marker
+        // alias instead of .1) — the system-dns-path doctor check compares the platform's redirection against exactly this.
+        string? BindAddress = null);
 
     /// <summary>The live DNS-observation status (null when idle or the resolver is not running) — feeds the 1 Hz stats
     /// frame so the UI can show "is it actually observing?" without a dedicated endpoint.</summary>
@@ -565,7 +571,9 @@ public sealed class Engine
                 CacheHits: s.Forwarder?.CacheHits, StaleHits: s.Forwarder?.StaleHits,
                 // plan dns-doh-failover-cache: cache + per-provider counters ride the same 1 Hz frame — no new endpoint
                 ProviderForwards: s.Forwarder?.ProviderForwards.Select(pf => pf.Forwards).ToList(),
-                FilterInertReason: s.FilterInertReason); // plan internet-filter #161
+                FilterInertReason: s.FilterInertReason, // plan internet-filter #161
+                ReceiveErrors: c.ReceiveErrors,
+                BindAddress: (s.DnsBindAddress ?? System.Net.IPAddress.Loopback).ToString()); // plan #171 — what the redirection must point at
         }
     }
 

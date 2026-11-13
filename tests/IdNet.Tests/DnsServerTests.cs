@@ -117,7 +117,7 @@ public class DnsServerTests
         var (reg, dns) = StartFixture();
         await using var _dns = dns;
 
-        Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L), dns.Counters); // the cache counters ride along (plan dns-doh-failover-cache)
+        Assert.Equal((0L, 0L, 0L, 0L, 0L, 0L, 0L), dns.Counters); // the cache counters ride along (plan dns-doh-failover-cache); the seventh is plan #171's receive-error tally
         Query(dns, "alice.work.idnet"); // zone hit
         Query(dns, "ghost.work.idnet"); // zone NXDOMAIN — still an ANSWERED LOCAL (the operator wants the zone usage)
         Query(dns, "example.com");      // no DoH client -> REFUSED: a policy answer, NOT a failure
@@ -126,6 +126,54 @@ public class DnsServerTests
         Assert.Equal(2, c.AnsweredLocal);
         Assert.Equal(0, c.Forwarded);
         Assert.Equal(0, c.Failed);
+    }
+
+    [Fact]
+    public async Task Receive_Fault_Is_Swallowed_And_The_Loop_Keeps_Answering()
+    {
+        // Plan #171: an unexpected receive fault — canonically the Windows SocketException 10054 raised on a socket
+        // after an ICMP port-unreachable answered a vanished client port — used to escape the loop into the
+        // unobserved Task.Run: the socket kept its bind and nothing ever answered again, silently, until a restart.
+        var reg = new InMemoryNetworkRegistry();
+        reg.UpsertDevice(new DeviceStatus("aa11", "alice", "100.64.0.10", true, DateTime.UtcNow));
+        var diag = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var dns = new DnsServer(reg, 0, diag: diag.Enqueue);
+        dns.ReceiveSeam = _ =>
+        {
+            dns.ReceiveSeam = null; // the loop re-reads the seam every iteration — later iterations hit the real socket
+            throw new System.Net.Sockets.SocketException(10054); // "existing connection was forcibly closed" — the Windows raise
+        };
+        dns.Start();
+        await using var _dns = dns;
+
+        await Task.Delay(50); // let the loop fault and fall back to the real socket
+        Assert.Equal(DnsWire.RcodeNoError, Query(dns, "alice.work.idnet").Rcode); // alive — the pre-#171 build went permanently silent here
+
+        Assert.Equal(1, dns.Counters.ReceiveErrors);
+        Assert.Contains(diag, line => line.Contains("resolver receive error", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Bound_Socket_Reaches_The_Tuning_Seam_In_Both_Construction_Shapes()
+    {
+        // Plan #171: the Windows bind turns SIO_UDP_CONNRESET off on the listening socket (SIO_UDP_CONNRESET semantics
+        // mean nothing off-Windows; the seam pins that BOTH construction shapes hand the bound socket over, and the
+        // guarded IOControl keeps the ctor total — a tuning failure must never fail the bind).
+        var reg = new InMemoryNetworkRegistry();
+        var plain = new List<System.Net.Sockets.Socket>();
+        var dns1 = new DnsServer(reg, 0, socketTuner: plain.Add);
+        await using var _d1 = dns1;
+        var reuse = new List<System.Net.Sockets.Socket>();
+        var dns2 = new DnsServer(reg, 0, reuseAddress: true, socketTuner: reuse.Add);
+        await using var _d2 = dns2;
+
+        foreach (var seen in new[] { plain, reuse })
+        {
+            var socket = Assert.Single(seen);
+            Assert.NotNull(socket.LocalEndPoint);
+            Assert.True(((IPEndPoint)socket.LocalEndPoint!).Port > 0); // bound — port 0 resolved to an ephemeral one
+            Assert.True(socket.LocalEndPoint.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+        }
     }
 
     [Theory]

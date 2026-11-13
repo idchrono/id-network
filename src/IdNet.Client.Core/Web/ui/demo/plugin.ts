@@ -363,6 +363,60 @@ export default function demoPlugin(): Plugin {
       return;
     }
 
+    // GET /api/diag/report (plan #171) — a Markdown ATTACHMENT, not JSON: its own branch, mirroring the real route's
+    // content-type/disposition so the download button behaves identically in the demo.
+    if (url.pathname === "/api/diag/report" && (req.method ?? "GET") === "GET") {
+      const iso = (d: Date) => d.toISOString().replace(/\.\d+Z$/, "Z");
+      const now = new Date();
+      const md = [
+        "# idnet diagnostic report",
+        "",
+        `stamp: ${iso(now)}`,
+        "version: 2026.11.13.demo (demo fixture)",
+        "os: Linux 6.12 demo",
+        "profile: demo",
+        "server: demo.mesh.local",
+        "",
+        "## state",
+        "",
+        "state: connected",
+        "status: connected — 2 peers",
+        "overlayIp: 100.64.0.9",
+        "leakGuard: armed",
+        "",
+        "## dns",
+        "",
+        "configured: dns-forwarding",
+        "effective: dns-forwarding",
+        "bindAddress: 127.0.0.1",
+        "receiveErrors: 0",
+        "lastForwarderError: (none recorded)",
+        "",
+        "## doctor",
+        "",
+        "run started " + iso(new Date(now.getTime() - 5 * 60_000)) + " in 812 ms",
+        "",
+        "- mesh-dns · pass · 'demo.demo.idnet' -> 100.64.0.9 (resolver 127.0.0.1:15353)",
+        "- system-dns-path · pass · resolver answered NXDOMAIN at 127.0.0.1:15353; REDIRECT → :15353, OUTPUT jump ok, guard-allow ok",
+        "",
+        "## platform",
+        "",
+        "redirect: REDIRECT → :15353, OUTPUT jump ok, guard-allow ok",
+        "guard: 5 rules, deny in force, allow-list matches",
+        "",
+        "## logs",
+        "",
+        "[2026-11-13T10:00:00.000Z] [warn] demo: peer camera-back flapping (warn)",
+        "",
+      ].join("\n");
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "text/markdown; charset=utf-8");
+      const fnameStamp = now.toISOString().replace(/[-:]/g, "").slice(0, 15) + "Z"; // yyyyMMddTHHmmssZ — the server route's shape
+      res.setHeader("Content-Disposition", `attachment; filename="idnet-diag-${fnameStamp}.md"`);
+      res.end(md);
+      return;
+    }
+
     void readBody(req).then((b) => send(res, route(s, req.method ?? "GET", url.pathname, url, b, broadcastState)));
   };
 
