@@ -458,6 +458,19 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         return new LeakGuardObserved(installed, allowListMatches, detail);
     }
 
+    /// <inheritdoc />
+    /// <remarks>Plan #171: the nat-table chain + jump and the guard's loopback ACCEPT twin are read with the same
+    /// read-only <see cref="TryCapture"/> plumbing and judged by the pure <see cref="LinuxProbe.AssessDnsRedirect"/> —
+    /// absent chain and unarmed guard are normal answers, not errors.</remarks>
+    public DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort)
+    {
+        var chain = TryCapture("iptables", "-t nat -S " + DnsRedirect.Chain);
+        var output = TryCapture("iptables", "-t nat -S OUTPUT") ?? "";
+        var guard = TryCapture("iptables", $"-S {LeakGuard.Chain}");
+        var (chainPresent, pointsAtResolver, toPort, guardAllows, detail) = LinuxProbe.AssessDnsRedirect(chain, output, guard, resolverPort);
+        return new DnsRedirectObserved(chainPresent, pointsAtResolver, toPort, guardAllows, detail);
+    }
+
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
     /// same failure shape, but capturing output instead of discarding it).</summary>
     private static string Capture(string fileName, string arguments)

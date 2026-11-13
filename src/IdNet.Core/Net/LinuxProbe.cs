@@ -283,4 +283,50 @@ public static class LinuxProbe
             ? (true, true, $"{lines.Count} rules, deny in force, allow-list matches")
             : (true, false, "missing: " + string.Join(", ", missing.Take(4)) + (missing.Count > 4 ? $" (+{missing.Count - 4} more)" : ""));
     }
+
+    /// <summary>DNS-redirection reality (plan #171, the doctor's <c>system-dns-path</c>): the pure reading of
+    /// <c>iptables -t nat -S {DnsRedirect.Chain}</c> (null = chain absent, the way <c>TryCapture</c> reports it),
+    /// <c>iptables -t nat -S OUTPUT</c> and <c>iptables -S {LeakGuard.Chain}</c> (null = guard not armed) against the
+    /// session's live resolver port. Present = the chain holds a REDIRECT and OUTPUT jumps to it;
+    /// points = that REDIRECT's <c>--to-ports</c> is the resolver's port (the Windows-style address has no meaning in
+    /// nat REDIRECT — every rewritten packet lands on loopback:port by construction); guard-allowed = an armed guard
+    /// carries the loopback-dst ACCEPT twin (its absence is exactly the pre-#147 shape: redirect installed, guard
+    /// silently DROPs the rewritten :53, DNS dies mid-session).</summary>
+    public static (bool ChainPresent, bool PointsAtResolver, int? ToPort, bool GuardAllowsRedirected, string Detail) AssessDnsRedirect(
+        string? chainDump, string outputRules, string? guardDump, int resolverPort)
+    {
+        var lines = (chainDump ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
+        var redirect = lines.FirstOrDefault(l => l.Contains("-j REDIRECT", StringComparison.Ordinal));
+        int? toPort = null;
+        if (redirect is not null)
+        {
+            var at = redirect.IndexOf("--to-ports ", StringComparison.Ordinal);
+            var digits = at >= 0 ? redirect[(at + "--to-ports ".Length)..].TakeWhile(char.IsAsciiDigit).ToArray() : [];
+            if (digits.Length > 0)
+            {
+                toPort = int.Parse(digits);
+            }
+        }
+
+        var jumpPresent = outputRules.Contains($"-A OUTPUT -j {DnsRedirect.Chain}", StringComparison.Ordinal);
+        var chainPresent = redirect is not null && toPort is not null;
+        if (!chainPresent)
+        {
+            return (false, false, null, GuardAllows(guardDump),
+                redirect is null ? $"no REDIRECT in chain '{DnsRedirect.Chain}'" : "REDIRECT rule carries no --to-ports");
+        }
+
+        // The guard answer only bites while the chain is actually live — an absent (or unarmed) guard allows.
+        var allows = GuardAllows(guardDump);
+        var points = toPort == resolverPort && jumpPresent;
+        var detail = $"REDIRECT → :{toPort}, OUTPUT jump {(jumpPresent ? "ok" : "MISSING")}, guard-allow {(allows ? "ok" : "MISSING (the #147 shape)")}";
+        return (true, points, toPort, allows, points ? detail : $"{detail} (resolver listens on :{resolverPort})");
+
+        static bool GuardAllows(string? guardDump)
+        {
+            var guardLines = (guardDump ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("-A ", StringComparison.Ordinal)).ToList();
+            return guardLines.Count == 0
+                || guardLines.Any(l => l.Contains("-d 127.0.0.0/8", StringComparison.Ordinal) && l.EndsWith("-j ACCEPT", StringComparison.Ordinal));
+        }
+    }
 }

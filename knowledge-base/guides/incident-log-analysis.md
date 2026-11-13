@@ -4,8 +4,12 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-11T11:45:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T18:40:00+05:00 }
 sources:
+  - id: issue-171-report
+    resource: https://github.com/idchrono/id-network/issues/171
+    title: 'The one-file diagnostic report replaces manual log archaeology for DNS incidents'
+
   - id: plan-unify-log-viewer
     resource: https://github.com/idchrono/id-network/issues/42
     title: Unify server & client web-UI log viewers into one shared console page
@@ -26,6 +30,8 @@ sources:
 # Incident log analysis (client ↔ server)
 
 Both web UIs show the same Logs page — a management strip above one shared search console ([logging](../features/observability/file-logging.md)) — so an incident is followed across devices by **time window**: an error or warning shows up in the client's Logs console → click it for its context → note its UTC time window → search that same window on the server admin UI's Logs page and read what happened there at the same moment. **Every timestamp used for cross-machine matching is UTC** — line format `[2026-10-19T12:33:05.123Z] [warn] message`, ISO-8601 with milliseconds, on both sides and in every wire shape (`tsUtc`). Logs are stored in **SQLite databases now**, not files — everything below reflects that (plan sqlite-storage-and-server-dashboard).
+
+For **DNS incidents** the manual walk has a one-shot shortcut since [#171](https://github.com/idchrono/id-network/issues/171): **Diagnostics → download report (.md)** — or `idnet doctor report [file]`, or `GET /api/diag/report` — saves state, the DNS counters incl. `receiveErrors`, the last doctor run, the platform DNS-redirect/leak-guard probe verdicts and the last 24 h of warn/error lines into one secret-free Markdown file, safe to hand to a colleague or an AI agent as-is. It usually replaces the log archaeology below entirely (see [diagnostics doctor](../features/observability/diagnostics-doctor.md)).
 
 ## Where the logs live (and how long they stay)
 

@@ -447,16 +447,27 @@ public sealed class DnsServer : IAsyncDisposable
     // policy answer, not a failure — only SERVFAIL counts toward Failed.
     private long _queries, _answeredLocal, _forwarded, _failed;
 
+    // Faults of the receive loop that are NOT cancellation/disposal (plan #171): canonically Windows raising
+    // SocketException 10054 on the socket after an ICMP port-unreachable answered a vanished client port. The loop
+    // survives them now — this counter makes surviving them visible (stats frame + diagnostic report).
+    private long _receiveErrors;
+
+    /// <summary>Test seam (plan #171): when set, each receive-loop iteration awaits this instead of the real
+    /// <see cref="UdpClient.ReceiveAsync"/> — a test throws once, nulls it out, and proves the loop kept listening.</summary>
+    internal Func<CancellationToken, Task<UdpReceiveResult>>? ReceiveSeam { get; set; }
+
     /// <summary>Actual bound port (the real value when constructed with port 0 — tests use that).</summary>
     public int Port { get; }
 
     /// <summary>Query counters since start: <see cref="Queries"/> = parsed queries received,
     /// <see cref="AnsweredLocal"/> = answered from the <c>*.idnet</c> zone (hits and NXDOMAIN alike),
     /// <see cref="Forwarded"/> = successfully forwarded to an upstream, <see cref="Failed"/> = answered SERVFAIL
-    /// (every forward attempt failed). Read any time; written from the resolver thread.</summary>
-    public (long Queries, long AnsweredLocal, long Forwarded, long Failed, long CacheHits, long StaleHits) Counters =>
+    /// (every forward attempt failed), <see cref="ReceiveErrors"/> = receive-loop faults the loop swallowed
+    /// (plan #171 — non-zero + a live session means the loop kept listening through them).
+    /// Read any time; written from the resolver thread.</summary>
+    public (long Queries, long AnsweredLocal, long Forwarded, long Failed, long CacheHits, long StaleHits, long ReceiveErrors) Counters =>
         (Interlocked.Read(ref _queries), Interlocked.Read(ref _answeredLocal), Interlocked.Read(ref _forwarded), Interlocked.Read(ref _failed),
-         _forwarder?.CacheHits ?? 0, _forwarder?.StaleHits ?? 0); // plan dns-doh-failover-cache: cache hits never reach Forwarded — they ride these
+         _forwarder?.CacheHits ?? 0, _forwarder?.StaleHits ?? 0, Interlocked.Read(ref _receiveErrors)); // plan dns-doh-failover-cache: cache hits never reach Forwarded — they ride these
 
     /// <param name="directory">Live name→IP source: the CoordinationServer itself (or InMemoryNetworkRegistry in tests).</param>
     /// <param name="port">UDP port to bind (0 = ephemeral). Port 53 needs root — a non-privileged serve picks a
@@ -475,9 +486,12 @@ public sealed class DnsServer : IAsyncDisposable
     /// Windows delivers each datagram to the most specific match, so our loopback bind wins. Must only be set when
     /// <see cref="WinResolverBind.Select"/> picked the reuse step: the option changes bind-conflict semantics, and
     /// every other caller keeps the default exclusive-of-conflicts shape.</param>
+    /// <param name="socketTuner">Test seam (plan #171): invoked with the bound listening socket in both construction
+    /// shapes, before the platform tuning — pins that every bind goes through it.</param>
     public DnsServer(IDeviceDirectory directory, int port = 53, Action<string>? diag = null,
         ForwardMode forwardMode = ForwardMode.Direct, DnsForwarder? forwarder = null, IPAddress? bind = null,
-        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false)
+        Action<string, IReadOnlyList<IPAddress>, int>? onForwardedAnswer = null, bool reuseAddress = false,
+        Action<Socket>? socketTuner = null)
     {
         _directory = directory ?? throw new ArgumentNullException(nameof(directory));
         _diag = diag;
@@ -505,7 +519,25 @@ public sealed class DnsServer : IAsyncDisposable
         }
 
         Port = ((IPEndPoint)_udp.Client.LocalEndPoint!)!.Port;
+
+        // Both branches converge here: hand the bound socket to the seam, then apply the platform tuning.
+        socketTuner?.Invoke(_udp.Client);
+        if (OperatingSystem.IsWindows())
+        {
+            // Plan #171 root cause: by default Windows delivers an ICMP port-unreachable (raised when our reply
+            // lands on an already-closed client port — routine once a forward is slower than the client's retry) as
+            // WSAECONNRESET on the socket's NEXT operation. SIO_UDP_CONNRESET off makes the socket ignore them
+            // instead — the loop's catch-all stays the safety net, not the mechanism. .NET exposes no enum member for
+            // the control code (the runtime never disables it itself), so it goes raw. Best effort: a tuning failure
+            // must never fail the bind.
+            try { _udp.Client.IOControl(SioUdpConnReset, new byte[] { 0 }, null); }
+            catch { /* the loop survives these faults since #171 anyway */ }
+        }
     }
+
+    /// <summary><c>SIO_UDP_CONNRESET</c> (0x98000018) — <see cref="IOControlCode"/> has no member for it; input
+    /// <c>0</c> disables the ConnectionReset surfacing of ICMP port-unreachables on Windows datagram sockets.</summary>
+    private const IOControlCode SioUdpConnReset = unchecked((IOControlCode)0x98000018);
 
     public void Start()
     {
@@ -557,12 +589,37 @@ public sealed class DnsServer : IAsyncDisposable
     private async Task ReceiveLoopAsync(CancellationToken ct)
     {
         var gate = new SemaphoreSlim(MaxInFlightQueries);
+        var consecutiveFaults = 0;
         while (!ct.IsCancellationRequested)
         {
             UdpReceiveResult r;
-            try { r = await _udp.ReceiveAsync(ct).ConfigureAwait(false); }
+            try
+            {
+                // The seam is re-read every iteration: a test arms it, throws once, clears it — the loop falls back
+                // to the real socket as if nothing had happened (plan #171).
+                var seam = ReceiveSeam;
+                r = seam is not null ? await seam(ct).ConfigureAwait(false) : await _udp.ReceiveAsync(ct).ConfigureAwait(false);
+                consecutiveFaults = 0;
+            }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
+            catch (Exception) when (ct.IsCancellationRequested) { break; } // shutdown surfacing as a socket error — not a fault
+            catch (Exception e)
+            {
+                // Plan #171: an unexpected receive fault (Windows 10054 on ICMP-rejected sockets is the canonical one)
+                // used to escape into the unobserved Task.Run and silently END the loop — the socket kept its bind,
+                // nothing ever answered again. Swallow loudly, keep listening; back off 50 ms while faults repeat so a
+                // fatally ill socket cannot hot-spin the core.
+                Interlocked.Increment(ref _receiveErrors);
+                consecutiveFaults++;
+                _diagThrottle.Log(_diag, "dns-receive", $"dns: resolver receive error: {e.Message} (loop continues, #{consecutiveFaults} in a row)");
+                if (consecutiveFaults > 1)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(50), ct).ConfigureAwait(false);
+                }
+
+                continue;
+            }
 
             bool admitted;
             try { admitted = await gate.WaitAsync(0, ct).ConfigureAwait(false); }

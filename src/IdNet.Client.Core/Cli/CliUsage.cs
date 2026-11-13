@@ -80,6 +80,12 @@ public static class CliUsage
             "failures; exit 0 = no failing check, 1 = any fail or unreachable;",
             "--json prints the raw report body",
         ]),
+        (false, "doctor report [file]",
+        [
+            "download the one-file AI-ready diagnostic report (Markdown: state, dns",
+            "counters incl. receiveErrors, last doctor run, platform probes, warn/error",
+            "log tail) to stdout or FILE — hand it to a human or an AI agent as-is",
+        ]),
         (false, "access-rules …", ["manage per-peer allow/block rules (~/.config/idnet/access-rules.json):"]),
         (true, "list", ["show the current rules"]),
         (true, "add <nodeId|*> allow|block [--ports 22,80-90]",

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using IdNet.Client;
@@ -269,6 +270,36 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
         var (installed, allowListMatches, detail) = WinProbe.ParseGuard(profile, rules, state, expected);
         return new LeakGuardObserved(installed, allowListMatches, detail);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Plan #171: the raw enumeration — same NIC walk as <c>WindowsSystemDns.Detect</c> but deliberately NOT
+    /// through its Filter, which drops loopback addresses and the override marker (127.0.0.5x) is loopback. An
+    /// enumeration failure (transient API hiccups happen on flaky NICs) answers null = unknown, not broken.</remarks>
+    public DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort)
+    {
+        List<(string Name, IReadOnlyList<string> Dns)> adapters;
+        try
+        {
+            adapters = [];
+            foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (nic.OperationalStatus != OperationalStatus.Up
+                    || nic.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                adapters.Add((nic.Name, nic.GetIPProperties().DnsAddresses.Select(a => a.ToString()).ToList()));
+            }
+        }
+        catch
+        {
+            return null;
+        }
+
+        var (chainPresent, pointsAtResolver, toPort, guardAllows, detail) = WinProbe.AssessDnsRedirect(adapters, resolverAddress);
+        return new DnsRedirectObserved(chainPresent, pointsAtResolver, toPort, guardAllows, detail);
     }
 
     /// <summary>One guard rule's verbose dump, null when netsh says it does not exist (or fails — same answer for the probe).</summary>

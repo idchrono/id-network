@@ -36,7 +36,7 @@ const SUB_TABS: { sub: DiagSub; label: string }[] = [
 ];
 
 export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
-  const { d, api, toast } = useClient();
+  const { d, api, getState, toast } = useClient();
   const diagSub = useStore((x) => x.diagSub); // App's hash effect mirrors it into "#/diagnostics/<sub>" — one source of truth
   const storeRunning = useStore((x) => x.diagRunning); // any SSE progress frame sets it — this tab started the run or not
   const live = useStore((x) => x.diagLive);
@@ -44,6 +44,7 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
   const [report, setReport] = useState<DiagRunReport | null>(null);
   const [loaded, setLoaded] = useState(false); // the first GET /api/diag/last answered (or failed) — before that show nothing but the button
   const [localRun, setLocalRun] = useState(false); // OUR POST /api/diag/run is in flight
+  const [downloadingFile, setDownloadingFile] = useState(false); // the GET /api/diag/report fetch is in flight (plan #171)
   const runIdRef = useRef<string | null>(null); // last rendered report's runId — a poll only accepts a DIFFERENT one
 
   const applyReport = useCallback((r: DiagRunReport) => {
@@ -100,6 +101,46 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     }
   }, [api, d, toast, applyReport]);
 
+  // Plan #171: THE download for the field — one GET pulls the server-rendered Markdown report (state, dns counters
+  // incl. receiveErrors, last doctor run, platform probes, warn/error log tail) as an attachment, ready to hand to a
+  // human or an AI agent with nothing else. Raw fetch like the Logs page strip: api() parses JSON, an attachment needs
+  // the Bearer header on a response the JSON wrapper would choke on. Filename comes from the server's
+  // content-disposition (the UTC stamp is the report's identity); bridge first, anchor for browsers — same shape as
+  // downloadReport below.
+  const downloadFileReport = useCallback(async () => {
+    setDownloadingFile(true);
+    try {
+      const token = getState().token;
+      const res = await fetch("/api/diag/report", { headers: token ? { Authorization: "Bearer " + token } : {} });
+      if (res.status === 401) {
+        d({ type: "gate", message: "token rejected — enter a valid token" });
+        return;
+      }
+
+      if (!res.ok) {
+        toast(`report download failed: HTTP ${res.status}`, true);
+        return;
+      }
+
+      const disposition = res.headers.get("Content-Disposition") ?? "";
+      const fileName = /filename="?([^"]+)"?/.exec(disposition)?.[1] ?? `idnet-diag-${stamp()}.md`;
+      const blob = await res.blob();
+      if (await downloadBlob(fileName, "text/markdown", blob)) return; // native shell took the bytes — no anchor
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) {
+      toast(`report download failed: ${(e as Error).message}`, true);
+    } finally {
+      setDownloadingFile(false);
+    }
+  }, [d, toast]);
+
   // "download report" (spec #99): the SAME report state the checklist renders, as pretty-printed JSON. Bridge first —
   // the Android WebView drops blob: anchor clicks — with the object-URL anchor for browsers, exactly the kit
   // LogManagement's download shape; a broken bridge toasts once, since the anchor would die in the WebView anyway.
@@ -135,9 +176,18 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
     : null;
   const actions = (
     <>
+      <Button
+        id="diag-download-file"
+        variant="ghost"
+        disabled={downloadingFile}
+        title="one Markdown file — safe to hand to a human or an AI; contains state, counters and recent warnings, never keys"
+        onClick={() => void downloadFileReport()}
+      >
+        {downloadingFile && <Spinner />} download report (.md)
+      </Button>
       {report && (
-        <Button id="diag-download" variant="ghost" disabled={running} title="the report as shown, as a .json file" onClick={() => void downloadReport()}>
-          download report
+        <Button id="diag-download" variant="ghost" disabled={running} title="the checklist as shown, as a .json file" onClick={() => void downloadReport()}>
+          download checklist (.json)
         </Button>
       )}
       <Button id="diag-run" variant="primary" disabled={running} onClick={() => void run()}>
@@ -200,7 +250,8 @@ export default function DiagnosticsPage({ hidden }: { hidden: boolean }) {
             gateway egress, then health heuristics — and a failed gate check skips everything above it, because an upper-layer probe
             says nothing while its foundation is down. Every probe has its own timeout and the whole run a hard budget, so a
             half-dead connection still yields a full checklist. Nothing here changes any setting; the same suite runs headlessly via
-            <span className="mono"> idnet doctor</span>.
+            <span className="mono"> idnet doctor</span>. <span className="mono">download report (.md)</span> saves one Markdown file —
+            state, DNS counters, platform probes and the last 24 h of warnings — safe to hand to a human or an AI agent; it carries no keys.
           </Hint>
         </Stack>
       </div>

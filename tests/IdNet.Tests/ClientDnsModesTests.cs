@@ -261,6 +261,7 @@ public sealed class ClientDnsModesTests
             Assert.Equal("dns-forwarding", st.DnsMode);
             Assert.Equal([DohProviders.CloudflareUrl], st.DnsProviders);
             Assert.Equal([["203.0.113.53"]], st.DnsPinned);
+            Assert.Equal(0L, st.ReceiveErrors); // plan #171: the resilience tally rides the same 1 Hz frame
             Assert.Equal(1, platform.Count("add-direct 203.0.113.53")); // the provider leaves outside the /1 split
             Assert.True(File.Exists(routesState));
 

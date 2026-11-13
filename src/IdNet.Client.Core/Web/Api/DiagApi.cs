@@ -1,8 +1,11 @@
 using System.Net;
+using System.Text;
 using IdNet.Client.App;
 using IdNet.Client.Diagnostics;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
+using IdNet.Core;
 using IdNet.Core.Dns;
 
 namespace IdNet.Client.Web.Api;
@@ -27,7 +30,72 @@ internal static class DiagApi
         // GET /api/diag/last — the cached report of the most recent completed run, or {"never": true} before the first one finishes.
         new("GET", "/api/diag/last", (_, app) => Task.FromResult(
             app.Diagnostics.LastReport is { } report ? ApiResponse.Ok(report) : ApiResponse.Ok(new { never = true }))),
+
+        // GET /api/diag/report — the one-file AI-ready diagnostic report (plan #171): a single Markdown attachment
+        // (idnet-diag-<utcstamp>.md) a user can hand to any agent without the app. Rendered fresh per call from live
+        // state/stats/doctor/platform-probes/log-ring — no run required, the doctor section just says "no run yet" then.
+        new("GET", "/api/diag/report", (_, app) => Task.FromResult(BuildReport(app))),
     ];
+
+    /// <summary>Projects the whole live app into the report builder's typed input and streams the rendered document. The
+    /// platform probes run per call (same read-only captures the doctor itself makes); a throwing probe stays null and the
+    /// section honestly says "not probeable" — a diagnostic report must never be un-downloadable because one capture
+    /// failed. Secret invariant lives in <see cref="DiagReportInput"/>: only whitelisted typed fields exist to render.</summary>
+    internal static ApiResponse BuildReport(DesktopApp app)
+    {
+        var now = DateTime.UtcNow;
+        var engine = app.Engine;
+        var stats = app.Stats.Snapshot();
+        var guard = app.LeakGuardIntent();
+        DnsRedirectObserved? redirect = null;
+        string? guardDetail = null;
+        if (engine.Platform is IClientDiagnostics probes)
+        {
+            try
+            {
+                redirect = probes.DnsRedirectProbe(stats.Dns?.BindAddress ?? "127.0.0.1", engine.LocalResolverPort ?? Engine.LocalDnsPort);
+            }
+            catch
+            {
+                // unknown — the platform section will say so
+            }
+
+            try
+            {
+                guardDetail = probes.LeakGuardProbe(guard?.Expected)?.Detail;
+            }
+            catch
+            {
+                // unknown, as above
+            }
+        }
+
+        var body = Encoding.UTF8.GetBytes(DiagReportBuilder.Build(new DiagReportInput(
+            AppVersion.Current,
+            System.Runtime.InteropServices.RuntimeInformation.OSDescription,
+            engine.ProfileLabel,
+            app.ActiveProfile?.Host,
+            engine.State.ToString().ToLowerInvariant(),
+            engine.Status,
+            engine.OverlayIp?.ToString(),
+            engine.Subnet,
+            engine.NodeIdHex.Length > 0 ? engine.NodeIdHex : null,
+            guard?.Armed ?? false,
+            engine.ExitNode,
+            engine.ActiveTransport,
+            app.Routing.DnsMode.ToWire(),
+            [.. app.Routing.DnsProviders],
+            stats,
+            app.Diagnostics.LastReport,
+            redirect,
+            guardDetail,
+            AppLog.Entries(),
+            now)));
+        return ApiResponse.Stream(
+            (stream, ct) => stream.WriteAsync(body, ct).AsTask(),
+            "text/markdown; charset=utf-8", ApiStatus.Ok,
+            $"attachment; filename=\"{DiagReportBuilder.FileName(now)}\"");
+    }
 
     /// <summary>The run pipeline split out for tests: single-flight start → await to completion → report body; a rejected concurrent
     /// start maps to HTTP 409 exactly as the plan pins. Exceptions from the runner itself (engine bugs only — checks never fault it,
