@@ -5,6 +5,7 @@ using IdNet.Client.Platform;
 using IdNet.Core;
 using IdNet.Core.Coordination;
 using IdNet.Core.Crypto;
+using IdNet.Core.Net;
 using IdNet.Core.Tun;
 using Xunit;
 
@@ -80,6 +81,77 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         Assert.Equal(0, code); // the service stop seam still runs the exact teardown
     }
 
+    /// <summary>Plan leak-guard-yields-this-device (#172): the same start-time drain discipline extended to the leak
+    /// guard — the OS egress block survives process death (on Windows even the reboot) and only the --config path
+    /// drained anything. A bare (interactive) start whose unmatched-traffic target is "this device" removes guard
+    /// debris BEFORE the desire restore can dial; a tunnel-target start touches NOTHING (the #148 posture: a standing
+    /// block belongs to a standing tunnel desire).</summary>
+    [Fact]
+    public async Task Local_Target_Start_Drains_Guard_Debris_Before_Anything_Else()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        File.WriteAllText(Path.Combine(_dir, "routing.json"), "{\"ExitNodes\":{\"Default\":\"local\"}}"); // the target STOOD local — as in the user's repro
+
+        var platform = new GuardRecordingPlatform();
+        using var stop = new CancellationTokenSource();
+        var prevOut = Console.Out;
+        var prevErr = Console.Error;
+        int code;
+        try
+        {
+            Console.SetOut(new StringWriter());
+            Console.SetError(new StringWriter());
+            var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (!platform.Has("guard-remove") && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.Equal(["guard-remove"], platform.Calls); // the predecessor's block drained once, and nothing else the fake records happened
+            stop.Cancel();
+            code = await host;
+        }
+        finally
+        {
+            Console.SetOut(prevOut);
+            Console.SetError(prevErr);
+        }
+
+        Assert.Equal(0, code);
+    }
+
+    [Fact]
+    public async Task Tunnel_Target_Start_Touches_The_Guard_Not()
+    {
+        ConfigPaths.OverrideDirectory = _dir; // no routing.json — the auto (tunnel) default stands
+
+        var platform = new GuardRecordingPlatform();
+        using var stop = new CancellationTokenSource();
+        var prevOut = Console.Out;
+        var prevErr = Console.Error;
+        int code;
+        try
+        {
+            Console.SetOut(new StringWriter());
+            Console.SetError(new StringWriter());
+            var host = ClientHost.RunAsync(["--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
+            await Task.WhenAny(host, Task.Delay(500)); // the reconcile is the first thing RunAsync does after building the app — any drift would show by now
+            Assert.False(host.IsCompleted);
+            Assert.Empty(platform.Calls); // a tunnel intent's standing block is the desire's own — untouched at start
+            stop.Cancel();
+            code = await host;
+        }
+        finally
+        {
+            Console.SetOut(prevOut);
+            Console.SetError(prevErr);
+        }
+
+        Assert.Equal(0, code);
+    }
+
     /// <summary>Records the two calls this spec is about; every other kernel-touching member refuses by name (a start that
     /// walked past the connect attempt would fail the test, not simulate a tunnel).</summary>
     private sealed class RecordingPlatform : IClientPlatform
@@ -93,6 +165,44 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public string Name => "test";
         public void CleanupRouting() => Record("cleanup-routing");
         public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a service-start drain test never opens a TUN"); }
+
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public string? ExitNodeUnsupported => "test platform";
+        public void SetupExitNodeNat() => throw new PlatformNotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new PlatformNotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => "test platform";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
+        public void RemoveDirectRoute(IPAddress destination) { }
+        public void RemoveTunnelRoute(IPAddress destination) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
+    }
+
+    /// <summary>The same recorder wearing the leak-guard seam: installs/removes land in the call log by name; every
+    /// other kernel-touching member refuses by name.</summary>
+    private sealed class GuardRecordingPlatform : IClientPlatform, ILeakGuard
+    {
+        private readonly List<string> _calls = [];
+
+        public IReadOnlyList<string> Calls { get { lock (_calls) { return [.. _calls]; } } }
+        public bool Has(string call) { lock (_calls) { return _calls.Contains(call); } }
+        private void Record(string call) { lock (_calls) { _calls.Add(call); } }
+
+        public string Name => "guard-test";
+        public void CleanupRouting() => Record("cleanup-routing");
+        public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a guard-drain start test never opens a TUN"); }
+
+        public void Install(GuardPolicy policy) => Record("guard-install");
+        public void Remove() => Record("guard-remove");
+        public bool GuardInstalled { get; private set; }
 
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();

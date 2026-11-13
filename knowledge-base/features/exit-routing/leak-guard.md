@@ -4,7 +4,7 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/168-qwen3.8-flash-next, at: 2026-11-13T14:35:00+05:00 }
+generated: { by: agent/172-qwen3.8-flash-next, at: 2026-11-13T18:40:00+05:00 }
 sources:
   - id: issue-168
     resource: https://github.com/idchrono/id-network/issues/168
@@ -12,6 +12,9 @@ sources:
   - id: issue-148
     resource: https://github.com/idchrono/id-network/issues/148
     title: 'Service start never runs cleanup-routing despite docs; stale prio-100 rule degrades a new session to guard-on-no-tunnel'
+  - id: issue-172
+    resource: https://github.com/idchrono/id-network/issues/172
+    title: 'Leak guard must yield to exit-node "this device" — an idle target switch, a local-target press and a local-target start all converge a standing block away'
   - id: dns-doh-failover-cache
     resource: https://github.com/idchrono/id-network/issues/131
     title: 'Client resolver: DNS response cache + ordered multi-provider DoH failover via DnsForwarder'
@@ -35,7 +38,7 @@ sources:
     title: Windows profile-policy flip + idnet-guard-* allow rules (one PowerShell -EncodedCommand) + the restore snapshot file
   - id: lifecycle
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
-    title: the lifecycle region — arm at RequestConnect, refresh at the Connected edge, remove at RequestDisconnect / target switch; LeakGuardQualifies / LeakGuardIntent
+    title: the lifecycle region — arm at RequestConnect, refresh at the Connected edge, remove at RequestDisconnect / target switch (engine OR routing event) / press or start under a local target (`ReconcileLeakGuardForLocalTarget`, latched `_guardBlockMayStand`); LeakGuardQualifies / LeakGuardIntent
   - id: tunnel-api
     resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
     title: POST /api/disconnect's optional {"keepLeakGuard":true} payload (read raw, malformed = plain Disconnect)
@@ -72,18 +75,19 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 * **The client itself must keep working.** idnet's own control/data sockets ride the platform's process-identity exemption, so the tunnel can dial the server from behind its own block.
 * **System DNS passes the Linux guard.** Besides `-o lo`, the v4 chain accepts loopback-destination egress not yet riding lo (`-d 127.0.0.0/8 ! -o lo`): under `dns-forwarding`, `DnsRedirect`'s REDIRECT rewrites unmarked apps' `:53` queries to `127.0.0.1:<localPort>` **before** filter/OUTPUT evaluates, and the output interface stays the physical NIC until after the guard — `-o lo` alone never matches the rewritten query and it would hit the DROP (#147). The `! -o lo` guard keeps resolver-stub hosts (`127.0.0.53`) on the unchanged `-o lo` path; the v6 chain needs no twin because `DnsRedirect` installs v4-only rules.
 * **Failures keep the block; only user intent lifts it.** Session drops, connect failures, retries and even process death never remove it — the strict block is deliberate ("block + retry forever"). `Doctor` distinguishes the states, never auto-fixes. The reconnect banner's disconnect half is deliberately NOT that intent (`keepLeakGuard`, see [Lifecycle](#lifecycle-connect-desire)) — between its two halves the tunnel is down and the desire stands, which is precisely the window the guard exists to hold.
+* **"This device" means plain internet — actively** (#172). The local unmatched-traffic target is not merely *never guarded*: every convergence point (press, routing change, start) LIFTS a block an earlier tunnel-target desire left standing, and the `leakGuard` `/api/state` flag converges with OS reality instead of a stale "armed" memory — the `_guardBlockMayStand` latch (true at process start and after an Install, false after a lift was attempted) keeps that lift idempotent and silent on a clean seam, so the repeated `RoutingSettings.Changed` events one save produces cost at most one OS Remove.
 
 # Lifecycle (= the connect desire)
 
 | Event | Guard action (DesktopApp, plan #123) |
 |---|---|
-| **Connect pressed** (validation passed, before `Engine.Connect` dials) | **Install** — qualification: platform has the seam && the unmatched-traffic target is not "this device" (`Routing.DefaultExitNodeId != Gateway.Local`). Install failure logs an error and the connect proceeds; the doctor reports the gap. |
+| **Connect pressed** (validation passed, before `Engine.Connect` dials) | **Install** — qualification: platform has the seam && the unmatched-traffic target is not "this device" (`Routing.DefaultExitNodeId != Gateway.Local`). Install failure logs an error and the connect proceeds; the doctor reports the gap. NOT qualified (#172): the press **LIFTS** a standing block (a predecessor's or an earlier tunnel-target desire's) instead of merely skipping the arm — every desired-state retry funnels through the same convergence. |
 | Session reaches **Connected** (the StateChanged edge) | **Refresh** = re-converge with what only a live session knows: the TUN interface name (`Engine.TunInterfaceName`) and the pinned DoH provider IPs — the **union** over every DoH provider of the live session (all `DohProviderState.Pins`, plan [#131](https://github.com/idchrono/id-network/issues/131)) through `Engine.DohProviderAddresses` → `GuardPolicy.DoHAddresses`: one ACCEPT rule per provider address (tcp/443), so every provider stays reachable for failover — plus the session's **plain forwarder endpoints** (`Engine.PlainDnsEntries` → `GuardPolicy.PlainDnsAddresses`, plan [#135](https://github.com/idchrono/id-network/issues/135)): one ACCEPT pair **per (address, port)** (udp AND tcp — a truncated answer retries over TCP at the same tuple) for each configured `IPv4:port`, so a mixed list's plain entries pass the guard too; plain addresses are never double-exempted as 443. |
-| Live **target switch off the tunnel path** (gateway → "this device"; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
+| **Target switch off the tunnel path** (gateway → "this device") | **Remove** — internet restored. Two event halves (#172): a live flip lands via the engine's StateChanged, and an IDLE flip (the picker persists routing.json with no session at all) lands on the `RoutingSettings.Changed` subscription — DesktopApp re-evaluates the guard on every settled routing change, removal latched. Switching back re-arms at the next Connected edge / press; the event half NEVER installs (that stays the session edge). |
 | **Disconnect pressed** | **Remove** — the canonical restore-internet action, executed before the async engine teardown. |
 | Reconnect banner's drop half (`POST /api/disconnect {"keepLeakGuard":true}`) | **Nothing** — the automated disconnect→connect is NOT the "stop" intent (the user pressed "reconnect", the desire to ride the tunnel never changed): the block stands through the gap and the follow-up Connect press re-installs it (idempotent converge). Absent/garbage body = a plain Disconnect. On Android the VpnService also **stays** — its interface IS the hold, StopSelf would drop it (the gone-hook re-bakes the stub as the session falls); only a plain STOP stops self. |
 | Session dies / retries / budget exhausted | **Nothing** — the block stands (the `/api/state` overlay says so, see below). |
-| Process killed / crashes | **Nothing in-process** — the OS state persists by design; the leftovers are drained at the next start: the `--config` service start runs the `cleanup-routing` drain automatically before auto-connect (plan [#148](https://github.com/idchrono/id-network/issues/148)), and the one-shot `cleanup-routing` command drains by hand any time (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
+| Process killed / crashes | **Nothing in-process** — the OS state persists by design; the leftovers are drained at the next start: the `--config` service start runs the `cleanup-routing` drain automatically before auto-connect (plan [#148](https://github.com/idchrono/id-network/issues/148)); EVERY start (any mode, #172) additionally runs `ReconcileLeakGuardForLocalTarget()` before the service connect / desire-restore can dial — target-gated: with `ExitNodes.Default = "local"` any standing block is debris and goes, with a tunnel intent NOTHING is touched; and the one-shot `cleanup-routing` command drains by hand any time (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
 
 The SAME table drives Android (#126) — its seam implementation translates the actions: Install/Refresh = the blocking guard stub (or the live session interface, which is the block by construction), Remove = drop the stub, and every session-interface death while armed immediately re-bakes the stub (the gone-hook), so handovers and exhausted budgets keep the hold without any DesktopApp change.
 
@@ -126,4 +130,5 @@ Suite probes are deliberately originated BY the client process — the guard's m
 
 * Seam `ILeakGuard` in Client.Core/Platform beside [IClientPlatform](../../../src/IdNet.Client.Core/Platform/IClientPlatform.cs); `GuardPolicy` lives in `IdNet.Core.Net` (the seam takes it — Core never sees Client types, the direction rule).
 * LAN truth is computed by the caller (`DesktopApp`): interface-table CIDRs (overlay space skipped) ∪ [routing.json](routing-settings.md) `LocalSubnets`; server addresses resolved NUMERIC (hostnames never reach a rule; resolution failure keeps the guard on its process exemption alone).
-* Interaction with the session shape: the guard follows [full tunnel](full-tunnel.md) — a tunnel-target session arms, the "this device" target never does.
+* Interaction with the session shape: the guard follows [full tunnel](full-tunnel.md) — a tunnel-target session arms, the "this device" target never does — and since [#172](https://github.com/idchrono/id-network/issues/172) it *yields to* it: the local target also actively restores plain internet from any earlier tunnel-target block (press / routing event / start).
+* The convergence trigger for idle target moves is the `RoutingSettings.Changed` event (plan #172): fires at the store's persist choke point and after a successful hot reload — never at construction, never on a corrupt read; an in-process save normally double-fires (own write re-read by the watcher), so subscribers must be idempotent (see [routing-settings](routing-settings.md)).
