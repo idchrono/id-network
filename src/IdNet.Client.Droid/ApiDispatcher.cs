@@ -91,7 +91,7 @@ internal static class ApiDispatcher
                 if (req.Path == "/api/events")
                     return Json(501, JsonSerializer.SerializeToUtf8Bytes(new { error = "events are delivered over the native JS bridge" }, ApiJson.Options));
                 if (req.Path == "/api/connect" && IsPost(req.Method)) return Connect(req);
-                if (req.Path == "/api/disconnect" && IsPost(req.Method)) return Disconnect();
+                if (req.Path == "/api/disconnect" && IsPost(req.Method)) return Disconnect(req);
                 return Api(req);
             }
 
@@ -295,21 +295,35 @@ internal static class ApiDispatcher
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options)); // same 202 shape as desktop TunnelApi
     }
 
-    private static WebResourceResponse Disconnect()
+    private static WebResourceResponse Disconnect(RequestSnapshot req)
     {
-        StartVpnService(IdNetVpnService.ActionStop, profileId: null); // clears the desire + tears down in-service, then stops self
-        Log("disconnect: tunnel service stop requested");
+        // The reconnect banner's drop half carries {"keepLeakGuard":true}: the SERVICE must stay alive then — its blocking
+        // interface owns the hold (the desktop twin keeps the firewall block through the same gap), a plain Disconnect
+        // stops self as always. Parsing mirrors the desktop TunnelApi (same optional shape, absent/garbage = plain stop).
+        var keepGuard = KeepLeakGuardRequested(req.Body);
+        StartVpnService(IdNetVpnService.ActionStop, profileId: null, keepGuard);
+        Log(keepGuard ? "disconnect: session drop requested — leak guard stands, service stays for the reconnect" : "disconnect: tunnel service stop requested");
         return Json(ApiStatus.Accepted, JsonSerializer.SerializeToUtf8Bytes(new { ok = true }, ApiJson.Options));
+    }
+
+    private sealed record DisconnectBody(bool? KeepLeakGuard);
+
+    private static bool KeepLeakGuardRequested(string? body)
+    {
+        if (string.IsNullOrWhiteSpace(body)) return false;
+        try { return JsonSerializer.Deserialize<DisconnectBody>(body, ApiJson.Options)?.KeepLeakGuard ?? false; }
+        catch (JsonException) { return false; } // the fail-safe path never throws on an optional flag — plain Disconnect
     }
 
     private sealed record ConnectBody(string? ProfileId);
 
     private const int StatusForbidden = 403;
 
-    private static void StartVpnService(string action, string? profileId)
+    private static void StartVpnService(string action, string? profileId, bool keepLeakGuard = false)
     {
         var intent = new Android.Content.Intent(_context, typeof(IdNetVpnService)).SetAction(action);
         if (profileId is not null) intent.PutExtra(IdNetVpnService.ExtraProfileId, profileId);
+        if (keepLeakGuard) intent.PutExtra(IdNetVpnService.ExtraKeepLeakGuard, true);
         _context.StartForegroundService(intent);
     }
 

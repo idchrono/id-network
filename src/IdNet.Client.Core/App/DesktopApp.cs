@@ -830,12 +830,19 @@ public sealed class DesktopApp
         }
     }
 
-    public void RequestDisconnect()
+    /// <summary>An explicit Disconnect: the one intent that restores plain internet. The reconnect banner's drop half passes
+    /// <paramref name="keepLeakGuard"/> — the user never said "stop", the connect press follows in seconds — so the OS block
+    /// STANDS through the gap (a window handing the host a plain route is exactly what this guard exists to close) and that
+    /// press re-installs it (idempotent converge). Both halves else identical: the desire clears, pending retries die, the
+    /// engine tears down.</summary>
+    public void RequestDisconnect(bool keepLeakGuard = false)
     {
         ConnectionState.Clear(); // plan client-desired-state-reconnect: an explicit disconnect IS the user saying "no longer wanted" — the intent is recorded before/regardless of the teardown's outcome (task 02's restore must honor exactly this)
         BumpDesireGeneration();   // plan startup-connect-self-heal: …and it cancels any pending supervisor retry IMMEDIATELY, synchronously — no backoff wait may outlive user intent; a later Connect starts a fresh generation on its own
-        RemoveLeakGuard();        // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent)
-        RemoveLeakGuard();        // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; the block goes before the async engine teardown
+        if (!keepLeakGuard)
+        {
+            RemoveLeakGuard();    // plan leak-guard-desktop: THIS is the moment internet returns — the user said stop; removal rides the seam even when this process never armed the guard (a restored/crashed predecessor's block is cleared by the same explicit intent), and it goes BEFORE the async engine teardown
+        }
         Task.Run(async () =>
         {
             try { await Engine.DisconnectAsync(); }

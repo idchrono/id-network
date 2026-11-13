@@ -183,6 +183,26 @@ public sealed class LeakGuardLifecycleTests
         fx2.Dispose();
     }
 
+    [Fact]
+    public async Task Reconnect_Drop_Half_Keeps_The_Block_Through_The_Gap()
+    {
+        // The reconnect banner automates disconnect → connect; the user never said "stop", so the block must never
+        // come off between the halves — the gap is exactly the window traffic would leak through.
+        using var fx = new Fixture();
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+        Assert.Null(fx.App.RequestConnect(p)); // the press armed (install #1)…
+        await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the dead dial settled — the between-sessions state the guard holds
+
+        fx.App.RequestDisconnect(keepLeakGuard: true); // …the banner's drop half: session falls, block STANDS
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag()); // /api/state still carries the lifecycle truth through the gap
+
+        Assert.Null(fx.App.RequestConnect(p)); // the connect half re-arms over the standing block (idempotent converge)
+        Assert.Equal(2, fx.Platform.Installs);
+        Assert.Equal(0, fx.Platform.Removes);
+        Assert.True(fx.LeakGuardFlag());
+    }
+
     // ---- the live session half -----------------------------------------------------------------------------------
 
     [Fact]
