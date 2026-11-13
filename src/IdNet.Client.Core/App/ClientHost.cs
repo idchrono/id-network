@@ -168,6 +168,7 @@ public static class ClientHost
         app.ExitNode = opts.ExitNode || Environment.GetEnvironmentVariable("IDNET_EXIT_NODE") == "1";
 
         WireAppSplitTunnel(app, o.Platform); // plan linux-per-app-split-tunnel: GET /api/apps + platform.apps where the OS can split by app
+        WireNetworkChanges(app.Engine.ForceReconnect, o.Platform.WatchNetworkChanges); // plan #177: OS network event → debounced immediate control re-dial (Android gets this from VpnService callbacks; desktop watches reachability/route notifications)
 
         // Plan client-auto-update: the CLI/env autoUpdate override (CliOptions already resolved flag > env IDNET_AUTO_UPDATE);
         // null here means neither was set and ~/.config/idnet/update-settings.json decides.
@@ -336,6 +337,22 @@ public static class ClientHost
         try { web?.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { /* shutting down anyway */ }
         Console.WriteLine("stopped.");
         return 0;
+    }
+
+    /// <summary>Quiet window between a burst of OS network-change notifications and the single debounced control
+    /// re-dial (plan #177): a Wi-Fi handover emits several reachability flips inside a second; one re-dial, through
+    /// the freshly re-carved escape route, is what heals it.</summary>
+    internal static readonly TimeSpan NetworkChangeQuietWindow = TimeSpan.FromMilliseconds(1500);
+
+    /// <summary>Plan #177: wire the platform's network-change source to an immediate control re-dial, debounced so a
+    /// handover burst re-dials once. The engine hook chain is then: dial → <c>OnBeforeControlReconnect</c> →
+    /// <c>IClientPlatform.RefreshControlEscape</c> → the escape leaves via the CURRENT physical gateway. Returns the
+    /// debouncer (caller keeps it alive for the process; nothing tears it down today).</summary>
+    internal static NetworkChangeDebounce WireNetworkChanges(Action onChange, Action<Action> watch)
+    {
+        var debounce = new NetworkChangeDebounce(NetworkChangeQuietWindow, onChange);
+        watch(() => debounce.Trigger());
+        return debounce;
     }
 
     /// <summary>Plan linux-per-app-split-tunnel: an OS layer that can route by app (<see cref="IAppSplitTunnel"/>, usable right now)

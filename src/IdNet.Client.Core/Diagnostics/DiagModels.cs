@@ -43,8 +43,11 @@ public enum DiagLayer
 /// DesktopApp lifecycle truth — <see cref="Armed"/> means the connect desire stands with the guard installed (armed at the
 /// Connect press, released only by an explicit Disconnect or a target switch off the tunnel) — and <see cref="Expected"/>,
 /// the very policy last handed to the platform, so "stale allow-list" means drifted from THIS, not from a guess. Null from
-/// the provider = this host has no guard seam (Android) and the check Skips.</summary>
-public sealed record DiagLeakGuardWanted(bool Armed, GuardPolicy? Expected);
+/// the provider = this host has no guard seam (Android) and the check Skips. <see cref="ArmError"/> (plan #177) is the
+/// message of a FAILED install attempt for the still-standing connect desire — "not armed" without it is an honest idle
+/// state, with it it is an unguarded session and the check FAILS: clearing the intent on a throw used to hide exactly the
+/// pfctl-bug incident behind a quiet pass.</summary>
+public sealed record DiagLeakGuardWanted(bool Armed, GuardPolicy? Expected, string? ArmError = null);
 
 /// <summary>The internet filter projection for <c>internet-filter</c> (plan internet-filter #161): the configured block
 /// (mode + list sizes), whether a rule-applying session runs right now (connected full tunnel — exit-node sessions

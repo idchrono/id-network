@@ -908,7 +908,15 @@ public sealed class Engine
                 Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
                 FlowGatewayFor: flowGatewayFor, // the flow's app gateway beats the rules; null = no app identity on this host / not a rule-applying session
                 FilterVerdictFor: filterVerdict, // plan internet-filter #161: after the app step, before the rules; null = filter off for this session
-                FilterRefuse: filterRefuse)); // active refusal (TCP RST / ICMP admin-prohibited) injected into this TUN
+                FilterRefuse: filterRefuse, // active refusal (TCP RST / ICMP admin-prohibited) injected into this TUN
+                OnBeforeControlReconnect: ct =>
+                {
+                    // #177: carve the control path out of our own routes BEFORE every re-dial — a desktop full tunnel whose
+                    // server escape survived a network handover dials into its own tunnel forever (FM2); platforms with no
+                    // escape to repair answer with a no-op.
+                    _platform.RefreshControlEscape();
+                    return Task.CompletedTask;
+                }));
             // One handler instance, kept on the session: events must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
             Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread

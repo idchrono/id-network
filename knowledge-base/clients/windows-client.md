@@ -4,8 +4,11 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/175-qwen3.8-flash-next, at: 2026-11-14T02:45:00+05:00}
 sources:
+  - id: issue-177
+    resource: https://github.com/idchrono/id-network/issues/177
+    title: '#177 control-path healing on this platform (network-change monitor → debounce → re-dial → escape refresh)'
   - id: plan-manage-running-client
     resource: https://github.com/idchrono/id-network/issues/73
     title: 'Client UX 3/4: manage the running client from the terminal (token-file read-back precedence; status/connect/disconnect dispatch on every desktop binary)'
@@ -66,6 +69,7 @@ into the SCM dispatcher and is deliberately absent from the user-facing usage te
 | `CreateTun()` | elevation check first (actionable message — AV/EDR driver-blocks surface as the same access-denied), then a **Wintun** adapter named "idnet" via `wintun.dll` (see below); an existing adapter is reused, so a crash leaves nothing to clean up beyond its routes |
 | `ConfigureInterface` | IP Helper: tunnel MTU on the interface row + flush/add our unicast address (`WinNetConfig.ConfigureInterface`) — adding it auto-creates the on-link route for the overlay subnet |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape out the physical gateway (+ LAN-bypass rows from `routing.json`) (see below) — runs on every full-tunnel connect (every consumer session is one); teardown matches routes by destination and never throws |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape /32 onto the CURRENT physical egress before every control re-dial (decision pure over a `ForwardTable4` snapshot; converges to NO-OP when already current — the terminator of the notification loop its own re-carving opens); `NotifyRouteChange2(AF_INET)` watch → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
 | `ExitNodeUnsupported` | **refused**: exit-node NAT is `iptables` MASQUERADE, which Windows has no equivalent of (`SetupExitNodeNat` throws `PlatformNotSupportedException`) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | the adapter-DNS override: EVERY UP DNS-carrying adapter's server list pointed at the address the bind-fallback chain picked, per-adapter snapshot in `%LOCALAPPDATA%\idnet\dns-override.json` (see [Client DNS](#client-dns-two-modes) and [win-dns-override](../features/system-dns/win-dns-override.md)) |
 | `CleanupRouting()` | best-effort flush of the `/1` halves a killed process left behind (crash recovery; run elevated) + adapter-DNS restore from the state file (incl. its loopback marker alias) + local-exit route and provider-route leftovers |
@@ -103,7 +107,7 @@ wireguard-go's lower-metric 0.0.0.0/0: all of IPv4 as a `/1` split on the Wintun
 1. **LAN-bypass rows first** (from machine-local `routing.json`): each CIDR stays on the physical egress out its gateway.
 2. **The per-server escape**: a `/32` host route for the resolved server IP out the physical default gateway — idnet's own
    control/data traffic must stay on the wire, because Windows has no SO_MARK/fwmark to exempt it (same reason macOS needs
-   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands.
+   this). A half-installed state can never capture its own traffic: the escape exists before either /1 lands — the invariant #177 brought macOS in line with. At runtime a handover is healed the same way as on macOS: `NotifyRouteChange2` → debounced `Engine.ForceReconnect` → `WinNetConfig.RefreshControlEscape(serverIp)` re-carves the /32 onto the real 0.0.0.0/0's LUID+gateway (the /1 split never moves it; the `GetBestRoute4` answer under a stale escape would be the tunnel itself).
 3. **The `/1` flip** last.
 
 Teardown is a **stateless matcher**, not an undo log (`IsOurRoute`): both `/1` halves are always ours (nothing else in the

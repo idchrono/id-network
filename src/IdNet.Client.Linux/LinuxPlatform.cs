@@ -447,6 +447,15 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     }
 
     /// <inheritdoc />
+    /// <remarks>#177: <c>ip route show default</c> prints nothing when the machine has no default route; a failed
+    /// capture means <c>ip</c> could not run — unknown, never a pretend-dead uplink (the honest three-valued answer).</remarks>
+    public bool? HasDefaultRoute()
+    {
+        var output = TryCapture("ip", "route show default");
+        return output is null ? null : LinuxProbe.HasDefaultRoute(output);
+    }
+
+    /// <inheritdoc />
     /// <remarks>Linux judges the chain dump + OUTPUT jump against the expected policy via the pure
     /// <see cref="LinuxProbe.AssessGuard"/> (plan leak-guard-desktop); an absent chain is a normal answer, not an error —
     /// <c>iptables -S</c> fails on it and <see cref="TryCapture"/> reads that as null.</remarks>

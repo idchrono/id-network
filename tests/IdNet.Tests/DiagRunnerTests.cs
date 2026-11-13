@@ -21,11 +21,12 @@ public class DiagRunnerTests
         private readonly List<TaskCompletionSource<DiagCheckResult>> _pending = [];
         private int _starts;
 
-        public FakeCheck(string id, DiagLayer layer, bool gate = false, Action<FakeCheck, CancellationToken>? onStart = null)
+        public FakeCheck(string id, DiagLayer layer, bool gate = false, Action<FakeCheck, CancellationToken>? onStart = null, bool unskippable = false)
         {
             Id = id;
             Layer = layer;
             Gate = gate;
+            Unskippable = unskippable;
             _onStart = onStart;
         }
 
@@ -33,6 +34,7 @@ public class DiagRunnerTests
         public DiagLayer Layer { get; }
         public string Title => $"title:{Id}";
         public bool Gate { get; }
+        public bool Unskippable { get; }
         public int Starts => Volatile.Read(ref _starts);
 
         /// <summary>Completes once the n-th (0-based) RunAsync begins — pre-registerable before that run is even started.</summary>
@@ -299,5 +301,28 @@ public class DiagRunnerTests
     public void Duplicate_Check_Ids_Are_Rejected_At_Construction()
     {
         Assert.Throws<ArgumentException>(() => new DiagRunner([new FakeCheck("x", DiagLayer.Server), new FakeCheck("x", DiagLayer.Dns)]));
+    }
+
+    [Fact]
+    public async Task Unskippable_Checks_Run_BehindAFailedGate_While_Siblings_Skip_Naming_It()
+    {
+        // #177: the gate skip may never hide an Unskippable check — tun-routing's evidence IS the reason server-tcp died.
+        void FailOnStart(FakeCheck c, CancellationToken _) => c.Complete(DiagStatus.Fail, "down");
+        void PassBehindGate(FakeCheck c, CancellationToken _) => c.Complete(DiagStatus.Pass, "ran behind the gate");
+        var gateCheck = new FakeCheck("srv", DiagLayer.Server, gate: true, FailOnStart);
+        var shielded = new FakeCheck("tun", DiagLayer.TunRouting, onStart: PassBehindGate, unskippable: true);
+        var normal = new FakeCheck("health", DiagLayer.Health);
+        var runner = new DiagRunner([gateCheck, shielded, normal]);
+
+        var report = await AwaitRun(runner.TryStart(DiagContext.Empty));
+
+        var tun = report.Layers.Single(l => l.Layer == DiagLayer.TunRouting).Checks.Single();
+        Assert.Equal(DiagStatus.Pass, tun.Status); // executed, not skipped — its verdict names the very failure upstream
+        Assert.Equal("ran behind the gate", tun.Detail);
+        var health = report.Layers.Single(l => l.Layer == DiagLayer.Health).Checks.Single();
+        Assert.Equal(DiagStatus.Skip, health.Status);
+        Assert.Contains("blocked by failed gate 'srv'", health.Detail);
+        Assert.Equal(0, normal.Starts);
+        Assert.Equal(1, shielded.Starts);
     }
 }

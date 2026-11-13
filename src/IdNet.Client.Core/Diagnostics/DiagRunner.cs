@@ -122,19 +122,33 @@ public sealed class DiagRunner
                 continue;
             }
 
-            if (blockedBy is not null)
+            var wasBlocked = blockedBy is not null;
+            List<DiagCheckResult>? blocked = null;
+            var runnable = layerChecks;
+            if (wasBlocked)
             {
-                var skipped = layerChecks.Select(c => Result(c, DiagStatus.Skip, $"skipped — blocked by failed gate '{blockedBy}'", null, 0)).ToList();
-                foreach (var r in skipped)
+                // #177: the skip cascade may never hide an Unskippable check — its verdict is often the evidence ABOUT the
+                // failed gate (tun-routing's escape probe names FM2 when server-tcp died). The rest skip naming the blocker.
+                blocked = [];
+                var keep = new List<IDiagCheck>();
+                foreach (var c in layerChecks)
                 {
-                    Report(onProgress, progressGate, r);
+                    if (c.Unskippable)
+                    {
+                        keep.Add(c);
+                    }
+                    else
+                    {
+                        var skipped = Result(c, DiagStatus.Skip, $"skipped — blocked by failed gate '{blockedBy}'", null, 0);
+                        blocked.Add(skipped);
+                        Report(onProgress, progressGate, skipped);
+                    }
                 }
 
-                layers.Add(new DiagLayerReport(layer, skipped));
-                continue;
+                runnable = [.. keep];
             }
 
-            var results = await Task.WhenAll(layerChecks.Select(async c =>
+            var ran = await Task.WhenAll(runnable.Select(async c =>
             {
                 var r = await RunOneAsync(c, ctx, ct, budgetCts, runSw).ConfigureAwait(false);
                 lock (progressGate)
@@ -149,7 +163,23 @@ public sealed class DiagRunner
                 return r;
             })).ConfigureAwait(false);
 
-            layers.Add(new DiagLayerReport(layer, results));
+            // Re-merge in registration order so layer rows keep their authored sequence, skipped and executed alike.
+            var rows = new List<DiagCheckResult>(layerChecks.Length);
+            var ranIdx = 0;
+            var skipIdx = 0;
+            foreach (var c in layerChecks)
+            {
+                if (wasBlocked && !c.Unskippable)
+                {
+                    rows.Add(blocked![skipIdx++]);
+                }
+                else
+                {
+                    rows.Add(ran[ranIdx++]);
+                }
+            }
+
+            layers.Add(new DiagLayerReport(layer, rows));
         }
 
         return new DiagRunReport(Guid.NewGuid().ToString("N"), startedUtc, runSw.Elapsed.TotalMilliseconds, layers);

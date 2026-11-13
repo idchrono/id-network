@@ -75,6 +75,23 @@ public interface IClientPlatform
     /// <summary>Undo <see cref="SetupFullTunnel"/> (best effort, never throws).</summary>
     void TeardownFullTunnel(TunnelRouting routing);
 
+    /// <summary>Re-establish the route that lets idnet's OWN control traffic leave (issue #177): the server escape the
+    /// desktop full tunnels carve out of their own split defaults. The engine awaits this immediately before every
+    /// control-plane re-dial, so a network handover that stranded the escape on a dead gateway stops being a permanent
+    /// FM2 self-DoS. Best-effort by contract: never throw, do nothing when no full-tunnel escape is installed (the
+    /// platform's own session context decides). Linux needs none — its escape is a fwmark rule that no handover
+    /// invalidates; Android reruns its whole VPN config per network change. Default no-op.</summary>
+    void RefreshControlEscape() { }
+
+    /// <summary>Deliver OS network-change notifications (issue #177): call <paramref name="onChange"/> whenever the
+    /// machine's networking changed underneath the session (interface flap, gateway swap, Wi-Fi↔Ethernet). The HOST
+    /// debounces (events burst) and reacts with an immediate control re-dial — <see cref="RefreshControlEscape"/> runs
+    /// at that dial, so the pair heals the handover self-loop. Best-effort by contract: never throw, may simply never
+    /// call (no OS mechanism, or the watch failed to start — the dead-link deadline stays the fallback). Default: never
+    /// fires — Linux needs nothing (fwmark escape survives handovers) and Android gets the same from its VpnService
+    /// callbacks, so only the desktop monitors implement this.</summary>
+    void WatchNetworkChanges(Action onChange) { }
+
     /// <summary>Why this platform cannot run as a mesh exit node, or null when it can.</summary>
     string? ExitNodeUnsupported { get; }
 
