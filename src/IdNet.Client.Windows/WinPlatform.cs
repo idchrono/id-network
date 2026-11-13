@@ -108,6 +108,10 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     public void TeardownDnsRedirect() => WinDnsOverride.Remove(DnsStatePath); // best-effort by contract — never throws (no state file → nothing to do)
 
+    /// <summary>The machine's current system DNS (plan system-dns #167): up interfaces' configured DNS servers — the
+    /// live-session override marker aliases are loopback and drop out by the grammar filter (see WindowsSystemDns).</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns() => WindowsSystemDns.Detect();
+
     /// <summary>Per-destination local-exit routing (plan desktop-platform-parity): per-/32 forward entries on the Wintun
     /// vs physical LUIDs, live-switchable global default-via-tunnel.</summary>
     public string? LocalExitUnsupported => null;

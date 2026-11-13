@@ -104,6 +104,10 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
 
     public void TeardownDnsRedirect() => PfDnsRedirect.Remove(); // best-effort by contract — never throws (no block → nothing to do)
 
+    /// <summary>The machine's current system DNS (plan system-dns #167): `scutil --dns` resolvers, loopback/IPv6 out —
+    /// see <see cref="MacSystemDns"/> (cached there, never throws).</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns() => MacSystemDns.Detect();
+
     /// <summary>Per-destination local-exit routing (plan local-exit-node): host routes, the same shape as the server escape route.</summary>
     public string? LocalExitUnsupported => null;
 

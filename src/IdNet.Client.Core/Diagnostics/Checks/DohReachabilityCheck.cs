@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Core.Dns;
 using IdNet.Client.Tunnel;
@@ -89,6 +91,44 @@ public sealed class DohReachabilityCheck : IDiagCheck
                     return ok
                         ? (true, $"{labels[slot]} answered in {ms:F0} ms (udp)")
                         : (false, $"{labels[slot]}: no DNS answer");
+                }));
+                continue;
+            }
+
+            if (kind == DnsEntryKind.System)
+            {
+                // Plan system-dns #167: probe what the alias MEANS NOW — the machine's current servers, the same
+                // platform detection connect-time expansion uses and the DNS page shows. One detected server answering
+                // is the alias working (it expands to all of them at connect); none answering is a real failure.
+                var detected = ctx.Platform is IClientPlatform platform ? platform.DetectSystemDns() : [];
+                if (detected.Count == 0)
+                {
+                    labels[slot] = entry;
+                    details[slot] = $"{entry}: this machine's system DNS could not be detected — nothing to probe for it";
+                    continue;
+                }
+
+                labels[slot] = $"system ({string.Join(", ", detected.Select(s => s.Address))})";
+                var servers = detected.Select(s => new IPEndPoint(IPAddress.Parse(s.Address), DnsForwarderGrammar.DefaultPlainPort)).ToList();
+                running.Add(ProbeAsync(slot, async () =>
+                {
+                    var failures = new List<string>();
+                    foreach (var server in servers)
+                    {
+                        var started = Stopwatch.GetTimestamp();
+                        bool ok = ctx.PlainProbeHandler is { } probe
+                            ? await probe(server, token).ConfigureAwait(false)
+                            : await ProbePlainEntry(server, token).ConfigureAwait(false);
+                        if (ok)
+                        {
+                            var ms = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                            return (true, $"{server.Address}:{server.Port} answered in {ms:F0} ms (udp)");
+                        }
+
+                        failures.Add($"{server.Address}: no DNS answer");
+                    }
+
+                    return (false, string.Join("; ", failures));
                 }));
                 continue;
             }

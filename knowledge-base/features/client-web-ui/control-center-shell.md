@@ -4,7 +4,7 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, conditional inline updates, and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-13T01:55:00+05:00}
+generated: { by: agent/deepseek-flash, at: 2026-11-13T15:55:00+05:00}
 sources:
   - id: plan-146
     resource: https://github.com/idchrono/id-network/issues/146
@@ -44,7 +44,7 @@ The client SPA is one React app shared by Linux, macOS, Windows and the Android 
 |---|---|---|---|
 | Connection | `connection` | `#/connection` | status hero + primary action, profile dropdown, DNS summary, conditional updates |
 | Profiles | `profiles` | `#/profiles` | import/rename/delete only; selection stays on Connection |
-| DNS | `dns` | `#/dns` | mode, ordered forwarder chain, discard/save |
+| DNS | `dns` | `#/dns` | mode, detected System DNS row + add (`system`, plan [#167](https://github.com/idchrono/id-network/issues/167)), ordered forwarder chain, discard/save |
 | Traffic | `routing` | `#/routing` | Traffic rules + DNS observation; the legacy `#/routing/capture` falls back to rules |
 | Devices | `firewall` | `#/firewall` | peer table, access rules, port forwards |
 | Diagnostics | `diagnostics` | `#/diagnostics` | Checklist / Statistics / Logs sub-tabs (`#/diagnostics/<sub>`) |

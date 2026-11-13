@@ -85,6 +85,10 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
 
     public void TeardownDnsRedirect() => DnsRedirect.Remove(); // best effort by contract; cleanup-routing covers crashes too
 
+    /// <summary>The machine's current system DNS (plan system-dns #167): resolv.conf, upstreams behind a resolved stub
+    /// via resolvectl — see <see cref="LinuxSystemDns"/> (cached there, never throws).</summary>
+    public IReadOnlyList<SystemDnsServer> DetectSystemDns() => LinuxSystemDns.Detect();
+
     /// <summary>Per-destination local-exit routing (plan local-exit-node): dynamic ip-rule management — the exact commands live in NetConfig.</summary>
     public string? LocalExitUnsupported => null;
     // Plan full-tunnel-app-domain-rules: a full-tunnel session applies the app list AND the domain rules, so app mode runs on

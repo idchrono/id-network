@@ -628,10 +628,11 @@ export function validateCidrList(draft: string): string | null {
 // be an https URL — the refusal below is SetDns's 400 verbatim. (The server's DohProviders.Resolve also admits http://;
 // the UI deliberately holds custom endpoints to https, so an http draft is flagged with that same wording.)
 // The forwarder entry gate (plan dns-forwarding #135): mirror of the server's DnsForwarderGrammar.TryParseEntry —
-// preset name, https URL, or IPv4[:port] (strict dotted quad, not loopback/any, port 1..65535, default 53). The
+// preset name, the `system` alias (plan system-dns #167), https URL, or IPv4[:port] (strict dotted quad, not
+// loopback/any, port 1..65535, default 53). The
 // rejection string is the server's 400 wording VERBATIM, copied from IdNet.Core/Dns/DnsForwarderGrammar.cs (task 06) —
 // if that string ever changes, this one changes with it and utils.test.ts pins both.
-const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard"];
+const DNS_ENTRY_PRESETS = ["cloudflare", "google", "adguard", "system"];
 const PLAIN_IP_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::(\d+))?$/;
 
 function plainEntryValid(text: string): boolean {
@@ -659,6 +660,7 @@ function httpsUrlEntryValid(text: string): boolean {
 
 export function dnsEntryTransport(entry: string): "DoH" | "DNS" {
   const t = String(entry || "").trim();
+  if (t.toLowerCase() === "system") return "DNS"; // plan system-dns #167: the alias expands to plain servers — the row chip says DNS
   return PLAIN_IP_PORT.test(t) ? "DNS" : "DoH"; // shape-only: what the row chip shows; validity is validateDnsEntry's call
 }
 
@@ -668,7 +670,7 @@ export function validateDnsEntry(entry: string): string | null {
   if (DNS_ENTRY_PRESETS.includes(t.toLowerCase())) return null;
   if (plainEntryValid(t)) return null; // like the server grammar, a plain read wins before the URL read
   if (httpsUrlEntryValid(t)) return null;
-  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)`;
+  return `unknown DNS forwarder '${t}' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`;
 }
 
 // ---- captured domains (plan exit-node-domain-capture / -grouping) ----------------------------

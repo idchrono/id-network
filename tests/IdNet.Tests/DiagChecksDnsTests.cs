@@ -4,9 +4,11 @@ using System.Net.Http;
 using System.Net.Sockets;
 using IdNet.Client.Diagnostics;
 using IdNet.Client.Diagnostics.Checks;
+using IdNet.Client.Platform;
 using IdNet.Client.Storage;
 using IdNet.Client.Tunnel;
 using IdNet.Core.Dns;
+using IdNet.Core.Tun;
 using Xunit;
 
 namespace IdNet.Tests;
@@ -193,12 +195,41 @@ public class DiagChecksDnsTests
     // ---- doh-reachability ------------------------------------------------------------------------------------------
 
     private static DiagContext DohCtx(string configured, string effective, IReadOnlyList<string>? providers, StubHandler handler,
-        Func<System.Net.IPEndPoint, CancellationToken, Task<bool>>? plainProbe = null) => new()
+        Func<System.Net.IPEndPoint, CancellationToken, Task<bool>>? plainProbe = null, object? platform = null) => new()
         {
             DnsEgressProvider = () => new DiagDnsEgress(configured, effective, providers),
             ProbeHandler = handler,
             PlainProbeHandler = plainProbe,
+            Platform = platform,
         };
+
+    /// <summary>Plan system-dns #167: the platform whose only interesting answer is what the `system` alias expands to —
+    /// everything kernel-facing refuses by name, the check must never reach it.</summary>
+    private sealed class SystemDnsPlatform(IReadOnlyList<SystemDnsServer> servers) : IClientPlatform
+    {
+        public string Name => "system-dns-fake";
+        public string? ExitNodeUnsupported => "not dialed in these tests";
+        public string? LocalExitUnsupported => null;
+        public IReadOnlyList<SystemDnsServer> DetectSystemDns() => servers;
+        public ITun CreateTun() => throw new NotSupportedException();
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public void SetupExitNodeNat() => throw new NotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new NotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new NotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new NotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
+        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
+        public void RemoveDirectRoute(IPAddress destination) { }
+        public void RemoveTunnelRoute(IPAddress destination) { }
+        public void RemoveTunnelSubnet(string cidr) { }
+        public void CleanupRouting() { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
+    }
 
     [Fact]
     public async Task Doh_Skip_InSystemMode()
@@ -269,6 +300,61 @@ public class DiagChecksDnsTests
         Assert.Contains("no configured DNS forwarder answered", result.Detail);
         Assert.Contains(DohProviders.CloudflareUrl, result.Detail); // both failures are named
         Assert.Contains(DohProviders.GoogleUrl, result.Detail);
+    }
+
+    // ---- the `system` alias (plan system-dns #167) -------------------------------------------------------------------
+
+    [Fact]
+    public async Task Doh_System_Alias_Probes_Detected_Servers_On_The_Plain_Seam()
+    {
+        // The alias is probed as what it MEANS NOW: each detected address pinged on the plain seam at :53 — the first
+        // answer is the alias working (it expands to all of them at connect); no HTTP is ever dialed for it.
+        var probed = new List<System.Net.IPEndPoint>();
+        var handler = new StubHandler(_ => throw new HttpRequestException("the alias must not probe DoH"));
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["system"], handler,
+            plainProbe: (ep, ct) => { lock (probed) { probed.Add(ep); } return Task.FromResult(true); },
+            platform: new SystemDnsPlatform([new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")]));
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Pass, result.Status);
+        Assert.Equal([new System.Net.IPEndPoint(IPAddress.Parse("192.168.1.1"), 53)], probed); // answers on the first — no reason to burn a second
+        Assert.Contains("192.168.1.1:53 answered", result.Detail);
+    }
+
+    [Fact]
+    public async Task Doh_System_Alias_Fails_When_No_Detected_Server_Answers()
+    {
+        var probed = new List<System.Net.IPEndPoint>();
+        var handler = new StubHandler(_ => throw new HttpRequestException());
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["system"], handler,
+            plainProbe: (ep, ct) => { lock (probed) { probed.Add(ep); } return Task.FromResult(false); },
+            platform: new SystemDnsPlatform([new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")]));
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status); // every server the alias expands to is dead — that IS the chain being dead
+        Assert.Equal(2, probed.Count); // no short-circuit on failure — each one gets pinged and named
+        Assert.Contains("192.168.1.1: no DNS answer", result.Detail);
+        Assert.Contains("8.8.8.8: no DNS answer", result.Detail);
+    }
+
+    [Fact]
+    public async Task Doh_System_Alias_Without_Detection_Says_So()
+    {
+        // Nothing detected (the honest empty list): the true sentence, not the old "set it again" insult —
+        // the entry is valid, this machine just cannot answer what it means right now.
+        var probedPlain = 0;
+        var handler = new StubHandler(_ => throw new HttpRequestException());
+        var ctx = DohCtx(ClientDnsModes.DnsForwarding, ClientDnsModes.DnsForwarding, ["system"], handler,
+            plainProbe: (ep, ct) => { Interlocked.Increment(ref probedPlain); return Task.FromResult(true); },
+            platform: new SystemDnsPlatform([]));
+
+        var result = await new DohReachabilityCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, result.Status);
+        Assert.Contains("system: this machine's system DNS could not be detected", result.Detail);
+        Assert.Equal(0, probedPlain); // nothing was probed because there is nothing to probe
     }
 
     [Fact] // plan dns-forwarding #135: mixed list — the plain entry rides a REAL udp exchange, the dead DoH entry is named

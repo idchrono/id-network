@@ -4,8 +4,11 @@ title: Client DNS modes (dns-forwarding / system)
 description: 'The machine-wide client DNS choice: `system` (default, OS resolvers untouched) or `dns-forwarding` (forwarder list — DoH presets/URLs and plain IPv4[:port] servers — out the machine''s own connection through an ordered chain with cache + failover, failures degrade to `system`); the zone-only resolver is always up.'
 tags: [client, dns, doh, linux, macos, windows, android]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T00:55:00+05:00}
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T15:50:00+05:00}
 sources:
+  - id: issue-167-system-dns
+    resource: https://github.com/idchrono/id-network/issues/167
+    title: 'System DNS as a live forwarder entry: the `system` chain alias + connect-time expansion, IClientPlatform.DetectSystemDns on every OS, the read-only systemDns key on GET /api/routing, the DNS page detected row'
   - id: issue-160-dns-observation
     resource: https://github.com/idchrono/id-network/issues/160
     title: 'Android: DNS observation feeding IpDomainMap — TunDnsResponder gains onForwardedAnswer, AnnounceConnect carries the sink, the record gate reads the combined (exit-rules OR filter) wish'
@@ -59,7 +62,7 @@ sources:
     title: DoH preset table (cloudflare / google / adguard / https URL) + DefaultProviders chain (the class kept its name — the presets are DoH; the LIST around it is mixed)
   - id: grammar
     resource: src/IdNet.Core/Dns/DnsForwarderGrammar.cs
-    title: The one entry grammar — preset | https URL | IPv4[:port] (TryParseEntry, plain-first read, loopback/any refused, Error() is the single 400 wording shared by settings/API/UI)
+    title: The one entry grammar — preset | the `system` alias (#167) | https URL | IPv4[:port] (TryParseEntry, plain-first read, loopback/any refused, Error() is the single 400 wording shared by settings/API/UI)
   - id: plainclient
     resource: src/IdNet.Core/Dns/PlainDnsClient.cs
     title: Plain UDP/TCP forwarder transport (retries, timeout, TC→TCP, SO_MARK/protect seams, fixed source-port bind for the macOS loop guard; SourceRangeWidth 16)
@@ -68,7 +71,7 @@ sources:
     title: RoutingSettings.DnsMode / DnsProviders (ordered mixed list), SetDns (unknown stored values read as system; retired entries reject the write BY NAME); the one-time load migration (TryParseMigrationAlias / MigrateLegacy) rewrites the retired direct-doh mode and dohProviders slot once — deletion tracked by #134
   - id: api
     resource: src/IdNet.Client.Core/Web/Api/RoutingApi.cs
-    title: dnsMode / dnsProviders slots on GET/PUT /api/routing (strict PUT, removed names 400, the retired dohProviders list and dohProvider scalar refused by name)
+    title: dnsMode / dnsProviders slots on GET/PUT /api/routing (strict PUT, removed names 400, the retired dohProviders list and dohProvider scalar refused by name); GET also emits the display-only systemDns array (#167)
   - id: ui-dns-card
     resource: src/IdNet.Client.Core/Web/ui/src/pages/dns/DnsCard.tsx
     title: DNS page's card (own nav tab since plan web-ui-dns-updates-pages) — mode selector (2 items, system marked default, no visible Field label since plan #102 — the subtitle states the choice once), ordered forwarder multi-select shown for dns-forwarding only (add presets/custom entry — free URL or IPv4[:port] field, remove, ↑/↓, a DoH/DNS transport chip per row)
@@ -80,7 +83,22 @@ sources:
     title: TunDnsResponder/TunIp — Android's in-tunnel DNS responder (zone from the peer list, DnsForwarder over protected sockets, per-provider pin map — entry hosts only, plain entries never guard names, no UDP fallback)
   - id: droid
     resource: src/IdNet.Client.Droid/AndroidPlatform.cs
-    title: Android DNS baking at Establish from the engine-announced effective mode + survivor pins (#137 — the platform pre-resolves nothing itself), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices
+    title: Android DNS baking at Establish from the engine-announced effective mode + survivor pins (#137 — the platform pre-resolves nothing itself), loopback ladder + TunDnsResponder(carrierAddress:) for loopback-rejecting devices; DetectSystemDns via ConnectivityManager LinkProperties (API 31+, #167)
+  - id: platform-seam
+    resource: src/IdNet.Client.Core/Platform/IClientPlatform.cs
+    title: DetectSystemDns() DIM (default [] — an unknown platform refuses by absence; never throws) + the SystemDnsServer(Address, Source) record — bare grammar-valid IPv4 text, loopback/any/IPv6 never survive (#167)
+  - id: sysdns-linux
+    resource: src/IdNet.Client.Linux/LinuxSystemDns.cs
+    title: Linux detection — resolvectl dns first (2 s), /etc/resolv.conf nameserver fallback (%zone stripped), 5 s cache; source labels where the answer came from
+  - id: sysdns-macos
+    resource: src/IdNet.Client.Mac/MacSystemDns.cs
+    title: macOS detection — scutil --dns resolver blocks (nameserver[..] + if_index link label), 5 s cache
+  - id: sysdns-windows
+    resource: src/IdNet.Client.Windows/WindowsSystemDns.cs
+    title: Windows detection — UP non-loopback adapters' DnsAddresses via NetworkInformation (per-NIC failure tolerated, no cache — no process spawn)
+  - id: ui-dns-page
+    resource: src/IdNet.Client.Core/Web/ui/src/pages/DnsPage.tsx
+    title: The DNS page — detected System DNS row (#dns-system-row / #dns-system-add) above the chain with the once-per-chain add, an honest notice when detection answers nothing, the `system — this machine's DNS` preset option (#167)
   - id: tests
     resource: tests/IdNet.Tests/ClientDnsModesTests.cs
     title: Pinning, no-fallback, provider routes, exclusion, engine mode matrix, degrade-to-system, multi-provider failover/drop/degrade, per-provider re-pin (settings store covered by RoutingSettingsTests)
@@ -97,7 +115,7 @@ what happens to every other name, and whether system DNS is redirected through t
 | mode | local resolver | system DNS | foreign-name egress | provider sees |
 |---|---|---|---|---|
 | `system` **(default)** | zone-only, and nothing points at it (observation forced off) | untouched — byte-identical to disconnected | the OS resolvers' own plain :53, as ordinary traffic: through the exit node (NATed out) in TUN-default, direct in LOCAL-default, a LAN resolver stays on the LAN through the bypass | the OS resolver (whoever it is) — idnet observes nothing |
-| `dns-forwarding` | `ForwardMode.Doh` over the **DnsForwarder** — an ordered **mixed forwarder list** (DoH presets/URLs and plain `IPv4[:port]` servers, each entry dialing on its own transport), **no plaintext fallback** | redirected (always) | out this machine's own connection — DoH over 443 or plain UDP/TCP :port, first entry that answers wins | this machine's IP (at every forwarder it dials) |
+| `dns-forwarding` | `ForwardMode.Doh` over the **DnsForwarder** — an ordered **mixed forwarder list** (DoH presets/URLs, plain `IPv4[:port]` servers and the live `system` alias — each entry dialing on its own transport), **no plaintext fallback** | redirected (always) | out this machine's own connection — DoH over 443 or plain UDP/TCP :port, first entry that answers wins | this machine's IP (at every forwarder it dials) |
 
 `system` is the deliberate default (plan dns-two-mode-unification reversed the earlier DoH default): don't
 touch system DNS unless the user opted into forwarding. The trade-off is accepted and stated in the UI: `*.idnet` names do not
@@ -123,13 +141,24 @@ name** so old callers learn the names died. Removing the migration itself is tra
 [#134](https://github.com/idchrono/id-network/issues/134) — until then, both spellings of the *stored file* are read
 (exactly once), while the wire, API and enum know only the new names.
 
+**`system` alias entry.** Plan system-dns ([#167](https://github.com/idchrono/id-network/issues/167)) admits one more
+chain entry: the literal `system` — not an address but *the DNS servers this machine's OS uses right now*, expanded
+**at connect** so it keeps the chain's apply-at-next-connect semantics (every connect re-detects; a live session never
+re-follows). The stored and wire value is the alias itself — detection lives at two edges only: the engine expands it
+into the detected plain :53 servers before the connect's provider setup (a once-per-connect lazy snapshot, taken only
+when the chain references it), and the DNS page *shows* what would be expanded through GET /api/routing's read-only
+`systemDns` key. Detection never fabricates an entry: the grammar itself is the filter, so loopback stubs (a
+systemd-resolved/ICS `127.x`), `0.0.0.0` and IPv6 never survive anywhere — the user sees them at most as absent, and
+in the honest "could not detect" copy, never as a dial target.
+
 # Settings & API
 
 - **Routing settings, not profile fields** — `RoutingSettings.DnsMode` (`"dns-forwarding"` | `"system"`; the retired
   `"direct-doh"` is rewritten ONCE by the load migration (#134 will delete it); missing/unknown →
   `system`, so a removed name such as a stored `"tunnel-doh"`/`"gateway"` reads as `system` until the next save rewrites
   it) and `RoutingSettings.DnsProviders` — an **ordered chain of mixed forwarder entries** (each a preset `cloudflare` |
-  `google` | `adguard`, an `https://` URL, or a plain `IPv4[:port]` server — see the grammar below; never-set reads as
+  `google` | `adguard`, the live `system` alias (#167), an `https://` URL, or a plain `IPv4[:port]` server — see the
+  grammar below; never-set reads as
   `DohProviders.DefaultProviders` = `cloudflare, google, adguard`;
   an empty list is legal — nothing survives connect → the session degrades; only meaningful in `dns-forwarding` — `system`
   keeps whatever is stored), stored as the
@@ -147,10 +176,13 @@ name** so old callers learn the names died. Removing the migration itself is tra
   it, so both accept the same values. Per-entry state (pins, breaker, routes) is keyed by the stored entry string.
 - **Entry grammar** — `DnsForwarderGrammar` (#135) is the ONE parser for a list entry: `TryParseEntry` reads plain
   first (`IPv4[:port]` — strict dotted quad, port defaults to 53, loopback and `0.0.0.0` refused, no abbreviated
-  forms), then a preset name, then an absolute https URL; `Error(entry)` is the single rejection wording
-  (`unknown DNS forwarder '<x>' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)`)
+  forms), then a preset name — `system` parses to its own `DnsEntryKind.System` (#167) — then an absolute https URL;
+  `Error(entry)` is the single rejection wording
+  (`unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`)
   quoted verbatim by `SetDns`, the API 400 and the UI's `validateDnsEntry`. Plain entries resolve **nothing** at
-  connect — the address is the endpoint; DoH entries keep the pre-resolve/pin/re-pin life below.
+  connect — the address is the endpoint; DoH entries keep the pre-resolve/pin/re-pin life below; `system` expands to
+  plain servers at connect (Lifecycle step 1) and has no static `ResolveEntry` meaning (null — nothing dialable is
+  stored).
 - **Wire names** — `ClientDnsModes.DnsForwarding` (`"dns-forwarding"`) / `System` (`"system"`); `TryParse` (strict, the
   API validation — anything else is null, retired names included), `ParseOrDefault` (tolerant, stored files — removed
   names read as the default), `ToWire()`. The one-time migration alias (`TryParseMigrationAlias`) lives in
@@ -163,7 +195,11 @@ name** so old callers learn the names died. Removing the migration itself is tra
   `dohProvider` likewise, and the
   `direct-doh` mode string — a deliberate deviation from ignore-unknown-keys so old clients learn the names died
   (the migrations live only in the stored file, never on the wire). Profiles never carry them: `PUT /api/profiles/{id}` accepts only `name`
-  (plan #20 — any other key is a 400) and there is no create route.
+  (plan #20 — any other key is a 400) and there is no create route. **GET additionally emits `systemDns`** (#167) —
+  `[{address, source}]`, the platform's answer from `DetectSystemDns()` at that moment (always present; `[]` means
+  could not detect; per-OS caches make repeat GETs cheap). A DISPLAY-ONLY mirror: nothing stores it, PUT never reads
+  the key (present or absent — it cannot set, clear or 400 anything), and the alias itself travels inside
+  `dnsProviders` like any other entry.
 - **Engine input** — `ConnectParams.DnsMode` / `DohProviders` (`IReadOnlyList<string>?` — the engine-internal slot kept
   its name, the entries are mixed). `ConnectParams.DnsMode`
   defaults to `System` — callers that never choose keep the system's DNS untouched; `DesktopApp.RequestConnect` passes
@@ -179,6 +215,13 @@ name** so old callers learn the names died. Removing the migration itself is tra
    tunnel and the IPv4 host routes), bounded by `ProviderResolveTimeout` (5 s per entry). A provider whose host is
    dead at connect is **dropped from the session** (warn naming it; its absence never fails the connect); duplicate
    entries collapse; entries matching neither grammar drop with a warn (the message quotes `DnsForwarderGrammar.Error`).
+   **The `system` alias expands here** (#167): the first time the loop reaches a `System`-kind entry (lazy — and only
+   if the chain references it at all) the engine calls `_platform.DetectSystemDns()` ONCE and keeps that snapshot for
+   the connect; each detected server becomes a plain :53 provider in the alias's place (dedup by endpoint against
+   entries already accepted, the same first-wins rule), and the survivors are ordinary plain entries from then on —
+   no re-pin, no routes, and Android's `AnnounceConnect` bake simply sees them. Nothing detected → the alias drops
+   with a warn naming the cause; the rest of the chain lives, and a chain whose ONLY entry was the alias lands in the
+   zero-survivors degrade above.
    **Zero survivors** → the session runs `system` with a loud log
    line (names keep resolving as ordinary tunnel traffic); the connect itself never fails on it.
 2. **Provider routes** (`DohProviderRoutes`, created in `PumpAsync` after routing setup and BEFORE the `LocalExitRouter`,
@@ -293,6 +336,11 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
   + `TunDnsResponder(carrierAddress:)` — claim queries aimed at the carrier and reply FROM that exact address.
 - `system`: no `AddDnsServer`, no responder — the phone's resolvers stay exactly as they are and their :53 rides the
   tunnel as ordinary traffic.
+- **Detecting the phone's own servers** (#167): `DetectSystemDns` asks `ConnectivityManager` for the active network's
+  `LinkProperties.DnsServers` (API 31+; Android 8–10 answer `[]` — the DNS page's honest notice covers that, and the
+  demo's `IDNET_UI_DEMO_PLATFORM=android9` switch shows it), labeled by transport (Wi-Fi/Cellular). The `system`
+  alias itself needs nothing platform-specific — the engine expands it to plain survivors before `AnnounceConnect`,
+  so the bake is the ordinary plain-entry path.
 - Android never steers: the former `SteerDns` option and the :53 steering rule are gone from Core.
 
 # Interface (new / changed members)
@@ -307,7 +355,8 @@ Android has no desktop-style redirect — its `dns-forwarding` is answered insid
 | `DnsForwarder` (Core) | ctor `(providers, diag, transportFactory?, …)`, `ForwardAsync(byte[])`, `ProviderClient(url)`, `UpdatePinnedAddresses(url, pins)`, `Stats`/`CacheHits`/`StaleHits`/`ProviderForwards`, `event AllProvidersFailed`, `ProviderUrls` | the whole egress pipeline (cache → single-flight → ordered failover → breaker → serve-stale); constants: cooldown 30 s doubling to 300 s, 2 failures to open, LRU 2048, TTL cap 3600 s, negative 30 s, stale grace `clamp(ttl,30,1800)` |
 | `DnsForwarder.Provider` | `(Entry, Pins?, Endpoint?)`, `IsPlain` | mixed list (#135): a `Provider` is a DoH url (+pins) or a plain `IPEndPoint`; the `transportFactory` seam gets the same `Provider` and shapes `DohClient`/`PlainDnsClient` per kind — the DEFAULT builds both itself |
 | `IClientPlatform` | `AnnounceConnect(ConnectParams p, IReadOnlyList<DnsForwarder.Provider>? dohProviders = null, Action<string, IReadOnlyList<IPAddress>, int>? onObservedAnswer = null)` | plan #137: `p.DnsMode` is the EFFECTIVE (post-degrade) mode and the payload is the engine's survivor list with its connect-time pins (null in system mode) — the ONE source of the DNS shape a one-shot platform bakes; platforms never pre-resolve. Plan #160: the third parameter is the session's DNS-observation sink (question name, A-record IPs, TTL) — a platform answering outside the engine's resolver (Android on the tunnel fd) forwards its forwarded answers there; the engine gates recording on the live combined wish. Desktops keep the default no-op (Linux overrides only for its app-groups note, ignores both payloads) |
-| `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| https URL \| `IPv4[:port]`); `Error` is THE rejection wording shared by `SetDns`, the API and the UI (`validateDnsEntry` mirrors it verbatim) |
+| `DnsForwarderGrammar` (Core) | `TryParseEntry(text, out kind, out plainEndpoint?)`, `Error(entry)`, `IsEntry(text)`, `KindOf(text)` | the one entry grammar (preset \| `system` alias \| https URL \| `IPv4[:port]`; `DnsEntryKind { DoH, Plain, System }`); `Error` is THE rejection wording shared by `SetDns`, the API and the UI (`validateDnsEntry` mirrors it verbatim) |
+| `IClientPlatform` | `DetectSystemDns()` → `IReadOnlyList<SystemDnsServer>`; `SystemDnsServer(string Address, string Source)` | plan #167: this machine's currently-used DNS servers — DIM default `[]` (an unknown platform refuses by absence), NEVER throws, and every survivor is grammar-valid plain IPv4 text (loopback/any/IPv6 can never pass). Linux: `resolvectl dns` then resolv.conf (5 s cache); macOS: `scutil --dns` (5 s cache); Windows: UP non-loopback adapters' DnsAddresses; Android: LinkProperties DNS on API 31+ (older → []). Consumed by the Engine's connect-time alias expansion, the doctor's `doh-reachability` (probes the detected :53s for the alias entry) and the `systemDns` GET key |
 | `PlainDnsClient` (Core) | ctor `(endpoint, timeout?, retries?, useSocketMark?, diag?, protectSocket?, sourcePortRange?)`, `ResolveAsync`, `Stats` | plain UDP/TCP transport (#135): 512-byte exchange, TC bit → immediate TCP retry, one socket per attempt; `SourceRangeWidth = 16` — on macOS sockets bind inside 53500..53515 by default so the pf redirect's exclusion lets their queries escape |
 | `DnsServer` (Core) | `Counters` (6-tuple incl. `CacheHits`, `StaleHits`) | cache hits never counted as forwards; 0 outside a DoH session |
 | `LocalExitRouter` | ctor `excluded` predicate | pinned provider IPs stay out of the router's per-IP sets for the whole session |
@@ -329,7 +378,7 @@ and the one-minute highlight — the DNS tab owns the mode words); the dedicated
 ↑/↓/remove + a **DoH/DNS transport chip** per row — presets/URLs ride DoH, numeric entries ride plain DNS — plus an add
 row: preset picker or a free custom entry field (https URL or `IPv4[:port]`), duplicates refused — shown for `dns-forwarding` only) — one machine-wide choice for every profile, stated once in the card's own subtitle ("DNS for foreign
 names while connected — one machine-wide choice for every profile (*.idnet always resolves from the mesh)") — plan #102 dropped the `#dns-mode`
-Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect). The selector offers exactly two
+Field label twin (the select keeps `aria-label="DNS for foreign names"`); the add row's custom entry is validated client-side (plan #72, per entry since plan dns-doh-failover-cache): `validateDnsEntry` (the `DnsForwarderGrammar` mirror, plan #135) flags anything outside the grammar with the server's 400 wording verbatim ("unknown DNS forwarder '<x>' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)") under the field (`#dns-provider-url-error`, `input-error` + `aria-invalid`) and disables both `#dns-provider-add` and `#save-dns` until fixed; an empty entry just means "nothing to add"; `#save-dns` PUTs `dnsProviders` in the visible row order and the dirty dot is order-sensitive; an empty chain renders an in-card warning (a dns-forwarding session would fall back to system DNS at connect). Above the chain sits the **detected System DNS row** (#167): `System DNS — <address> · <source>` per detected server (`#dns-system-row`) with ONE add button (`#dns-system-add`) that appends the `system` literal to the draft chain — disabled and reading "added" while the chain carries it (the preset once-per-chain rule); when detection answers nothing an info notice replaces the row ("Could not detect this machine's DNS servers — a saved `system` entry expands when a network provides them") with no button, and a PUT never carries `systemDns` back. The preset picker lists `system — this machine's DNS` beside the DoH presets; a `system` chain row's transport chip reads **DNS** (`dnsEntryTransport`'s alias rule — it expands to plain servers). The selector offers exactly two
 items: "Don't touch system DNS — no forwarding (*.idnet won't resolve system-wide) (default)" and "Forward DNS through
 this device's resolver — list below". The frame also carries the chain (`dnsProviders` — live entry texts (DoH URLs and plain addresses alike), empty when degraded; `dnsPinned` — per-entry pin lists, aligned; a plain entry's pin list is its own address) and the forwarder counters (`cacheHits`, `staleHits`, `providerForwards` — per entry, same order).
 A `system` session reports `dnsMode: "system"`, `dnsProviders: []`, `dnsPinned: []` —
@@ -351,10 +400,17 @@ degrades). The settings surface lives in `RoutingSettingsTests` (default chain, 
 rejection and per-entry provider garbage, list file shape, retired scalar key ignored) plus the `/api/routing` slot
 roundtrip, the strict `dnsProviders` 400s and the retired-name 400s in `DesktopWebApiTests`; Android's responder in
 `TunDnsResponderTests` (codec/checksums, zone/NXDOMAIN/DoH/SERVFAIL,
-pinned-host recursion guard, pin map). Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-routing`
+pinned-host recursion guard, pin map). The `system` alias (#167): grammar acceptance + the Error-text pin
+(`DnsForwarderGrammarTests`, `RoutingSettingsTests` wording pins), engine expansion / endpoint dedupe / drop-with-warn
+beside live entries / sole-alias degrade / once-per-connect detection / plain chains never asking
+(`ClientDnsModesTests`), the per-OS parsers & filters + the DIM default (`SystemDnsDetectionTests`), the doctor's
+alias probes (`DiagChecksDnsTests`), the GET `systemDns` mirror + the never-reads-it PUT (`DesktopWebApiTests`), and
+the UI (client-ui vitest: grammar/transport mirror, store mapping, `dns-system-row.test.tsx` for row/add/notice).
+Still manual (plan acceptance criteria): WAN captures per platform, `cleanup-routing`
 after a killed client, Windows busy :53 on a live ICS/dnscache host (the bind chain itself is automated on faked
 probes/exec in `WinDnsOverrideTests`), on-device Android tunnel + DoH, and the macOS pf loop posture (live `pfctl -nf`
-syntax gate + tcpdump on a Mac host — plan #135).
+syntax gate + tcpdump on a Mac host — plan #135); #167 adds real-host `DetectSystemDns` spot checks (systemd-resolved
+stub hosts, macOS multiple resolvers, Windows multi-NIC, an API 31+ phone vs Android 8–10).
 
 # Caveats
 
@@ -373,6 +429,10 @@ syntax gate + tcpdump on a Mac host — plan #135).
 - Windows: a busy loopback:53 runs the bind-fallback chain (plain → SO_REUSEADDR → a `127.0.0.54..58` marker alias);
   only when EVERY step fails does a DoH session degrade to `system`. The override covers every UP DNS-carrying adapter
   ([win-dns-override](win-dns-override.md)).
+- **`system` alias is live state** (#167): it means "this machine's DNS **at connect time**" — a network change
+  (Wi-Fi ↔ cellular, DHCP renewal) moves what the next connect dials, never the current session; a connect whose
+  detection cannot answer drops the alias (warn) rather than dial a stale address; the alias is never resolved into
+  stored state anywhere — routing.json and the wire keep the literal.
 - **`system` trade-offs** (accepted by the plan): `*.idnet` names do not resolve system-wide (no split-DNS / NRPT /
   `/etc/resolver/idnet`) — reach peers by overlay IP; per-domain exit rules go inert with the dedicated reason
   `DNS mode 'system' — this machine's lookups are not forwarded or observed` (once-per-apply `exit-rules inert: …` line,

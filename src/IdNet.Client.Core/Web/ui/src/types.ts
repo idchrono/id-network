@@ -221,6 +221,12 @@ export interface AppAssignment extends WireAppAssignment {
   uid: string;
 }
 
+// One detected system DNS server (plan system-dns #167): the address the machine's OS uses today + a human source label.
+export interface SystemDnsServer {
+  address: string;
+  source: string;
+}
+
 // GET /api/routing (routing.json, machine-wide). Missing keys read as their documented defaults — the
 // `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
@@ -231,6 +237,9 @@ export interface RoutingResponse {
   observeDns?: boolean | null; // missing key reads as off
   dnsMode?: "dns-forwarding" | "system" | string | null; // missing key reads as "system"
   dnsProviders?: string[] | null; // plan dns-doh-failover-cache: the ordered provider chain — missing / non-array reads as the defaults
+  // plan system-dns #167: this machine's CURRENT DNS servers as the platform detects them — display-only (GET carries
+  // it, PUT never reads it; the `system` alias itself travels inside dnsProviders). Missing key reads as [].
+  systemDns?: SystemDnsServer[] | null;
   transport?: string | null; // plan tcp-data-transport: "udp" | "tcp" — missing key reads as udp
   exitNodes?: {
     default?: string | null;

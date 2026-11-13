@@ -34,6 +34,7 @@ import type {
   RoutingResponse,
   StateFrame,
   StatsFrame,
+  SystemDnsServer,
 } from "./types";
 import {
   ALL_NODES,
@@ -101,6 +102,7 @@ function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string 
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
     dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself
+    systemDns: Array.isArray(data.systemDns) ? data.systemDns.filter((x): x is SystemDnsServer => !!x && typeof x.address === "string" && typeof x.source === "string") : [], // plan system-dns #167: read-only display — a missing/garbage key reads as "not detected"
     transport: data.transport === "tcp" ? "tcp" : "udp", // plan tcp-data-transport: an unknown value reads as udp, like routing.json itself
     exitDefault: (data.exitNodes && data.exitNodes.default) || "",
     exitRules: rulesCanonical,

@@ -36,6 +36,19 @@ public class DnsForwarderGrammarTests
         Assert.Null(plain);
     }
 
+    [Theory]
+    [InlineData("system")]
+    [InlineData(" System ")] // the settings trim, the grammar tolerates too — and the alias is case-insensitive like the presets
+    [InlineData("SYSTEM")]
+    public void The_System_Alias_Is_Its_Own_Kind_Without_An_Endpoint(string entry) // plan system-dns #167: accepted, parsed to nothing — the engine resolves it at connect
+    {
+        Assert.True(DnsForwarderGrammar.TryParseEntry(entry, out var kind, out var plain));
+        Assert.Equal(DnsEntryKind.System, kind);
+        Assert.Null(plain);
+        Assert.True(DnsForwarderGrammar.IsEntry(entry));
+        Assert.Null(DnsForwarderGrammar.ResolveEntry(entry)); // no DoH endpoint hides behind the alias
+    }
+
     [Fact]
     public void ResolveEntry_Maps_DoH_Entries_And_Keeps_Plain_Out()
     {
@@ -68,10 +81,13 @@ public class DnsForwarderGrammarTests
     }
 
     [Fact]
-    public void The_Shared_Error_Text_Names_All_Three_Entry_Forms()
+    public void The_Shared_Error_Text_Names_Every_Entry_Form()
     {
+        // The full string is the contract the UI mirror reproduces VERBATIM (utils.ts + its vitest pin change with it).
         var msg = DnsForwarderGrammar.Error("dns.example.com");
+        Assert.Equal(@"unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", msg);
         Assert.Contains("cloudflare, google, adguard", msg); // preset
+        Assert.Contains("system", msg);                      // the alias (plan system-dns #167)
         Assert.Contains("https URL", msg);                   // URL
         Assert.Contains("IPv4 address", msg);                // plain
         Assert.DoesNotContain("unknown DoH provider", msg);  // the retired wording is gone from the shared text

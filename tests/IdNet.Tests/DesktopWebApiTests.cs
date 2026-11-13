@@ -1401,6 +1401,54 @@ public class DesktopWebApiTests : IAsyncLifetime
         Assert.Equal("app “/opt/tool/bin/tool” is assigned to two gateways: “node-a” and “node-b”", await ErrorAsync(twice));
     }
 
+    // ---- system DNS in GET /api/routing (plan system-dns #167) --------------------------------------------------------
+
+    [Fact]
+    public async Task Routing_Get_Reports_Detected_System_Dns()
+    {
+        // The DNS page shows the machine's current servers and offers the `system` alias — what the platform
+        // detects now is what connect-time expansion will dial, through this one field.
+        await using var web = new PlatformWeb(new AppNodesPlatform(null,
+            systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi"), new SystemDnsServer("8.8.8.8", "Wi-Fi")]));
+
+        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
+
+        Assert.Equal(2, sys.GetArrayLength());
+        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString());
+        Assert.Equal("Wi-Fi", sys[0].GetProperty("source").GetString());
+        Assert.Equal("8.8.8.8", sys[1].GetProperty("address").GetString());
+    }
+
+    [Fact]
+    public async Task Routing_Get_System_Dns_Is_Honest_Empty_Without_Detection()
+    {
+        // "Could not detect" is an empty array, never a missing key and never a stale value — the SPA renders the notice without an add button.
+        await using var web = new PlatformWeb(new AppNodesPlatform(null));
+
+        var sys = (await web.GetJsonAsync("/api/routing")).GetProperty("systemDns");
+
+        Assert.Equal(JsonValueKind.Array, sys.ValueKind);
+        Assert.Equal(0, sys.GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Routing_Put_Ignores_A_Stored_System_Dns_Key()
+    {
+        // The key is display-only: PUT never reads it (the ordinary unknown-key contract) — settings stay exactly as they were
+        // and the next GET still reports what the PLATFORM sees, not what someone tried to store.
+        await using var web = new PlatformWeb(new AppNodesPlatform(null, systemDns: [new SystemDnsServer("192.168.1.1", "Wi-Fi")]));
+
+        var ok = await web.PutRoutingAsync("""{"systemDns":[{"address":"9.9.9.9","source":"injected"}]}""");
+
+        Assert.Equal(HttpStatusCode.OK, ok.StatusCode);
+        var routing = await web.GetJsonAsync("/api/routing");
+        Assert.Equal("system", routing.GetProperty("dnsMode").GetString()); // untouched default
+        Assert.Equal(["cloudflare", "google", "adguard"], routing.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
+        var sys = routing.GetProperty("systemDns");
+        Assert.Equal("192.168.1.1", sys[0].GetProperty("address").GetString()); // the platform's answer — the injected one never landed
+        Assert.Equal(1, sys.GetArrayLength());
+    }
+
     /// <summary>One launchable app — enough for <c>platform.apps</c> to turn true.</summary>
     private sealed class FakeInventory : IAppInventory
     {
@@ -1466,16 +1514,18 @@ public class DesktopWebApiTests : IAsyncLifetime
     }
 
     /// <summary>A platform that only answers the per-app capabilities — exit node per app (plan traffic-rules-app-groups); "this
-    /// device", path ids and the app-id normalizer (plan macos-app-groups, default = the interface defaults); nothing here connects, so
+    /// device", path ids and the app-id normalizer (plan macos-app-groups, default = the interface defaults); the system-DNS
+    /// detection answer (plan system-dns #167, default = the interface default "cannot know"); nothing here connects, so
     /// every kernel-touching member refuses.</summary>
     private sealed class AppNodesPlatform(string? appExitNodesUnsupported, string? appLocalUnsupported = null, bool appPaths = false,
-        Func<string, (string? Id, string? Error)>? normalizeAppId = null) : IClientPlatform
+        Func<string, (string? Id, string? Error)>? normalizeAppId = null, IReadOnlyList<SystemDnsServer>? systemDns = null) : IClientPlatform
     {
         public string Name => "app-nodes";
         public string? AppExitNodesUnsupported => appExitNodesUnsupported;
         public string? AppLocalUnsupported => appLocalUnsupported;
         public bool AppPaths => appPaths;
         public (string? Id, string? Error) NormalizeAppId(string id) => normalizeAppId?.Invoke(id) ?? (id, null);
+        public IReadOnlyList<SystemDnsServer> DetectSystemDns() => systemDns ?? [];
         public ITun CreateTun() => throw new NotSupportedException();
         public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new NotSupportedException();
         public void SetupFullTunnel(TunnelRouting routing) => throw new NotSupportedException();
@@ -1695,6 +1745,19 @@ public class DesktopWebApiTests : IAsyncLifetime
         var hostEntry = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["dns.example.com"]}""");
         Assert.Equal(HttpStatusCode.BadRequest, hostEntry.StatusCode);
         Assert.Contains("unknown DNS forwarder 'dns.example.com'", await hostEntry.Content.ReadAsStringAsync());
+
+        // …and the `system` alias (#167) is a legal storable entry over the API, while a near-miss name is refused
+        // with the shared grammar wording (the alias listed among the accepted forms)
+        var aliasOk = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["system","cloudflare"]}""");
+        Assert.Equal(HttpStatusCode.OK, aliasOk.StatusCode);
+        using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
+        {
+            Assert.Equal(["system", "cloudflare"], doc.RootElement.GetProperty("dnsProviders").EnumerateArray().Select(e => e.GetString()));
+        }
+
+        var aliasTypo = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"dnsProviders":["systemx"]}""");
+        Assert.Equal(HttpStatusCode.BadRequest, aliasTypo.StatusCode);
+        Assert.Contains("unknown DNS forwarder 'systemx' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)", await aliasTypo.Content.ReadAsStringAsync());
     }
 
     [Fact]

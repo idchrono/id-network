@@ -16,6 +16,13 @@ public sealed record TunnelRouting(
     string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets,
     Func<IReadOnlyList<string>>? AdvertisedSubnets = null);
 
+/// <summary>One DNS server the host operating system currently uses (plan system-dns #167): <paramref name="Address"/>
+/// is a bare dotted-IPv4 text (the text form of a plain forwarder entry — dialed at :53, no port suffix), <paramref
+/// name="Source"/> a human label for where it came from (Linux link name, macOS service, Windows interface name,
+/// Android transport). Implementations pre-filter what <see cref="IdNet.Core.Dns.DnsForwarderGrammar"/> would refuse
+/// (loopback, <c>0.0.0.0</c>, IPv6) — a detected address must always be storable and dialable as a plain entry.</summary>
+public sealed record SystemDnsServer(string Address, string Source);
+
 /// <summary>The OS layer of the client: creating the TUN device, addressing it, full-tunnel routing (every desktop
 /// connection routes all traffic through the mesh's exit node) and exit-node NAT. <see cref="Engine"/> is written
 /// entirely against this interface, so a platform port is one implementation plus a <c>Program.cs</c> — see
@@ -94,6 +101,13 @@ public interface IClientPlatform
     /// <summary>Undo <see cref="SetupDnsRedirect"/> (best effort, never throws) — session teardown; crash recovery goes through
     /// <see cref="CleanupRouting"/>.</summary>
     void TeardownDnsRedirect();
+
+    /// <summary>The DNS servers this machine's operating system currently uses (plan system-dns #167) — the
+    /// <c>system</c> forwarder entry expands into these at connect, and the DNS page shows them. Default empty = the
+    /// platform cannot know (refuse-by-name convention, said by absence). NEVER throws: "could not detect" is the empty
+    /// list. Implementations should cache briefly — the web UI re-reads this on every routing fetch, and detection can
+    /// cost a helper process (<c>resolvectl</c>, <c>scutil</c>).</summary>
+    IReadOnlyList<SystemDnsServer> DetectSystemDns() => [];
 
     // ---- local exit node: per-destination routing (plan local-exit-node) ------------------------------------
     // The kernel decides PER DESTINATION IP whether traffic leaves via this machine's own internet or enters the tunnel,

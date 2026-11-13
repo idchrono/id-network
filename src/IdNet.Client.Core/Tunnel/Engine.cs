@@ -736,8 +736,43 @@ public sealed class Engine
             // saved — it flows into the zero-survivors degrade below, no cloudflare substitution.
             var entries = p.DohProviders ?? DohProviders.DefaultProviders;
             dohProviders = [];
+            // Plan system-dns #167: the chain may carry the `system` alias — snapshot the machine's current servers
+            // ONCE per connect so every expansion in the chain shares one answer (no network flapping mid-chain);
+            // detection is the platform layer's (never throws, desktops cache it for a few seconds).
+            IReadOnlyList<SystemDnsServer>? systemDns = null;
+            if (entries.Any(e => DnsForwarderGrammar.TryParseEntry(e, out var aliasKind, out _) && aliasKind == DnsEntryKind.System))
+            {
+                systemDns = _platform.DetectSystemDns();
+            }
+
             foreach (var entry in entries)
             {
+                if (DnsForwarderGrammar.TryParseEntry(entry, out var aliasKind, out _) && aliasKind == DnsEntryKind.System)
+                {
+                    // Plan system-dns #167: the alias expands IN PLACE into plain forwarders for the detected servers —
+                    // dialed by number, dedupe and re-pin skip below are the ordinary plain path; the detected list is
+                    // grammar-filtered already (loopback/IPv6 never arrive here). Undetectable: the alias alone drops.
+                    if (systemDns is not { Count: > 0 })
+                    {
+                        AppLog.Warn("dns: this machine's system DNS could not be detected — the system entry dropped from this session's provider list");
+                        continue;
+                    }
+
+                    foreach (var server in systemDns)
+                    {
+                        var serverEp = new IPEndPoint(IPAddress.Parse(server.Address), DnsForwarderGrammar.DefaultPlainPort);
+                        if (dohProviders.Any(ps => ps.IsPlain && ps.PlainEndpoint!.Equals(serverEp)))
+                        {
+                            continue; // duplicates collapse to the first occurrence — exactly like hand-written plain entries
+                        }
+
+                        dohProviders.Add(new DohProviderState(server.Address, server.Address) { IsPlain = true, PlainEndpoint = serverEp, Pins = [serverEp.Address] });
+                        AppLog.Info($"dns: {dnsMode.ToWire()} — system entry expands to plain DNS forwarder {server.Address} ({server.Source}) — dialed by number, no hostname, no re-pin");
+                    }
+
+                    continue;
+                }
+
                 if (DnsForwarderGrammar.TryParseEntry(entry, out var entryKind, out var plainEp) && entryKind == DnsEntryKind.Plain)
                 {
                     // A plain forwarder (plan dns-forwarding #135): dialed by number — NO hostname resolution anywhere on

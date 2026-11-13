@@ -54,6 +54,7 @@ internal static class RoutingApi
             transport = RoutingSettings.TransportName(app.Routing.Transport), // plan tcp-data-transport: "udp" | "tcp" for the next connect — a pre-feature file reads as udp
             dnsMode = app.Routing.DnsMode.ToWire(), // plan dns-two-mode-unification: machine-wide DNS egress (dns-forwarding | system) — a pre-move file reads as system (default)
             dnsProviders = app.Routing.DnsProviders, // ordered forwarder chain (plan dns-doh-failover-cache, renamed by dns-forwarding #135) — never-configured reads as cloudflare, google, adguard
+            systemDns = app.Engine.Platform.DetectSystemDns().Select(s => new { address = s.Address, source = s.Source }), // plan system-dns #167: this machine's CURRENT DNS servers as the platform detects them (the `system` alias expands to exactly these at connect); [] when detection cannot answer — the DNS page shows a line with an add button, or the honest notice without one
             exitNodes = new
             {
                 @default = app.Routing.DefaultExitNodeId, // 'default' is a C# keyword — the serialized key stays plain

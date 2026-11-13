@@ -532,11 +532,11 @@ describe("gatewayStatusLine", () => {
 // The mirror of IdNet.Core/Dns/DnsForwarderGrammar — the rejection string must stay the server's 400
 // wording VERBATIM (the same string C# DnsForwarderGrammar.Error produces; kept in sync by this pin).
 const GRAMMAR_400 = (entry: string) =>
-  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)`;
+  `unknown DNS forwarder '${entry}' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)`;
 
 describe("validateDnsEntry (plan dns-forwarding #135)", () => {
   it("accepts presets (any case), https URLs and IPv4[:port] entries", () => {
-    for (const ok of ["cloudflare", "Google", "ADGUARD", "https://dns.example/dns-query", "192.168.1.1", "192.168.1.1:5300", "8.8.8.8:53"]) {
+    for (const ok of ["cloudflare", "Google", "ADGUARD", "system", "System", "SYSTEM", "https://dns.example/dns-query", "192.168.1.1", "192.168.1.1:5300", "8.8.8.8:53"]) {
       expect(validateDnsEntry(ok)).toBeNull();
     }
     expect(validateDnsEntry("   ")).toBeNull(); // empty means nothing entered, not invalid
@@ -556,7 +556,7 @@ describe("validateDnsEntry (plan dns-forwarding #135)", () => {
 
   it("reproduces the exact C# grammar text (pinned here, lives in DnsForwarderGrammar.cs)", () => {
     expect(validateDnsEntry("dns.example.com")).toBe(
-      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, an https URL or an IPv4 address (optionally with :port)",
+      "unknown DNS forwarder 'dns.example.com' — use cloudflare, google, adguard, system, an https URL or an IPv4 address (optionally with :port)",
     );
   });
 
@@ -565,5 +565,7 @@ describe("validateDnsEntry (plan dns-forwarding #135)", () => {
     expect(dnsEntryTransport("https://dns.google/dns-query")).toBe("DoH");
     expect(dnsEntryTransport("192.168.1.1")).toBe("DNS");
     expect(dnsEntryTransport("192.168.1.1:5300")).toBe("DNS");
+    expect(dnsEntryTransport("system")).toBe("DNS"); // plan system-dns #167: the alias expands to plain servers
+    expect(dnsEntryTransport("System")).toBe("DNS");
   });
 });
