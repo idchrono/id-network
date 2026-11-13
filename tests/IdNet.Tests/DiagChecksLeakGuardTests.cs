@@ -231,24 +231,64 @@ public sealed class DiagChecksLeakGuardTests
 
     // ---- the pure per-platform parsers on fixture text ------------------------------------------------------------
 
+    // The verbatim `iptables -S IDNETGUARD` output (iptables 1.8.11 nf_tables) of what LeakGuard.InstallCommands(Policy("idnet0"))
+    // writes: host destinations saved with /32, protocol rules with the explicit -m tcp/-m udp match module — the save-dialect
+    // the probes must read (#175: matching these lines against install-dialect fragments reported every host entry missing forever).
     private const string LinuxChainOk = """
         -P IDNETGUARD ACCEPT
         -A IDNETGUARD -o idnet0 -j ACCEPT
         -A IDNETGUARD -o lo -j ACCEPT
+        -A IDNETGUARD -d 127.0.0.0/8 ! -o lo -j ACCEPT
         -A IDNETGUARD -d 192.168.0.0/24 -j ACCEPT
         -A IDNETGUARD -d 255.255.255.255/32 -j ACCEPT
         -A IDNETGUARD -d 224.0.0.0/4 -j ACCEPT
-        -A IDNETGUARD -p udp --sport 67 --dport 68 -j ACCEPT
+        -A IDNETGUARD -p udp -m udp --sport 67 --dport 68 -j ACCEPT
         -A IDNETGUARD -m mark --mark 0x4944/0xffffffff -j ACCEPT
-        -A IDNETGUARD -d 203.0.113.9 -p tcp --dport 7098 -j ACCEPT
-        -A IDNETGUARD -d 203.0.113.9 -p udp --dport 7099 -j ACCEPT
+        -A IDNETGUARD -d 203.0.113.9/32 -p tcp -m tcp --dport 7098 -j ACCEPT
+        -A IDNETGUARD -d 203.0.113.9/32 -p udp -m udp --dport 7099 -j ACCEPT
         -A IDNETGUARD -j DROP
         """;
+
+    private const string LinuxOutputJumped = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
+
+    [Fact] // #175, the evidence shape: a healthy guard reads as healthy in the REAL saved dialect — the host-IP allows
+    // (/32 + -m tcp) that the field reports listed as "missing: -d <server> tcp/…, doh <ip>/443" on every run must all match
+    public void LinuxParser_Save_Dialect_Host_Entries_Are_Not_Stale()
+    {
+        var ok = LinuxProbe.AssessGuard(LinuxChainOk, LinuxOutputJumped, Policy("idnet0"));
+        Assert.True(ok.Installed);
+        Assert.True(ok.AllowListMatches, ok.Detail);
+        Assert.DoesNotContain("missing", ok.Detail);
+    }
+
+    [Fact] // #175 the counterpart: drift in the saved dialect is still caught — removing the server TCP accept names it
+    public void LinuxParser_Save_Dialect_Still_Reports_A_Removed_Host_Accept()
+    {
+        var noServerTcp = LinuxChainOk.Replace("-A IDNETGUARD -d 203.0.113.9/32 -p tcp -m tcp --dport 7098 -j ACCEPT\n", "");
+        var stale = LinuxProbe.AssessGuard(noServerTcp, LinuxOutputJumped, Policy("idnet0"));
+        Assert.True(stale.Installed);
+        Assert.False(stale.AllowListMatches);
+        Assert.Contains("-d 203.0.113.9 tcp/7098", stale.Detail);
+    }
+
+    [Fact] // #175: drift is caught on the exact line the field reports listed forever — dropping the DoH ACCEPT from the
+    // save-dialect dump must name it ("doh <ip>/443"); the fix must never become "always matches"
+    public void LinuxParser_Save_Dialect_Still_Reports_A_Removed_Doh_Accept()
+    {
+        var withDoH = Policy("idnet0") with { DoHAddresses = ["185.12.64.1"] };
+        var dump = LinuxChainOk.Replace("-A IDNETGUARD -j DROP",
+            "-A IDNETGUARD -d 185.12.64.1/32 -p tcp -m tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -j DROP");
+        Assert.True(LinuxProbe.AssessGuard(dump, LinuxOutputJumped, withDoH).AllowListMatches);
+        var noDoH = dump.Replace("-A IDNETGUARD -d 185.12.64.1/32 -p tcp -m tcp --dport 443 -j ACCEPT\n", "");
+        var stale = LinuxProbe.AssessGuard(noDoH, LinuxOutputJumped, withDoH);
+        Assert.False(stale.AllowListMatches);
+        Assert.Contains("doh 185.12.64.1/443", stale.Detail);
+    }
 
     [Fact]
     public void LinuxParser_Reads_Installed_Absent_Jumpless_And_Stale()
     {
-        var output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
+        var output = LinuxOutputJumped;
 
         var ok = LinuxProbe.AssessGuard(LinuxChainOk, output, Policy("idnet0"));
         Assert.True(ok.Installed);
@@ -326,13 +366,13 @@ public sealed class DiagChecksLeakGuardTests
         var plainPolicy = Policy("idnet0") with { DoHAddresses = ["185.12.64.1"], PlainDnsAddresses = [("192.168.1.1", 5300)] };
         var output = "-P OUTPUT ACCEPT\n-A OUTPUT -j IDNETGUARD\n";
         var both = LinuxChainOk.Replace("-A IDNETGUARD -j DROP",
-            "-A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1 -p udp --dport 5300 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1 -p tcp --dport 5300 -j ACCEPT\n-A IDNETGUARD -j DROP");
+            "-A IDNETGUARD -d 185.12.64.1/32 -p tcp -m tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1/32 -p udp -m udp --dport 5300 -j ACCEPT\n-A IDNETGUARD -d 192.168.1.1/32 -p tcp -m tcp --dport 5300 -j ACCEPT\n-A IDNETGUARD -j DROP"); // the save-dialect forms of the #135 rule kinds
         var ok = LinuxProbe.AssessGuard(both, output, plainPolicy);
         Assert.True(ok.Installed);
         Assert.True(ok.AllowListMatches, ok.Detail);
 
         var tcp443Only = LinuxChainOk.Replace("-A IDNETGUARD -j DROP",
-            "-A IDNETGUARD -d 185.12.64.1 -p tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -j DROP"); // the pre-#135 install
+            "-A IDNETGUARD -d 185.12.64.1/32 -p tcp -m tcp --dport 443 -j ACCEPT\n-A IDNETGUARD -j DROP"); // the pre-#135 install
         var stale = LinuxProbe.AssessGuard(tcp443Only, output, plainPolicy);
         Assert.True(stale.Installed);
         Assert.False(stale.AllowListMatches);

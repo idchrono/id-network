@@ -4,8 +4,11 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/172-qwen3.8-flash-next, at: 2026-11-13T18:40:00+05:00 }
+generated: { by: agent/175-qwen3.8-flash-next, at: 2026-11-13T21:22:00+05:00 }
 sources:
+  - id: issue-175-doctor-dialect
+    resource: https://github.com/idchrono/id-network/issues/175
+    title: 'Linux leak-guard probe compared the `iptables -S` dump against install-dialect fragments — every host-IP allow read "missing" forever (doctor warn on healthy hosts); `LinuxProbe.NormalizeSavedRule` now folds the saved dialect back before comparing'
   - id: issue-168
     resource: https://github.com/idchrono/id-network/issues/168
     title: 'Leak guard opens plain internet during the reconnect banner''s disconnect→connect gap — keepLeakGuard keeps the block through the automated reconnect (desktop) and keeps the VpnService alive (Android)'
@@ -116,6 +119,8 @@ The SAME table drives Android (#126) — its seam implementation translates the 
 * not armed + quiet → **pass**
 
 Android has the intent seam but no `IClientDiagnostics` probe → the check **Skips** ("no leak-guard probe on this platform") rather than guessing — the notification line and the hero wording are Android's report surface.
+
+Linux compares in the REAL saved dialect (#175): `iptables` stores rules normalized — a host destination gains `/32`, protocol rules gain the explicit `-m tcp`/`-m udp` match module — so `LinuxProbe.AssessGuard` folds both the captured lines and the builder's own fragments through `NormalizeSavedRule` before matching (drop the `-m <match>` pair, strip `/32` from dotted-quad IPv4; every other prefix — `/8`, `/4`, a LAN's `/24` — survives verbatim, and an explicit-`/32` LanCidr still matches its saved form). Asking the raw dumps in the install dialect reported every host-IP allow `missing:` on every real host — the probe was right only where nothing was compared.
 
 Suite probes are deliberately originated BY the client process — the guard's mark/program/table exemption covers exactly that traffic, so a standing guard never blinds the doctor (see [diagnostics-doctor](../observability/diagnostics-doctor.md)).
 
