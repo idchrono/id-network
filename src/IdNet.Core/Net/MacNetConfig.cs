@@ -34,7 +34,9 @@ public static class MacNetConfig
 
     /// <summary>Full tunnel: two /1 default routes via the utun (all of IPv4, without touching the real default
     /// route) plus a host route for the server out the physical gateway, so idnet's own control/data traffic
-    /// escapes instead of looping back into the tunnel. <paramref name="localSubnets"/> are CIDRs that must stay
+    /// escapes instead of looping back into its own tunnel. Order is load-bearing: LAN bypass first (the /1 split
+    /// would swallow it), then the server escape, then the /1 pair — the control path must never stand carved
+    /// out of nothing while the tunnel defaults install. <paramref name="localSubnets"/> are CIDRs that must stay
     /// on the physical interface (LAN bypass). On macOS 26 the rewritten <c>route(8)</c> no longer resolves
     /// interface names as gateways, so the utun's own <paramref name="overlayIp"/> is used instead.</summary>
     public static void SetupFullTunnel(string iface, IPAddress serverIp, IPAddress overlayIp, IReadOnlyList<string>? localSubnets = null)
@@ -75,12 +77,15 @@ public static class MacNetConfig
                 }
             }
         }
-        list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
-        list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
+        // The escape is installed BEFORE the /1 flip (the #177 invariant, matching InstallGlobalTunnelDefault and the
+        // other platforms): if a later command fails, the control path is already carved out of the tunnel — the
+        // reverse order left the /1s dragging idnet's own traffic into its own tunnel: a permanent FM2 self-DoS.
         if (gw is not null)
         {
             list.Add(("route", $"add -host {serverIp} {gw}"));
         }
+        list.Add(("route", $"add -net 0.0.0.0/1 {tunGw}"));
+        list.Add(("route", $"add -net 128.0.0.0/1 {tunGw}"));
 
         return list;
     }
@@ -93,6 +98,58 @@ public static class MacNetConfig
         {
             RunIpcQuiet(cmd, args);
         }
+    }
+
+    /// <summary>Re-establish the server escape route after an OS network change (plan #177): converge the escape host route
+    /// onto the CURRENT physical gateway, delete-then-add. The fresh gateway comes from the plain default route
+    /// (<c>route -n get default</c>) — the /1 split deliberately never touches 0.0.0.0/0, so it still answers with the
+    /// physical WAN even with the tunnel installed; <see cref="ResolveGateway"/> asks about the server IP and would now
+    /// answer with the utun itself (the very FM2 loop the escape exists to avoid). Best effort like the teardown.</summary>
+    public static void RefreshControlEscape(IPAddress serverIp)
+    {
+        string defaultRoute;
+        try
+        {
+            defaultRoute = Capture("route", "-n get default"); // failing (non-zero) = no default route YET mid-handover — leave the old line, the next re-dial retries
+        }
+        catch
+        {
+            return;
+        }
+
+        foreach (var (cmd, args) in RefreshEscapeCommands(defaultRoute, serverIp))
+        {
+            RunIpcQuiet(cmd, args);
+        }
+    }
+
+    /// <summary>The pure judgement behind <see cref="RefreshControlEscape"/>: the converged escape commands (delete-then-add
+    /// via the default route's gateway), or NO commands when the default route is not physical (a utun answer would install
+    /// the loop we are repairing), carries no parseable gateway (link default — the old line is as good as any), or the
+    /// interface is unresolvable. Testable seam — <paramref name="defaultRouteOutput"/> is real <c>route(8)</c> output.</summary>
+    internal static IReadOnlyList<(string Cmd, string Args)> RefreshEscapeCommands(string defaultRouteOutput, IPAddress serverIp)
+    {
+        if (!MacProbe.EscapeRouteIsPhysical(defaultRouteOutput)
+            || MacProbe.ParseField(defaultRouteOutput, "gateway") is not { } gwText || !IPAddress.TryParse(gwText, out var gw))
+        {
+            return [];
+        }
+
+        return [("route", $"delete -host {serverIp}"), ("route", DirectHostRouteCommand(serverIp, gw))];
+    }
+
+    private static string Capture(string fileName, string arguments) // stdout, throws with stderr on a non-zero exit (the MacPlatform capture, same behavior)
+    {
+        var psi = new ProcessStartInfo(fileName, arguments) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
+        using var p = Process.Start(psi)!;
+        var output = p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        if (p.ExitCode != 0)
+        {
+            throw new Exception($"`{fileName} {arguments}` failed: {p.StandardError.ReadToEnd().Trim()}"); // .NET 10: read stderr before the id is gone (cf. RunTool)
+        }
+
+        return output;
     }
 
     internal static IReadOnlyList<(string Cmd, string Args)> TeardownCommands(IPAddress? serverIp, IReadOnlyList<string>? localSubnets = null)

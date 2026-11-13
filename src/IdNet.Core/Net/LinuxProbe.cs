@@ -388,4 +388,8 @@ public static class LinuxProbe
                 || guardLines.Any(l => l.Contains("-d 127.0.0.0/8", StringComparison.Ordinal) && l.EndsWith("-j ACCEPT", StringComparison.Ordinal));
         }
     }
+
+    /// <summary>Does <c>ip route show default</c> output carry at least one default route (plan #177's uplink fact:
+    /// dead network vs FM2 self-DoS)? A host without one prints nothing — trim-empty, no way around it.</summary>
+    public static bool HasDefaultRoute(string ipRouteShowDefault) => ipRouteShowDefault.Trim().Length > 0;
 }

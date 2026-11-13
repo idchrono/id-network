@@ -93,7 +93,7 @@
             "layer": "tunRouting",
             "title": "TUN device and policy routing intact",
             "status": "skip",
-            "detail": "skipped — blocked by failed gate 'control-session'",
+            "detail": "not connected (idle) — no TUN/routing expected",
             "durationMs": -1
           }
         ]

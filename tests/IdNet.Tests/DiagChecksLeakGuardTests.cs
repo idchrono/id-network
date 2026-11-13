@@ -90,6 +90,24 @@ public sealed class DiagChecksLeakGuardTests
     }
 
     [Fact]
+    public async Task Failed_Arm_For_A_Standing_Desire_Is_A_Leak_Not_Quiet_Idle()
+    {
+        // #177 (the incident): Install threw, the intent cleared itself — "not armed, nothing installed" used to read as
+        // the honest idle pass while the session ran UNPROTECTED. The arm error now travels with the intent and FAILS.
+        var ctx = new DiagContext
+        {
+            LeakGuardProvider = () => new DiagLeakGuardWanted(false, null, "`pfctl -n -f` failed: unknown command line argument (scripted)"),
+            Platform = new FakeGuardPlatform { Observed = new(false, true, "no marker block in /etc/pf.conf") },
+        };
+        var r = await new LeakGuardCheck().RunAsync(ctx, CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Fail, r.Status);
+        Assert.Contains("install failed", r.Detail);
+        Assert.Contains("traffic is leaving direct", r.Detail);
+        Assert.Contains("pfctl", r.Hint); // the arm error itself reaches the operator
+    }
+
+    [Fact]
     public async Task Guard_Less_Hosts_Skip()
     {
         var noIntent = await new LeakGuardCheck().RunAsync(new DiagContext(), CancellationToken.None);

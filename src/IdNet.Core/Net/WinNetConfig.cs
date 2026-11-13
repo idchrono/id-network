@@ -239,6 +239,68 @@ public static class WinNetConfig
         catch { /* teardown/cleanup path */ }
     }
 
+    /// <summary>Re-establish the server escape row after an OS route change (plan #177): converge the escape /32 onto the
+    /// CURRENT physical egress, delete-then-add, with every decision taken by the pure <see cref="RefreshEscapePlan"/> over
+    /// a forward-table snapshot. Best effort like the teardown — the re-dial that awaits this reports its own outcome.</summary>
+    public static void RefreshControlEscape(IPAddress serverIp)
+    {
+        try
+        {
+            var table = ForwardTable4();
+            var plan = RefreshEscapePlan(
+                table.Select(r => new RouteRowView(r.DestinationPrefix.Prefix.Address() ?? IPAddress.Any, r.DestinationPrefix.PrefixLength, r.NextHop.Address() ?? IPAddress.Any, r.InterfaceLuid, r.Metric)),
+                serverIp);
+            if (plan is not { } carve)
+            {
+                return; // converged, or the uplink is not readable yet — leave the old line, the next event retries
+            }
+
+            foreach (var r in table)
+            {
+                if (r.DestinationPrefix.PrefixLength == 32 && serverIp.Equals(r.DestinationPrefix.Prefix.Address()))
+                {
+                    DeleteRowCopyQuietly(r); // the stale escape (old gateway, dead adapter LUID) goes first — delete-then-add, like every converge here
+                }
+            }
+
+            InstallRoute(new RouteEntry(carve.EgressLuid, $"{serverIp}/32", carve.Gateway, 0));
+        }
+        catch { /* best effort by contract */ }
+    }
+
+    /// <summary>A forward-table row in the shape the refresh decision needs (test fixture input; the real rows arrive via
+    /// <see cref="ForwardTable4"/>).</summary>
+    internal readonly record struct RouteRowView(IPAddress Dest, int PrefixLength, IPAddress NextHop, ulong IfLuid, uint Metric);
+
+    /// <summary>The pure judgement behind <see cref="RefreshControlEscape"/> over a table snapshot: the physical default is
+    /// the real 0.0.0.0/0 with an actual next hop (our /1 halves are prefix 1 — the split deliberately never moves the
+    /// default; lowest metric wins, same pick as <see cref="DefaultRouteEgress"/>), the current escape is the server /32.
+    /// Re-carve onto the default when they differ; NO-OP when the default is absent (mid-handover) or the escape already
+    /// rides it — the equality answer is what terminates the notification loop our own re-carving opens.</summary>
+    internal static (IPAddress Gateway, ulong EgressLuid)? RefreshEscapePlan(IEnumerable<RouteRowView> forwardTable, IPAddress serverIp)
+    {
+        RouteRowView? def = null;
+        RouteRowView? esc = null;
+        foreach (var r in forwardTable)
+        {
+            if (r.PrefixLength == 0 && !IPAddress.Any.Equals(r.NextHop) && (def is null || r.Metric < def.Value.Metric))
+            {
+                def = r;
+            }
+            else if (r.PrefixLength == 32 && r.Dest.Equals(serverIp) && esc is null)
+            {
+                esc = r;
+            }
+        }
+
+        if (def is not { } d)
+        {
+            return null;
+        }
+
+        return esc is { } e && e.NextHop.Equals(d.NextHop) && e.IfLuid == d.IfLuid ? null : (d.NextHop, d.IfLuid);
+    }
+
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: flush whatever full-tunnel state a killed process
     /// left behind (the /1 halves, matched by destination — they are always ours). Per-server escape/bypass rows need
     /// inputs this path does not have; they point at the physical gateway and are harmless duplicates of what Windows
@@ -381,7 +443,7 @@ public static class WinNetConfig
     /// — always the physical egress: our full tunnel is a /1 split that deliberately never touches 0.0.0.0/0, so even in
     /// TUN-default mode this scan skips over the Wintun LUID (which carries only our /1 halves + per-/32 rows). Null when
     /// no default route exists at all (offline host — nothing to resolve against).</summary>
-    internal static Egress? DefaultRouteEgress()
+    public static Egress? DefaultRouteEgress()
     {
         MibIpForwardRow2? best = null;
         foreach (var r in ForwardTable4())

@@ -462,4 +462,33 @@ public class DiagChecksTunRoutingTests
         Assert.Equal(DiagStatus.Skip, health.Status); // the layer above never ran — it would only measure noise
         Assert.Contains("blocked by failed gate 'tun-routing'", health.Detail);
     }
+
+    [Fact]
+    public async Task TunRouting_EscapeSignature_Visible_Even_WhenServerTcpGateFailed()
+    {
+        // #177 (the incident): server-tcp failing with ENETUNREACH used to skip tun-routing — the one check whose via-utun
+        // escape answer IS the FM2 self-DoS signature. Unskippable means the report shows the signature, not a skip.
+        var runner = new DiagRunner([new BrokenServer(), new TunRoutingCheck()]);
+        var ctx = new DiagContext { Platform = new FakeProbe { Os = "macOS", RouteOk = false }, ControlStatusProvider = () => Status() };
+
+        var report = await runner.TryStart(ctx)!;
+
+        var server = Assert.Single(report.Layers.Single(l => l.Layer == DiagLayer.Server).Checks);
+        Assert.Equal(DiagStatus.Fail, server.Status);
+        var tun = Assert.Single(report.Layers.Single(l => l.Layer == DiagLayer.TunRouting).Checks);
+        Assert.Equal(DiagStatus.Fail, tun.Status);
+        Assert.Contains("FM2", tun.Detail); // the escape verdict stands in the report behind the failed gate
+        Assert.DoesNotContain("blocked by failed gate", tun.Detail);
+    }
+
+    /// <summary>A scripted failed gate at the Server layer (the runner test's subject, not any real probe).</summary>
+    private sealed class BrokenServer : IDiagCheck
+    {
+        public string Id => "server-tcp";
+        public DiagLayer Layer => DiagLayer.Server;
+        public string Title => "Server control port reachable";
+        public bool Gate => true;
+        public Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct)
+            => Task.FromResult(new DiagCheckResult(Id, Layer, Title, DiagStatus.Fail, "unreachable: Network is unreachable", null, 0));
+    }
 }

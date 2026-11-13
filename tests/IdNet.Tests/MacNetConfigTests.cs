@@ -35,9 +35,10 @@ public class MacNetConfigTests
         var overlayIp = IPAddress.Parse("100.64.3.4");
         var cmds = MacNetConfig.FullTunnelCommands("utun7", IPAddress.Parse("203.0.113.10"), IPAddress.Parse("192.168.1.1"), overlayIp);
         Assert.Equal(3, cmds.Count);
-        Assert.Equal(("route", "add -net 0.0.0.0/1 100.64.3.4"), cmds[0]);
-        Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[1]);
-        Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[2]);
+        // The escape lands BEFORE the /1 pair (#177): a failed /1 add can never leave the control path in its own tunnel.
+        Assert.Equal(("route", "add -host 203.0.113.10 192.168.1.1"), cmds[0]);
+        Assert.Equal(("route", "add -net 0.0.0.0/1 100.64.3.4"), cmds[1]);
+        Assert.Equal(("route", "add -net 128.0.0.0/1 100.64.3.4"), cmds[2]);
     }
 
     [Fact]
