@@ -4,8 +4,11 @@ title: Leak guard (OS internet block while the tunnel is the intended path)
 description: OS kill switch — while a full-tunnel connect desire stands, the OS blocks plain internet egress (LAN and the tunnel stay open): desktop firewall blocks (iptables/pf/WFP) and Android's blocking VpnService stub; armed at the Connect press, released only by an explicit Disconnect; the doctor's first layer and the hero's blocked wording.
 tags: [client, firewall, leak-guard, linux, macos, windows, android, kill-switch]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-12T17:30:00+05:00 }
+generated: { by: agent/168-qwen3.8-flash-next, at: 2026-11-13T14:35:00+05:00 }
 sources:
+  - id: issue-168
+    resource: https://github.com/idchrono/id-network/issues/168
+    title: 'Leak guard opens plain internet during the reconnect banner''s disconnect→connect gap — keepLeakGuard keeps the block through the automated reconnect (desktop) and keeps the VpnService alive (Android)'
   - id: issue-148
     resource: https://github.com/idchrono/id-network/issues/148
     title: 'Service start never runs cleanup-routing despite docs; stale prio-100 rule degrades a new session to guard-on-no-tunnel'
@@ -33,6 +36,15 @@ sources:
   - id: lifecycle
     resource: src/IdNet.Client.Core/App/DesktopApp.cs
     title: the lifecycle region — arm at RequestConnect, refresh at the Connected edge, remove at RequestDisconnect / target switch; LeakGuardQualifies / LeakGuardIntent
+  - id: tunnel-api
+    resource: src/IdNet.Client.Core/Web/Api/TunnelApi.cs
+    title: POST /api/disconnect's optional {"keepLeakGuard":true} payload (read raw, malformed = plain Disconnect)
+  - id: reconnect-ui
+    resource: src/IdNet.Client.Core/Web/ui/src/reconnect.ts
+    title: the reconnect banner's thunk — the disconnect half sends keepLeakGuard, the connect half re-arms over the standing block
+  - id: droid-dispatcher
+    resource: src/IdNet.Client.Droid/ApiDispatcher.cs
+    title: the /api/disconnect intercept parses the same flag and mirrors it into the STOP intent's KEEP_LEAK_GUARD extra
   - id: check
     resource: src/IdNet.Client.Core/Diagnostics/Checks/LeakGuardCheck.cs
     title: the leak-guard doctor check — the verdict table
@@ -59,7 +71,7 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 * **LAN stays.** Directly-connected v4/v6 subnets ∪ `Routing.LocalSubnets` are on the allow-list — broadcast (255.255.255.255/32), multicast (224.0.0.0/4), DHCP renew (udp 67→68), and v6 link-local/ND (`fe80::/10`, `ff00::/8`) always pass.
 * **The client itself must keep working.** idnet's own control/data sockets ride the platform's process-identity exemption, so the tunnel can dial the server from behind its own block.
 * **System DNS passes the Linux guard.** Besides `-o lo`, the v4 chain accepts loopback-destination egress not yet riding lo (`-d 127.0.0.0/8 ! -o lo`): under `dns-forwarding`, `DnsRedirect`'s REDIRECT rewrites unmarked apps' `:53` queries to `127.0.0.1:<localPort>` **before** filter/OUTPUT evaluates, and the output interface stays the physical NIC until after the guard — `-o lo` alone never matches the rewritten query and it would hit the DROP (#147). The `! -o lo` guard keeps resolver-stub hosts (`127.0.0.53`) on the unchanged `-o lo` path; the v6 chain needs no twin because `DnsRedirect` installs v4-only rules.
-* **Failures keep the block; only user intent lifts it.** Session drops, connect failures, retries and even process death never remove it — the strict block is deliberate ("block + retry forever"). `Doctor` distinguishes the states, never auto-fixes.
+* **Failures keep the block; only user intent lifts it.** Session drops, connect failures, retries and even process death never remove it — the strict block is deliberate ("block + retry forever"). `Doctor` distinguishes the states, never auto-fixes. The reconnect banner's disconnect half is deliberately NOT that intent (`keepLeakGuard`, see [Lifecycle](#lifecycle-connect-desire)) — between its two halves the tunnel is down and the desire stands, which is precisely the window the guard exists to hold.
 
 # Lifecycle (= the connect desire)
 
@@ -69,6 +81,7 @@ This is a leak-prevention feature with a user-visible contract: pressing **Conne
 | Session reaches **Connected** (the StateChanged edge) | **Refresh** = re-converge with what only a live session knows: the TUN interface name (`Engine.TunInterfaceName`) and the pinned DoH provider IPs — the **union** over every DoH provider of the live session (all `DohProviderState.Pins`, plan [#131](https://github.com/idchrono/id-network/issues/131)) through `Engine.DohProviderAddresses` → `GuardPolicy.DoHAddresses`: one ACCEPT rule per provider address (tcp/443), so every provider stays reachable for failover — plus the session's **plain forwarder endpoints** (`Engine.PlainDnsEntries` → `GuardPolicy.PlainDnsAddresses`, plan [#135](https://github.com/idchrono/id-network/issues/135)): one ACCEPT pair **per (address, port)** (udp AND tcp — a truncated answer retries over TCP at the same tuple) for each configured `IPv4:port`, so a mixed list's plain entries pass the guard too; plain addresses are never double-exempted as 443. |
 | Live **target switch off the tunnel path** (gateway → "this device"; the engine fires StateChanged) | **Remove** — internet restored while the session lives. Switching back re-arms at the next Connected edge / press. |
 | **Disconnect pressed** | **Remove** — the canonical restore-internet action, executed before the async engine teardown. |
+| Reconnect banner's drop half (`POST /api/disconnect {"keepLeakGuard":true}`) | **Nothing** — the automated disconnect→connect is NOT the "stop" intent (the user pressed "reconnect", the desire to ride the tunnel never changed): the block stands through the gap and the follow-up Connect press re-installs it (idempotent converge). Absent/garbage body = a plain Disconnect. On Android the VpnService also **stays** — its interface IS the hold, StopSelf would drop it (the gone-hook re-bakes the stub as the session falls); only a plain STOP stops self. |
 | Session dies / retries / budget exhausted | **Nothing** — the block stands (the `/api/state` overlay says so, see below). |
 | Process killed / crashes | **Nothing in-process** — the OS state persists by design; the leftovers are drained at the next start: the `--config` service start runs the `cleanup-routing` drain automatically before auto-connect (plan [#148](https://github.com/idchrono/id-network/issues/148)), and the one-shot `cleanup-routing` command drains by hand any time (see [desktop client](../../clients/desktop-client.md)). A corrupt Windows snapshot keeps the block (leak-safe) but deletes the file. On Android the interface dies with the process — the always-on restart re-arms on the next service start. |
 

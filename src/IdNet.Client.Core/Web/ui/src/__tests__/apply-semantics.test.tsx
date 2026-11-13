@@ -3,7 +3,7 @@
 // static-section app assignments and rules share ONE Save bar), the reconnect thunk, and one ApplyBadge of the right kind on every persisted setting.
 import { act, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ApiFn } from "../api";
+import type { ApiFn, ApiOptions } from "../api";
 import { runReconnect } from "../reconnect";
 import { createStore, initStore, reducer, type Store } from "../store";
 import type { AppAssignment, ExitRule, StateFrame } from "../types";
@@ -116,21 +116,24 @@ describe("runReconnect", () => {
   const setup = (connLive: Store["connLive"] = "live") => {
     const st = createStore(reducer, store({ st: connected, connLive }));
     const calls: string[] = [];
-    const api = vi.fn(async (path: string) => {
+    const bodies: (string | undefined)[] = [];
+    const api = vi.fn(async (path: string, opts?: ApiOptions) => {
       calls.push(path);
+      bodies.push(opts?.body);
       return path === "/api/state" ? (idle as unknown) : null;
     }) as unknown as ApiFn;
     const doConnect = vi.fn(async () => void calls.push("connect"));
     const toast = vi.fn();
-    return { st, api, doConnect, toast, calls };
+    return { st, api, doConnect, toast, calls, bodies };
   };
 
   it("disconnect → waits for the SSE state change → connect", async () => {
-    const { st, api, doConnect, toast, calls } = setup();
+    const { st, api, doConnect, toast, calls, bodies } = setup();
     const p = runReconnect({ store: st, api, doConnect, toast });
     await Promise.resolve();
     await Promise.resolve();
     expect(calls).toEqual(["/api/disconnect"]);
+    expect(bodies[0]).toBe(JSON.stringify({ keepLeakGuard: true })); // the drop half never restores plain internet — the guard stands through the gap
     expect(doConnect).not.toHaveBeenCalled(); // still connected — it waits
     st.dispatch({ type: "state-frame", st: idle }); // the SSE frame
     await expect(p).resolves.toBe(true);
