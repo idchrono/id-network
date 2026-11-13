@@ -32,6 +32,7 @@ public sealed class IdNetVpnService : VpnService
     public const string ActionStop = "network.idnet.app.STOP";       // explicit user disconnect — clears the desire, tears down, stops self
     public const string ActionConnect = "network.idnet.app.CONNECT"; // explicit user connect (after consent in MainActivity)
     public const string ExtraProfileId = "network.idnet.app.extra.PROFILE_ID"; // optional connect target from the SPA's POST /api/connect; absent → the persisted selection
+    public const string ExtraKeepLeakGuard = "network.idnet.app.extra.KEEP_LEAK_GUARD"; // the reconnect banner's drop half: tear the session down but keep the block (and this service — its interface owns the hold)
     private const string SystemRestartAction = "android.net.VpnService"; // how the OS names its Always-on-VPN starts — treated as a restart: resume desired state, no fresh consent assumptions
 
     private ConnectivityManager? _cm;
@@ -53,9 +54,17 @@ public sealed class IdNetVpnService : VpnService
 
         if (action == ActionStop)
         {
-            AppLog.Info("stop requested — tearing down tunnel");
-            app.RequestDisconnect(); // user intent wins, synchronously: desire cleared + reconnect loop disarmed before the async teardown starts
-            StopSelf();              // OnDestroy detaches + best-effort finishes the teardown
+            // Android's block IS this service's interface: a plain stop drops it with StopSelf/OnDestroy (user intent —
+            // internet restored). The reconnect banner's drop half (ExtraKeepLeakGuard, sent by the SPA's reconnect) never
+            // said "stop": RequestDisconnect(keepLeakGuard) leaves the guard armed, the dying session's gone-hook re-bakes
+            // the blocking stub, and the SERVICE STAYS — closing it would drop the very block the gap needs. The follow-up
+            // connect lands on this live instance; an explicit Disconnect later stops self as always.
+            var keepGuard = intent?.GetBooleanExtra(ExtraKeepLeakGuard, false) ?? false;
+            AppLog.Info(keepGuard
+                ? "reconnect drop requested — tearing down tunnel, leak guard stands (service stays)"
+                : "stop requested — tearing down tunnel");
+            app.RequestDisconnect(keepGuard); // user intent wins, synchronously: desire cleared + reconnect loop disarmed before the async teardown starts
+            if (!keepGuard) StopSelf();       // OnDestroy detaches + best-effort finishes the teardown
             return StartCommandResult.NotSticky;
         }
 

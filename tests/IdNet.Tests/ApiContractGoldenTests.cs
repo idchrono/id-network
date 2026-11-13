@@ -99,6 +99,12 @@ public sealed class ApiContractGoldenTests
     public async Task Disconnect_Accepted_Golden()
         => await CaptureAsync("disconnect-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect"));
 
+    // The reconnect banner's drop half: the SAME 202 bytes with the optional {"keepLeakGuard":true} payload (the guard
+    // stands through the gap) — pinning that the body is accepted and answered identically on both hosts.
+    [Fact]
+    public async Task Disconnect_Keep_Guard_Accepted_Golden()
+        => await CaptureAsync("disconnect-keep-guard-accepted", HttpMethod.Post, "/api/disconnect", fx => fx.SendAsync(HttpMethod.Post, "/api/disconnect", new { keepLeakGuard = true }));
+
     [Fact]
     public async Task Disconnect_Unauthorized_Golden()
         => await CaptureAsync("disconnect-unauthorized", HttpMethod.Post, "/api/disconnect", fx => fx.Http.PostAsync("/api/disconnect", null));
