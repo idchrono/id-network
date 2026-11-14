@@ -81,8 +81,9 @@ public sealed class DesktopApp
 
     /// <summary>The persisted desired connection state (plan client-desired-state-reconnect): "the user WANTED to be connected
     /// with profile X". Written by every successful connect request, cleared by an explicit disconnect (and by deleting the
-    /// desired profile); ClientHost restores the desire on every interactive start while it stands — across crashes, updates,
-    /// reboots and redeploys alike. Not touched by service mode: its unit connects via --config.</summary>
+    /// desired profile); ClientHost restores the desire on every start while it stands — interactive and service mode alike,
+    /// across crashes, updates, reboots and redeploys. In service mode the profile store is authoritative and --config is a
+    /// first-boot bootstrap only (plan #205), so this desire is the service's reconnect mechanism.</summary>
     public ConnectionStateStore ConnectionState { get; }
 
     /// <summary>The doctor's single-flight diagnostics runner (plan diagnostics-doctor-page task 06): one instance per app so an API
@@ -337,6 +338,20 @@ public sealed class DesktopApp
         lock (_gate)
         {
             return new { profiles = _profiles.Select(ProfileView.From).ToList(), activeId = _activeId }; // no secrets on the wire (plan per-client-keys)
+        }
+    }
+
+    /// <summary>Whether the profile store holds at least one profile (plan #205): ClientHost's service-mode bootstrap check —
+    /// --config is imported only into an EMPTY store; once anything is stored, profiles.json is authoritative and the bootstrap
+    /// config is never read again, so a deleted profile stays deleted across restarts and self-updates.</summary>
+    internal bool HasStoredProfiles
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _profiles.Count > 0;
+            }
         }
     }
 
@@ -928,17 +943,20 @@ public sealed class DesktopApp
 
     /// <summary>The start-up restore (plan client-desired-state-reconnect): ClientHost calls this once per process start,
     /// BEFORE the web server — so the first UI state poll already shows connecting/connected. A standing desire reconnects
-    /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. Service
-    /// mode (<c>--config</c>) never restores: its unit connects via its own config — but a --config connect that passes validation marks
+    /// with its profile (across crashes, updates, reboots and redeploys alike); no desire is the normal idle start. The restore
+    /// runs in every mode — interactive and service alike: in service mode the profile store is authoritative and --config is a
+    /// first-boot bootstrap only (plan #205), so the standing desire is the service's reconnect mechanism.
+    /// <paramref name="connectAlreadyRequested"/> suppresses the restore only when THIS start already requested a connect (a
+    /// first-boot --config import) — dialing a second one would race the first. A --config connect that passes validation marks
     /// the SAME desire this method reads (RequestConnect's success branch), so when it fails later during registration the desired-state
     /// supervisor retries it within this process lifetime too, no mode flag needed. A refused request keeps any earlier-standing desire for
     /// the next start; a request that passed validation but dies in the handshake self-heals via the same supervisor (plan startup-connect-self-heal).
     /// This process stays up either way. Returns the connect error or null.</summary>
-    public string? TryRestoreConnection(bool serviceMode)
+    public string? TryRestoreConnection(bool connectAlreadyRequested)
     {
-        if (serviceMode)
+        if (connectAlreadyRequested)
         {
-            return null; // log nothing, change nothing — the --config unit connects via its own config
+            return null; // log nothing, change nothing — this start already dialed (first-boot --config); a second connect would race it
         }
 
         if (!ConnectionState.ConnectOnStart)

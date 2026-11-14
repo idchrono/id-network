@@ -4,7 +4,7 @@ title: Windows client (idnet-client-win)
 description: Windows client built on the shared IdNet.Client.Core — Wintun TUN, IP Helper API full-tunnel routing (/1 split + server escape), LocalSystem service mode, and the same web UI as the Linux/macOS clients.
 tags: [windows, client]
 status: stable
-generated: { by: agent/175-qwen3.8-flash-next, at: 2026-11-14T02:45:00+05:00}
+generated: { by: agent/kimi-k3, at: 2026-11-15T02:55:00+05:00}
 sources:
   - id: issue-177
     resource: https://github.com/idchrono/id-network/issues/177
@@ -157,7 +157,9 @@ idnet-client-win --config C:\idnet\office.json [--web off]
 idnet-client-win --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional works too) is the whole setup — same as Linux/macOS. `scripts/install-service-windows.ps1
+`--config` (a bare positional works too) is the whole setup — same as Linux/macOS, bootstrap-only included
+([#205](https://github.com/idchrono/id-network/issues/205)): imported into an empty profile store on first boot; later
+starts skip the re-import and reconnect via the store's desired-state restore. `scripts/install-service-windows.ps1
 --Config FILE|URL` installs it: a **LocalSystem** service (`New-Service`, auto-start; LocalSystem is elevated, which Wintun
 +routing require), binary copied to `C:\Program Files\idnet\` with `wintun.dll` beside it. A file `-Config` path is resolved
 to absolute before it is embedded (the service's CWD is `C:\Windows\System32`); a URL passes through unchanged. The exe

@@ -14,7 +14,9 @@ namespace IdNet.Tests;
 /// an explicit disconnect clears the desire, and deleting the desired profile clears it (deleting a different one keeps
 /// it). TryRestoreConnection — ClientHost's start-up decision, unit-tested here so ClientHost.RunAsync (which has no test
 /// seam) stays out of it — restores a standing desire (connect attempted, desire kept), clears one whose profile vanished,
-/// and is a no-op for idle starts, service mode and post-disconnect restarts. The connect is driven with the
+/// and is a no-op for idle starts, post-disconnect restarts and starts that already requested a connect (the first-boot
+/// --config import). Service mode restores like any other start — plan #205: the profile store is authoritative and
+/// --config is bootstrap-only, so the standing desire is the service's reconnect mechanism. The connect is driven with the
 /// ClientDnsModesTests-style recording platform (loopback TUN, no real server): the tests assert the INTENT, not the session
 /// outcome — a connect may still fail during its later handshake while the desire it recorded stands (that is exactly the
 /// retry-on-next-restart semantics this plan pins).</summary>
@@ -160,7 +162,7 @@ public sealed class DesiredConnectionStateTests
         fx.App.ConnectionState.MarkConnected(p.Id); // the desire from the previous process's life, found on disk at start
         var before = fx.Platform.TunCreations;
 
-        var err = fx.App.TryRestoreConnection(serviceMode: false);
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false);
 
         Assert.Null(err); // the request passed validation and was handed to the engine (the handshake may still fail in the background)
         Assert.Equal(before + 1, fx.Platform.TunCreations); // a TUN was created — the connect was really attempted
@@ -175,7 +177,7 @@ public sealed class DesiredConnectionStateTests
         fx.App.ConnectionState.MarkConnected("gone"); // a desire naming a profile that no longer exists (deleted while the client was down)
         var before = fx.Platform.TunCreations;
 
-        var err = fx.App.TryRestoreConnection(serviceMode: false);
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false);
 
         Assert.Null(err);
         Assert.Equal(before, fx.Platform.TunCreations); // no connect attempt
@@ -193,7 +195,7 @@ public sealed class DesiredConnectionStateTests
         using var fx = new Fixture(); // fresh machine: no connection-state.json, nothing desired — idle start is the normal case
         var before = fx.Platform.TunCreations;
 
-        var err = fx.App.TryRestoreConnection(serviceMode: false);
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false);
 
         Assert.Null(err);
         Assert.Equal(before, fx.Platform.TunCreations);
@@ -202,19 +204,48 @@ public sealed class DesiredConnectionStateTests
     }
 
     [Fact]
-    public void TryRestoreConnection_In_Service_Mode_Is_A_No_Op_And_Keeps_The_Desire()
+    public void TryRestoreConnection_When_This_Start_Already_Requested_A_Connect_Is_A_No_Op_And_Keeps_The_Desire()
     {
         using var fx = new Fixture();
         var p = fx.AddProfile("tunnel");
         fx.App.ConnectionState.MarkConnected(p.Id);
         var before = fx.Platform.TunCreations;
 
-        var err = fx.App.TryRestoreConnection(serviceMode: true); // the --config unit connects via its own config — restore must not act
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: true); // a first-boot --config import already dialed — restore must not dial a second one
 
         Assert.Null(err);
         Assert.Equal(before, fx.Platform.TunCreations); // nothing attempted…
-        Assert.True(fx.App.ConnectionState.ConnectOnStart); // …and the desire is untouched (an interactive start still restores it)
+        Assert.True(fx.App.ConnectionState.ConnectOnStart); // …and the desire is untouched (the next start restores it if this one dies)
         Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
+    }
+
+    [Fact]
+    public void TryRestoreConnection_In_Service_Mode_Restores_A_Standing_Desire_Like_Any_Other_Start()
+    {
+        // Plan #205: the profile store is authoritative and --config is bootstrap-only — ClientHost therefore calls
+        // TryRestoreConnection(connectAlreadyRequested: false) on service starts that did NOT just import a config, and the
+        // standing desire is the service's reconnect mechanism (a deleted profile never comes back to drive a connect).
+        using var fx = new Fixture();
+        var p = fx.AddProfile("tunnel");
+        fx.App.ConnectionState.MarkConnected(p.Id);
+        var before = fx.Platform.TunCreations;
+
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false);
+
+        Assert.Null(err);
+        Assert.Equal(before + 1, fx.Platform.TunCreations); // the restore really dialed
+        Assert.True(fx.App.ConnectionState.ConnectOnStart);
+        Assert.Equal(p.Id, fx.App.ConnectionState.ProfileId);
+    }
+
+    [Fact]
+    public void HasStoredProfiles_Reflects_The_Store()
+    {
+        using var fx = new Fixture();
+
+        Assert.False(fx.App.HasStoredProfiles); // empty store → a service start may bootstrap from --config
+        fx.AddProfile("tunnel");
+        Assert.True(fx.App.HasStoredProfiles); // anything stored → profiles.json is authoritative, --config is never read again
     }
 
     [Fact]
@@ -226,7 +257,7 @@ public sealed class DesiredConnectionStateTests
         fx.App.RequestDisconnect();            // …then the user's explicit "no longer wanted" cleared the desire
         var before = fx.Platform.TunCreations;
 
-        var err = fx.App.TryRestoreConnection(serviceMode: false); // the restart after that disconnect must honor the intent
+        var err = fx.App.TryRestoreConnection(connectAlreadyRequested: false); // the restart after that disconnect must honor the intent
 
         Assert.Null(err);
         Assert.Equal(before, fx.Platform.TunCreations);

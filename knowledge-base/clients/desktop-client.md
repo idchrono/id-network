@@ -4,8 +4,11 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T23:20:00+05:00 }
+generated: { by: agent/kimi-k3, at: 2026-11-15T02:55:00+05:00 }
 sources:
+  - id: issue-205
+    resource: https://github.com/idchrono/id-network/issues/205
+    title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
   - id: issue-196
     resource: https://github.com/idchrono/id-network/issues/196
     title: 'Abort a live connect: the hero #toggle is an active Disconnect while Connecting (one primaryToggle contract, demo switch IDNET_UI_DEMO_CONNECTING=1, AbortConnectingTests pin)'
@@ -357,9 +360,13 @@ over the registry instead of Kestrel), so "the desktop stack" now covers every p
 1. **Profiles + embedded local web UI** (Kestrel, the same token-gated pattern as the server's admin UI) — the
    primary way to manage the client: import a web-UI one-time join link (or a config file), switch profiles,
    connect/disconnect, watch devices and logs.
-2. **Service mode** — `idnet-client-linux --config FILE|URL` imports the config (fetching the link over HTTP, burning it
-   on the server) and connects immediately; the same binary then runs unattended as a systemd service with nothing
-   else to configure.
+2. **Service mode** — `idnet-client-linux --config FILE|URL` bootstraps the FIRST boot: it imports the config (fetching
+   the link over HTTP, burning it on the server) and connects immediately, only into an EMPTY profile store
+   ([#205](https://github.com/idchrono/id-network/issues/205)). Once `profiles.json` holds anything it is authoritative —
+   later starts skip the fetch/import entirely (one Info line in the log), so a deleted profile stays deleted across
+   restarts and self-updates and a one-time link is burned once; reconnect from then on is the desired-state restore
+   from the store, and the #148 cleanup-routing drain still runs on every service start. The same binary then runs
+   unattended as a systemd service with nothing else to configure.
 3. **`idnet://` deep link** (URL scheme) — the join page's "Open in idnet app" button; single-instance via
    `~/.config/idnet/ctl.sock` (see below) — with nothing running to hand the link to it **refuses** (exit 2), it never
    starts a second instance to import into.

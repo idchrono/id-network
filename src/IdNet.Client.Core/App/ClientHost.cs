@@ -202,40 +202,56 @@ public static class ClientHost
         // before the service connect below and before the desire restore can dial.
         app.ReconcileLeakGuardForLocalTarget();
 
-        // ---- service mode: --config FILE|URL — import + connect immediately --------------------
+        // ---- service mode: --config FILE|URL — bootstrap-only import + connect (plan #205) -----------------------
         // A URL (plan join-links) is the server's one-time join link — the config is fetched over HTTP (the server
-        // burns the link on this fetch); a FILE path keeps the offline / old-server fallback.
+        // burns the link on this fetch); a FILE path keeps the offline / old-server fallback. The import happens ONLY
+        // into an EMPTY profile store: after the first boot profiles.json is authoritative — re-importing on every
+        // start would resurrect a profile the user deleted (and burn a one-time join link again) on every restart,
+        // self-update or reboot. Reconnect on later starts is the desired-state restore below.
+        var configBootstrapped = false; // this start imported --config and requested its connect — the restore must not dial a second one
         if (opts.ConfigPath is not null)
         {
-            ClientConfig cfg;
-            var isUrl = CliOptions.IsConfigUrl(opts.ConfigPath);
-            try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
-            catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
-
-            var profile = app.ImportConfig(cfg.ToJson());
-
             // Plan service-start-cleanup-drain (#148): the docs (deploy-run §cleanup-routing, leak-guard debris table) promise that
             // cleanup-routing runs on every service start before connecting — routing debris a killed previous run left (a stale
             // prio-100 catch-all included) must never be connected on top of. The one-shot command above was the only call site;
             // the single-instance guard has already run, so whatever is here is debris, never a live session's rules. Every
             // platform's CleanupRouting is best-effort by contract (never throws), so a start can never fail over the drain.
+            // Runs on every service start (plan #205 lifted it out of the import branch): the restore below may dial too.
             o.Platform.CleanupRouting();
             AppLog.Info("service start: drained any routing leftovers a previous run left (best effort)");
 
-            var err = app.RequestConnect(profile);
-            if (err is not null)
+            if (app.HasStoredProfiles)
             {
-                // Stay up: the web UI can fix the profile (re-import a config with a bad host or server key) and retry without restarting the service.
-                AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
-                Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                AppLog.Info("--config present but the profile store is not empty — bootstrap already done, profiles.json is authoritative; skipping re-import");
+            }
+            else
+            {
+                ClientConfig cfg;
+                var isUrl = CliOptions.IsConfigUrl(opts.ConfigPath);
+                try { cfg = isUrl ? await ClientConfig.FetchAsync(opts.ConfigPath) : ClientConfig.LoadFile(opts.ConfigPath); }
+                catch (Exception ex) { Console.Error.WriteLine($"error: bad --config '{opts.ConfigPath}': {ex.Message}"); return 2; }
+
+                var profile = app.ImportConfig(cfg.ToJson());
+
+                var err = app.RequestConnect(profile);
+                if (err is not null)
+                {
+                    // Stay up: the web UI can fix the profile (re-import a config with a bad host or server key) and retry without restarting the service.
+                    AppLog.Warn($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                    Console.Error.WriteLine($"initial connect failed: {err} (staying up — fix it in the web ui)");
+                }
+
+                configBootstrapped = true; // the connect was requested (whatever its later outcome) — no second dial from the restore
             }
         }
 
         // ---- restore the desired connection state (plan client-desired-state-reconnect) --------------------------
         // "The user WANTED to be connected with profile X" is persisted by every successful connect request and survives
         // crashes, updates, reboots and redeploys alike; an explicit disconnect (or deleting the desired profile) cleared
-        // it, so an idle last state is a no-op. Service mode is skipped: its unit connects via --config on its own.
-        app.TryRestoreConnection(opts.ConfigPath is not null);
+        // it, so an idle last state is a no-op. Service mode restores too (plan #205): the profile store is authoritative
+        // there, so a standing desire is the service's reconnect mechanism — suppressed only on a first boot that just
+        // dialed the freshly imported --config profile.
+        app.TryRestoreConnection(configBootstrapped);
 
         // ---- web control plane (same pattern as the server's admin UI) -------------------------
         ClientWebServer? web = null;

@@ -45,7 +45,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         // The desire from the previous process's life + ClientHost's start-up decision. After this line returns, NOTHING in this test touches the app — no human action
         fx.App.ConnectionState.MarkConnected(p.Id);
-        Assert.Null(fx.App.TryRestoreConnection(serviceMode: false)); // request accepted (validation passed) — registration dies asynchronously against the dead port
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false)); // request accepted (validation passed) — registration dies asynchronously against the dead port
 
         await ControlClient.WaitUntilAsync(() => Volatile.Read(ref transientFailures) >= 1 && fx.App.Engine.State == TunnelState.Idle, CancellationToken.None, 20_000); // the initial restore attempt died on the refused dial (a failure event implies its TUN was created — no separate count assertion: at a constant 2 ms schedule a first retry may already be in flight by now)
 
@@ -249,7 +249,7 @@ public sealed class DesiredConnectionSupervisorTests
 
         fx.App.ExitNode = true; // the process role of THIS (re)start — set before the restore, as ClientHost does from --exit-node
         fx.App.ConnectionState.MarkConnected(p.Id);
-        Assert.Null(fx.App.TryRestoreConnection(serviceMode: false));
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
 
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.NatSetups >= 1, CancellationToken.None, 30_000); // the NAT seam rides the same session-start pump that lands Connected — wait for both, then assert exactness
         Assert.True(fx.App.Engine.ExitNode, "the restored session must carry the exit role baked from the process flag");
@@ -269,7 +269,7 @@ public sealed class DesiredConnectionSupervisorTests
         var p = fx.App.AddProfile(new Profile { Name = "consumer", Host = "127.0.0.1", TcpPort = server.Server.TcpPort, UdpPort = server.Server.UdpPort, ServerPubHex = cfg.ServerPubHex, NodeKeyHex = cfg.NodeKeyHex, Network = cfg.Network });
 
         fx.App.ConnectionState.MarkConnected(p.Id); // no role flag this time — the desire is all the process carries
-        Assert.Null(fx.App.TryRestoreConnection(serviceMode: false));
+        Assert.Null(fx.App.TryRestoreConnection(connectAlreadyRequested: false));
 
         await ControlClient.WaitUntilAsync(() => fx.App.Engine.State == TunnelState.Connected && fx.Platform.FullTunnels >= 1, CancellationToken.None, 30_000); // same pump-order discipline as the exit-role sibling
         Assert.False(fx.App.Engine.ExitNode); // every desktop connection is full tunnel unless the launch line says otherwise

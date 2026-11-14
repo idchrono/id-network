@@ -1,0 +1,226 @@
+using System.Net;
+using IdNet.Client;
+using IdNet.Client.App;
+using IdNet.Client.Platform;
+using IdNet.Client.Storage;
+using IdNet.Core;
+using IdNet.Core.Coordination;
+using IdNet.Core.Crypto;
+using IdNet.Core.Net;
+using IdNet.Core.Tun;
+using Xunit;
+
+namespace IdNet.Tests;
+
+/// <summary>Plan #205 (service-mode --config re-import resurrected a deleted profile): <c>--config</c> is bootstrap-only —
+/// it imports and connects ONLY into an empty profile store; once profiles.json holds anything it is authoritative and the
+/// config is never read again (a deleted profile stays deleted across restarts, self-updates and reboots, and a one-time
+/// join link is not burned again). Reconnect on later service starts is the desired-state restore from the store, and the
+/// #148 cleanup-routing drain keeps running on EVERY service start, import or not. Real <see cref="ClientHost.RunAsync"/>
+/// service runs (web off, stop-request seam) against the ServiceStartRoutingDrainTests-style recording platform — the
+/// process-wide AppLog is why the class rides the engine-session collection.</summary>
+[Collection("engine-session")]
+public sealed class ServiceModeBootstrapTests : IDisposable
+{
+    private const string Binary = "idnet-client-test";
+    private const string Usage = "idnet-client-test  start: profiles + web UI | cleanup-routing | -h | -v";
+    private const string SkipLine = "skipping re-import";
+
+    private readonly string _dir = Directory.CreateTempSubdirectory("idnet-svc-boot-").FullName;
+    private readonly string? _prevConfigDir = ConfigPaths.OverrideDirectory;
+
+    public void Dispose()
+    {
+        ConfigPaths.OverrideDirectory = _prevConfigDir;
+        try { Directory.Delete(_dir, true); } catch { /* temp cleanup */ }
+    }
+
+    /// <summary>First boot (today's behavior, preserved): an empty store imports --config, activates the profile and
+    /// connects — the #148 drain still first, before the connect reaches the kernel.</summary>
+    [Fact]
+    public async Task First_Boot_With_An_Empty_Store_Imports_Connects_And_Drains_First()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        var cfgPath = WriteConfig();
+        var platform = new RecordingPlatform();
+
+        var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"));
+
+        Assert.Equal(["cleanup-routing", "create-tun"], platform.Calls); // once each, the drain FIRST
+        var (profiles, activeId) = ProfileStore.Load();
+        var imported = Assert.Single(profiles); // the config became a stored profile…
+        Assert.Equal("c1", imported.ClientId);
+        Assert.Equal(imported.Id, activeId);    // …and it is the active selection
+        Assert.Equal(0, code);
+    }
+
+    /// <summary>The issue's repro: the old profile was deleted, the store holds a DIFFERENT one, the unit still carries
+    /// --config naming the deleted identity. A restart (self-update, crash, reboot) must not re-import it: profiles.json
+    /// stays byte-identical, nothing dials, the skip is logged.</summary>
+    [Fact]
+    public async Task Restart_With_A_Non_Empty_Store_Never_Reimports_The_Deleted_Profile()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        ProfileStore.Save([Stored("kept1", "kept-client", new string('c', 64))], "kept1");
+        var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64));
+        var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
+        var platform = new RecordingPlatform();
+        var logBefore = AppLog.LineCount;
+
+        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
+
+        Assert.Equal(["cleanup-routing"], platform.Calls); // the drain still runs — but NO connect for the deleted identity
+        Assert.Equal(bytesBefore, File.ReadAllBytes(ConfigPaths.File("profiles.json"))); // untouched: no resurrection, no selection steal
+        Assert.Equal(0, code);
+    }
+
+    /// <summary>No churn for kept profiles: the store holds the --config profile itself plus another one that is active —
+    /// a restart adds no duplicate, renames nothing and does not steal the selection back to the config's profile.</summary>
+    [Fact]
+    public async Task Restart_With_The_Config_Profile_Kept_Sees_No_Churn()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        ProfileStore.Save(
+            [Stored("cfg1", "c1", new string('a', 64)), Stored("other", "other-client", new string('e', 64))],
+            "other"); // the user's selection — the old re-import would have flipped it to the config's profile
+        var cfgPath = WriteConfig(); // the same identity as "cfg1" (client id c1, node key a*64)
+        var bytesBefore = File.ReadAllBytes(ConfigPaths.File("profiles.json"));
+        var platform = new RecordingPlatform();
+        var logBefore = AppLog.LineCount;
+
+        var code = await RunService(cfgPath, platform, () => LoggedSince(logBefore, SkipLine), settleMs: 300);
+
+        Assert.Equal(["cleanup-routing"], platform.Calls);
+        Assert.Equal(bytesBefore, File.ReadAllBytes(ConfigPaths.File("profiles.json"))); // no duplicate, no rename, active id unchanged
+        Assert.Equal(0, code);
+    }
+
+    /// <summary>Reconnect still works after the fix: the store holds the profile and a standing desire, --config is still
+    /// on the unit — the import is skipped but the desired-state restore dials with the STORED profile (and keeps the
+    /// desire for the next start, whatever this attempt's later outcome).</summary>
+    [Fact]
+    public async Task Restart_With_A_Standing_Desire_Restores_From_The_Store()
+    {
+        ConfigPaths.OverrideDirectory = _dir;
+        ProfileStore.Save([Stored("p1", "c1", new string('a', 64))], "p1");
+        new ConnectionStateStore().MarkConnected("p1"); // the desire from the previous process's life, found on disk at start
+        var cfgPath = WriteConfig(clientId: "deleted-old", nodeKey: new string('d', 64)); // present but no longer read
+        var platform = new RecordingPlatform();
+        var logBefore = AppLog.LineCount;
+
+        var code = await RunService(cfgPath, platform, () => platform.Has("create-tun"));
+
+        Assert.Equal(["cleanup-routing", "create-tun"], platform.Calls); // skip the import, drain, then the restore dials
+        Assert.True(LoggedSince(logBefore, SkipLine));
+        var desire = new ConnectionStateStore(); // re-read the raw file: the restore kept the desire for the next start
+        Assert.True(desire.ConnectOnStart);
+        Assert.Equal("p1", desire.ProfileId);
+        Assert.Equal(0, code);
+    }
+
+    // ---- helpers --------------------------------------------------------------------------------------------------
+
+    private string WriteConfig(string clientId = "c1", string? nodeKey = null)
+    {
+        var path = Path.Combine(_dir, "svc.json");
+        File.WriteAllText(path, new ClientConfig
+        {
+            Server = "127.0.0.1",
+            TcpPort = 1,
+            UdpPort = 1,
+            ServerPubHex = Convert.ToHexString(KeyPair.Generate().Public).ToLowerInvariant(),
+            Network = NetworkInfo.DefaultNetworkId,
+            ClientId = clientId,
+            NodeKeyHex = nodeKey ?? new string('a', 64),
+        }.ToJson());
+        return path;
+    }
+
+    private static Profile Stored(string id, string clientId, string nodeKey) => new()
+    {
+        Id = id,
+        Name = id,
+        Host = "127.0.0.1",
+        TcpPort = 1, // a deliberately dead control port: deterministic "never really connects" without a server fixture
+        UdpPort = 1,
+        ServerPubHex = ControlClient.ServerPubHexPlaceholder,
+        NodeKeyHex = nodeKey,
+        ClientId = clientId,
+        Network = NetworkInfo.DefaultNetworkId,
+    };
+
+    private static bool LoggedSince(int before, string marker) =>
+        AppLog.Entries().Skip(before).Any(e => e.Message.Contains(marker, StringComparison.Ordinal));
+
+    /// <summary>One service-mode <see cref="ClientHost.RunAsync"/> (web off, console captured): poll <paramref name="seen"/>
+    /// until the start reached the point the test asserts on (10 s deadline), settle a beat so anything WRONG the start
+    /// might still do would land, then stop through the seam and return the exit code.</summary>
+    private static async Task<int> RunService(string cfgPath, RecordingPlatform platform, Func<bool> seen, int settleMs = 0)
+    {
+        using var stop = new CancellationTokenSource();
+        var prevOut = Console.Out;
+        var prevErr = Console.Error;
+        int code;
+        try
+        {
+            Console.SetOut(new StringWriter());
+            Console.SetError(new StringWriter());
+            var host = ClientHost.RunAsync(["--config", cfgPath, "--web", "off"], new ClientHostOptions(Binary, Usage, platform), stop.Token);
+
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (!seen() && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.True(seen(), "the service start never reached the expected point within 10 s");
+            if (settleMs > 0)
+            {
+                await Task.Delay(settleMs); // a wrongful re-import/connect would show within this window
+            }
+
+            stop.Cancel();
+            code = await host;
+        }
+        finally
+        {
+            Console.SetOut(prevOut);
+            Console.SetError(prevErr);
+        }
+
+        return code;
+    }
+
+    /// <summary>Records the calls this spec is about; every other kernel-touching member refuses by name (a start that
+    /// walked past the connect attempt would fail the test, not simulate a tunnel). Same shape as the drain tests' fake:
+    /// CreateTun records, then refuses — the recorded intent is what these tests assert.</summary>
+    private sealed class RecordingPlatform : IClientPlatform
+    {
+        private readonly List<string> _calls = [];
+
+        public IReadOnlyList<string> Calls { get { lock (_calls) { return [.. _calls]; } } }
+        public bool Has(string call) { lock (_calls) { return _calls.Contains(call); } }
+        private void Record(string call) { lock (_calls) { _calls.Add(call); } }
+
+        public string Name => "test";
+        public void CleanupRouting() => Record("cleanup-routing");
+        public ITun CreateTun() { Record("create-tun"); throw new PlatformNotSupportedException("a service-bootstrap test never opens a TUN"); }
+
+        public void ConfigureInterface(string iface, IPAddress ip, string subnet) => throw new PlatformNotSupportedException();
+        public void SetupFullTunnel(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void TeardownFullTunnel(TunnelRouting routing) { }
+        public string? ExitNodeUnsupported => "test platform";
+        public void SetupExitNodeNat() => throw new PlatformNotSupportedException();
+        public void SetupDnsRedirect(int localPort, IPAddress? serverAddress = null) => throw new PlatformNotSupportedException();
+        public void TeardownDnsRedirect() { }
+        public string? LocalExitUnsupported => "test platform";
+        public void SetupLocalExitBase(TunnelRouting routing) => throw new PlatformNotSupportedException();
+        public void InstallGlobalTunnelDefault() => throw new PlatformNotSupportedException();
+        public void RemoveGlobalTunnelDefault() { }
+        public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException();
+        public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException();
+        public void RemoveDirectRoute(IPAddress destination) { }
+        public void RemoveTunnelRoute(IPAddress destination) { }
+        public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
+    }
+}

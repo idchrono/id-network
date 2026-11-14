@@ -84,7 +84,7 @@ public sealed class IdNetVpnService : VpnService
                 StopSelf();
                 return StartCommandResult.NotSticky;
             }
-            err = app.TryRestoreConnection(serviceMode: false); // resumes "wanted connected with profile X" across crashes/reboots/service restarts
+            err = app.TryRestoreConnection(connectAlreadyRequested: false); // resumes "wanted connected with profile X" across crashes/reboots/service restarts
         }
         else
         {
