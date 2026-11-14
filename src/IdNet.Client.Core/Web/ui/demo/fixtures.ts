@@ -221,7 +221,8 @@ function makePeers(): PeerInfo[] {
   return PEER_NAMES.map((name, i) => ({
     nodeId: hex(16),
     name,
-    overlayIp: `10.77.0.${i + 2}`,
+    // plan #206: one peer carries the longest IPv4 — the devices overlay-ip column must fit it whole
+    overlayIp: i === 4 ? "255.255.255.255" : `10.77.0.${i + 2}`,
     dnsName: `${name}.mesh.idnet`,
     sameSubnet: i === 3 || i === 7, // plan lan-direct #178: two same-LAN devices — one with the direct path live, one only reachable-direct
     directActive: i === 3,

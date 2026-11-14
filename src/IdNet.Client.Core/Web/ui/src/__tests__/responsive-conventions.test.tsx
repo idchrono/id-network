@@ -211,7 +211,7 @@ describe("responsive conventions", () => {
     const root = await sweep(() => {});
     const peers = root.querySelector("#peers");
     expect(peers?.classList.contains("rt"), "#peers is an rt card table").toBe(true);
-    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its actions (block/ip/dns+ssh) clipped at 768 px").toBe(true);
+    expect(peers?.classList.contains("wide"), "#peers is marked .wide — its name+ip columns and block action clipped at 768 px").toBe(true);
 
     let dir = process.cwd(); // vitest runs from the client workspace; walk up to the repo root, then the kit
     let css = "";
