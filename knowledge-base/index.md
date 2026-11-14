@@ -30,7 +30,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: client web UI (`features/client-web-ui/`)
 
-* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
+* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel with the desktop auto-update switch (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
 
 ## Feature: server web UI (`features/server-web-ui/`)
 
