@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T01:55:00+05:00 }
+generated: { by: agent/kimi-k3, at: 2026-11-15T02:55:00+05:00 }
 sources:
+  - id: issue-205
+    resource: https://github.com/idchrono/id-network/issues/205
+    title: 'Service mode re-imports --config on every start: a deleted profile is resurrected and auto-connected after self-update / restart'
   - id: spec-202
     resource: https://github.com/idchrono/id-network/issues/202
     title: "Deploy scripts: git-keyed build reuse (client .idnet-client.built marker), RID-honest pre-seed (.server.<rid> stashes), --no-macos/--no-windows deploy builds; guarded by scripts/tests/deploy-build.test.sh"
@@ -619,14 +622,18 @@ everything without touching the system or requiring root.
 
 ```bash
 sudo ./scripts/install-service-linux.sh desktop --config /var/lib/idnet/office-phone.json  # -> idnet-client-linux.service
-# --config also takes a one-time join link URL (fetched + burned at service start)
+# --config also takes a one-time join link URL (fetched + burned on the FIRST service start only — the import is
+# bootstrap-only, #205: once a profile is stored, profiles.json is authoritative and the config is never re-read)
 # sudo ./scripts/install-service-linux.sh desktop --remove                                  # stop/disable/remove the unit
 ```
 
 Notes:
 - The unit runs as root by default because the client creates a TUN device and edits routes (`CAP_NET_ADMIN`). It also
   drops `/etc/modules-load.d/idnet.conf` so the `tun` module loads at boot. With `--config` the unit uses the config's
-  node key + the server's public key — the config is the whole credential. Without `--config` it starts web-UI driven (import a
+  node key + the server's public key — the config is the whole credential. The `--config` import happens only on first
+  boot (empty profile store, [#205](https://github.com/idchrono/id-network/issues/205)): later starts never re-read it —
+  a deleted profile stays deleted across restarts/self-updates, a one-time link is burned once, and reconnect is the
+  store's desired-state restore. Without `--config` it starts web-UI driven (import a
   link in the UI).
 - The unit sets `KillSignal=SIGINT` so `systemctl stop` triggers the graceful Ctrl+C shutdown path.
 

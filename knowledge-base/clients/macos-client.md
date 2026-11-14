@@ -4,7 +4,7 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/175-qwen3.8-flash-next, at: 2026-11-14T02:45:00+05:00}
+generated: { by: agent/kimi-k3, at: 2026-11-15T02:55:00+05:00}
 sources:
   - id: issue-177
     resource: https://github.com/idchrono/id-network/issues/177
@@ -341,8 +341,12 @@ idnet-client-mac --config /etc/idnet/office.json [--web off]
 idnet-client-mac --config 'https://admin.example.com/join/AbC…'       # one-time join link, burned on fetch
 ```
 
-`--config` (a bare positional argument works too) is the whole setup: it imports the profile and connects — full
-tunnel by default (all of this host's traffic routes through the mesh's advertised exit node). On a failed
+`--config` (a bare positional argument works too) is the whole setup: on FIRST boot (an empty profile store) it imports
+the profile and connects — full
+tunnel by default (all of this host's traffic routes through the mesh's advertised exit node). The import is bootstrap-only
+([#205](https://github.com/idchrono/id-network/issues/205)): once `profiles.json` holds anything it is authoritative, later
+starts skip the re-import (a deleted profile stays deleted across restarts and self-updates, a one-time link is burned once)
+and reconnect via the store's desired-state restore. On a failed
 initial connect it **stays up** — the web UI can import a fresh config (outdated server key, revoked device) and retry without restarting.
 `scripts/install-service-macos.sh --config FILE|URL` installs it: a root **LaunchDaemon**
 (`/Library/LaunchDaemons/network.idnet.mac.plist`, label `network.idnet.mac`) with `RunAtLoad` + `KeepAlive`
