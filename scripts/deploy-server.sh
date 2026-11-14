@@ -58,8 +58,9 @@ exits are external `idnet-client-linux --exit-node` hosts you add alongside; not
 
 Artifact reuse: a re-run uploads what was already built instead of rebuilding — the staged client release
 in artifacts/release-<stamp>/ and the idnet-server binary are reused while HEAD matches their recorded
-commit (artifacts/.release-stamp, .idnet-server.built) and the working tree is clean. Commit your changes
-to force a rebuild; uncommitted edits always rebuild (safety). Env: BUILD_VERSION=... pins the release
+commit (artifacts/.release-stamp, .idnet-server.built) and the working tree is clean. The server marker
+records the EXACT target RID it was built for — reuse satisfies only a target of that RID. Commit your
+changes to force a rebuild; uncommitted edits always rebuild (safety). Env: BUILD_VERSION=... pins the release
 stamp explicitly, CLIENT_RIDS="linux-x64 ..." narrows the staged RID set.
 
 Options:
@@ -372,7 +373,7 @@ stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (ski
   rm -rf "$scratch"; mkdir -p "$STAGE"
 
   # TWO build.sh invocations share the one stamp (plan Approach): pass A builds the linux-x64 pair and — mac/win being plain cross-compiles — also the macOS + Windows clients (+ Android APK when its toolchain is present); pass B adds the linux-arm64 pair.
-  # build.sh always emits idnet-server too; it rides in staging as release evidence (deploy() syncs its own target-arch server separately). A failed pass aborts: a partial release must never ship silently — narrow deliberately via CLIENT_RIDS instead.
+  # build.sh always emits idnet-server too; it rides in staging as release evidence, plus a per-RID hidden stash (.server.<rid>) the deploy pre-seed reuses for a matching target RID. A failed pass aborts: a partial release must never ship silently — narrow deliberately via CLIENT_RIDS instead.
   local xflags=(); want osx-arm64 || xflags+=(--no-macos); want win-x64 || xflags+=(--no-windows)
   if want linux-x64 || want osx-arm64 || want win-x64; then
     echo "-- build pass A: linux-x64 pair + macOS/Windows cross (stamp v$VERSION)"
@@ -380,6 +381,10 @@ stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (ski
       || { rm -rf "$scratch"; echo "error: staging build pass A failed — narrow the RID set via CLIENT_RIDS and re-run." >&2; exit 1; }
     want linux-x64 && cp "$scratch/a/idnet-client-linux" "$STAGE/idnet-client-linux-x64"
     [[ -f "$scratch/a/idnet-server" ]] && cp "$scratch/a/idnet-server" "$STAGE/" || true
+    # Per-RID server stash: the deploy pre-seed reuses ONLY the binary built for the target's own RID
+    # (an arm64 binary can never satisfy an x86_64 target, no matter which pass produced it). Hidden
+    # dot-files: publish rsyncs/manifests ARTIFACT_NAMES only, so they never reach the target.
+    [[ -f "$scratch/a/idnet-server" ]] && cp "$scratch/a/idnet-server" "$STAGE/.server.linux-x64" || true
     if want osx-arm64; then [[ -f "$scratch/a/idnet-client-mac" ]] || { echo "error: build pass A produced no idnet-client-mac." >&2; exit 1; }; cp "$scratch/a/idnet-client-mac" "$STAGE/"; fi
     if want win-x64;   then [[ -f "$scratch/a/idnet-client-win.exe" ]] || { echo "error: build pass A produced no idnet-client-win.exe." >&2; exit 1; }; cp "$scratch/a/idnet-client-win.exe" "$STAGE/"; fi
     [[ -f "$scratch/a/idnet-android.apk" ]] && cp "$scratch/a/idnet-android.apk" "$STAGE/" || true   # android rides on pass A's toolchain auto-detect (not a CLIENT_RIDS token)
@@ -390,6 +395,7 @@ stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (ski
       || { rm -rf "$scratch"; echo "error: staging build pass B failed — narrow the RID set via CLIENT_RIDS and re-run." >&2; exit 1; }
     cp "$scratch/b/idnet-client-linux" "$STAGE/idnet-client-linux-arm64"
     [[ ! -f "$STAGE/idnet-server" && -f "$scratch/b/idnet-server" ]] && cp "$scratch/b/idnet-server" "$STAGE/" || true
+    [[ -f "$scratch/b/idnet-server" ]] && cp "$scratch/b/idnet-server" "$STAGE/.server.linux-arm64" || true   # per-RID stash (see pass A)
   fi
 
   for name in "${ARTIFACT_NAMES[@]}"; do [[ -f "$STAGE/$name" ]] && n=$((n+1)); done
@@ -398,7 +404,9 @@ stage_clients() { # build every desktop artifact with ONE stamp into $STAGE (ski
   rm -rf "$scratch"
   write_manifest
   printf '%s' "$CLIENT_RIDS" > "$STAGE/.stamped"   # reuse marker carries the RID set so a narrowed re-run never silently reuses a wider (or vice versa) staging dir
-  printf '%s %s\n' "${GIT_REV:-}" "$VERSION" > "$REPO_ROOT/artifacts/.release-stamp"   # remember this release: reused while HEAD stays at $GIT_REV and the tree is clean
+  # The reuse stamp is recorded only for a TRUSTWORTHY key: a release staged from dirty (or non-git) sources
+  # must never match a later clean run at the same rev — that would silently ship the stale dirty staging.
+  if [[ -n "$GIT_REV" ]] && ! $GIT_DIRTY; then printf '%s %s\n' "$GIT_REV" "$VERSION" > "$REPO_ROOT/artifacts/.release-stamp"; fi   # remember this release: reused while HEAD stays at $GIT_REV and the tree is clean
 }
 
 ensure_dl_dir() { # the downloads dir must be writable by the ssh user (the installer also creates it, owned by the service user)
@@ -523,7 +531,7 @@ deploy() {
     fi
     if $build; then
       echo "== building idnet for $rid (this machine: ${local_arch:-unknown}) =="
-      "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+      "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-macos --no-windows --no-android
       if [[ -n "$rev_key" ]]; then printf '%s %s\n' "$rid" "$rev_key" > "$marker"; fi   # no clean-HEAD key → no marker → next run rebuilds too
     fi
   fi
@@ -664,11 +672,18 @@ fi
 
 if $PUBLISH_REMOTE; then   # desktop clients ship with the server by default — one command, one stamp
   stage_clients
-  # deploy() reuses the server binary from this very staging pass when HEAD is unchanged and clean —
-  # pre-seed its reuse marker so the linux-x64 pair is not compiled twice.
-  if [[ -f "$STAGE/idnet-server" && "$GIT_DIRTY" == false && -n "$GIT_REV" ]]; then
-    cp "$STAGE/idnet-server" "$REPO_ROOT/artifacts/idnet-server"
-    printf '%s %s\n' linux-x64 "$GIT_REV" > "$REPO_ROOT/artifacts/.idnet-server.built"
+  # When HEAD is unchanged and clean, deploy() can reuse a server binary from this very staging pass.
+  # Only the per-RID stash for THIS target's architecture is a valid seed — pre-seeding the linux-x64
+  # pass A copy for an aarch64 target would reuse the wrong-arch bytes (the old bug). Probe already set
+  # REMOTE_ARCH. An unknown arch (or dry run, where staging was skipped) seeds nothing; deploy() rebuilds.
+  TARGET_RID=""
+  case "$REMOTE_ARCH" in
+    x86_64|amd64)  TARGET_RID="linux-x64" ;;
+    aarch64|arm64) TARGET_RID="linux-arm64" ;;
+  esac
+  if [[ -n "$TARGET_RID" && -f "$STAGE/.server.$TARGET_RID" && "$GIT_DIRTY" == false && -n "$GIT_REV" ]]; then
+    cp "$STAGE/.server.$TARGET_RID" "$REPO_ROOT/artifacts/idnet-server"
+    printf '%s %s\n' "$TARGET_RID" "$GIT_REV" > "$REPO_ROOT/artifacts/.idnet-server.built"
   fi
 fi
 

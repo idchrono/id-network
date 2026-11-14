@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Deploy the idnet desktop CLIENT to a remote host over SSH as a full-tunnel mesh member.
-# Builds the standalone binary HERE (scripts/build.sh), rsyncs it to the target and
+# Builds the standalone binary HERE (scripts/build.sh) — or uploads the previously built one while HEAD
+# is unchanged (see "Artifact reuse" in --help) — rsyncs it to the target and
 # installs a systemd unit there via scripts/install-service-linux.sh desktop (every connection is full tunnel) — no .NET needed
 # on the target.
 #
@@ -49,6 +50,11 @@ The client joins the mesh in full-tunnel mode — all internet traffic routes th
 exit-node. Exit-node selection is available at runtime via the web UI (GET /api/gateways,
 POST /api/gateway/select). With --exit-node this host IS the exit node instead: it advertises
 itself to every member and NATs their traffic — there is no runtime exit-node selection in that role.
+
+Artifact reuse: a re-run uploads what was already built instead of rebuilding — the client binary is
+reused while HEAD matches the commit AND target RID recorded in artifacts/.idnet-client.built and the
+working tree is clean. Commit your changes to force a rebuild; uncommitted edits, a missing git repo or
+a different target architecture always rebuild (safety). Delete artifacts/idnet-client-linux to force.
 
 Options:
   --config FILE     optional: local client config from the server's web UI (device key + server public key).
@@ -121,6 +127,16 @@ RSYNC_SSH="ssh"
 
 rsh() { if $DRY_RUN; then echo "+ ssh $TARGET $*"; else "${SSH[@]}" "$TARGET" "$@"; fi; }
 
+# ---- artifact reuse -------------------------------------------------------------------
+# Repeated deploys upload what was already built — a rebuild happens only when the tracked sources changed.
+# The RID and the commit the binary was built from are recorded in artifacts/.idnet-client.built ("rid rev"):
+# while HEAD matches that rev AND the working tree is clean, the binary is reused as-is. Uncommitted edits
+# or a missing git repo disable reuse: every such run rebuilds — shipping stale binaries from
+# edited-but-uncommitted sources is worse.
+GIT_REV="$(command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)"
+GIT_DIRTY=false
+[[ -n "$GIT_REV" ]] && [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | head -n1)" ]] && GIT_DIRTY=true
+
 # ---- target state (probed once) ------------------------------------------------------
 REMOTE_USER=""
 REMOTE_ARCH=""
@@ -184,10 +200,22 @@ deploy() {
       *) local_arch="" ;;
     esac
   fi
-  local bin="$REPO_ROOT/artifacts/idnet-client-linux"
-  if ! $DRY_RUN && [[ ! -f "$bin" || "$local_arch" != "$rid" ]]; then
-    echo "== building idnet-client-linux for $rid (this machine: ${local_arch:-unknown}) =="
-    "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-android
+  local bin="$REPO_ROOT/artifacts/idnet-client-linux" marker="$REPO_ROOT/artifacts/.idnet-client.built" rev_key="" build=true
+  { [[ -n "$GIT_REV" ]] && ! $GIT_DIRTY; } && rev_key="$GIT_REV"   # reuse key: only a clean HEAD is trustworthy
+
+  if ! $DRY_RUN; then
+    # Reuse the previously built binary only when it was produced for this exact target RID from this
+    # exact clean HEAD commit (the marker records both). Without git / with a dirty tree there is no
+    # trustworthy key, so every such run rebuilds — matching the server script's rule that uncommitted
+    # edits always rebuild. The marker is therefore only written when rev_key is non-empty.
+    if [[ -f "$bin" && -n "$rev_key" && "$(cat "$marker" 2>/dev/null)" == "$rid $rev_key" ]]; then
+      echo "-- reusing idnet-client-linux binary for $rid (git ${GIT_REV:0:7} unchanged — delete artifacts/idnet-client-linux to rebuild)"; build=false
+    fi
+    if $build; then
+      echo "== building idnet-client-linux for $rid (this machine: ${local_arch:-unknown}) =="
+      "$REPO_ROOT/scripts/build.sh" -r "$rid" --no-macos --no-windows --no-android
+      if [[ -n "$rev_key" ]]; then printf '%s %s\n' "$rid" "$rev_key" > "$marker"; fi   # no clean-HEAD key → no marker → next run rebuilds too
+    fi
   fi
   if ! $DRY_RUN; then
     [[ -f "$bin" ]] || { echo "error: no binary at $bin and the build produced none." >&2; exit 1; }
