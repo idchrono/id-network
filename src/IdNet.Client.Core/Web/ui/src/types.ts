@@ -29,6 +29,7 @@ export interface PeerInfo {
   dnsName?: string | null;
   sameSubnet?: boolean; // a LAN endpoint on one of this host's subnets (plan lan-direct #178) — the LAN badge
   directActive?: boolean; // frames to this peer currently bypass the server over the direct path (tooltip wording)
+  directEligible?: boolean; // a direct path is possible at all — both sides UDP (plan tcp-badge #186); false greys the badge ("direct needs UDP on both sides"), absent reads as eligible
   online?: boolean;
   lastSeenUtc?: string | null;
   gateway?: boolean; // this peer runs as an exit node

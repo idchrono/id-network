@@ -328,6 +328,7 @@ public sealed class DesktopApp
         version = p.Version,
         sameSubnet = p.SameSubnet, // plan lan-direct #178: a peer on one of this host's subnets (LAN badge consumes it in the ui — flow-through here)
         directActive = p.DirectActive, // and whether frames to it really bypass the server right now (the badge's tooltip)
+        directEligible = p.DirectEligible, // plan tcp-badge #186: a direct path is possible at all (both sides UDP) — the badge goes grey when it isn't
     };
 
     public object GetProfiles()

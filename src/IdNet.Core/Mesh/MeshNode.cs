@@ -566,6 +566,7 @@ public sealed class MeshNode : IAsyncDisposable
         public string Hostname = "";                      // device name from the directory (display label)
         public bool IsGateway;                            // peer advertises internet exit (full-tunnel target)
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
+        public string? Transport;                         // plan tcp-badge #186: the transport the peer declared ("tcp" only; null = udp) — with the local ActiveTransport it decides GetPeers' DirectEligible
         public DateTime LastSpoofDiagUtc;                 // last inbound source-policy drop logged for this peer (Diag throttle)
 
         // LAN-direct plane (plan lan-direct #178): the peer's announced endpoints (whole-snapshot swap —
@@ -713,7 +714,7 @@ public sealed class MeshNode : IAsyncDisposable
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? []); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none)
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? [], transport: p.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
         }
 
         WriteCache(); // the full snapshot replaces the outage cache wholesale (plan lan-direct #178)
@@ -726,13 +727,14 @@ public sealed class MeshNode : IAsyncDisposable
         _activeTransport = (int)_opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null, string? transport = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (lanAddresses is not null)
         {
             ApplyLanCandidates(peer, lanAddresses); // plan lan-direct #178: the directory is authoritative — an EMPTY list (claims withdrawn on re-register) clears candidates and pin too
         }
+        peer.Transport = transport; // plan tcp-badge #186: the directory is authoritative here too — every caller carries the current declaration (null = absent = udp); a member switching transports converges on its re-registration broadcast
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
         // static key once known; otherwise that peer could never be handshaked and every packet to it would blackhole.
         if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
@@ -841,7 +843,8 @@ public sealed class MeshNode : IAsyncDisposable
     public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(
         p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
         LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p),
-        SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null)).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic)
+        SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null,
+        DirectEligible: ActiveTransport != DataTransport.Tcp && p.Transport != "tcp")).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic); plan tcp-badge #186: DirectEligible — the direct copy is UDP-only, so a direct path is possible only when this node's effective transport AND the peer's declared one are UDP
 
     /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
     /// window. A directory entry alone is not proof of life (the server may not have noticed a dead member yet).</summary>
@@ -1875,7 +1878,7 @@ public sealed class MeshNode : IAsyncDisposable
         // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
         // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
         // frame is sealed under the session's tcp keys.
-        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanAddresses = OwnLanAddressesForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off
+        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanAddresses = OwnLanAddressesForRegistration(), Transport = _opt.Transport == DataTransport.Tcp ? "tcp" : null, ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off; plan tcp-badge #186: "tcp" declared for the tcp transport, absent for udp — the value this node connects with (Options.Transport), peers grey their LAN badge on it
         Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
 
         // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
@@ -1986,7 +1989,7 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? []); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none)
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? [], transport: j.Peer.Transport); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none); plan tcp-badge #186: the declared transport (null = udp)
                                 if (isNew)
                                 {
                                     PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations

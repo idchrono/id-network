@@ -80,6 +80,8 @@ public sealed record Register : ControlMessage
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanAddresses { get; init; }     // plan lan-direct #178: "ip:port" pairs of this member's own UDP data socket on its LAN interfaces, declared so same-subnet peers can reach it directly; sanitized server-side (LanEndpoints.Sanitize), omitted when none or direct=off
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Transport { get; init; }              // plan tcp-badge #186: the data transport this node connects with — only "tcp" is ever written (the routing.json shape), absent = udp; echoed on PeerEntry so peers can tell a direct path is impossible by design
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics
     public required string Network { get; init; }        // target network id — must name the server's hosted network
 }
@@ -135,6 +137,8 @@ public sealed record PeerEntry
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanAddresses { get; init; }       // plan lan-direct #178: the member's sanitized LAN endpoint claims ("ip:port"); omitted when none — presence doubles as the direct-capability marker (old builds send none)
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Transport { get; init; }                // plan tcp-badge #186: the transport the member declared at registration ("tcp" only, the server echoes Register.Transport verbatim); omitted = udp — an old member that never sent it reads as udp
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
 }
 
@@ -146,7 +150,7 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// The last four fields are display-only liveness/identity extras for the peer panels: <see cref="LastSeenUtc"/> is when we last
 /// authenticated traffic from this peer, <see cref="Online"/> whether it has a live session or was seen recently (plan mesh-inter-device-access),
 /// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>).</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false, bool DirectEligible = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay; DirectEligible (plan tcp-badge #186): a direct path is possible at all — this node's active transport and the peer's declared one are both UDP
 
 /// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution

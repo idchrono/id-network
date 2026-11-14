@@ -4,8 +4,11 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T16:56:00+05:00 }
 sources:
+  - id: spec-186
+    resource: https://github.com/idchrono/id-network/issues/186
+    title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
     title: "Per-client keys: replace the network pre-shared key with Noise IK client↔server sessions (import-only profiles)"
@@ -117,7 +120,7 @@ Node ↔ server only. The connection opens with the [session handshake](PROTOCOL
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanAddresses?` (LAN-direct candidates, plan #178), `Transport?` (only `"tcp"` is written — declares the data transport the node connects with, plan #186), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
 | `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. `BaseUrl` is the server's public update source (pin > admin-UI value > the mesh root `http://{overlayIp}:{web}/downloads/` while the web host's mesh listener is bound, issue #40). Since plan #38 current clients do not take offers from this field: they store `BaseUrl` as their ONE update source (#53), check its `manifest.json` at once, and use the authenticated per-platform SHA-256 map only to cross-check a manifest read from that same root (older clients still land it as an offer and download from `BaseUrl`) — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier). Unknown fields are ignored |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — sent to the other members when a node (re-)registers |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -144,7 +147,7 @@ serialized (it has no wire discriminator).
   "clientVersion": "2026.09.18.120000" }
 ```
 
-Optional `lanAddresses`: up to 8 `"ip:port"` strings (RFC1918 only, server-sanitized) — the peer's LAN-direct candidates (plan #178); absent when the peer publishes none. No public peer addresses: the relay reads only session state, so the directory carries none of those. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
+Optional `lanAddresses`: up to 8 `"ip:port"` strings (RFC1918 only, server-sanitized) — the peer's LAN-direct candidates (plan #178); absent when the peer publishes none. Optional `Transport`: the literal `"tcp"` — the data transport the member declared at registration (plan #186). Only that value is ever written (an udp register keeps its pre-#186 bytes), the server stores and echoes `Register.Transport` verbatim, and a member reconnecting on the other transport converges through the re-registration broadcast; absent means udp, so an old member reads as udp. Directory readers use it for the grey "direct needs UDP on both sides" LAN badge — display only, routing never consults it. No public peer addresses: the relay reads only session state, so the directory carries none of those. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
 
 ### Admission (session handshake)
 Joining is gated by the node's **own key** and its **per-client record** — there is no shared secret. The client's m1
