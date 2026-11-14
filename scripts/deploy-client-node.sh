@@ -31,6 +31,7 @@ SSH_OPTS=()
 FIREWALL=false
 EXIT_NODE=false
 WEB_PORT=8788
+WEB_HOST=""
 WEB_TOKEN=""
 DRY_RUN=false
 REMOVE=false
@@ -63,6 +64,8 @@ Options:
                     pages honestly report they are inert under the role. Enrolling works exactly as
                     for a consumer deploy (--config optional).
   --web-port PORT   local web UI port for the client (default 8788)
+  --web-host HOST   client web UI bind address (default 127.0.0.1; an IP literal — a LAN IP or 0.0.0.0
+                    exposes it on that network in plain HTTP, so front it with TLS and keep 2FA on)
   --web-token CODE  admin code for the client web UI (default: generated on the target, printed to
                     the journal once). Sent over ssh stdin — never in argv, process lists or logs.
   -n, --dry-run     print the commands; change nothing
@@ -90,6 +93,8 @@ while [[ $# -gt 0 ]]; do
     --firewall)   FIREWALL=true; shift ;;
     --exit-node)  EXIT_NODE=true; shift ;;
     --web-port)   WEB_PORT="$2"; shift 2 ;;
+    --web-host)   [[ -n "${2:-}" ]] || { echo "error: --web-host needs a HOST value" >&2; exit 2; }
+                  WEB_HOST="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
     --remove)     REMOVE=true; shift ;;
@@ -204,6 +209,7 @@ deploy() {
                     --bin "$REMOTE_DIR/idnet-client-linux")
   if [[ -n "$CONFIG_FILE" ]]; then remote_cmd+=(--config "$REMOTE_CONFIG"); fi
   remote_cmd+=(--web "$WEB_PORT")
+  [[ -n "$WEB_HOST" ]] && remote_cmd+=(--web-host "$WEB_HOST")
   [[ "$EXIT_NODE" == true ]] && remote_cmd+=(--exit-node)   # the installer stamps ExecStart --exit-node + the persistent ip_forward sysctl
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')
   local role_note="full tunnel by default"
@@ -259,6 +265,16 @@ if [[ "$EXIT_NODE" == true ]]; then
            Its web UI Traffic/DNS pages are informational-only under the role — leaving the role =
            re-run this script WITHOUT --exit-node (the flag lives in the systemd unit)."
 fi
+WEB_OPEN="ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET"
+WEB_NOTE=""
+if [[ -n "$WEB_HOST" ]]; then
+  if [[ "$WEB_HOST" == "0.0.0.0" || "$WEB_HOST" == "::" ]]; then
+    WEB_OPEN="http://<this-host>:${WEB_PORT}/ (all interfaces)"
+  else
+    WEB_OPEN="http://${WEB_HOST}:${WEB_PORT}/"
+  fi
+  WEB_NOTE="  bind   : the client web UI is bound to ${WEB_HOST} over plain HTTP — front it with TLS and keep 2FA on."
+fi
 cat <<EOF
 
 == idnet desktop client (${ROLE_TAG}) deployed to $TARGET (systemd) ==
@@ -266,15 +282,14 @@ cat <<EOF
   logs   : ssh $TARGET '$SUDO journalctl -u idnet-client-linux -f'
   update : re-run this script — binary and unit are replaced in place
   remove : scripts/deploy-client-node.sh $TARGET --remove
-  web ui : tunnel in with
-           ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   (admin code is printed to the logs$([[ -n "$WEB_TOKEN" ]] && echo ' or passed via --web-token'))
+  web ui : ${WEB_OPEN}   (admin code is printed to the logs$([[ -n "$WEB_TOKEN" ]] && echo ' or passed via --web-token'))
 EOF
+[[ -n "$WEB_NOTE" ]] && printf '%s\n' "$WEB_NOTE"
 if [[ -n "$CONFIG_FILE" ]]; then
   echo "  config : installed at $REMOTE_CONFIG on the target (${CONFIG_ROLE})."
 else
-  echo "  enroll : no config uploaded — open the client web UI through the tunnel above"
-  echo "           (ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET) and paste the config JSON"
-  echo "           or a one-time join link from the server's web UI."
+  echo "  enroll : no config uploaded — open the client web UI (${WEB_OPEN})"
+  echo "           and paste the config JSON or a one-time join link from the server's web UI."
 fi
 printf '%s\n' "$EXIT_HINT"
 echo "  ports  : open ${WEB_PORT}/tcp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)')."

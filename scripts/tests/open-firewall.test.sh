@@ -173,6 +173,34 @@ check "f: nothing executed"                      test -z "$(calls)"
 check "f: manual note on stderr names the ports" grep -q '7443/tcp' "$ERR"
 check "f: note names the udp port"               grep -q '7443/udp' "$ERR"
 
+# ---- (j) direct web-port access (--web-allow) -----------------------------------------
+new_case
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24 --web-allow 10.0.0.0/8
+check "j: two --web-allow -> two web-port rules" test "$(count ' to any port 8787$')" -eq 2
+check "j: rule for the LAN CIDR"                 test "$(count '^ufw allow proto tcp from 192\.168\.1\.0/24 to any port 8787$')" -eq 1
+check "j: rule for the second network"           test "$(count '^ufw allow proto tcp from 10\.0\.0\.0/8 to any port 8787$')" -eq 1
+
+new_case
+run_sut "${std_args[@]}" --trust-proxy 172.31.99.0/24 --web-allow 192.168.1.0/24
+check "j: trust-proxy + web-allow both open the port" test "$(count ' to any port 8787$')" -eq 2
+
+new_case
+run_sut "${std_args[@]}" --web-allow not-a-cidr
+check "j: invalid --web-allow -> exit 2"         test "$RC" -eq 2
+check "j: invalid --web-allow names the option"  grep -q -- '--web-allow' "$ERR"
+
+new_case
+run_sut "${std_args[@]}" --web-allow
+check "j: missing --web-allow value -> exit 2"   test "$RC" -eq 2
+
+new_case; CASE_TOOLS="firewall-cmd id"
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24
+check "j: firewalld rich rule for --web-allow"   test "$(count '^firewall-cmd --permanent --add-rich-rule=.*192\.168\.1\.0/24.*8787')" -eq 1
+
+new_case; CASE_TOOLS="id"
+run_sut "${std_args[@]}" --web-allow 192.168.1.0/24
+check "j: manual note names the web allow"       grep -q '192.168.1.0/24 (web allow)' "$ERR"
+
 # ---- (g) --dry-run --------------------------------------------------------------------
 new_case
 run_sut "${std_args[@]}" --dry-run
