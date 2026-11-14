@@ -116,11 +116,11 @@ public class MeshListenerWebApiTests
             return; // macOS host without lo0 aliases — see LoopAliasAvailable
         }
 
-        var exit = new ExitNodeState();
-        await using var web = Serve(exit);
+        var node = new ServerNodeState();
+        await using var web = Serve(node);
         Assert.Equal(HttpStatusCode.Unauthorized, (await Client(web.BaseUrl).GetAsync("/api/server/mesh")).StatusCode); // token gate like every /api route
 
-        exit.SetUp(IPAddress.Parse("100.64.0.7")); // simulated registration completion — the merged view renders exactly this holder
+        node.SetUp(IPAddress.Parse("100.64.0.7")); // simulated registration completion — the merged view renders exactly this holder
         web.StartMeshListener(IPAddress.Parse("127.0.0.2"), 0);
         var boundPort = new Uri(web.MeshUrl!).Port;
 
@@ -139,7 +139,7 @@ public class MeshListenerWebApiTests
             Assert.Equal(boundPort, doc.RootElement.GetProperty("port").GetInt32());
         }
 
-        exit.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // disabled with the listener STILL bound: the ip is gone, the port stays truthful, the reason IS the payload
+        node.SetDisabled("no /dev/net/tun (need root/CAP_NET_ADMIN?)"); // disabled with the listener STILL bound: the ip is gone, the port stays truthful, the reason IS the payload
         using (var doc = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh")))
         {
             Assert.Equal("disabled", doc.RootElement.GetProperty("state").GetString());
@@ -154,7 +154,7 @@ public class MeshListenerWebApiTests
             Assert.False(doc.RootElement.TryGetProperty("port", out _));
         }
 
-        exit.SetStarting(); // the in-flight state renders too (the holder's three states)
+        node.SetStarting(); // the in-flight state renders too (the holder's three states)
         using var starting = JsonDocument.Parse(await Client(web.BaseUrl, Token).GetStringAsync("/api/server/mesh"));
         Assert.Equal("starting", starting.RootElement.GetProperty("state").GetString());
         Assert.False(starting.RootElement.TryGetProperty("overlayIp", out _));
@@ -278,12 +278,12 @@ public class MeshListenerWebApiTests
 
     // ---- helpers ------------------------------------------------------------------------------------------
 
-    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="exit"/>
+    /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="node"/>
     /// wires the /api/server/mesh holder.</summary>
-    private static WebServer Serve(ExitNodeState? exit = null)
+    private static WebServer Serve(ServerNodeState? node = null)
     {
         var registry = new InMemoryNetworkRegistry(); // same stand-in as WebApiTests — one default network is enough for the parity reads
-        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Exit: exit));
+        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), ServerNode: node));
         web.Start(); // loopback listener up — the mesh host is what these tests add on top
         return web;
     }

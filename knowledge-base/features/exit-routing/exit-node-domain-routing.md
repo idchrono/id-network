@@ -6,6 +6,9 @@ tags: [client, tunnel, dns, gateway]
 status: stable
 generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
@@ -61,7 +64,7 @@ sources:
 
 # Purpose
 
-With several gateways in the mesh (e.g. an RU node and a EU node), let one client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted target. The mesh always has at least one gateway (the server's embedded exit node), and external exit-role clients join as additional candidates — rules steer between the built-in exit and any external one like any other pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
+With several gateways in the mesh (e.g. an RU node and a EU node), let one client leave through different exit-nodes by destination domain — `*.ru` out the RU node, everything else out a persisted target. The gateways are external exit-role clients (since [#189](https://github.com/idchrono/id-network/issues/189) the server embeds none — with no gateway up, rule-matched traffic finds no node and falls to the leak guard) — rules steer between the available exits like any pair. Settings are machine-local ([routing.json](routing-settings.md)), editable from web UI or CLI (`exit-rules …`), and hot-reloaded into live sessions without reconnect.
 
 The rules apply inside the **Full tunnel** [connection shape](full-tunnel.md) — the only one a desktop client connects with: every session that is not an exit-node session applies rules, DNS observation, capture and — where the platform routes per destination — the [local exit](local-exit-node.md) router. In the [rule order](full-tunnel.md#the-rule-order-in-full-tunnel) the rules come second: **app gateways outrank domain rules** — an app assigned to a gateway (Routing → Traffic rules, plan [#119](https://github.com/idchrono/id-network/issues/119)) sends ALL its traffic that gateway's way, even to a domain whose rule says otherwise: through the section's exit node (while that node is offline the app's flows fall back to these rules), straight out this device, or — an app in the follow-the-target bucket — through the tunnel via these rules › the picked target › auto; traffic that neither an app assignment nor a rule claims goes to the target `ExitNodes.Default` — missing = auto (the first available exit-node, TUN-default), a node id = TUN-default via that node, `local` = this device's own internet (LOCAL-default).
 

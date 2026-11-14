@@ -45,7 +45,7 @@ public static class ServerLog
     public static void Error(string message) => Log(LogLevel.Error, message);
 
     /// <summary>Leveled entry point — the wiring target for the server's <c>Action&lt;LogLevel, string&gt;</c> channels (BackupService,
-    /// EmbeddedExitNode, NetworkStore).</summary>
+    /// EmbeddedServerNode, NetworkStore).</summary>
     internal static void Log(LogLevel level, string message)
     {
         var minimum = MinimumLevel;

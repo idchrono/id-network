@@ -2,7 +2,7 @@
 // right after sign-in, no click), host gauges + inline-SVG sparklines come from the response's host block, a missing
 // host block says "no samples yet" instead of faking zeros. Plan #84 task 07 swapped its two guests: the per-device
 // traffic table (current vs previous month, exit sub-lines, total row, empty states — every assertion kept) now
-// renders on the Devices tab, and the mesh-access card renders here, where the exit tile only counts states.
+// renders on the Devices tab, and the mesh-access card renders here, where the mesh tile only counts states.
 // Plan #6 task 05: a 1h/4h/12h selector over the store's history cache, and a 5 s poll that only runs while the tab is
 // mounted and the document visible — the first load per range is full, every later request a since= delta.
 // Plan #6 task 06: sparklines sit on a time axis over [generatedAtUtc − selected range, generatedAtUtc], break into
@@ -10,7 +10,7 @@
 // Plan #81 task 06: a poll that fails after a first success no longer pretends the numbers are live — a stale line
 // naming the reason (#dash-stale, and #mesh-stale on the mesh card) reads next to the data until a later poll succeeds;
 // the no-data path keeps its "…" placeholder / bare reason exactly as before. Plan #83 items 1/2/8: the mesh-summary
-// strip (devices online/total from the store's clients, exit-node state from /api/server/mesh, human uptime + header
+// strip (devices online/total from the store's clients, server-node state from /api/server/mesh, human uptime + header
 // #ver from the auth-status fixture), sparkline holes at null buckets, and the honest SSE-down indicator copy.
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { createElement } from "react";
@@ -595,9 +595,10 @@ describe("Mesh access card stale signal", () => {
         const mesh = view.container.querySelector("#mesh-access")!;
         expect(mesh).not.toBeNull();
         expect(mesh.querySelector(".mesh-url-row")?.textContent).toContain("http://100.64.0.1:8787");
-        // AC3: the merged internet-exit line keeps both meanings WITHOUT repeating the address — the card states it once.
+        // AC3 (trimmed by #189): the card states the address once and keeps the admin reminder line.
         expect(mesh.textContent?.match(/100\.64\.0\.1/g)?.length).toBe(1);
-        expect(mesh.textContent).toContain("internet exit");
+        expect(mesh.textContent).toContain("sign in with the same token as loopback");
+        expect(mesh.textContent).not.toContain("internet exit"); // the exit-role sentence is gone with the role
         expect(mesh.querySelector("#mesh-stale")).toBeNull();
         fail = true;
         await advance(30_000); // the card's own 30 s cadence
@@ -655,7 +656,7 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
         expect(view.container.querySelector("#dash-devices .ui-summary-value")?.textContent).toBe("1 online / 2 total");
     });
 
-    it("exit-node tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
+    it("mesh tile, uptime figure and header #ver come from the mesh + auth-status fixtures", async () => {
         const { fetchMock, view } = await renderAuthed({
             "/api/server/mesh": { state: "up", overlayIp: "100.64.0.1", port: 8787 },
             "/api/auth/status": AUTH_OK,
@@ -664,11 +665,11 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
         const root = view.container;
         await settle(); // the mesh/auth answers land after the first render — wait for the strip before asserting it
         expect(authStatusRow(fetchMock)).toBe(true); // the version/uptime source is the gate-exempt probe task 01 extended
-        const exit = root.querySelector("#dash-exit")!;
-        expect(exit.querySelector(".ui-summary-value")?.textContent).toBe("up");
+        const tile = root.querySelector("#dash-mesh")!;
+        expect(tile.querySelector(".ui-summary-value")?.textContent).toBe("up");
         // Plan #84 task 07 (AC3): the tile keeps the state word and drops the overlay-IP detail — the mesh card on
         // this same page states the address once, in its admin URL (asserted by the mesh card's own test).
-        expect(exit.textContent).not.toContain("100.64.0.1");
+        expect(tile.textContent).not.toContain("100.64.0.1");
         expect(root.querySelector("#mesh-access")?.textContent).toContain("100.64.0.1");
         expect(root.querySelector("#dash-uptime .ui-summary-value")?.textContent).toBe("3 d 1 h"); // 262 800 s rendered human
         expect(root.querySelector("#ver")?.textContent).toBe("1.2.3-dev"); // kit AppHeader #ver ← the fixture's version
@@ -676,10 +677,10 @@ describe("Dashboard mesh tiles, header version, indicator copy", () => {
 
     it("starting reads joining; disabled names the reason; a pre-#83 probe shows … and no version line", async () => {
         let { view } = await renderAuthed({ "/api/server/mesh": { state: "starting" }, "/api/dashboard": DASHBOARD_EMPTY });
-        expect(view.container.querySelector("#dash-exit .ui-summary-value")?.textContent).toBe("joining");
+        expect(view.container.querySelector("#dash-mesh .ui-summary-value")?.textContent).toBe("joining");
         cleanup();
         ({ view } = await renderAuthed({ "/api/server/mesh": { state: "disabled", reason: "mesh identity is off" }, "/api/dashboard": DASHBOARD_EMPTY }));
-        const exit = view.container.querySelector("#dash-exit")!;
+        const exit = view.container.querySelector("#dash-mesh")!;
         expect(exit.querySelector(".ui-summary-value")?.textContent).toBe("disabled");
         expect(exit.textContent).toContain("mesh identity is off");
         cleanup();

@@ -5,8 +5,8 @@ home servers, NAS boxes, Raspberry Pis, workstations, laptops and phones — whe
 address in `100.64.0.0/16` and a name like `nas.default.idnet`, talks to the others directly (or through the relay when
 NAT gets in the way), and you manage the whole thing from one small server you run yourself.
 
-No third-party control plane, no accounts, no subscriptions: the coordination server, the relay, the admin UI and the
-internet exit are a single binary on a host you own. Written in C# / .NET 10; clients for Linux, macOS, Windows and
+No third-party control plane, no accounts, no subscriptions: the coordination server, the relay and the admin UI are a
+single binary on a host you own. Written in C# / .NET 10; clients for Linux, macOS, Windows and
 Android.
 
 ```
@@ -15,7 +15,7 @@ Android.
    phone ──┼────────────────► server ◄────────────┼─ office-pc
            │         control: TCP/JSON            │
       idnet client                        idnet-server
-  (TUN + encrypted sessions)   (directory, NAT traversal, relay, web admin, internet exit)
+  (TUN + encrypted sessions)   (directory, NAT traversal, relay, web admin)
 ```
 
 ## What you get
@@ -29,8 +29,9 @@ Android.
   covers networks that block UDP.
 - **Per-device identity and revocation.** Devices are added in the web admin UI through a one-time join link (QR code
   for phones) and can be revoked individually.
-- **Built-in internet exit.** The server is the network's exit node out of the box, so a laptop on hotel Wi-Fi can
-  send its traffic through your own host. Linux and macOS members can act as additional exit nodes.
+- **Internet exit on a host you choose.** Any Linux or macOS member can opt in as the network's exit node
+  (`--exit-node`), so a laptop on hotel Wi-Fi sends its traffic through your own host. The server itself is not an
+  exit: it never forwards or NATs, and with no exit advertised, full-tunnel members keep their traffic inside the mesh.
 - **Traffic rules.** Per-app groups and per-domain rules decide which exit each connection uses, or whether it goes
   straight out this device's own connection; a **Mesh only** mode joins the network without touching anything else.
 - **Reach the LAN behind a member.** A gateway can advertise its physical subnets, so the rest of the network reaches
@@ -55,7 +56,7 @@ Android.
   destination by its id.
 - **Sessions.** An XK-like authenticated key exchange with forward secrecy; transport frames carry an explicit counter
   bound into the AEAD plus a sliding-window replay guard.
-- **Exit.** The server runs one embedded member, `exit-node`, that NATs full-tunnel internet traffic out the host.
+- **Exit.** Exits are explicit opt-in members (`idnet-client-linux --exit-node`, NAT out that host); the server's own embedded member (`server`) carries the admin UI and proxies on the mesh, never the gateway role.
 
 Details: [architecture](knowledge-base/core/architecture.md), [crypto and handshake](knowledge-base/core/crypto-and-handshake.md),
 [wire protocol](knowledge-base/core/wire-protocol.md).
@@ -65,7 +66,7 @@ Details: [architecture](knowledge-base/core/architecture.md), [crypto and handsh
 | project | role |
 |---|---|
 | `src/IdNet.Core` | protocol, crypto, the `MeshNode` engine, coordination server, DNS, OS networking (TUN, routing, NAT, DNS redirection) |
-| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded exit node, dashboard, backups, release downloads (Linux, systemd) |
+| `src/IdNet.Server` | **`idnet-server`** — coordination + relay, embedded web admin UI, embedded mesh node (not an internet exit), dashboard, backups, release downloads (Linux, systemd) |
 | `src/IdNet.Storage` | SQLite persistence for logs and metrics (server and desktop clients) |
 | `src/IdNet.Client.Core` | the OS-neutral client: profiles, tunnel `Engine`, traffic rules, CLI, local web UI; every OS difference sits behind `IClientPlatform` |
 | `src/IdNet.Client.Linux` | **`idnet-client-linux`** — `/dev/net/tun`, `ip` policy routing, iptables, per-app routing (cgroup v2), exit-node role |

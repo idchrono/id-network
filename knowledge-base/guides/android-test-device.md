@@ -6,6 +6,9 @@ tags: [android, testing, guide, adb, emulator]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-jni-sigabrt
     resource: https://github.com/idchrono/id-network/issues/2
     title: 'Android: JNI SIGABRT in WebView request interceptor — this guide carries its regression stress recipe'
@@ -235,7 +238,7 @@ adb logcat -s idnet > .tmp/droid.log      # capture a run for incident analysis 
 adb shell ip addr show tun0               # overlay address 100.64.x.y on the tunnel interface
 adb shell dumpsys connectivity | grep -i -A3 vpn
 adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the tunnel like any app — not when an app allowlist is set)
-adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit node
+adb shell ping -c 3 1.1.1.1               # full tunnel: egress via an exit node — only if one is advertised (#189: the server embeds none; else dropped)
 adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 ```
 

@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T16:55:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:14:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: spec-186
     resource: https://github.com/idchrono/id-network/issues/186
     title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
@@ -44,13 +47,20 @@ cannot be fooled by a member claiming another's address.
 
 ## The server's own admin UI on the mesh
 
-The **server is itself a member** of its base network — via its always-on embedded exit node (device `exit-node`, no
-flag to disable it; plan single-server-mesh-identity made it the server's ONE mesh member). It holds an overlay IP and
-serves the **full admin UI there**: any connected member can open `http://<exit-ip>:8787` (the same web port as on
+The **server is itself a member** of its base network — via its always-on embedded mesh node (device `server`, no
+flag to disable it; plan single-server-mesh-identity made it the server's ONE mesh member; [#189](https://github.com/idchrono/id-network/issues/189)
+renamed it from `exit-node` and stripped the exit role — it is a plain member, never a gateway). It holds an overlay IP and
+serves the **full admin UI there**: any connected member can open `http://<server-ip>:8787` (the same web port as on
 loopback). The token gate is identical to loopback: being inside the network buys reachability,
 not authorization; every request still needs the admin code ([server.md](../server/server.md)). Revoking that device
-in the UI removes this access path AND the exit itself while the server's own loopback UI keeps
+in the UI removes this access path while the server's own loopback UI keeps
 working either way.
+
+> **Upgrading past #189 — operator cleanup.** An updated server simply starts registering as `server` and ignores the
+> old identity file. What the update does NOT do is clean up: revoke the now-stale `exit-node` device record in the
+> web UI, remove `<data>/exit-node-key.json` if present, and — if the host ever ran the embedded exit — flush the
+> leftover `IDNET`/`IDFWD` iptables chains and remove `/etc/sysctl.d/90-idnet.conf` to disable IP forwarding again.
+> All of it is inert for traffic, but it is dead config worth removing.
 
 ## Split vs full tunnel
 

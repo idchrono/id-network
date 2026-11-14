@@ -4,8 +4,11 @@ title: Exposing the web admin publicly (Nginx Proxy Manager)
 description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:35:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:12:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-120-server-nav-4-tabs
     resource: https://github.com/idchrono/id-network/issues/120
     title: 'Server web UI 4-tab collapse — the go-live steps read "Access page (2FA)" for TOTP enrollment and "Maintenance page (downloads)" for the update source (the seven tabs folded into Overview · Logs · Access · Maintenance)'
@@ -407,6 +410,6 @@ from openresty instead of the files).
   trust list (checklist step 4) so the link is `https://` from the start.
 - Sessions are RAM-only: every server restart drops them and the SPA re-shows the login gate — expected, not
   a proxy bug ([web-api-contract](../server/web-api-contract.md)).
-- The mesh listener (admin UI on the embedded exit node's overlay IP) gets the same routes *and* the same
+- The mesh listener (admin UI on the embedded server node's overlay IP) gets the same routes *and* the same
   forwarded-header treatment when `--web-trust-proxy` is set; it stays mesh-internal either way
   ([server.md](../server/server.md)).

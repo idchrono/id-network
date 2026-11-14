@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:10:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
     title: "Client updates: deploy-server.sh retains one latest artifact per platform and skips a byte-identical publish (nothing changed → no rsync, no stamp, manifest untouched)"
@@ -59,8 +62,8 @@ secret.
 > secret to supply — the server mints its own key) → open the web UI → **Add device** → a **one-time join link** + QR appear → open/scan the link (phone:
 > "Open in idnet app"; Linux: `idnet-client-linux --config <link>`). This is the ONLY join flow — every device is a
 > per-client record minted by the server; a config without a node key is refused. The deployed server
-> IS the mesh's internet exit out of the box (embedded, always on) — one SSH trip gives you coordination, relay,
-> admin UI and egress; no separate exit host is needed.
+> gives you coordination, relay and the admin UI in one SSH trip; the web UI and the proxies also answer on the mesh
+> via its own `server` node. It is NOT an internet exit (#189) — egress needs an external `desktop --exit-node` host.
 
 ## 0. Build (any dev machine)
 
@@ -124,21 +127,20 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
   auto-downgrade. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md), [client self-update](../features/client-updates/client-self-update.md).
 
 Or locally on the VPS: `sudo scripts/install-service-linux.sh server` (`-n/--dry-run` previews; re-running updates in
-place, and rewriting `/etc/sysctl.d/90-idnet.conf` is idempotent). The unit runs as a dedicated **`idnet`** system user
-(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded exit node (the
-server's one mesh member). Internet
-exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — it NATs members' internet traffic
-out this host. No exit flags exist; an external exit-role client on another
-host is optional ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
+place). The unit runs as a dedicated **`idnet`** system user
+(non-root, no key file to supply — see above) and grants `CAP_NET_ADMIN` + `/dev/net/tun` for the embedded mesh node (the
+server's one mesh member — device `server`). The server always joins its own mesh but as a **plain member** (#189):
+no gateway role, no NAT, no `ip_forward` change; the web UI and the proxies answer on its overlay IP. An internet exit
+is a deliberate, external choice — an exit-role client on another
+host ([External exit gateway & full tunnel via services](#external-exit-gateway--full-tunnel-via-services) below).
 
-- **Exit boot persistence**: the installer writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf`, so a
-  reboot restores forwarding before the service starts; the NAT chains + host shape are re-applied at every server
-  start (install-only — never removed on shutdown).
-- **VPS sizing**: exit traffic transits the server TWICE (public in → relay → loopback data-link out) with an extra
-  encrypt/decrypt per frame versus a remote gateway. Public-NIC bandwidth is unchanged either way, but CPU per frame
-  roughly doubles — and the exit is always on. Size CPU (not just bandwidth) accordingly; the per-minute stats counters
+- **Exit boot persistence belongs to exit hosts only**: `install-service-linux.sh` writes
+  `net.ipv4.ip_forward=1` to `/etc/sysctl.d/90-idnet.conf` ONLY for a `desktop --exit-node` install (since #189 the
+  server role never touches it; a file left by a pre-#189 server install is inert — remove it to disable forwarding).
+- **VPS sizing**: relay traffic crosses the server once per hop like any relay design; with no embedded exit the server
+  does no per-frame decrypt/NAT work of its own. The per-minute stats counters
   (debug lines in `<data>/idnet.db` and the admin Logs tab while the [log level](#log-level) is `debug`) and [`GET /api/server/mesh`](../server/web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
-  show whether the exit is up.
+  show whether the node is up.
 
 - The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
@@ -254,7 +256,7 @@ The server hosts exactly ONE network — the implicit **`default`** (`100.64.0.0
 
 ### DNS (client-side; plan dns-two-mode-unification)
 
-The server serves no DNS — there is no `:53` on the exit node, no `Register.Dns` capability, no DNS push on the
+The server serves no DNS — there is no `:53` on the embedded node, no `Register.Dns` capability, no DNS push on the
 wire, and no `--doh-url` / `IDNET_DOH_URL` flag. DNS is a per-client choice made on each device
 ([client DNS modes](../features/system-dns/client-dns-modes.md)):
 
@@ -293,7 +295,7 @@ IK session ([PROTOCOL.md](../core/PROTOCOL.md#session-layer-client--server)); th
   `serverPubHex`, so they cannot connect (the client refuses them with `profile '<name>': missing or malformed server key — import a
   fresh config from the server's web ui`; there is no compatibility mode). For **every** device: in the web UI **Revoke** it and **Add device**
   again (or create a new join link for it), then import the new link / config on the device. Plan a maintenance
-  window: all devices must be reissued at once. The embedded exit node re-registers by itself. The same step applies
+  window: all devices must be reissued at once. The embedded server node re-registers by itself. The same step applies
   whenever the server key changes.
 - **Serve the join link over TLS.** A join link delivers the device's private key and the server public key; over plain
   HTTP an on-path attacker can read it or swap `serverPubHex` for its own key. Hand links out through the `ssh -L`
@@ -571,7 +573,7 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   reachable without a rule, and **any port you publish in compose is public whatever ufw says**: bind admin-ish ports
   to loopback (`127.0.0.1:8123:81`). A proxy that is *not* in Docker (native nginx, `network_mode: host`) needs
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
-- **Embedded exit node**: its mesh socket's ephemeral UDP port needs no rule — the exit rides a loopback data-link, and
+- **Embedded server node**: its mesh socket's ephemeral UDP port needs no rule — it rides a loopback data-link, and
   every member reaches it through the server relay (a mesh member is never on the server's LAN; LAN-direct does not apply).
 - **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the provider's firewall if it
   has one — `--firewall` only manages the host.
@@ -610,14 +612,14 @@ Notes:
 
 ### External exit gateway & full tunnel via services
 
-The deployed server already IS the exit — these roles are for an **additional** external gateway (e.g. a different
-egress geography) and for consumers:
+The deployed server is NOT an exit (#189) — the exit role is exactly what these services add: an external gateway
+(e.g. a VPS you trust with egress) and consumers that use it:
 
 ```bash
-# egress host (e.g. a spare VPS): a client that also advertises as an additional exit + enables forwarding/NAT automatically
+# egress host (e.g. a spare VPS): a client that advertises as the mesh's exit + enables forwarding/NAT automatically
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/gw.json --exit-node
-# a consumer node — every connection routes all of its traffic through the mesh's advertised exit (the built-in
-# one by default); unit adds ExecStopPost=idnet-client-linux cleanup-routing
+# a consumer node — every connection routes all of its traffic through the mesh's advertised exit (dropped while
+# none is up); unit adds ExecStopPost=idnet-client-linux cleanup-routing
 sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 

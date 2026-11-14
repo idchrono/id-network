@@ -1,10 +1,10 @@
 ---
 type: Reference
 title: Web management API contract
-description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
+description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T21:58:00+05:00 }
 sources:
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
@@ -114,8 +114,8 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded exit node is registered, also to the
-  **exit node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
+- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded server node is registered, also to the
+  **node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
   (the bind address is not configurable); the token still guards it.
 - **Behind a reverse proxy** (`--web-trust-proxy <IP|CIDR>`, repeatable; env `IDNET_WEB_TRUST_PROXY` comma-separated,
   flags win; plan admin-public-exposure-hardening task 04): `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
@@ -322,9 +322,10 @@ event on `GET /api/events`.
 
 ### GET /api/server/mesh — the embedded node's status (admin)
 
-Source: the `ExitNodeState` holder of the server's ONE embedded mesh node — device `exit-node`, the admin UI's
-overlay host AND the internet exit (plan single-server-mesh-identity merged the retired self-node's view into it,
-so the former `exit` sub-object is gone) — plus this host's live mesh bind (`WebServer.MeshPortSnapshot`):
+Source: the `ServerNodeState` holder of the server's ONE embedded mesh node — device `server`, the admin UI's
+overlay host and the proxies' bind address, NOT an internet exit (#189; plan single-server-mesh-identity had merged
+the retired self-node's view into it, so the former `exit` sub-object had been gone long before) — plus this host's
+live mesh bind (`WebServer.MeshPortSnapshot`):
 
 ```json
 { "state": "up", "overlayIp": "100.64.0.x", "port": 8787 }
@@ -334,11 +335,11 @@ so the former `exit` sub-object is gone) — plus this host's live mesh bind (`W
 starting/disabled node has no serving address. `port` is the mesh admin listener's bound port and appears **only
 while that listener is bound** (it binds once the node is up — an overlay-IP reassignment rebinds it — and is omitted
 while nothing is bound, whatever the node's state). `reason` appears only while disabled (why the node is unavailable
-— no `/dev/net/tun`, refused join, NAT/iptables failure, …). There is no `exit` sub-object: the single node IS the
-exit. Read-only — no control surface exists. The UI's "Mesh access" card (since plan #84 on the **Dashboard** tab,
-moved off Devices) renders the one node's URL line and the
-exit-capabilities line from this same object, and since plan #83 so does the dashboard's **exit node** summary tile
-(`#dash-exit`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, `reason` while disabled; a
+— no `/dev/net/tun`, refused join, registration timeout, …). There is no `exit` sub-object and never was another
+node: one plain member, one view. Read-only — no control surface exists. The UI's "Mesh access" card (since plan #84
+on the **Dashboard** tab, moved off Devices) renders the node's admin-URL line from this same object, and since plan
+#83 so does the dashboard's **mesh** summary tile
+(`#dash-mesh`, same mount + 30 s poll cadence: state word `up` / `joining` / `disabled`, `reason` while disabled; a
 failed fetch leaves the tile on its `…` placeholder — the card stays the full mesh-access story, and since #84 the tile
 shows no overlay IP, so the address is stated exactly once, in the card's admin URL). Same auth gate as every other `/api` route (`401` without a valid credential — the admin token
 with 2FA off, a live session with it on).
@@ -418,8 +419,7 @@ listed (audit) with `revoked: true` and no live fields.
 
 `online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
 offline); `createdAtUtc`/`revoked`/`nodeIdHex` come from the stored record (`nodeIdHex`, the node key
-fingerprint, is always present — the Proxy tab's device checklist keys `allowedDevices` on it). `gateway: true` marks an exit node (the embedded
-`exit-node` row is always among them). `transport`
+fingerprint, is always present — the Proxy tab's device checklist keys `allowedDevices` on it). `gateway: true` marks an advertised exit node — external gateway members (`idnet-client-linux --exit-node` hosts); since [#189](https://github.com/idchrono/id-network/issues/189) the embedded `server` row never carries the bit. `transport`
 (`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
 transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
 (`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
@@ -514,8 +514,7 @@ like the networks area; the `Dns` capability bit and every DNS field/push left t
 ### Backups — the in-server backup service (plan container-deploy)
 
 The server snapshots its own data directory (a `tar.gz` of the whole dir: the server static key `server-key.json`,
-`networks.json` (id / name / subnet), `clients.json`, the embedded exit node's key file (`exit-node-key.json`; on a deployment upgraded from the retired
-self-node build a stale `server-node.json` is swept in as an inert leftover), `backups.json` — minus the backup
+`networks.json` (id / name / subnet), `clients.json`, the embedded server node's key file (`server-node-key.json`, the #189 name; on a deployment upgraded from the pre-#189 build a stale `exit-node-key.json`, or from the retired self-node build a stale `server-node.json`, is swept in as an inert leftover), `backups.json` — minus the backup
 directory itself, stray `*.tmp`, and the root-level `security.json`: the TOTP secret never rides a downloadable
 archive, so **restoring one brings the admin up with 2FA off** — re-enroll via the Security tab or `--web-totp-reset`
 (plan admin-public-exposure-hardening task 02)) on a schedule. These endpoints are the whole management surface; a backup is a
@@ -574,7 +573,7 @@ Deletes the manifest entry and the file (exact entry only, no traversal). Unknow
 
 ### Proxy — the SOCKS5 + HTTP proxies on the mesh IP (plans server-socks5-proxy, server-http-proxy)
 
-The server can run two forward proxies bound only to its embedded exit node's overlay IP — SOCKS5 (RFC 1928/1929,
+The server can run two forward proxies bound only to its embedded server node's overlay IP — SOCKS5 (RFC 1928/1929,
 default port 1080) and an HTTP proxy (`Proxy-Authorization: Basic`, default port 3128) — as independent toggles sharing
 one credential pair. Settings persist to `<data>/proxy.json`; the password is stored only as a
 PBKDF2 hash and is **write-only** on the wire — responses carry `hasPassword`, never the plaintext, hash or salt.
@@ -604,7 +603,7 @@ the shipped server always wires it).
 ignored in `all` mode). `status.listeners` holds one entry per **bound** protocol (`protocol` = `"socks5"` | `"http"`)
 with its endpoint and live connection count. `status.state` is `listening` when at least one listener is bound,
 `stopped` (no toggle on) or `unavailable` (a toggle is on but nothing bound — per-protocol `reason`s joined with "; ",
-e.g. waiting for the embedded exit node or a port taken). Null fields are omitted (`username` on a fresh install,
+e.g. waiting for the embedded server node or a port taken). Null fields are omitted (`username` on a fresh install,
 `reason` when it doesn't apply).
 
 ### PUT /api/proxy — save the settings
@@ -619,7 +618,7 @@ either toggle turns on without both a username and a password (the pair serves b
 listener binds, rebinds or stops independently of the other. Response `200` with the same shape as GET.
 
 The admin SPA's **Proxy** tab (`components/ProxyPage.tsx`) edits these settings: it PUTs only the changed fields,
-builds the device checklist from `/api/clients` (`nodeIdHex`; revoked rows and `exit-node` hidden), and right after a
+builds the device checklist from `/api/clients` (`nodeIdHex`; revoked rows and the server's own node hidden — name exactly `server` case-insensitively or the suffixed self-name `server-<8 hex>`; a look-alike like `server-room` stays listed), and right after a
 save that set a password shows `socks5h://user:pass@ip:port` once (component state only — gone on dismiss, the next
 save or leaving the tab); otherwise it shows `socks5h://user@ip:port`. The status block renders one line per protocol
 (listening / unavailable with reason when that toggle is on / stopped), and a password-less HTTP env-var hint
@@ -749,7 +748,7 @@ downloads are off (no `--dl`, or `IDNET_DL=1` without the web ui: no source is w
 `publicUrl` is the value stored in `<data>/settings.json` (key `publicDownloadsUrl`), omitted when unset; it is still
 reported while pinned so the UI can show what the pin overrides. `effectiveBaseUrl` is what clients are announced —
 pin > stored > the mesh root `http://{overlayIp}:{web}/downloads/` while the mesh listener is bound — omitted while
-none resolves (the embedded exit node is not up). `pinned` is true when `--public-downloads-url` /
+none resolves (the embedded server node is not up). `pinned` is true when `--public-downloads-url` /
 `IDNET_PUBLIC_DOWNLOADS_URL` is set.
 
 `PUT { "publicUrl": "https://vpn.example.com/downloads/" }` stores the value normalized (lower-cased scheme + host,
@@ -934,10 +933,10 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
-| GET /api/server/mesh | `ExitNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
+| GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
 | GET/PUT /api/dns | REMOVED (404/405) — the server serves no DNS at all (plan dns-two-mode-unification); DNS is per-client ([client DNS modes](../features/system-dns/client-dns-modes.md)) |
 | GET /api/backups, PATCH /api/backups/config, POST /api/backups, GET/DELETE /api/backups/{fileName} | `BackupService` (backups.json + the data-dir snapshots; plan container-deploy) |
-| GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the exit node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
+| GET /api/proxy, PUT /api/proxy | `ProxyService` (proxy.json + independent SOCKS5 and HTTP listeners on the server node's overlay IP; plans server-socks5-proxy, server-http-proxy) |
 | GET /api/downloads | `DownloadsState.Current` (the current catalog snapshot; falls back to the startup catalog) + static `ReleasePublisher.EnumerateStaging(DownloadsDir)` for the `staging` array (works with no publisher wired) |
 | GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} | `PublicDownloadsEndpoints` (mapped by `WebServer.MapRoutes` on loopback + mesh; no auth): embedded `downloads.html`, else files read per request from `WebOptions.DownloadsDir` with segment + containment guards |
 | GET/PUT /api/downloads/source | `PublicDownloadsSource` (`WebOptions.DownloadsSource`, null with `--dl` off → 503): `Stored` / `EffectiveBaseUrl` / `Pinned`; PUT → `TrySetStored` → `SettingsStore` (`<data>/settings.json`, key `publicDownloadsUrl`) → `Changed` → `PushUpdate` (plan #38) |
@@ -953,7 +952,7 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 
 ## Mesh DNS — resolved client-side (plan dns-two-mode-unification)
 
-There is no server-side mesh DNS anymore: the embedded exit node binds no `:53`, the `Dns` capability bit and every
+There is no server-side mesh DNS anymore: the embedded node binds no `:53`, the `Dns` capability bit and every
 `DnsPolicy` push left the wire, and `--doh-url` / `IDNET_DOH_URL` are gone. What survives is the naming convention
 the clients now resolve themselves: every member answers `*.idnet` from its own directory view (zone-only resolver
 on the desktop, in-tunnel responder on Android), with the same name semantics the server once applied:
@@ -969,4 +968,4 @@ on the desktop, in-tunnel responder on Android), with the same name semantics th
 - Foreign names never touch the server: they are forwarded over DoH by the client's own resolver in the
   `dns-forwarding` mode (mixed DoH/plain list, plan [#135](https://github.com/idchrono/id-network/issues/135); no automatic plaintext fallback) — see
   [client DNS modes](../features/system-dns/client-dns-modes.md) and
-  [server.md](server.md#embedded-exit-node-embeddedexitnode).
+  [server.md](server.md#embedded-mesh-node-embeddedservernode).

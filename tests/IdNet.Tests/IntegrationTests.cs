@@ -869,35 +869,34 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task Full_Tunnel_Client_Egresses_Through_The_Embedded_Exit_Node_Over_The_Relay()
+    public async Task Full_Tunnel_Client_Finds_No_Exit_In_The_Embedded_Node()
     {
-        // Mirrors Full_Tunnel_Client_Reaches_Gateway_Via_Session_Relay with the EMBEDDED exit as the gateway
-        // (plan server-embedded-exit-node step 2.3): a full-tunnel client with no exit preference sends non-mesh
-        // traffic — client → server public socket → relay → loopback data-link → embedded node → (its TUN, where
-        // NAT/MASQUERADE would send it out the host's NIC in production). The launch is unconditional in Program.cs;
-        // the seams here only stand in for the host routing CI must never touch.
+        // #189: the embedded node is a plain member — no gateway role advertised, no egress offered. This inverts the
+        // removed Full_Tunnel_Client_Egresses_Through_The_Embedded_Exit_Node proof: the directory entry reaches the
+        // client WITHOUT the gateway bit, and non-mesh traffic never arrives at (let alone egresses) the node's TUN.
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var (fx, networks, clients, dataDir) = StartExitFixture();
         try
         {
             await using var _fx = fx;
             var (tunEx, obsEx) = LoopbackTun.CreatePair();
-            await using var exit = EmbeddedExitNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
+            await using var exit = EmbeddedServerNode.Launch(clients, dataDir, fx.ServerKey.Public, fx.Server.TcpPort, fx.Server.UdpPort,
                 tunFactoryOverride: () => tunEx);
             await exit.Startup.WaitAsync(TimeSpan.FromSeconds(20), cts.Token);
-            Assert.True(exit.State.Status == ExitNodeStatus.Up, $"exit node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
+            Assert.True(exit.State.Status == ServerNodeStatus.Up, $"server node did not come up (status {exit.State.Status}, reason '{exit.State.Reason}')");
 
-            var gotEgress = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
-            _ = obsEx.RunAsync((pkt, len, _) => { gotEgress.TrySetResult(pkt[..len]); return ValueTask.CompletedTask; }, cts.Token);
+            var arrivedEgress = 0;
+            _ = obsEx.RunAsync((pkt, len, _) => { Interlocked.Increment(ref arrivedEgress); return ValueTask.CompletedTask; }, cts.Token);
 
             var (tunC, obsC) = LoopbackTun.CreatePair();
             await using var client = fx.Node(tunC, with: o => o with { FullTunnel = true });
             await client.StartAsync(cts.Token);
-            Assert.True(client.HasGateway); // the embedded exit's directory entry (the gateway role) reached the client
+            await ControlClient.WaitUntilAsync(() => client.GetPeers().Any(p => p.OverlayIp == exit.State.OverlayIp?.ToString()), cts.Token, 8_000); // the node's directory entry reached the client…
+            Assert.False(client.HasGateway); // …with no gateway role on it — the embedded node is not an exit (#189)
 
-            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "embedded-exit-egress", src: client.OverlayIp));
-            var arrived = await gotEgress.Task.WaitAsync(TimeSpan.FromSeconds(8), cts.Token);
-            Assert.Equal("embedded-exit-egress", System.Text.Encoding.UTF8.GetString(arrived[20..])); // non-mesh egress left through the embedded exit
+            obsC.Write(FakeIpv4(IPAddress.Parse("8.8.8.8"), "no-embedded-egress", src: client.OverlayIp)); // non-mesh traffic: nowhere to go
+            await Task.Delay(TimeSpan.FromSeconds(2), cts.Token); // grace window — the positive-era egress landed well under this
+            Assert.Equal(0, Volatile.Read(ref arrivedEgress)); // nothing reached the node's TUN
         }
         finally
         {

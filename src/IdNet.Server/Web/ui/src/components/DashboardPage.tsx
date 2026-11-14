@@ -4,7 +4,7 @@
 // what the local Spark hand-rolled; the Spark migration is that plan's P3 too).
 // Plan #84 task 07: the per-device traffic table moved to the Devices tab (it reads next to the device list there)
 // and the full MeshAccessCard moved here — the landing tab answers "where am I in the mesh" without a tab switch.
-// Its 30 s /api/server/mesh poll runs next to the exit tile's identical poll (both read the same endpoint):
+// Its 30 s /api/server/mesh poll runs next to the mesh tile's identical poll (both read the same endpoint):
 // pre-existing across tabs, kept as-is for a minimal diff.
 // Refresh (plan #6 task 05): a 1 h / 4 h / 12 h selector (LogConsole's pill chips) drives GET /api/dashboard?range=Xh.
 // The minute-bucket history lives in the store (dashboardCache.ts), so it survives tab switches: when the cache already
@@ -14,9 +14,9 @@
 // trimmed and re-widening up to it costs nothing. Polls every 5 s, only while this tab is mounted and the document is
 // visible — no SSE event exists for these numbers, so polling is the sibling pattern.
 // Plan #83 item 1: a mesh-summary strip above the host section answers the landing-page question at a glance —
-// devices online/total from the store's SSE-fed clients (revoked excluded, ClientsTable's filter), exit-node state on
+// devices online/total from the store's SSE-fed clients (revoked excluded, ClientsTable's filter), server-node state on
 // the same 30 s /api/server/mesh poll MeshAccessCard runs, server uptime from the auth-status probe advanced against
-// its receivedAt. #84 task 07 moved the full mesh card onto this page, so the exit tile keeps only its state word —
+// its receivedAt. #84 task 07 moved the full mesh card onto this page, so the mesh tile keeps only its state word —
 // the address itself is stated once, on the card (AC3).
 // Plan #83 item 2: history buckets with no value pass null to the Sparkline, which breaks the polyline at holes —
 // a missing bucket is a gap, not a cliff to zero (peaks keep zero-coalescing; only the plotted series changed).
@@ -29,7 +29,7 @@ import MeshAccessCard from "./MeshAccessCard";
 
 const POLL_MS = 5_000; // the server samples the host every 5 s — polling faster would only re-read the same bucket
 const RANGES: readonly DashboardRange[] = [1, 4, 12];
-const EXIT_STATE: Record<MeshStatus["state"], string> = { up: "up", starting: "joining", disabled: "disabled" }; // exit-node tile copy (plan #83 item 1)
+const MESH_STATE: Record<MeshStatus["state"], string> = { up: "up", starting: "joining", disabled: "disabled" }; // mesh tile copy (plan #83 item 1)
 
 // Human uptime for the tile (plan #83 item 1): "3 d 4 h", "4 h 12 m" under a day, "7 m" under an hour.
 function fmtUptime(totalSeconds: number): string {
@@ -51,7 +51,7 @@ export default function DashboardPage() {
     // page says out loud they are no longer fresh and why.
     const [reason, setReason] = useState<string | null>(null);
 
-    // Exit-node tile (plan #83 item 1): GET /api/server/mesh on MeshAccessCard's exact cadence — mount + 30 s, live
+    // Mesh tile (plan #83 item 1): GET /api/server/mesh on MeshAccessCard's exact cadence — mount + 30 s, live
     // guard — no SSE event exists for node state, so the tile keeps polling too. It reads only the state word (the
     // card stays the full mesh-access story: URL, copy button, stale line); a failed fetch leaves the tile on "…".
     const [mesh, setMesh] = useState<MeshStatus | null>(null);
@@ -161,13 +161,13 @@ export default function DashboardPage() {
     const revoked = store.clients.filter((c) => c.revoked).length;
     return (
         <Stack gap="md">
-            {/* plan #155: the four facts the landing page answers — devices, exit state, uptime, the month's traffic */}
+            {/* plan #155: the four facts the landing page answers — devices, mesh state, uptime, the month's traffic */}
             <SummaryStrip>
                 <SummaryTile id="dash-devices" label="devices" value={`${online} online / ${active.length} total`} detail={revoked > 0 ? `${revoked} revoked` : undefined} />
                 <SummaryTile
-                    id="dash-exit"
-                    label="exit node"
-                    value={(mesh && EXIT_STATE[mesh.state]) ?? "…"}
+                    id="dash-mesh"
+                    label="mesh"
+                    value={(mesh && MESH_STATE[mesh.state]) ?? "…"}
                     tone={mesh?.state === "up" ? "accent" : "neutral"}
                     detail={mesh?.state === "disabled" && mesh.reason != null ? mesh.reason : undefined}
                 />

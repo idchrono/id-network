@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers) and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:02:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
@@ -182,35 +185,34 @@ Each `MeshPresence` carries the peer's device hostname as `Name`. The desktop cl
 
 The gateway advertises itself with `Register.Gateway=true`; the server stores it on the `Member`, carries it in every directory entry (`PeerEntry.Gateway`), and `MeshNode.UpsertPeer` remembers the first such peer as `_gatewayNodeId` (exposed via `HasGateway`).
 
-An exit node is **a mesh member in the gateway role**. The mesh ALWAYS has one: the coordination server runs an
-always-on **embedded exit node** (device `exit-node`, `AdvertiseGateway=true` — plan server-embedded-exit-node;
-see [server.md](../server/server.md#embedded-exit-node-embeddedexitnode) — its TUN `idnetE%d`, host shape via
-`GatewayIface`, `ExitNode.SetupNat()`). External exit clients work alongside it as
-just another gateway: `idnet-client-linux --exit-node` advertises the gateway over the control channel like any
+An exit node is **a mesh member in the gateway role**, and the mesh has exactly as many as its operator opts in:
+since [#189](https://github.com/idchrono/id-network/issues/189) the coordination server embeds **no** exit — its own
+embedded mesh node (device `server`, [server.md](../server/server.md#embedded-mesh-node-embeddedservernode))
+registers as a plain member with `AdvertiseGateway: false`. An exit is an external host that opts in:
+`idnet-client-linux --exit-node` advertises the gateway over the control channel like any
 other client (its config keypair + TUN). Remote members reach an external gateway through the server relay, like any peer; at
 startup its host enables forwarding + MASQUERADE for the overlay space (`100.64.0.0/10`) using idempotent iptables
-chains. The embedded exit needs no host-side prep beyond the server unit's own grants; it rides a loopback data-link, so its
-frames never leave the host.
+chains. With no exit advertised, full-tunnel members find no gateway and drop their non-mesh traffic
+([leak guard](../features/exit-routing/leak-guard.md)) — never silently past the tunnel.
 
 A full-tunnel member (`MeshNode.Options.FullTunnel=true` — every desktop **consumer** connection (the exit-node role is excluded — see below), or the Android client's "full tunnel" switch) differs from a split one in two ways:
 - **Data plane** — in `OnTunPacketAsync`, a packet whose destination is not a known mesh overlay IP is routed to the advertised gateway peer (encrypted over that session) instead of dropped. The gateway host itself forwards + NATs those packets out its WAN (`ip_forward=1` + MASQUERADE); return traffic re-enters via conntrack and routes back through `idnetN`.
 - **Loop avoidance** — idnet stamps `SO_MARK = MeshNode.SocketMark` on its own control (TCP), data-plane (UDP) and — tcp transport — data-link (TCP) sockets, so the kernel can steer them around the TUN. The client sets up policy routing: table 200 holds `<overlay>/16 + default via <tun>`, an `fwmark … lookup main` rule sends idnet's marked traffic out the real gateway, and a lower-priority rule points everything else at table 200. Teardown (Ctrl+C / systemd `ExecStopPost=idnet-client-linux cleanup-routing`) removes those rules without touching the main routing table.
 
-Requires root/`CAP_NET_ADMIN`. The exit node sees tunneled plaintext — foreign-name DNS queries ride it too in the
+Requires root/`CAP_NET_ADMIN`. The exit host sees tunneled plaintext — foreign-name DNS queries ride it too in the
 default `system` mode (ordinary :53 traffic through the tunnel; [client DNS
 modes](../features/system-dns/client-dns-modes.md)). The exit serves no DNS itself.
-With the embedded exit this decryption point IS the server process (see
-[security-and-limitations.md](security-and-limitations.md) for the accepted trust-model change); exit traffic also
-transits the server twice (public in → relay → loopback data-link out), so the server pays the relay hop plus the
-exit's own decrypt + NAT work per frame (a remote gateway costs it only the relay hop) ([deploy-run.md](../guides/deploy-run.md) sizing note). Experimental — validated in-process, not
+The exit-role host is a decryption point for the network's exit traffic (see
+[security-and-limitations.md](security-and-limitations.md) for the trust model); exit traffic also
+transits the server relay like any peer-to-peer flow. Experimental — validated in-process, not
 against every NAT/firewall combination.
 
 ## Multiple exit nodes & selection
 
-A mesh always has at least ONE exit node — the server's embedded one (device `exit-node`, above). Additional exits are external devices running the client's gateway role, each just another host:
+A mesh has as many exit nodes as its operator runs — all of them external devices in the client's gateway role (the server embeds none, #189), each just another host:
 
 ```bash
-sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an ADDITIONAL exit beside the server's built-in one
+sudo idnet-client-linux --config gw-ru.json --exit-node        # on VPS "gw-ru" — an internet exit for the mesh
 sudo idnet-client-linux --config gw-eu.json --exit-node        # on VPS "gw-eu"
 ```
 
@@ -231,7 +233,7 @@ the first seen) → any available → none. A runtime switch needs no reconnect 
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit or exit-node sessions): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it ([full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on exit-node sessions): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it ([full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

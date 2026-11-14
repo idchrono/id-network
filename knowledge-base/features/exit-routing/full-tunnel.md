@@ -6,6 +6,9 @@ tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:06:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-181
     resource: https://github.com/idchrono/id-network/issues/181
     title: 'Linux exit-node role: the role is a process-wide flag (--exit-node / IDNET_EXIT_NODE → DesktopApp.ExitNode), /api/state gains exitNat, desire-restore reconnects in both role directions, port-forwards ride exit sessions, the SPA gates Traffic/DNS + hides the picker off the role, doctor exit-nat, deploy --exit-node'
@@ -379,8 +382,7 @@ exit-node one. The exit-node data path is not touched.
 - **Rule hooks.** `GatewayCandidatesFor` / `RuleGatewaysFor` are handed to the `MeshNode` when `RulesApply` is true.
 - **App flow hook.** `MeshNode.Options.FlowGatewayFor = Engine.FlowGatewayHookFor(p, platform)`: the platform's
   `IAppFlowGateways.GatewayFor` when `RulesApply` holds and the platform implements it (Linux; Android, where it answers
-  null below API 29; macOS), else null — exit-node sessions, the server's embedded exit node and Windows
-  pay one null check per packet and parse nothing. The contract: an answer is a node id, null (no opinion) or — macOS app
+  null below API 29; macOS), else null — exit-node sessions and Windows pay one null check per packet and parse nothing. The contract: an answer is a node id, null (no opinion) or — macOS app
   mode only — `Gateway.Local` (`"local"`, `MeshNode.LocalGatewayId`); Linux and Android never answer `local` (their "this
   device" apps never enter the TUN), and without a wired `LocalEgress` a `local` answer falls through like an offline node.
 - **App mode** (plan [macos-app-groups](https://github.com/idchrono/id-network/issues/1); only a platform implementing `IAppLocalEgress`, i.e. macOS, and only once its
