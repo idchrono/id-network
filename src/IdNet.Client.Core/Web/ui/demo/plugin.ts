@@ -6,6 +6,7 @@
 //   IDNET_UI_DEMO_PROFILES=none npm run dev:demo      (a fresh install: no profile imported yet, idle — plan import-only-profiles #20)
 //   IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert npm run dev:demo (the Internet filter seed — fixtures.ts, plan internet-filter #161; default whitelist)
 //   IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; default available)
+//   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
 //   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
@@ -229,11 +230,24 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
       s.activeId = (b.profileId as string | null) ?? null;
       return [200, {}];
     case "POST /api/connect":
-    case "POST /api/disconnect":
+    case "POST /api/disconnect": {
       if (res === "connect" && s.profiles.length === 0) return [400, { error: "no profile — import a config first" }]; // TunnelApi's answer
+      if (res === "disconnect" && s.st.state === "connecting") {
+        // plan #196: aborting an in-flight attempt — the host accepts (202) and the teardown rides the async path: the engine
+        // broadcasts its "disconnecting…" line over the still-connecting frame, then settles the plain idle baseline.
+        s.st = { ...s.st, status: "disconnecting…" };
+        broadcastState();
+        setTimeout(() => {
+          // an explicit abort IS the intent (plan leak-guard-desktop): the host lifts the guard as it settles — the demo's idle frame matches
+          s.st = { ...s.st, state: "idle", status: "disconnected", leakGuard: false };
+          broadcastState();
+        }, 400);
+        return [202, { ok: true }];
+      }
       s.st = { ...s.st, state: res === "connect" ? "connected" : "idle", status: res === "connect" ? "connected" : "idle" };
       broadcastState();
       return [200, {}];
+    }
     case "POST /api/gateway/:id": // /api/gateway/select
       s.st = { ...s.st, activeGateway: (b.nodeIdHex as string | null) ?? null };
       broadcastState();
@@ -336,6 +350,12 @@ export default function demoPlugin(): Plugin {
     s.profiles = [];
     s.activeId = null;
     s.st = { ...s.st, state: "idle", status: "idle", overlayIp: null, activeGateway: null };
+  }
+  if (process.env.IDNET_UI_DEMO_CONNECTING === "1") {
+    // plan #196: boot mid-attempt — the desktop truth while the dial is in flight: the press already armed the leak guard,
+    // no overlay IP yet, and the hero toggle is the live abort ("Disconnect"), never a dead "Connecting…".
+    const host = s.profiles[0]?.host ?? "mesh-control.example";
+    s.st = { ...s.st, state: "connecting", status: `connecting to ${host} (control :443, data udp :51820)…`, overlayIp: null, activeGateway: null, leakGuard: true };
   }
   const streams = new Set<Res>();
   const frame = (res: Res, event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);

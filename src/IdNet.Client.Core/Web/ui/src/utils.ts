@@ -81,6 +81,28 @@ export function connStateKind(st: Pick<StateFrame, "state" | "status">): ConnSta
   return String(st.status || "").startsWith("error") ? "error" : "idle";
 }
 
+// The ONE primary-action contract of the Connection toggle (#toggle) — plan #196: while Connecting the button is a live
+// "Disconnect", not a dead "Connecting…" — aborting an in-flight attempt rides the same POST /api/disconnect a connected
+// session uses (the engine tears a Connecting session down gracefully back to idle, guard lifted, nothing retries).
+// While that abort executes (the engine's "disconnecting…" status on a still-connecting frame) the button reports it and
+// locks against a second press. The connected / switch / retry / idle labels keep their established wording (the retry
+// wording is passed in by the hero only — a surface that never reads the refusal passes no error flag).
+export function primaryToggle(
+  st: Pick<StateFrame, "state" | "status">,
+  o: { busy: boolean; none: boolean; switchName?: string | null; error?: boolean },
+): { label: string; disabled: boolean; action: "disconnect" | "connect" } {
+  if (st.state === "connected")
+    return o.switchName
+      ? { label: `Connect with ${o.switchName}`, disabled: false, action: "connect" }
+      : { label: "Disconnect", disabled: false, action: "disconnect" };
+  if (st.state === "connecting")
+    return String(st.status || "").startsWith("disconnecting")
+      ? { label: "Disconnecting…", disabled: true, action: "disconnect" }
+      : { label: "Disconnect", disabled: o.busy, action: "disconnect" };
+  if (o.error) return { label: "Retry now", disabled: o.busy || o.none, action: "connect" };
+  return { label: "Connect", disabled: o.busy || o.none, action: "connect" };
+}
+
 // Client-side identity for rule groups (they have no server id — {name,gateway} only) and exit-rule rows (a new row has
 // no id until saved, and ids are not unique among unsaved rows). A plain counter, NOT crypto.randomUUID: the UI can be
 // opened over plain http on a LAN IP, which is not a secure context.
