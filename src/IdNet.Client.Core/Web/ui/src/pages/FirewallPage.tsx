@@ -3,7 +3,7 @@
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
 import { PageHeader, Split, Stack } from "@idnet/ui";
-import { Badge, Button, CheckIcon, ChipGroup, CopyIcon, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Switch, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
+import { Badge, Button, CheckIcon, ChipGroup, CopyButton, EmptyState, Field, GridToolbar, Hint, IconButton, Input, Modal, ModalFooter, Section, SectionHead, Select, ShieldOffIcon, Switch, Table, TableWrap, Td, TrashIcon, Tr, useConfirm } from "@idnet/ui";
 import { useClient } from "../client";
 import { shallowEqual, useStore } from "../store";
 import type { AccessRule, PeerInfo, PortForward, PortRange } from "../types";
@@ -28,7 +28,7 @@ const PEER_CHIPS: PeerChip[] = ["all", "online", "blocked"];
 const isAllNodesRule = (nodeId: string): boolean => String(nodeId || "").trim() === ALL_NODES; // trim-tolerant, as the matcher is for hand-edited files
 
 export default function FirewallPage({ hidden }: { hidden: boolean }) {
-  const { api, toast, refreshAccessRules, refreshPortForwards, togglePeerAccess, copyText } = useClient();
+  const { api, toast, refreshAccessRules, refreshPortForwards, togglePeerAccess } = useClient();
   const ask = useConfirm();
   const s = useStore((x) => ({ peers: x.st.peers, accessRules: x.accessRules, portForwards: x.portForwards }), shallowEqual); // not stats, not logs
   const [showAddRule, setShowAddRule] = useState(false);
@@ -115,12 +115,14 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
           />
         </GridToolbar>
         <TableWrap>
-          {/* .wide (plan #100): the nowrap columns + the block/ip/dns+ssh actions clipped at 768 px (audit: actions off-screen) —
+          {/* .wide (plan #100): the nowrap columns clipped at 768 px (audit: actions off-screen) —
               responsive.css turns the table into cards below 840 and pins the actions column above it.
-              plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix */}
-          <Table id="peers" className="wide" fixed widths={["minmax(0, 1fr)", "104px", "76px", "124px"]} columns={["name", "overlay ip", "status", ""]}>
+              plan #102 dedupe: the "dns name" column is gone — the dns name rides the name cell as a dim suffix.
+              plan #206: the overlay ip column fits a full IPv4 (its cell copies on click), and the row's only
+              action is block/unblock — the old ip/ssh copy buttons are gone. */}
+          <Table id="peers" className="wide" fixed widths={["minmax(0, 1fr)", "148px", "76px", "112px"]} columns={["name", "overlay ip", "status", ""]}>
             {shownPeers.map((p) => (
-              <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} onCopy={copyText} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
+              <PeerRow key={p.nodeId} p={p} onToggle={() => void togglePeerAccess(p.nodeId)} eff={peerDefaultAction(s.accessRules, p.nodeId)} />
             ))}
           </Table>
         </TableWrap>
@@ -245,18 +247,15 @@ function PeerRow({
   p,
   eff,
   onToggle,
-  onCopy,
 }: {
   p: PeerInfo;
   eff: "allow" | "block";
   onToggle: () => void;
-  onCopy: (text: string) => Promise<void>;
 }) {
   // plan #102 dedupe: ONE name per row — the dns name rides the name cell as a dim mono suffix (its part beyond the display
   // name; the full string when it is not a prefix of the dns name), and an unnamed peer with a dns name shows just that.
   const displayName = p.name || p.dnsName || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
   const dnsSuffix = !p.dnsName || !p.name ? "" : p.dnsName.toLowerCase().startsWith(p.name.toLowerCase()) ? p.dnsName.slice(p.name.length) : " " + p.dnsName;
-  const sshTarget = p.dnsName || p.overlayIp;
   // plan tcp-badge #186: the badge tells what a direct path CAN do — green while both sides are UDP, grey the moment a
   // tcp side rules it out by design (the tooltip says so); absent sameSubnet still means no badge at all (#178 unchanged).
   const lanDirect = p.directEligible !== false;
@@ -276,7 +275,11 @@ function PeerRow({
           </span>
         ) : null}
       </Td>
-      <Td label="overlay ip" className="mono">{p.overlayIp || "—"}</Td>
+      <Td label="overlay ip" className="mono">
+        {/* plan #206: the address itself is the copy control (the Connection hero's CopyButton idiom, kit
+            .copy-plain renders it as plain text); the old "ip"/"ssh" row buttons are gone */}
+        {p.overlayIp ? <CopyButton className="copy-plain" text={p.overlayIp} title="copy overlay IP">{p.overlayIp}</CopyButton> : "—"}
+      </Td>
       <Td label="status">
         {p.online ? (
           <Badge tone="accent">online</Badge>
@@ -292,18 +295,6 @@ function PeerRow({
           {eff === "block" ? <CheckIcon /> : <ShieldOffIcon />}
           <span className="btn-label">{eff === "block" ? "unblock" : "block"}</span>
         </Button>
-        {p.overlayIp ? (
-          <IconButton label="ip" title="copy overlay IP" onClick={() => void onCopy(p.overlayIp!)}>
-            <CopyIcon />
-            <span className="btn-label">ip</span>
-          </IconButton>
-        ) : null}
-        {sshTarget ? (
-          <IconButton label={p.dnsName ? "dns+ssh" : "ssh"} title="copy SSH command (replace 'user')" onClick={() => void onCopy("ssh user@" + sshTarget)}>
-            <CopyIcon />
-            <span className="btn-label">{p.dnsName ? "dns+ssh" : "ssh"}</span>
-          </IconButton>
-        ) : null}
       </Td>
     </Tr>
   );

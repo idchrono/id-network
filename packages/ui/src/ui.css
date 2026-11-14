@@ -64,6 +64,8 @@ button:hover { border-color: var(--dim); }
 button.primary { background: var(--accent-dim); border-color: var(--accent-dim); }
 button.primary:hover { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.ghost { background: transparent; }
+button.copy-plain { border: 0; padding: 0; background: none; color: inherit; text-decoration: underline dotted; text-decoration-color: var(--dim); text-underline-offset: 3px; } /* plan #206: the value IS the copy control (a devices peer's overlay IP) — CopyButton rendered as plain text, the dotted underline says clickable, the 1500 ms "copied" flip is the feedback */
+button.copy-plain:hover, button.copy-plain:focus-visible { text-decoration: underline; text-decoration-color: inherit; }
 button.danger { color: var(--err); }
 button.danger:hover { border-color: var(--err); }
 
