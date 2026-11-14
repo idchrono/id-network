@@ -21,7 +21,7 @@ TCP_PORT=7443
 UDP_PORT=7443
 DATA_DIR="/var/lib/idnet"            # server data dir for networks.json + clients.json + server-key.json
 WEB_PORT=""                          # web UI port; empty = enabled on the role default (server 8787, desktop 8788); "off" = disabled
-WEB_HOST=""                          # web UI bind address (default 127.0.0.1; honored by server + desktop roles)
+WEB_HOST=""                          # web UI bind address (default 127.0.0.1; server + desktop roles; a LAN IP or 0.0.0.0 exposes it — plain HTTP, see the exposure guide)
 WEB_TOKEN=""                         # admin/UI code; a passed value goes into /etc/idnet/web.env below; empty = generated at start (SERVER logs it MASKED only, DESKTOP prints its own token)
 WEB_ENV_FILE="/etc/idnet/web.env"    # where WEB_TOKEN is persisted (0600 root:root); units read it via EnvironmentFile=-
 TRUST_PROXY=()                       # server role: --web-trust-proxy entries (IP|CIDR), repeatable; syntax validated by the server at startup
@@ -51,7 +51,8 @@ Options (all roles):
       --purge-data  with --remove: delete /etc/idnet and client state too
   --web [PORT]      embedded web UI (server + desktop roles; default: on, bound to 127.0.0.1,
                     port 8787 for the server / 8788 for the desktop); --web off disables it
-  --web-host HOST   web UI bind address (default 127.0.0.1; reach it from elsewhere via SSH tunnel)
+  --web-host HOST   web UI bind address (default 127.0.0.1; any IP literal — 0.0.0.0 exposes it on every interface;
+                    plain HTTP, so front it with TLS and keep 2FA on)
   --web-token CODE  store the admin/UI code in /etc/idnet/web.env (0600) instead of argv; when unset the service
                     generates one at start — the SERVER logs it masked only, the DESKTOP client prints its token
                     to the journal as before
