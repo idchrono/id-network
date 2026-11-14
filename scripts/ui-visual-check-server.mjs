@@ -33,7 +33,32 @@ const PUBLIC = [
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function capture(send, sessionId, { name, url, size, seed, tab }) {
+// #197: the Devices row's destructive regenerate — open the confirm on the first non-revoked row that offers it (the demo
+// seeds joined rows), and the second variant presses #confirm-ok so the resulting "device added" card is captured too.
+const ROTATE_OPEN = `(() => {
+    for (const row of document.querySelectorAll("#clients tbody tr")) {
+        const btn = [...row.querySelectorAll("button")].find((b) => b.textContent === "regenerate join link");
+        if (btn) { btn.click(); return true; }
+    }
+    return false;
+})()`;
+
+const ROTATE_CONFIRM = `(async () => {
+    let opened = false;
+    for (const row of document.querySelectorAll("#clients tbody tr")) {
+        const btn = [...row.querySelectorAll("button")].find((b) => b.textContent === "regenerate join link");
+        if (btn) { btn.click(); opened = true; break; }
+    }
+    if (!opened) return false;
+    await new Promise((r) => setTimeout(r, 500));
+    const ok = document.querySelector("#confirm-ok");
+    if (!ok) return false;
+    ok.click();
+    await new Promise((r) => setTimeout(r, 900));
+    return true;
+})()`;
+
+async function capture(send, sessionId, { name, url, size, seed, tab, script, viewport = false }) {
     await send("Emulation.setDeviceMetricsOverride", { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: size.width < 600 }, sessionId);
     await send("Page.navigate", { url }, sessionId);
     await sleep(1200);
@@ -49,9 +74,22 @@ async function capture(send, sessionId, { name, url, size, seed, tab }) {
         await send("Runtime.evaluate", { expression: `[...document.querySelectorAll("nav.tab-bar button")].find((b) => b.textContent === ${JSON.stringify(tab)})?.click()` }, sessionId);
         await sleep(1200);
     }
+    if (script) {
+        // one interaction step (a click, or a click + the confirm) before the shot — awaited so the DOM settled first
+        await send("Runtime.evaluate", { expression: script, awaitPromise: true }, sessionId);
+        await sleep(800);
+        // a focused modal can leave the page scrolled — the capture must start at the top (#197's phone shots)
+        await send("Runtime.evaluate", { expression: "window.scrollTo(0, 0)" }, sessionId);
+        await sleep(200);
+    }
     const metrics = await send("Page.getLayoutMetrics", {}, sessionId);
     const css = metrics.cssContentSize ?? metrics.contentSize;
-    const shot = await send("Page.captureScreenshot", { format: "png", clip: { x: 0, y: 0, width: size.width, height: Math.ceil(css.height), scale: 1 }, captureBeyondViewport: true }, sessionId);
+    // A dialog/card shot frames the VIEWPORT (a fixed overlay + a full-page clip misplaces the page behind it); the
+    // surface shots stay full-page.
+    const clip = viewport
+        ? { x: 0, y: 0, width: size.width, height: size.height, scale: 1 }
+        : { x: 0, y: 0, width: size.width, height: Math.ceil(css.height), scale: 1 };
+    const shot = await send("Page.captureScreenshot", { format: "png", clip, captureBeyondViewport: !viewport }, sessionId);
     const file = join(out, `${name}-${size.name}.png`);
     writeFileSync(file, Buffer.from(shot.data, "base64"));
     console.log(`${name}-${size.name}.png  ${size.width}×${Math.ceil(css.height)}`);
@@ -107,6 +145,9 @@ await withChrome(async (send) => {
         for (const [name, tab] of TABS) {
             await capture(send, sessionId, { name, url: `${base}/`, size, seed: true, tab });
         }
+        // #197: the destructive replacement flow — the confirm, then the link card it lands on (demo route).
+        await capture(send, sessionId, { name: "devices-rotate-confirm", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_OPEN, viewport: true });
+        await capture(send, sessionId, { name: "devices-rotate-card", url: `${base}/`, size, seed: true, tab: "Overview", script: ROTATE_CONFIRM, viewport: true });
         // public surfaces (no token; the gate needs the empty session)
         await send("Runtime.evaluate", { expression: 'try { localStorage.removeItem("idnet.token") } catch {}' }, sessionId);
         for (const [name, path] of PUBLIC) {
@@ -115,4 +156,4 @@ await withChrome(async (send) => {
     }
 });
 
-console.log(`wrote ${(TABS.length + PUBLIC.length) * SIZES.length} captures to ${out}`);
+console.log(`wrote ${(TABS.length + PUBLIC.length + 2) * SIZES.length} captures to ${out}`);

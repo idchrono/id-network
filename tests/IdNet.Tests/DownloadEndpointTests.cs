@@ -29,7 +29,7 @@ public class DownloadEndpointTests : IAsyncLifetime
     private const string VOld = "2026.10.07-120000";
     private const string VNew = "2026.10.08-153000";
     private const string Token = "dl-endpoint-test-token";
-    private const string MeshAlias = "127.0.0.2"; // stands in for the exit node's overlay IP (an explicit address — never a wildcard)
+    private const string MeshAlias = "127.0.0.2"; // stands in for the server node's overlay IP (an explicit address — never a wildcard)
 
     /// <summary>Marker content of the file that lives OUTSIDE the downloads dir — a traversal success would serve it.</summary>
     private const string SiblingMarker = "SIBLING-SECRET-MUST-NOT-BE-SERVED";

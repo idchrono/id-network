@@ -156,4 +156,43 @@ public class JoinLinkTests
         Thread.Sleep(120);
         Assert.False(store.IsLive(expired)); // expired -> dead (without consuming)
     }
+
+    [Fact]
+    public void ReplaceFor_Burns_The_Clients_Links_And_Mints_For_The_New_Config()
+    {
+        // #197: the destructive re-issue. The rotation hands the store a config for the NEW identity, so every pending
+        // link of that device must die — including a re-issued, never-redeemed one — and nobody else's link may move.
+        var store = new JoinLinkStore();
+        var oldA = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMinutes(5)).Token;
+        var oldA2 = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMinutes(5)).Token; // a re-issue left this one pending
+        var other = store.Create(Cfg("c-laptop"), ttl: TimeSpan.FromMinutes(5)).Token;
+        var rotated = Cfg("c-phone") with { NodeKeyHex = new string('b', 64) };
+
+        var (token, _) = store.ReplaceFor("c-phone", rotated, TimeSpan.FromMinutes(10));
+
+        Assert.NotEqual(oldA, token);
+        Assert.NotEqual(oldA2, token);
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonReplaced), store.Status(oldA));
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonReplaced), store.Status(oldA2));
+        Assert.Null(store.Redeem(oldA, AlwaysUsable).Cfg); // burned, not merely shadowed
+        Assert.Equal((true, (string?)null), store.Status(other)); // another device's link is untouched
+        Assert.Equal(2, store.Count); // the other client's link + the new one
+
+        var (cfg, error) = store.Redeem(token, AlwaysUsable);
+        Assert.Null(error);
+        Assert.Equal(rotated.NodeKeyHex, cfg!.NodeKeyHex);
+        Assert.Equal(("c-phone", "203.0.113.7", ServerPub), (cfg.ClientId, cfg.Server, cfg.ServerPubHex));
+    }
+
+    [Fact]
+    public void ReplaceFor_Answers_An_Already_Expired_Link_As_Expired()
+    {
+        var store = new JoinLinkStore();
+        var (expired, _) = store.Create(Cfg("c-phone"), ttl: TimeSpan.FromMilliseconds(20));
+        Thread.Sleep(80);
+
+        store.ReplaceFor("c-phone", Cfg("c-phone"));
+
+        Assert.Equal((false, (string?)JoinLinkStore.ReasonExpired), store.Status(expired)); // not "replaced"
+    }
 }

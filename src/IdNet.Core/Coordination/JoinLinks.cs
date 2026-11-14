@@ -157,28 +157,60 @@ public sealed class JoinLinkStore
     {
         lock (_gate)
         {
-            var now = DateTime.UtcNow;
-            var owned = _pending.Where(kvp => kvp.Value.ClientId == clientId).ToList();
-            var live = owned.Where(kvp => now < kvp.Value.ExpiresAtUtc).ToList();
-            foreach (var kvp in owned)
-            {
-                _pending.Remove(kvp.Key);
-                RecordDeadLocked(kvp.Key, now >= kvp.Value.ExpiresAtUtc ? ReasonExpired : ReasonReplaced);
-            }
-
+            var live = BurnClientLocked(clientId);
             if (live.Count == 0)
             {
                 return null;
             }
 
             // Same config for the same never-connected device — only the bearer token rotates.
-            var cfg = live[0].Value.Cfg;
-            var expiresAtUtc = now + (ttl ?? _defaultTtl);
+            var cfg = live[0].Cfg;
+            var expiresAtUtc = DateTime.UtcNow + (ttl ?? _defaultTtl);
             string token;
             do { token = NewToken(); } while (_pending.ContainsKey(token));
             _pending[token] = new Pending(cfg, clientId, expiresAtUtc);
             return (token, expiresAtUtc);
         }
+    }
+
+    /// <summary>Admin replacement (#197): burns every pending link of <paramref name="clientId"/> — a live one recorded
+    /// <see cref="ReasonReplaced"/>, an already-expired one <see cref="ReasonExpired"/> — and mints a token for the NEW
+    /// config the caller supplies, under one lock. Unlike <see cref="ReissueFor"/> the config is not reused: the
+    /// device's identity was rotated, so a pending config built for the old identity is dead on arrival.
+    /// Throws <see cref="InvalidOperationException"/> when the pending cap is reached (same wording as <see cref="Create"/>).</summary>
+    public (string Token, DateTime ExpiresAtUtc) ReplaceFor(string clientId, ClientConfig cfg, TimeSpan? ttl = null)
+    {
+        var expiresAtUtc = DateTime.UtcNow + (ttl ?? _defaultTtl);
+        lock (_gate)
+        {
+            BurnClientLocked(clientId);
+            SweepLocked(); // free other clients' expired entries before the cap check
+            if (_pending.Count >= MaxPending)
+            {
+                throw new InvalidOperationException($"too many pending join links ({MaxPending}) — wait for them to expire or be used, or revoke the devices");
+            }
+
+            string token;
+            do { token = NewToken(); } while (_pending.ContainsKey(token));
+            _pending[token] = new Pending(cfg, clientId, expiresAtUtc);
+            return (token, expiresAtUtc);
+        }
+    }
+
+    /// <summary>Removes every pending link of the client, recording why each died, and returns the ones that were still
+    /// live (the caller's proof that the client had a usable link).</summary>
+    private List<Pending> BurnClientLocked(string clientId)
+    {
+        var now = DateTime.UtcNow;
+        var owned = _pending.Where(kvp => kvp.Value.ClientId == clientId).ToList();
+        var live = owned.Where(kvp => now < kvp.Value.ExpiresAtUtc).Select(kvp => kvp.Value).ToList();
+        foreach (var kvp in owned)
+        {
+            _pending.Remove(kvp.Key);
+            RecordDeadLocked(kvp.Key, now >= kvp.Value.ExpiresAtUtc ? ReasonExpired : ReasonReplaced);
+        }
+
+        return live;
     }
 
     /// <summary>Drops expired pending entries (frees the keys from RAM, recording <see cref="ReasonExpired"/> in the

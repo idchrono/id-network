@@ -18,7 +18,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 ## Server (`server/`)
 
 * [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded mesh node (plain member, not an exit — #189), SQLite logging/metrics and data-dir backups.
-* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes of the server web UI: client CRUD + join-link re-issue and the non-consuming liveness probe, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status, auth/TOTP sessions, and the SSE-down polling fallback / stale markers.
+* [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.
 * [Proxy on the mesh IP (SOCKS5 + HTTP)](server/socks-proxy.md) — Server-side SOCKS5 and HTTP forward proxies bound to the embedded server node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 
 ## Clients (`clients/`)

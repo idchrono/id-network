@@ -37,6 +37,7 @@ export interface DemoState {
     host: DashboardHost; // GET /api/dashboard — latest vitals + the 12 h history history
     traffic: DashboardResponse["traffic"]; // the same endpoint's per-device month pair
     joinLinks: Map<string, string | null>; // token → dead reason (JoinLinks.cs words) or null = live; POST clients mints more
+    deviceLinks: Map<string, string>; // clientId → its live join token, so a rotation can mark the previous one "replaced" (#197)
 }
 
 const T0 = Date.now();
@@ -115,6 +116,7 @@ function makeClients(): ClientRow[] {
             clientVersion: i === 12 ? null : i % 5 === 3 ? "2026.09.30-7c1d2e" : "2026.10.20-1a2b3c",
             gateway: GATEWAYS.has(i),
             transport: online ? (TCP.has(i) ? "tcp" : "udp") : null,
+            everConnected: true, // every seeded device joined at some point (#197)
             exitTraffic,
         };
     });
@@ -233,6 +235,12 @@ export interface DemoOptions {
 export function createDemoState(opts: DemoOptions = {}): DemoState {
     resetRand();
     const clients = opts.devices === "none" ? [] : makeClients();
+    if (clients.length > 0)
+    {
+        // #197: one device that was added but never joined — the row's safe (non-destructive) regenerate state beside the
+        // joined ones, so both confirmations are reviewable in the demo.
+        clients.push({ clientId: "c031", name: "new-tablet", nodeIdHex: hex(16), online: false, createdAtUtc: ago(3600), everConnected: false });
+    }
     const versions = ["2026.10.26-9f8e7d", "2026.10.20-1a2b3c", "2026.09.30-7c1d2e", "2026.09.01-0b9a88"];
     const proxyMode = opts.proxy ?? "both";
     const proxy: ProxySettings =
@@ -310,6 +318,8 @@ export function createDemoState(opts: DemoOptions = {}): DemoState {
         joinLinks: new Map<string, string | null>([
             ["demo-link-live", null],
             ["demo-link-expired", "expired"],
+            ["demo-device-link", null], // c003's live device link — a rotation marks it "replaced" (#197)
         ]),
+        deviceLinks: new Map<string, string>([["c003", "demo-device-link"]]),
     };
 }

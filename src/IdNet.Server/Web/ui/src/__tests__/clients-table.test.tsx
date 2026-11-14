@@ -27,8 +27,8 @@ import { FakeEventSource, settle, stubServer } from "./fakeServer";
 import type { AddClientResponse, ClientRow } from "../types";
 
 // One joined row and one that never joined — realistic GET /api/clients rows minus the null fields.
-const JOINED: ClientRow = { clientId: "c-joined", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z" };
-const WAITING: ClientRow = { clientId: "c-waiting", name: "phone", nodeIdHex: "bb02" }; // never joined: no lastSeenUtc, never online
+const JOINED: ClientRow = { clientId: "c-joined", name: "laptop", nodeIdHex: "aa01", online: true, overlayIp: "100.64.0.2", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
+const WAITING: ClientRow = { clientId: "c-waiting", name: "phone", nodeIdHex: "bb02", everConnected: false }; // never joined: no lastSeenUtc, never online
 const ROWS = [JOINED, WAITING];
 
 afterEach(() => {
@@ -150,36 +150,84 @@ describe("stale presence marker (plan #81 item 7)", () => {
     });
 });
 
-describe("regenerate join link (plan #81 item 4)", () => {
-    const NEW_LINK: AddClientResponse = {
-        client: { clientId: "c-waiting", name: "phone", online: false },
-        joinLink: "http://10.0.0.9:8787/join/Zx9Wy8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe",
-        joinExpiresAtUtc: new Date(Date.now() + 600_000).toISOString(), // a live 10-minute link, exactly as POST /api/clients answers
-    };
+describe("regenerate join link (plan #81 item 4; #197 replaces a joined identity)", () => {
+    const LINK = "http://10.0.0.9:8787/join/Zx9Wy8Vu7Ts6Rq5Po4Nm3Lk2Ji1Hg0Fe";
+    const answer = (clientId: string, name: string): AddClientResponse => ({
+        client: { clientId, name, online: false },
+        joinLink: LINK,
+        joinExpiresAtUtc: new Date(Date.now() + 600_000).toISOString(), // a live 10-minute link, exactly as the endpoint answers
+    });
 
     const rowButton = (row: Element, label: string): HTMLButtonElement | undefined =>
         [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label);
 
-    it("renders on the not-yet-joined row only; clicking posts the re-issue and shows the fresh link in the device-added card", async () => {
-        // The task-02 endpoint answers with the AddClientResponse shape — stubServer rows answer any method on the path.
-        const { fetchMock } = await bootDevices({ "/api/clients/c-waiting/join-link": NEW_LINK });
+    const joinLinkPost = (fetchMock: { mock: { calls: unknown[][] } }, clientId: string): { body?: unknown } | undefined => {
+        const call = fetchMock.mock.calls.find(([p, init]) => String(p) === `/api/clients/${clientId}/join-link` && (init as RequestInit | undefined)?.method === "POST");
+        return call ? { body: (call[1] as RequestInit).body } : undefined;
+    };
+
+    it("a never-connected row regenerates with no confirm and no replacement body; its card carries no warning", async () => {
+        const { fetchMock } = await bootDevices({ "/api/clients/c-waiting/join-link": answer("c-waiting", "phone") });
         const rows = [...document.querySelectorAll("#clients tbody tr")];
-        expect(rowButton(rows[0], "regenerate join link")).toBeUndefined(); // the joined laptop keeps only revoke
-        expect(rowButton(rows[0], "revoke")).toBeDefined(); // revoke flow untouched
+        expect(rowButton(rows[0], "regenerate join link")).toBeDefined(); // #197: the joined row offers the action too…
         const btn = rowButton(rows[1], "regenerate join link");
         if (!btn) throw new Error("the never-joined row renders no regenerate join link action");
         fireEvent.click(btn);
         await settle();
-        const post = fetchMock.mock.calls.find(([p, init]) => String(p) === "/api/clients/c-waiting/join-link" && (init as RequestInit | undefined)?.method === "POST");
-        expect(post).toBeDefined(); // the exact endpoint, authorized through the shared api() wrapper
-        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — phone"); // task 04's card shows the link
-        expect(document.querySelector("#modal-card pre")?.textContent).toContain(NEW_LINK.joinLink);
+
+        expect(document.querySelector("#confirm-ok")).toBeNull(); // nothing is in use — no destructive confirm
+        expect(joinLinkPost(fetchMock, "c-waiting")?.body).toBeUndefined(); // bodyless: the same unused config is re-minted
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — phone");
+        expect(document.querySelector("#modal-card")?.textContent).not.toContain("previous config");
+    });
+
+    it("a joined row asks first, then sends {replace:true} and its card names the dead previous config", async () => {
+        const { fetchMock } = await bootDevices({ "/api/clients/c-joined/join-link": answer("c-joined", "laptop") });
+        const rows = [...document.querySelectorAll("#clients tbody tr")];
+        const btn = rowButton(rows[0], "regenerate join link");
+        if (!btn) throw new Error("the joined row renders no regenerate join link action");
+
+        fireEvent.click(btn);
+        await settle();
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("stops working immediately");
+        expect(document.querySelector("#confirm-message")?.textContent).toContain("offline until it imports the new link");
+
+        fireEvent.click(document.querySelector("#confirm-cancel")!); // cancel sends nothing
+        await settle();
+        expect(joinLinkPost(fetchMock, "c-joined")).toBeUndefined();
+
+        fireEvent.click(btn);
+        await settle();
+        fireEvent.click(document.querySelector("#confirm-ok")!);
+        await settle();
+
+        expect(JSON.parse(String(joinLinkPost(fetchMock, "c-joined")?.body))).toEqual({ replace: true }); // the explicit intent
+        expect(document.querySelector("#modal-card h2")?.textContent).toBe("device added — laptop");
+        expect(document.querySelector("#modal-card")?.textContent).toContain("The previous config for laptop no longer works");
+    });
+
+    it("offers no regenerate action on the embedded server node — it is a client record, not a device", async () => {
+        const exit: ClientRow = { clientId: "c-exit", name: "server-1a2b3c4d", nodeIdHex: "ee04", online: true, overlayIp: "100.64.0.1", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
+        await bootDevices({ "/api/clients": { clients: [JOINED, exit] } });
+        const exitRow = [...document.querySelectorAll("#clients tbody tr")].find((r) => r.textContent?.includes("server-1a2b3c4d"));
+        if (!exitRow) throw new Error("the server node row is missing from the table");
+        expect(rowButton(exitRow, "regenerate join link")).toBeUndefined();
+        expect(rowButton(exitRow, "revoke")).toBeDefined(); // the rest of the row actions stay
+    });
+
+    it("a rotated row (everConnected, no presence) reads offline and stays recoverable", async () => {
+        const rotated: ClientRow = { clientId: "c-rot", name: "replaced-phone", nodeIdHex: "dd05", everConnected: true };
+        const { view } = await bootDevices({ "/api/clients": { clients: [rotated] } });
+        const status = statusCells(view)[0];
+        expect(status.textContent).toBe(" offline"); // not "waiting to join": the identity was used, the config was replaced
+        expect(status.textContent).not.toContain("waiting to join");
+        expect(rowButton(document.querySelector("#clients tbody tr")!, "regenerate join link")).toBeDefined();
     });
 
     it("surfaces a failing POST as the sticky error toast carrying the server's own message, without a card", async () => {
         await bootDevices({}, (path, init) =>
             path === "/api/clients/c-waiting/join-link" && init?.method === "POST"
-                ? jsonResponse(409, { error: "the device has already connected — its identity is in use and cannot be rotated; add a new device instead" })
+                ? jsonResponse(409, { error: "the device has already connected — its current config is in use; regenerate its join link from the device row, where the replacement is confirmed" })
                 : undefined,
         );
         const rows = [...document.querySelectorAll("#clients tbody tr")];

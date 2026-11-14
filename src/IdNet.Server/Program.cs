@@ -456,6 +456,11 @@ int Serve(string[] a)
                 }
             });
         _ = proxy.AttachServerNode(serverNode, cts.Token);
+
+        // A join-link replacement (#197) rotates a connected device's identity: evict the old session and move the proxy
+        // allow-list entry onto the new node id. Same synchronous, outside-the-lock event contract as ClientRevoked; the
+        // subscription sits after the construction because the event only fires on an admin action.
+        IdNet.Server.ClientIdentityRotation.Wire(clients, id => server.EvictMember(id), proxy, ServerLog.Warn);
         var pcfg = proxy.Config;
         var proxyParts = new List<string>();
         if (pcfg.Enabled)
@@ -517,6 +522,8 @@ int Serve(string[] a)
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
                     ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
+                    // The embedded node's id (loaded asynchronously) — the clients area never rotates that identity (#197).
+                    ServerNodeId: () => serverNode?.NodeIdHex,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),

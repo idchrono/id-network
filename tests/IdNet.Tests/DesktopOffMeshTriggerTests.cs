@@ -460,7 +460,7 @@ public sealed class DesktopUpdateSourceSessionTests
 
     // ---- issue #40: the announced mesh root end to end, over the real transport (no fetch seam) ---------------------------
 
-    private const string MeshAlias = "127.0.0.2";                        // stands in for the exit node's overlay IP the web host's mesh listener binds
+    private const string MeshAlias = "127.0.0.2";                        // stands in for the server node's overlay IP the web host's mesh listener binds
     private const string OldDlRoot = "http://127.0.0.4:8789/downloads/"; // the pre-#40 dedicated downloads port — nothing listens there any more
 
     /// <summary>A connected desktop client with no update source: the server (--web --dl, no public source) announces the mesh root

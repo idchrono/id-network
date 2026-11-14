@@ -4,7 +4,8 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded server-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T21:58:00+05:00 }
+
+generated: { by: agent/deepseek-flash, at: 2026-11-14T23:05:00+05:00 }
 sources:
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
@@ -30,12 +31,15 @@ sources:
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
+  - id: spec-197-join-link-replacement
+    resource: https://github.com/idchrono/id-network/issues/197
+    title: "Server web UI: regenerate the join link of an already-connected device — replace its identity, warn that the previous config stops working"
   - id: join-links
     resource: src/IdNet.Core/Coordination/JoinLinks.cs
-    title: JoinLinkStore — Status non-consuming why-dead probe (expired / already used / replaced / unknown via a RAM why-dead ledger, 24 h retention, cap 4096), ReissueFor burn-and-remint, Redeem the only consuming path
+    title: JoinLinkStore — Status non-consuming why-dead probe (expired / already used / replaced / unknown via a RAM why-dead ledger, 24 h retention, cap 4096), ReissueFor burn-and-remint for the same config, ReplaceFor burn-and-mint for a rotated config, Redeem the only consuming path
   - id: client-store
     resource: src/IdNet.Core/Coordination/ClientStore.cs
-    title: ClientStore.RotateClientIdentity — fresh node keypair for a never-connected client, same clientId/name/created; refused on revoked or assigned-IP (durable joined-once proof); ClientStore.RenameClient — persisted-name rewrite, same label/uniqueness rules as CreateClient (plan #83)
+    title: ClientStore.RotateClientIdentity — fresh node keypair in place (same clientId/name/created/assignedIp), allowed for a joined client when the caller confirmed the replacement, refused on revoked; raises ClientIdentityRotated once; ClientRecord/ClientStatus EverConnected; ClientStore.RenameClient — persisted-name rewrite, same label/uniqueness rules as CreateClient (plan #83)
   - id: plan-client-update-sources
     resource: https://github.com/idchrono/id-network/issues/38
     title: "Client update sources: persisted per-client source list, connected server auto-added, the selected source as the only origin of new versions (desktop + Android)"
@@ -65,7 +69,7 @@ sources:
     title: 'Server web: build the join-link URL from the request origin so it works behind Nginx Proxy Manager'
   - id: clients-endpoints
     resource: src/IdNet.Server/Web/ClientsEndpoints.cs
-    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link + GET /join/{token}/status (plan #81); PATCH /api/clients/{clientId} — rename (plan #83)
+    title: POST /api/clients — joinLink = {request-scheme}://{request-host}/join/{token}; config `server` = auto-detected WAN address; POST /api/clients/{clientId}/join-link — re-issue, or replace a joined identity with {"replace":true} (#81, #197), exit-node guard; GET /api/clients carries everConnected; PATCH /api/clients/{clientId} — rename (plan #83)
   - id: plan-dashboard-swap
     resource: https://github.com/idchrono/id-network/issues/8
     title: 'Server Dashboard: "swap" host card modelled on "memory" (depends on #6)'
@@ -419,20 +423,30 @@ listed (audit) with `revoked: true` and no live fields.
     "clientVersion": "2026.09.16.044000",
     "gateway": false,
     "transport": "tcp",
-    "nodeIdHex": "3f2a…"
+    "nodeIdHex": "3f2a…",
+    "everConnected": true
 } ] }
 ```
 
 `online`/`overlayIp`/`lastSeenUtc`/`clientVersion`/`gateway`/`transport` come from the live session (false/""/omitted while
-offline); `createdAtUtc`/`revoked`/`nodeIdHex` come from the stored record (`nodeIdHex`, the node key
-fingerprint, is always present — the Proxy tab's device checklist keys `allowedDevices` on it). `gateway: true` marks an advertised exit node — external gateway members (`idnet-client-linux --exit-node` hosts); since [#189](https://github.com/idchrono/id-network/issues/189) the embedded `server` row never carries the bit. `transport`
+
+offline); `createdAtUtc`/`revoked`/`nodeIdHex`/`everConnected` come from the stored record (`nodeIdHex`, the node key
+fingerprint, is always present — the Proxy tab's device checklist keys `allowedDevices` on it). `everConnected` (plan
+[#197](https://github.com/idchrono/id-network/issues/197)) is the durable joined proof: a registration persisted the
+record's overlay IP, so the identity has been used at least once — true even while the device is offline (which is
+exactly what a join-link replacement leaves behind). The SPA keys the waiting badge and the destructive replacement
+gate on it; a server too old to send it falls back to presence. `gateway: true` marks an advertised exit node — external
+gateway members (`idnet-client-linux --exit-node` hosts); since [#189](https://github.com/idchrono/id-network/issues/189)
+the embedded `server` row never carries the bit. `transport`
 (`ClientStatus.Transport`, plan tcp-data-transport) is `"udp"` or `"tcp"` for an ONLINE row — the effective data-plane
 transport, `"tcp"` while a TCP data-link is bound — and is null/omitted for offline rows. The admin SPA's clients table
 (`components/ClientsTable.tsx`) shows a small `tcp` badge next to the name of an online tcp row (udp rows show none). SSE
 `presence` events carry no transport — the UI refetches the clients list on each event. A row the server has **never**
-seen (`lastSeenUtc == null`, offline, not revoked) reads **waiting to join** (a Badge beside the status dot) instead of
+seen (`everConnected == false`, offline, not revoked — plan #197 replaced the older `lastSeenUtc == null` test) reads
+**waiting to join** (a Badge beside the status dot) instead of
 "offline" — added but never connected is a different state with a different next step — the wording never claiming the
-one-time join link still works (plan #82). The zero-device empty state is a sentence plus the **+ add device** button
+one-time join link still works (plan #82). A row whose identity was replaced keeps `everConnected: true` and reads
+`offline`, never `waiting to join`. The zero-device empty state is a sentence plus the **+ add device** button
 itself, not a pointer at the head button (plan #82). Plan [#103](https://github.com/idchrono/id-network/issues/103) made it
 the tab's **only** one — while there are no non-revoked devices to list the head's own **+ add device** button hides, and it
 returns the moment the network has a device. Since plan #83 the table carries a toolbar — a search box (a
@@ -479,35 +493,51 @@ idiom), empty-after-trim guarded client-side; a `204` closes the card, toasts `r
 from the refetched truth; a 4xx surfaces the server's own wording in the sticky error toast and **keeps the card
 open** for a corrected name (a 409 duplicate is one keystroke away).
 
-### POST /api/clients/{clientId}/join-link — re-issue a join link (plan #81, IClientAdmin.RotateClientIdentity)
+### POST /api/clients/{clientId}/join-link — re-issue or replace a join link (#81, #197, IClientAdmin.RotateClientIdentity)
 
-Re-issue for a device whose one-time link was lost, spent or expired **while the device has never connected** (its
-identity has therefore never been used). Same auth gate as every other `/api` route (Bearer admin token with 2FA off,
-live session with it on — `401` otherwise); empty body; `503 { "error": "join links are not wired on this server" }`
-when the store is absent (test-only). Behavior, in order:
+Mints a fresh join link for a device. A device whose identity has **never** been used gets the original treatment:
+its live pending link is burned and re-minted for the same config, or its never-used node keypair is rotated. A device
+that **has connected** is a destructive *replacement* and is refused unless the request explicitly confirms it with the
+JSON body `{ "replace": true }`. Same auth gate as every other `/api` route (Bearer admin token with 2FA off, live
+session with it on — `401` otherwise); `503 { "error": "join links are not wired on this server" }` when the store is
+absent (test-only). Behavior, in order — every refusal happens **before** anything is burned or rotated:
 
-1. unknown `clientId` → `404 { "error": "unknown client '<id>'" }`;
-2. `revoked: true` record → `409` "the device was revoked — its identity is in use and cannot be rotated; add a new
-   device instead";
-3. the registry has ever seen the record's `nodeIdHex` (live OR previously-connected members stay listed) → `409`
-   "the device has already connected — its identity is in use and cannot be rotated; add a new device instead" —
-   checked **before** anything is burned, so a refusal leaves existing links untouched;
-4. a **live pending link** for the client: atomically burned (its `/status` reason becomes `replaced`) and a fresh
-   token minted for the **same stored config** — the old link stops working the moment the new one exists;
-5. no live pending link (expired / used / never issued here): `IClientAdmin.RotateClientIdentity(clientId, serverHost)`
-   mints a **fresh node keypair** for the never-connected client — same `clientId`, name and created date, new
-   `nodeIdHex`/`pubKeyHex`, persisted before the response — and a link is minted for the new config. The store
-   re-checks the durable signals a restart could have wiped from the registry: a revoked record or a record with an
-   **assigned overlay IP** (the durable joined-once proof) → `409`.
+1. unknown `clientId` → `404 { "error": "unknown client '<id>'" }`; `revoked: true` → `409` "the device was revoked —
+   its identity is in use and cannot be rotated; add a new device instead";
+2. the server's **embedded server node** — record name `server` / the collision self-name `server-<8 hex>` (exact, not a
+   prefix — a user device like `server-room` stays rotatable, #189), or its node id behind
+   `WebOptions.ServerNodeId` → `409` "the server's embedded node is not a device — its identity cannot be rotated"
+   (its keypair lives in `server-node-key.json`, not in the rotated record);
+3. `joined = record.EverConnected || the registry holds the node id` — `EverConnected` is a registration's persisted
+   overlay IP, the proof that survives the restarts the registry forgets;
+4. `joined` without `{ "replace": true }` (a missing or malformed body counts as no) → `409` "the device has already
+   connected — its current config is in use; regenerate its join link from the device row, where the replacement is
+   confirmed" — nothing burned, nothing rotated;
+5. **never connected**: a live pending link is burned (`replaced`) and re-minted for the **same stored config**;
+   otherwise `IClientAdmin.RotateClientIdentity(clientId, serverHost)` mints a **fresh node keypair** under the same
+   `clientId`, name and created date, persists it, and a link is minted for the new config;
+6. **joined + confirmed**: `RotateClientIdentity` replaces the keypair **in place**, keeping `clientId`, name, created
+   date and the persisted overlay IP, persists, and raises `ClientIdentityRotated(clientId, oldNodeIdHex,
+   newNodeIdHex)` once. The host's wiring then evicts the old identity's live session (`CoordinationServer.EvictMember`)
+   and moves the proxy allow-list entry onto the new node id (`ProxyService.ReplaceAllowedDeviceNodeId`) — so a
+   selected-mode device keeps its proxy access — and `JoinLinkStore.ReplaceFor` burns every pending link of the client
+   (`replaced`) and mints the new config's token. The old config is refused at its next handshake ("unknown client key")
+   and the device stays offline until it imports the new link. Registration re-checks the record inside the server gate
+   (`CoordinationServer.OnRegister`), so a rotation that lands mid-handshake cannot leave the superseded identity bound.
 
 Success → `201` with **exactly the `POST /api/clients` body** — `{ client: { clientId, name, networkId }, joinLink,
-joinExpiresAtUtc }`, the link again built from the request origin — which is what lets the SPA open the same
-"device added" card (QR + countdown) from a row action. The `JoinLinkStore.Create` cap failure answers `503`.
+joinExpiresAtUtc }` (no `everConnected` in this embedded client object — the row comes from `GET /api/clients`), the
+link again built from the request origin. The `JoinLinkStore` pending cap still answers `503`; after a replacement it
+is the one case where the identity is already rotated — pressing regenerate again mints the link.
 `IClientAdmin.RotateClientIdentity` is a **default interface member** (`Registry.cs`): implementations without a
 persisted store keep the default and it throws `NotSupportedException`. In the admin SPA the action renders as
-**"regenerate join link"** on rows with `lastSeenUtc == null` (never-joined devices), next to revoke — and, since
-plan #82, on the **expired "device added" card** beside *copy*, where the `201` answer replaces the card in place
-with the fresh link (keyed on the new token, so the expiry countdown restarts).
+**"regenerate join link"** on every non-revoked row except the embedded server node: a **never-connected** row regenerates
+silently (bodyless), while a **joined** row opens a `danger` confirm — "This replaces the device's current config: it
+stops working immediately, its session is dropped, and the device stays offline until it imports the new link. Its
+name and overlay IP stay the same." — and only then POSTs `{"replace":true}`; the resulting "device added" card carries
+a warn line naming the dead previous config. Since plan #82 the **expired "device added" card** also offers the same
+action beside *copy*; it posts the bodyless form, so a device that joined meanwhile gets that `409` wording in the toast
+instead of being silently replaced.
 
 ### The /api/dns area — REMOVED (fully; plan dns-two-mode-unification)
 
@@ -936,7 +966,7 @@ answers listener-status questions with a manual **refresh** button (re-`GET /api
 | GET /api/auth/status, POST /api/auth/login | Gate-exempt pair: constant-time admin-token compare + `SecurityService.VerifyCode` → `CreateSession` (public status flag; lockout via `IsLockedOut`/`RecordFailureAsync`/`RecordSuccess`) |
 | POST /api/security/totp/setup·confirm·disable, GET /api/security/status | `SecurityService` (security.json secret lifecycle + RAM session store + per-source lockout; plan server-web-2fa-totp) |
 | GET /api/networks… (any method) | REMOVED — no route (single-network server; the hosted network is not a managed entity) |
-| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`) |
+| POST /api/clients, GET /api/clients, DELETE /api/clients/{clientId}, PATCH /api/clients/{clientId}, POST /api/clients/{clientId}/join-link | `IClientAdmin` (clients.json store; `RenameClient` for the rename, `RotateClientIdentity` for the re-issue/replacement and its `EverConnected` projection) + `INetworkRegistry` (presence merge, eviction, ever-seen check) + `JoinLinkStore` (mint/redeem/`ReissueFor`/`ReplaceFor`) + `ClientIdentityRotation.Wire` (evict + proxy allow-list migration on the rotated node id) |
 | GET /join/{token}, GET /join/{token}/status, GET /join/{token}/config | `JoinLinkStore` (in-memory, single-use; `Status` non-consuming + why-dead ledger) + revocation check via `IClientAdmin` (redemption only) |
 | GET /api/server/address | `PublicAddress` (the server's WAN-address detector: pin → http echo → observed UDP source) |
 | GET /api/server/mesh | `ServerNodeState.Current` + the mesh host's bound port (`WebServer.MeshPortSnapshot`) — one merged single-node view — plan single-server-mesh-identity (merged server-mesh-web-ui + server-embedded-exit-node) |
