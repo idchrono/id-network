@@ -51,4 +51,29 @@ public class WireRegisterShapeTests
         Assert.True(msg!.Gateway);
         Assert.Equal("default", msg.Network);
     }
+
+    // Plan tcp-badge #186: a register declares its data transport only when that is tcp — an udp (default) register
+    // keeps the pre-#186 byte shape, and a directory entry without the key reads as udp (old members unaffected).
+    [Fact]
+    public void Register_Transport_Key_Appears_Only_On_Tcp_Registers()
+    {
+        var udpJson = Encoding.UTF8.GetString(ControlFraming.Serialize(new Register
+        {
+            NodeIdHex = NodeId,
+            PubKeyHex = PubKey,
+            Hostname = "phone",
+            Network = "default",
+        }));
+        Assert.DoesNotContain("ransport", udpJson);
+
+        var tcpJson = Encoding.UTF8.GetString(ControlFraming.Serialize(new Register
+        {
+            NodeIdHex = NodeId,
+            PubKeyHex = PubKey,
+            Hostname = "phone",
+            Network = "default",
+            Transport = "tcp",
+        }));
+        Assert.Contains("\"Transport\":\"tcp\"", tcpJson);
+    }
 }

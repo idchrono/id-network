@@ -22,4 +22,19 @@ public class LanBadgeContractTests
         Assert.False(plain.GetProperty("sameSubnet").GetBoolean()); // always present — the ui never guesses an absent flag
         Assert.False(plain.GetProperty("directActive").GetBoolean());
     }
+
+    // Plan tcp-badge #186: directEligible (grey badge driver) rides the same projection — always present, true only
+    // when the view-model says a direct path is possible.
+    [Fact]
+    public void Peer_View_Carries_Direct_Eligible()
+    {
+        var eligible = View(new MeshPeer("cc", "laptop", "10.77.0.4", SameSubnet: true, DirectEligible: true));
+        Assert.True(eligible.GetProperty("directEligible").GetBoolean());
+
+        var blocked = View(new MeshPeer("dd", "tcp-box", "10.77.0.7", SameSubnet: true, DirectEligible: false));
+        Assert.False(blocked.GetProperty("directEligible").GetBoolean()); // present and false — the ui greys the badge, never guesses
+
+        var plain = View(new MeshPeer("ee", "vps", "10.77.0.8"));
+        Assert.False(plain.GetProperty("directEligible").GetBoolean()); // false by default, like its siblings
+    }
 }

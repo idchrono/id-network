@@ -28,6 +28,7 @@ internal static class ControlClient
         CoordinationServer server, KeyPair nodeKey, byte[] serverPub, string network, string hostname, CancellationToken ct,
         string? clientVersion = null, bool gateway = false,
         List<string>? lanAddresses = null, // plan lan-direct #178: declared LAN endpoints (server sanitizes RFC1918/cap)
+        string? transport = null,          // plan tcp-badge #186: declared data transport ("tcp" only; null = udp)
         string? nodeIdHex = null, string? pubKeyHex = null)
     {
         var conn = new TcpClient();
@@ -42,6 +43,7 @@ internal static class ControlClient
             ClientVersion = clientVersion,
             Gateway = gateway,
             LanAddresses = lanAddresses,
+            Transport = transport,
         };
         try
         {

@@ -204,6 +204,7 @@ function makePeers(): PeerInfo[] {
     dnsName: `${name}.mesh.idnet`,
     sameSubnet: i === 3 || i === 7, // plan lan-direct #178: two same-LAN devices — one with the direct path live, one only reachable-direct
     directActive: i === 3,
+    directEligible: i === 7 ? false : true, // plan tcp-badge #186: the second same-LAN device runs the tcp transport — its badge goes grey, "direct needs UDP on both sides"
     online: !OFFLINE.has(i),
     lastSeenUtc: OFFLINE.has(i) ? ago(600 + i * 2377) : ago(i % 4),
     gateway: GATEWAY_IDX.has(i),

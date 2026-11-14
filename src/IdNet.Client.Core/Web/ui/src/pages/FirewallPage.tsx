@@ -257,6 +257,10 @@ function PeerRow({
   const displayName = p.name || p.dnsName || (p.nodeId ? p.nodeId.slice(0, 8) + "…" : "?");
   const dnsSuffix = !p.dnsName || !p.name ? "" : p.dnsName.toLowerCase().startsWith(p.name.toLowerCase()) ? p.dnsName.slice(p.name.length) : " " + p.dnsName;
   const sshTarget = p.dnsName || p.overlayIp;
+  // plan tcp-badge #186: the badge tells what a direct path CAN do — green while both sides are UDP, grey the moment a
+  // tcp side rules it out by design (the tooltip says so); absent sameSubnet still means no badge at all (#178 unchanged).
+  const lanDirect = p.directEligible !== false;
+  const lanTooltip = lanDirect ? (p.directActive ? "same local network — direct path active" : "same local network") : "same local network — direct needs UDP on both sides";
   return (
     <Tr>
       <Td label="name" className="name">
@@ -264,7 +268,7 @@ function PeerRow({
         {dnsSuffix ? <span className="dim mono">{dnsSuffix}</span> : null}
         {p.gateway ? ' ' : null}
         {p.gateway ? <Badge tone="accent">exit</Badge> : null}
-        {p.sameSubnet ? <Badge tone="accent" title={p.directActive ? "same local network — direct path active" : "same local network"}>LAN</Badge> : null}
+        {p.sameSubnet ? <Badge tone={lanDirect ? "accent" : "neutral"} title={lanTooltip}>LAN</Badge> : null}
         {p.version ? (
           <span className="dim mono ver">
             {" "}

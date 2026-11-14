@@ -4,8 +4,11 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T16:55:00+05:00 }
 sources:
+  - id: spec-186
+    resource: https://github.com/idchrono/id-network/issues/186
+    title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
     title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
@@ -73,7 +76,9 @@ directly) ([client DNS modes](../features/system-dns/client-dns-modes.md)).
 
 - **Desktop web UI** → *Devices*: name, overlay IP, DNS name, online/offline (a peer counts as online while its session
   is live or has had authenticated traffic within the stale-session window), a **LAN** badge on same-local-network peers
-  (tooltip adds "direct path active" while traffic really bypasses the server — plan #178), plus copy buttons for the overlay IP, the
+  (green while a direct path is possible, grey once either side declared the tcp transport — the tooltip then reads
+  "direct needs UDP on both sides", plan #186; the green tooltip adds "direct path active" while traffic really bypasses
+  the server — plan #178), plus copy buttons for the overlay IP, the
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle reflecting the *effective* state
   (a peer covered only by an all-nodes block reads as blocked; toggling it creates a per-peer exception rule). Below that:
   the *Access rules* table: add (node id, or flip **all nodes** on, + allow/block + optional ports) / delete; wildcard rows
@@ -150,6 +155,12 @@ it). You see the relation as the **LAN** badge in the Devices list; `idnet-clien
 - **Badge says LAN but the path reads `relay`:** the peer's candidate addresses are not on-link from here (VPN, container
   NAT, another VLAN, or you are the one behind a guest Wi-Fi isolation) or `direct = off` is set locally — both fall back
   to the relay by design, and nothing about the overlay address changes.
+- **Badge is grey (plan #186):** one of the two sides runs the tcp data transport (`"Transport": "tcp"` in its
+  `routing.json`), where a direct path is impossible by design — the direct copy is UDP-only. Each node declares its
+  transport at registration (the directory echoes it to every peer), so the badge says what direct *can* do, not merely
+  what subnet the peer is on; the declared value updates when a member reconnects on the other transport. The doctor's
+  path words are unchanged (`lan` / `lan, direct` stay path facts — a tcp side never grows them); whether own
+  `direct = off` should also grey the badge was deliberately left out of #186 (that state stays a #178 reachability fact).
 
 ## Troubleshooting "I can't reach my peer"
 
