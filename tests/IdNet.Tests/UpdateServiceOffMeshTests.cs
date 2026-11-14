@@ -25,6 +25,38 @@ internal static class TestManifests
     }.ToJson();
 }
 
+/// <summary>A loopback TCP endpoint that hangs up on every connection mid-handshake — an https source whose TLS layer
+/// fails, reproducible with no certificate fixtures and identically on every OS. Shared by the two TLS test classes.</summary>
+internal sealed class NoTlsEndpoint : IDisposable
+{
+    private readonly System.Net.Sockets.TcpListener _listener;
+
+    public string SourceUrl { get; } // https://127.0.0.1:<port>/downloads/ — a source that can never complete a TLS handshake
+
+    public NoTlsEndpoint()
+    {
+        _listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        _listener.Start();
+        SourceUrl = $"https://127.0.0.1:{((IPEndPoint)_listener.LocalEndpoint).Port}/downloads/";
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                System.Net.Sockets.TcpClient client;
+                try { client = await _listener.AcceptTcpClientAsync(); }
+                catch { return; } // disposed mid-wait
+                client.Close();   // drop it before any TLS record flows — the client's handshake dies here
+            }
+        });
+    }
+
+    public void Dispose()
+    {
+        try { _listener.Stop(); } catch { /* already stopped */ }
+        try { _listener.Dispose(); } catch { /* already disposed */ }
+    }
+}
+
 /// <summary>The update check in UpdateService (plan #28, single update source since plan #53): offers land
 /// only from the update source's manifest.json — offer selection via the injected SourceProvider + ManifestFetcher + RidProvider
 /// seams, no fetch without a source, the silence matrix (unreachable / malformed / no-RID-artifact / equal / older →
@@ -276,6 +308,42 @@ public class UpdateServiceOffMeshTests
     }
 
     [Fact]
+    public async Task Tls_Failure_Names_The_Real_Reason_And_Url_Not_The_Generic_Wrapper()
+    {
+        // The 2026-11 macOS report: "download failed: The SSL connection could not be established, see inner exception. — try again…" —
+        // .NET buries the actual cause (the rejected certificate, the TLS alert) in an inner exception, and the card showed only that
+        // dead-end wrapper. A failed handshake must surface the reason it failed, and the URL it failed on.
+        var payload = Payload();
+        using var endpoint = new NoTlsEndpoint();
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
+        try
+        {
+            // The manifest lands through the seam: the subject here is the download's TLS handshake, nothing before it.
+            var svc = new UpdateService(Current)
+            {
+                RidProvider = () => "linux-x64",
+                TempDirectory = tempDir,
+                SourceProvider = () => endpoint.SourceUrl,
+                ManifestFetcher = _ => Task.FromResult<string?>(ManifestJson(Newer, ("linux-x64", "idnet-client-linux-x64", Sha(payload)))),
+            };
+
+            await svc.CheckAsync();
+            Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // an offer stands — only the handshake can fail now
+
+            Assert.Null(await svc.DownloadAsync());
+            Assert.Equal(UpdateService.Status.Error, svc.State);
+            Assert.True(svc.Error is not null && !svc.Error.Contains("see inner exception", StringComparison.OrdinalIgnoreCase),
+                $"the wrapper hid the reason again: {svc.Error}");
+            Assert.True(svc.Error!.Contains(endpoint.SourceUrl, StringComparison.Ordinal), // …and the message names where it failed
+                $"the failing url is missing from: {svc.Error}");
+            Assert.Empty(Directory.GetFiles(tempDir)); // the aborted attempt left no partial artifact behind
+            Assert.NotNull(svc.Update); // the offer survives for a retry, as for every other download failure
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
     public async Task Per_Platform_Source_Offer_Resolves_Per_Client_And_Downloads_The_Owned_Bytes()
     {
         // The plan #132 retention shape over the real /downloads layout: latest v2 (Newer) carries linux-x64 only, v1 (Middle) retains the android APK.
@@ -360,5 +428,61 @@ public class UpdateServiceOffMeshTests
             Assert.Equal(UpdateService.Status.UpdateAvailable, svc.State); // a successful run leaves the offer standing (the new binary takes over)
         }
         finally { Directory.Delete(tempDir, true); }
+    }
+
+    [Fact]
+    public async Task Auto_Update_Failure_Line_Names_The_Root_Reason_Not_The_Wrapper()
+    {
+        // #203: the unattended pipeline's "auto-update failed: …" line follows the same root-cause rule as the manual download failure.
+        var payload = Payload();
+        using var server = SourceServing(payload, Sha(payload));
+
+        var tempDir = Directory.CreateTempSubdirectory("idnet-source-test").FullName;
+        try
+        {
+            var svc = new UpdateService(Current) { RidProvider = () => "linux-x64", TempDirectory = tempDir, SourceProvider = () => server.BaseUrl };
+            svc.AutoUpdateEnabled = () => true;
+            svc.Installer = _ => throw new InvalidOperationException("install step outer wrapper", new Exception("the real install cause")); // an exploding install step stands in for any late unattended failure
+
+            await svc.CheckAsync(); // the landing kicks the unattended run…
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await ControlClient.WaitUntilAsync(() => svc.State == UpdateService.Status.Error, cts.Token); // …and the run settles into Error state
+
+            Assert.Contains("auto-update failed: the real install cause", svc.Error); // the innermost message carries the line…
+            Assert.DoesNotContain("install step outer wrapper", svc.Error);          // …and the outer wrapper stays buried
+        }
+        finally { Directory.Delete(tempDir, true); }
+    }
+}
+
+/// <summary>A TLS-failing source seen by the CHECK (the production fetch, no seam): the silence rule survives — the check
+/// never Errors on an unreachable/broken source, an offer stays exactly as it was — but the debug line names the real
+/// reason, so an operator with debug logging sees the rejected certificate / TLS alert instead of .NET's
+/// "see inner exception" wrapper (issue #203, reported on macOS). [Collection("engine-session")]: this class asserts the
+/// PRESENCE of a debug-level line, so it serializes against classes that flip the process-wide AppLog.MinimumLevel
+/// (the AppLogFileLoggingTests hygiene).</summary>
+[Collection("engine-session")]
+public class UpdateServiceTlsSilenceTests
+{
+    [Fact]
+    public async Task Check_Over_Tls_Broken_Source_Stays_Silent_But_Logs_The_Real_Reason()
+    {
+        using var endpoint = new NoTlsEndpoint();
+        var authority = new Uri(endpoint.SourceUrl).Authority; // this test's ephemeral port — the needle through the shared ring
+        var states = 0;
+
+        var svc = new UpdateService("2026.01.01.000000") { RidProvider = () => "linux-x64", SourceProvider = () => endpoint.SourceUrl }; // no seam: the failing TLS is the point
+        svc.StateChanged += () => Interlocked.Increment(ref states);
+
+        await svc.CheckAsync();
+
+        Assert.Equal(UpdateService.Status.UpToDate, svc.State); // silence rule: a broken source is never Error…
+        Assert.Null(svc.Update);
+        Assert.Equal(0, states);                                // …and never wakes the UI
+
+        var lines = AppLog.Entries().Where(e => e.Level == LogLevel.Debug && e.Message.Contains(authority, StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(lines);                                                                                     // the fetch failure was logged…
+        Assert.Contains(lines, l => l.Message.Contains("manifest.json", StringComparison.Ordinal));                  // …against the manifest url…
+        Assert.All(lines, l => Assert.DoesNotContain("see inner exception", l.Message));                             // …naming the root reason, never the wrapper
     }
 }
