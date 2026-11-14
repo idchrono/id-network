@@ -12,7 +12,7 @@ namespace IdNet.Server.Web;
 
 /// <summary>The server log query area (plan file-logging-incident-analysis task 04, extended by log-search-console phase 2 and the SQLite
 /// cutover of plan sqlite-storage-and-server-dashboard task 05): GET /api/logs exposes <see cref="ServerLog.Store"/>'s persisted rows plus
-/// <see cref="ServerLog"/>'s live ring to the loopback admin UI. Wire shape: every success
+/// <see cref="ServerLog"/>'s live ring to the admin UI. Wire shape: every success
 /// answers `{ entries: [{ tsUtc, level, message }], truncated[, nextCursor] }` — `tsUtc` is the canonical file timestamp form
 /// (`2026-10-19T12:33:05.123Z`, byte-for-byte what a rendered day-file line carries), `level` is the lowercase token (debug|info|warn|error, same
 /// strings as the client's /api/logs), `truncated` says entries beyond the returned window exist (or may) and `nextCursor` appears ONLY on

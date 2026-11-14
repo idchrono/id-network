@@ -20,16 +20,22 @@ const string Usage = """
 
       idnet-server [--tcp PORT] [--udp PORT]
                     [--data DIR] [--networks PATH] [--log-level LEVEL] [--public-ip IP]
-                    [--web [PORT]] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
+                    [--web [PORT]] [--web-host HOST] [--web-token TOKEN] [--web-trust-proxy IP|CIDR] [--web-totp-reset]
                     [--dl] [--dl-dir DIR] [--public-downloads-url URL]
 
         --data DIR             data directory holding networks.json, clients.json + server-key.json (env IDNET_DATA_DIR, default ./data)
        --networks PATH        networks.json at an explicit path (default <data>/networks.json)
-         --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 only — it never binds a public
-                                  or mesh interface, so admin access from outside goes through ssh -L. The admin code is shown MASKED in
+         --web [PORT]           embedded admin UI (default port 8787). Binds 127.0.0.1 by default — admin access from
+                                  outside normally goes through ssh -L; --web-host widens the bind. The admin code is shown MASKED in
                                   every log line (first 4 chars + …) — a generated code is never printed: it is persisted 0600 to <data>/web-token
                                   (an operator code via --web-token / env IDNET_WEB_TOKEN overrides that file and is never written to disk); rotate
                                   it when going public (see the web-admin guide). Clients are added/revoked here.
+        --web-host HOST        admin UI bind address: an IP literal (default 127.0.0.1; env IDNET_WEB_HOST). A LAN
+                                 address or 0.0.0.0 makes the UI reachable from that network — it still speaks plain
+                                 HTTP, so put TLS in front (--web-trust-proxy) and keep 2FA + a strong admin code on.
+                                 The address must exist at startup (a wildcard covers later addresses), so 0.0.0.0 is
+                                 the choice for DHCP / VPN-assigned hosts. The exit node's overlay listener keeps
+                                 serving mesh members either way.
         --web-trust-proxy IP|CIDR  run behind a reverse proxy (e.g. Nginx Proxy Manager)? Trust its X-Forwarded-For / X-Forwarded-Proto ONLY when the
                                   request's TCP peer matches this list (repeatable flag; env IDNET_WEB_TRUST_PROXY takes comma-separated entries).
                                   Login lockout and join-link URLs then key on the REAL client address instead of collapsing into the proxy; headers
@@ -56,7 +62,7 @@ const string Usage = """
                                the flag wins; default debug). stdout (journald) always gets info and above only.
 
         Service installs and manual runs are env-driven too (flags above always win): IDNET_TCP_PORT, IDNET_UDP_PORT
-        (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787),
+        (7443), IDNET_DATA_DIR, IDNET_WEB (0/1), IDNET_WEB_PORT (8787), IDNET_WEB_HOST (127.0.0.1),
          IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1; needs the web ui), IDNET_DL_DIR,
          IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
 
@@ -80,6 +86,7 @@ switch (args[0])
     case "--data":
     case "--networks":
     case "--web":
+    case "--web-host":
     case "--web-trust-proxy":
     case "--web-totp-reset":
     case "--dl":
@@ -122,6 +129,12 @@ int Serve(string[] a)
     {
         webPort = EnvInt("IDNET_WEB_PORT", 8787);
     }
+
+    // --web-host HOST / IDNET_WEB_HOST (default 127.0.0.1): the admin bind address, an IP literal only (a name would need DNS at
+    // startup). Flag > env > loopback; a missing flag value or an unparsable address is a usage error like every other bad option.
+    // 0.0.0.0 is accepted deliberately (reverse proxy / LAN shape) and earns one startup Warn — the UI speaks plain HTTP.
+    var webHost = WebHostArg.Resolve(a, Environment.GetEnvironmentVariable(WebHostArg.EnvVar));
+    if (webHost.Error is not null) { Console.Error.WriteLine(webHost.Error + "\n" + Usage); return 2; }
 
     // Public download endpoint switch (issue #40): /downloads/* is served by the web host (loopback + mesh listener), so --dl / IDNET_DL is
     // on/off only. A port value (--dl 8789, IDNET_DL_PORT) from existing units is accepted and ignored — warned about once the log is up.
@@ -419,6 +432,12 @@ int Serve(string[] a)
             }
         }
 
+        // --web-host / IDNET_WEB_HOST resolved at the top; with the web ui off there is nothing to bind, so say so once.
+        if (webHost.Configured && webPort is null)
+        {
+            ServerLog.Warn($"{webHost.Source}: ignored — the web ui is off (start it with --web [PORT]); there is nothing to bind");
+        }
+
         // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not --web is on — proxy.json alone
         // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded exit node's
         // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
@@ -457,8 +476,9 @@ int Serve(string[] a)
         // IDNET_DL=1 (+ dir). Artifacts live OUTSIDE <data> (backups tar the whole data dir — plan client-auto-update). The
         // --dl/--dl-dir flags and catalog were resolved above with the server wiring, which also builds the announcement provider.
 
-        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address is fixed at
-        // 127.0.0.1 — it must never bind a public or mesh interface; admin access from outside goes through ssh -L.
+        // Web control plane: static UI + REST + SSE over the registry contracts. The bind address defaults to
+        // 127.0.0.1 (safe: admin access from outside normally goes through ssh -L) and only --web-host / IDNET_WEB_HOST
+        // moves it — an explicit operator choice that earns a startup Warn. The exit node's overlay listener is separate.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
         // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
@@ -466,8 +486,8 @@ int Serve(string[] a)
         {
             try
             {
-                // Admin access is loopback-only and deliberately not configurable: the web UI binds 127.0.0.1 (ssh -L
-                // from outside) and must never bind a public or mesh interface.
+                // Admin access is loopback by default and only widened by an explicit --web-host / IDNET_WEB_HOST; the Warn
+                // below spells out that the UI still speaks plain HTTP when the bind leaves loopback.
                 // Weak-code warning (plan admin-public-exposure-hardening task 01): only an OPERATOR-supplied code is judged — the
                 // generated 128-bit hex below can never trip it. One leveled Warn at startup, non-fatal (hard-failing would break
                 // existing units' restarts). The message carries the LENGTH only; the code itself never reaches a log line.
@@ -500,7 +520,8 @@ int Serve(string[] a)
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),
                     // The public update source (plan #38 task 08) behind GET/PUT /api/downloads/source — null with --dl off (→ 503).
-                    DownloadsSource: dlSource));
+                    DownloadsSource: dlSource)
+                { Host = webHost.Address });
                 web.Start();
                 if (dlSource is { } meshRootSource)
                 {
@@ -516,7 +537,15 @@ int Serve(string[] a)
                 }
 
                 ServerLog.Info($"web ui    : {web.BaseUrl}   admin code: {AdminToken.MaskToken(token)}"); // masked form only (plan admin-public-exposure-hardening task 01): these lines land in journald AND <data>/logs, which authed GET /api/logs serves back verbatim — the full code must never be written by the server.
-                ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // the tunnel is the only way in from outside (loopback-only bind); '<host>' is a literal the operator replaces
+                if (WebHostArg.IsLoopback(webHost.Address))
+                {
+                    ServerLog.Info($"            (remote access: ssh -L {wp}:127.0.0.1:{wp} <host>  then open http://127.0.0.1:{wp})"); // '<host>' is a literal the operator replaces — the loopback bind makes the tunnel the outside path
+                }
+                else
+                {
+                    var bindScope = WebHostArg.IsWildcard(webHost.Address) ? "all interfaces" : webHost.Address.ToString();
+                    ServerLog.Warn($"{webHost.Source}: the admin ui is reachable beyond loopback (bound to {bindScope}) over plain HTTP — the admin code and any TOTP code travel unencrypted; put TLS in front (--web-trust-proxy) and keep 2FA + a strong admin code on");
+                }
                 ServerLog.Info("            (add/revoke clients here; 'add device' hands out a one-time join link — scan the QR or open it on the device)");
                 if (tokenFilePath is not null)
                 {
@@ -528,7 +557,7 @@ int Serve(string[] a)
                 // admin surface there too. Waits on EmbeddedExitNode.Startup in background — registration may finish before OR after this point;
                 // a disabled/failed node never binds anything, and a failed bind is logged without touching loopback. An overlay-IP reassignment (a
                 // server restart resets the allocator) rebinds through the node's OverlayIpChanged event below — best-effort: a failed rebind logs and
-                // the loopback UI is unaffected, the previous bind is replaced by WebServer's stop-then-start.
+                // the primary UI is unaffected, the previous bind is replaced by WebServer's stop-then-start.
                 var meshWeb = web;
                 var exit = exitNode!; // assigned above, before this block — the lambda's flow analysis cannot see it
                 exit.OverlayIpChanged += ip =>
@@ -540,7 +569,7 @@ int Serve(string[] a)
                     }
                     catch (Exception ex)
                     {
-                        ServerLog.Error($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — loopback ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
+                        ServerLog.Error($"--web: cannot rebind the mesh listener on {ip}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 };
                 _ = Task.Run(async () =>
@@ -565,7 +594,7 @@ int Serve(string[] a)
                     }
                     catch (Exception ex)
                     {
-                        ServerLog.Error($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — loopback ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
+                        ServerLog.Error($"--web: cannot bind the mesh listener on {overlayIp}:{wp}: {ex.Message} — primary ui unaffected"); // named failure path → Error; was stderr, journald merged text unchanged.
                     }
                 }, cts.Token);
             }
@@ -734,5 +763,70 @@ internal static class TrustProxyArg
         var entries = raw.Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
         return entries.Count > 0 ? entries : null;
     }
+}
+
+/// <summary>Resolution of the admin UI bind address (<c>--web-host</c> / <c>IDNET_WEB_HOST</c>): flag &gt; env &gt;
+/// <c>127.0.0.1</c>. IP literals only — a hostname would need DNS before the web host can bind, and a typo must fail
+/// startup with usage instead of quietly falling back to loopback. The loopback default is the security posture; any
+/// other value (LAN address, <c>0.0.0.0</c>) is an explicit operator choice that earns one startup Warn because the
+/// UI still speaks plain HTTP. Internal so tests pin the resolution rules without a process.</summary>
+internal static class WebHostArg
+{
+    internal const string Flag = "--web-host";
+    internal const string EnvVar = "IDNET_WEB_HOST";
+
+    /// <summary>The resolved bind address plus why it was configured — <see cref="Source"/> is the flag/env token for
+    /// messages, null on the default; <see cref="Error"/> is the usage line for a bad value (startup exits 2).</summary>
+    internal sealed record Resolution(IPAddress Address, bool Configured, string? Source, string? Error);
+
+    internal static Resolution Resolve(string[] a, string? envValue)
+    {
+        string? flagValue = null;
+        var hasFlag = false;
+        for (var i = 0; i < a.Length; i++)
+        {
+            if (a[i] != Flag)
+            {
+                continue;
+            }
+
+            hasFlag = true;
+            flagValue = i + 1 < a.Length ? a[i + 1] : null; // the next token is the value — another flag is not consumed specially; parsing then reports it
+            break;
+        }
+
+        if (hasFlag)
+        {
+            if (flagValue is null)
+            {
+                return new(IPAddress.Loopback, true, Flag, $"error: {Flag} needs a HOST argument");
+            }
+
+            return IPAddress.TryParse(flagValue, out var fromFlag)
+                ? new(fromFlag, true, Flag, null)
+                : new(IPAddress.Loopback, true, Flag, $"error: {Flag} '{flagValue}' is not an IP address");
+        }
+
+        var env = envValue?.Trim();
+        if (!string.IsNullOrEmpty(env))
+        {
+            return IPAddress.TryParse(env, out var fromEnv)
+                ? new(fromEnv, true, EnvVar, null)
+                : new(IPAddress.Loopback, true, EnvVar, $"error: {EnvVar} '{env}' is not an IP address");
+        }
+
+        return new(IPAddress.Loopback, false, null, null);
+    }
+
+    /// <summary>True for <c>127.0.0.0/8</c> and <c>::1</c> — the values the ssh -L banner hint still applies to. The
+    /// explicit 127/8 clause states the whole rule rather than depending on the platform helper's current scope.</summary>
+    internal static bool IsLoopback(IPAddress address) =>
+        IPAddress.IsLoopback(address)
+        || (address.AddressFamily == AddressFamily.InterNetwork && address.GetAddressBytes()[0] == 127);
+
+    /// <summary>True for the any-addresses (<c>0.0.0.0</c> / <c>::</c>): the main listener then covers every local address,
+    /// so the mesh endpoint needs no second Kestrel host. Only ever a configured value — never the default.</summary>
+    internal static bool IsWildcard(IPAddress address) =>
+        address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
 }
 

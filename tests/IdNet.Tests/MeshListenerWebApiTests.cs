@@ -14,8 +14,10 @@ namespace IdNet.Tests;
 
 /// <summary>The mesh listener (plan server-mesh-web-ui task 03): the admin surface additionally on an explicit overlay-style
 /// address, byte-identical routes and token parity with loopback. Extra loopback aliases (127.0.0.x — all local) stand in for a real
-/// tun IP; no wildcard bind anywhere, so this runs unprivileged like every other web test — except on macOS, where binding
-/// needs each exact address as an explicit lo0 alias (<see cref="LoopAliasAvailable"/>).</summary>
+/// tun IP, which runs unprivileged like every other web test — except on macOS, where binding needs each exact address as an
+/// explicit lo0 alias (<see cref="LoopAliasAvailable"/>). The primary host's own bind is covered here too (the
+/// <c>--web-host</c> opt-in): an explicit address serves directly, and a wildcard primary bind COVERS the mesh endpoint so no
+/// second socket is opened — the one place this suite binds 0.0.0.0 deliberately.</summary>
 public class MeshListenerWebApiTests
 {
     private const string Token = "mesh-test-token";
@@ -276,15 +278,109 @@ public class MeshListenerWebApiTests
         web.StopMeshListener();
     }
 
+    // ---- the primary bind address (--web-host opt-in) -----------------------------------------------------
+
+    /// <summary>An explicit primary host (what <c>--web-host</c> produces) serves the full admin surface there — the
+    /// SSH-tunnel-shaped loopback assumption is no longer the only bind, and the token gate is unchanged.</summary>
+    [Fact]
+    public async Task An_Explicit_Primary_Host_Serves_The_Admin_Surface()
+    {
+        if (!LoopAliasAvailable("127.0.0.6"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        await using var web = Serve(host: IPAddress.Parse("127.0.0.6"));
+        Assert.StartsWith("http://127.0.0.6:", web.BaseUrl, StringComparison.Ordinal);
+
+        using var http = Client(web.BaseUrl);
+        Assert.Contains("mesh control", await http.GetStringAsync("/")); // real SPA bytes on the configured address
+        Assert.Equal(HttpStatusCode.Unauthorized, (await http.GetAsync("/api/clients")).StatusCode); // token gate unchanged
+    }
+
+    /// <summary>A wildcard primary bind already answers every local address, so the mesh endpoint must be RECORDED, not
+    /// bound a second time (two sockets on one endpoint would fight for the port). MeshUrl / /api/server/mesh keep their
+    /// shape, a member can reach the overlay-style address, and stopping only forgets the record — the primary listener
+    /// keeps serving.</summary>
+    [Fact]
+    public async Task A_Wildcard_Primary_Bind_Covers_The_Mesh_Endpoint_Without_A_Second_Listener()
+    {
+        if (!LoopAliasAvailable("127.0.0.2"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        await using var web = Serve(host: IPAddress.Any);
+        var port = new Uri(web.BaseUrl).Port;
+
+        web.StartMeshListener(IPAddress.Parse("127.0.0.2"), port); // would throw/bind-fail if a second socket were attempted
+        Assert.Equal($"http://127.0.0.2:{port}", web.MeshUrl);
+        Assert.Equal(port, web.MeshPortSnapshot);
+        using (var mesh = Client(web.MeshUrl!))
+        {
+            Assert.Contains("mesh control", await mesh.GetStringAsync("/")); // the wildcard really covers the address
+        }
+
+        web.StopMeshListener();
+        Assert.Null(web.MeshUrl);
+        Assert.Null(web.MeshPortSnapshot);
+        using var still = Client($"http://127.0.0.1:{port}");
+        Assert.Contains("mesh control", await still.GetStringAsync("/")); // the primary bind was never touched
+    }
+
+    /// <summary>The same explicit address on the primary port is coverage too: no second Kestrel may race the primary bind
+    /// for its own endpoint. The recorded URL is the primary one, and it serves.</summary>
+    [Fact]
+    public async Task The_Same_Explicit_Primary_Host_Is_Covered()
+    {
+        if (!LoopAliasAvailable("127.0.0.6"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        await using var web = Serve(host: IPAddress.Parse("127.0.0.6"));
+        var port = new Uri(web.BaseUrl).Port;
+
+        web.StartMeshListener(IPAddress.Parse("127.0.0.6"), port);
+        Assert.Equal($"http://127.0.0.6:{port}", web.MeshUrl);
+        Assert.Equal(port, web.MeshPortSnapshot);
+        using var http = Client(web.MeshUrl!);
+        Assert.Contains("mesh control", await http.GetStringAsync("/"));
+    }
+
+    /// <summary>Coverage is per endpoint: a different explicit address still gets its own second host, so the mesh
+    /// listener feature is intact for the non-wildcard bind (the default loopback shape).</summary>
+    [Fact]
+    public async Task A_Different_Mesh_Address_Still_Binds_A_Second_Listener()
+    {
+        if (!LoopAliasAvailable("127.0.0.6") || !LoopAliasAvailable("127.0.0.2"))
+        {
+            return; // macOS host without lo0 aliases — see LoopAliasAvailable
+        }
+
+        await using var web = Serve(host: IPAddress.Parse("127.0.0.6"));
+        var port = new Uri(web.BaseUrl).Port;
+
+        web.StartMeshListener(IPAddress.Parse("127.0.0.2"), port);
+        Assert.Equal($"http://127.0.0.2:{port}", web.MeshUrl);
+        using (var mesh = Client(web.MeshUrl!))
+        {
+            Assert.Contains("mesh control", await mesh.GetStringAsync("/"));
+        }
+
+        using var primary = Client(web.BaseUrl);
+        Assert.Contains("mesh control", await primary.GetStringAsync("/"));
+    }
+
     // ---- helpers ------------------------------------------------------------------------------------------
 
     /// <summary>A WebServer on an ephemeral loopback port with the test token, already started; <paramref name="exit"/>
     /// wires the /api/server/mesh holder.</summary>
-    private static WebServer Serve(ExitNodeState? exit = null)
+    private static WebServer Serve(ExitNodeState? exit = null, IPAddress? host = null)
     {
         var registry = new InMemoryNetworkRegistry(); // same stand-in as WebApiTests — one default network is enough for the parity reads
-        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Exit: exit));
-        web.Start(); // loopback listener up — the mesh host is what these tests add on top
+        var web = new WebServer(new WebOptions(0, Token, registry, new StubClientAdmin(), Exit: exit) { Host = host ?? IPAddress.Loopback });
+        web.Start(); // the primary listener is up — the mesh host (or its recorded coverage) is what these tests add on top
         return web;
     }
 

@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-14T21:20:12+05:00 }
 sources:
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
@@ -45,6 +45,9 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
 ---
 
 # Deploy and run
@@ -143,8 +146,10 @@ host is optional ([External exit gateway & full tunnel via services](#external-e
 - The **server address** stamped into new configs (their `server` field) is auto-detected (IP-echo, then the observed
   client UDP source); pin it with `IDNET_PUBLIC_IP` (env) / `--public-ip` (flag) when auto-detection cannot work
   (CGNAT, no egress).
-- The web UI **binds the host's loopback** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
-  (deliberately never public; the bind address is not configurable) — and since plan
+- The web UI **binds the host's loopback by default** (127.0.0.1:8787) — reach it with `ssh -L 8787:127.0.0.1:8787 vps`
+  (deliberately never public by default). A deploy can opt into another address with `--web-host HOST` (forwarded
+  to the installer; `0.0.0.0` or a LAN IP) — plain HTTP, so front it with TLS and keep 2FA on, and remember a
+  default-deny `--firewall` still keeps the port closed unless you allow it. Since plan
   [#83](https://github.com/idchrono/id-network/issues/83) the startup banner itself spells the recipe under the
   `web ui` line: `(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)`, with
   `<host>` a literal the operator replaces. The pinned admin token is the only guard; pass
@@ -544,6 +549,8 @@ exists. It turns the host firewall into **default-deny incoming** with exactly t
 ```bash
 ./scripts/deploy-server.sh root@<host> --firewall                                 # no reverse proxy
 ./scripts/deploy-server.sh root@<host> --firewall --trust-proxy 172.31.99.0/24   # + dockerized NPM → admin web port
+./scripts/deploy-server.sh root@<host> --firewall --web-host 192.168.1.10 \
+    --web-allow 192.168.1.0/24                                                   # LAN admin bind + the matching allow
 ```
 
 ufw (preferred when installed) — the rules in the order they are applied:
@@ -553,7 +560,7 @@ ufw (preferred when installed) — the rules in the order they are applied:
 | 1 | `ufw allow <ssh-port>/tcp` | **first**, so the session running the script is never cut off. Port = the server port of the current ssh connection (`$SSH_CONNECTION`, expanded on the target before sudo, so ssh-config aliases and `--port` work), else `22`. A plain allow, **not** `ufw limit`: a deploy opens dozens of short un-multiplexed ssh sessions and `ufw limit` drops a source after 6 connections in 30 s — it would lock out your own deploy. Brute force is handled by key-only auth + fail2ban (above) |
 | 2 | `ufw allow <tcp>/tcp` · `ufw allow <udp>/udp` | idnet control / data ports (`--tcp` / `--udp`, default `7443`) |
 | 3 | `ufw allow in on idnetE0` | everything from mesh peers: admin web + `/downloads/` on the overlay IP, SOCKS5 1080, HTTP proxy 3128, ping. One rule per `idnetE*` interface present; when none exists yet, `idnetE0` with a note |
-| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) |
+| 4 | `ufw allow proto tcp from <cidr> to any port <web-port>` | one per `--trust-proxy` value — a reverse proxy whose traffic reaches the loopback admin port (and with it the public `/downloads/`), e.g. [NPM in Docker](web-admin-public-exposure.md#nginx-proxy-manager-in-docker-bridge-network) — and one per `--web-allow` value, the firewall-only allow for a LAN `--web-host` bind (it grants no forwarded-header trust) |
 | 5 | `ufw default deny incoming` · `ufw default allow outgoing` | the policy; the routed (FORWARD) policy is left untouched — FORWARD is already `DROP` with idnet's/Docker's own jumps |
 | 6 | `ufw --force enable` | **last**, when every allow is in place |
 
@@ -562,7 +569,7 @@ accepted and ignored with a note. A rule for the removed downloads port left on 
 script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
 
 - **firewalld** (when ufw is absent): the same set as permanent rules — one `--add-port` call for ssh + idnet
-  ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` (`ipv4`/`ipv6` by the value),
+  ports, the TUN(s) into the `trusted` zone, a rich rule per `--trust-proxy` / `--web-allow` (`ipv4`/`ipv6` by the value),
   then `--reload`; the public zone is already default-deny. **Neither**: the script prints what to open and exits 0.
 - **Idempotent**: re-running `--firewall` (every redeploy) adds no duplicate rules — ufw/firewalld skip existing ones.
   A rule you added by hand stays.
@@ -625,15 +632,15 @@ The consumer role has a one-SSH deploy script, [`scripts/deploy-client-node.sh`]
 (build here → rsync → `install-service-linux.sh` on the target, no .NET needed there): it
 installs a **consumer full-tunnel node** — all of its traffic routes through the mesh's exit-nodes, with runtime
 exit-node selection available in its web UI (`GET /api/gateways`, `POST /api/gateway/select`). It takes `<user@host>`
-and supports `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]` and — since plan
+and supports `--firewall`, `--web-port/--web-host/--web-token`, `-n/--dry-run`, `--remove [--purge-data]` and — since plan
 [#181](https://github.com/idchrono/id-network/issues/181) — `--exit-node`: with the flag the script deploys an **exit-role
 host** (the remote unit runs `idnet-client-linux --exit-node` — the process-wide role: advertised to every member, NAT
 install at connect, honest Web UI), and its epilogue names the role ("exit node") plus the matching doctor hint; without
 it the installed node is exactly the consumer full-tunnel member it always was. `--config FILE` (the server-web-UI device config) is optional: when supplied it travels over ssh stdin and lands at
-`/etc/idnet/client.json`; without it the client installs unenrolled — enroll later through its own web UI (open it via
-the `ssh -L` tunnel the summary prints) by pasting the config JSON or a one-time join link minted by the server's web
-UI. The role can still be set by hand on the target with `install-service-linux.sh desktop --exit-node` (the code block
-above).
+`/etc/idnet/client.json`; without it the client installs unenrolled — enroll later through its own web UI (the summary
+prints the URL: the `ssh -L` tunnel by default, or the bound address when `--web-host` widened it) by pasting the
+config JSON or a one-time join link minted by the server's web UI. The role can still be set by hand on the target with
+`install-service-linux.sh desktop --exit-node` (the code block above).
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext
