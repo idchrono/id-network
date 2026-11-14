@@ -5,8 +5,8 @@ import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true }; // an exit-node device — both cards render
-const ROUTING = { localSubnets: ["192.168.1.0/24", "10.0.0.0/8"], advertisedSubnets: ["192.168.50.0/24"] };
+const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true };
+const ROUTING = { localSubnets: ["192.168.1.0/24", "10.0.0.0/8"] };
 
 afterEach(() => {
   cleanup();

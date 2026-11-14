@@ -28,10 +28,6 @@ public sealed record ConnectParams(
     string NodeKeyHex, string NetworkId, string? DeviceName,
     bool ExitNode = false,
     IReadOnlyList<string>? LocalSubnets = null,
-    // Plan exit-node-lan-access: the LAN CIDRs this device can reach on its physical interfaces — advertised in Register only while
-    // the exit role is active (the node gates it), so peers route per-subnet to us. Captured at connect like LocalSubnets; a settings
-    // change takes effect on the next (re)connect/re-registration (v1).
-    IReadOnlyList<string>? AdvertisedLanSubnets = null,
     string? PreferredExitNodeId = null,
     // Client DNS egress (plan dns-two-mode-unification, widened by dns-doh-failover-cache): the machine's routing-settings
     // mode and the ORDERED DoH provider list (preset names or URLs; null = never-configured, reads the default chain
@@ -79,7 +75,6 @@ public sealed class Engine
         public required ConnectParams Params;
         public required IPAddress ServerIp; // the resolved control endpoint — the platform carves it back out of a full tunnel
         public DnsServer? Dns;    // local resolver on loopback <see cref="LocalDnsPort"/>, stopped before the node
-        public Action? SubnetRoutesHandler; // plan exit-node-lan-access: the exact AdvertisedSubnetRoutesChanged delegate — unsubscribed on teardown
         public Action<UpdateAnnouncement?>? UpdateHandler; // plan client-auto-update: the exact UpdateChanged delegate — unsubscribed on teardown
         public required DateTime StartedUtc;
         public IPAddress? ConfiguredIp;
@@ -140,14 +135,11 @@ public sealed class Engine
         public PortForwarder? Forwards;
 
         /// <summary>The exact <see cref="PortForwardStore.Changed"/> delegate this session subscribed (plan
-        /// port-forwarding) — unsubscribed by the same reference on teardown, like SubnetRoutesHandler/UpdateHandler.</summary>
+        /// port-forwarding) — unsubscribed by the same reference on teardown, like UpdateHandler.</summary>
         public Action? ForwardsChangedHandler;
 
-        /// <summary>What the platform needs to install or remove this session's routing — with a live reader of the directory's
-        /// advertised LANs (plan traffic-rules-app-groups: Linux app mode follows them in either base).</summary>
-        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets, AdvertisedSubnets: AdvertisedSubnets);
-
-        private IReadOnlyList<string> AdvertisedSubnets() => [.. Node.AdvertisedSubnetRoutes.Select(r => r.Cidr)];
+        /// <summary>What the platform needs to install or remove this session's routing.</summary>
+        public TunnelRouting Routing => new(Tun.Name, ServerIp, ConfiguredIp, Params.LocalSubnets);
     }
 
     /// <summary>What the session's loopback resolver is built as: zone-only (foreign names REFUSED) or DoH
@@ -908,8 +900,7 @@ public sealed class Engine
             var node = new MeshNode(kp, p.ServerPub, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
-                LanSubnets: p.AdvertisedLanSubnets, // plan exit-node-lan-access: advertised in Register only while AdvertiseGateway is on (the node gates it)
-                                                    // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
+                                              // An exit-node must NOT route its own host through the mesh: packets it forwards for other members are written into this TUN and have to leave via the physical NIC (main table + NAT). Full-tunnel policy routing would capture them and loop them back into this node's own PickExitPeer.
                 FullTunnel: !p.ExitNode, // every desktop connection is full tunnel — except exit-nodes, which forward instead of routing themselves.
                 Diag: m => AppLog.Debug(m),
                 NetworkId: p.NetworkId, Name: p.DeviceName,
@@ -935,12 +926,10 @@ public sealed class Engine
                 }));
             // One handler instance, kept on the session: events must be unsubscribed with the
             // SAME delegate (a fresh lambda would never match), and the teardown path only sees the session.
-            Action subnetRoutesHandler = () => OnAdvertisedSubnetsChanged(node); // plan exit-node-lan-access: the directory's advertised LANs moved — re-apply local-exit rules off the control thread
             Action<UpdateAnnouncement?> updateHandler = a => ForwardUpdateAnnouncement(node, a); // plan client-auto-update: registration seed of the artifact announcement (null when the server publishes none)
             node.PeerPresenceChanged += ForwardPresence;
             node.LinkLost += ForwardLinkLost;
             node.LinkRestored += ForwardLinkRestored;
-            node.AdvertisedSubnetRoutesChanged += subnetRoutesHandler;
             node.UpdateChanged += updateHandler;
 
             Session? session = null;
@@ -951,12 +940,11 @@ public sealed class Engine
                     node.PeerPresenceChanged -= ForwardPresence; // lost a race: tear down below
                     node.LinkLost -= ForwardLinkLost;
                     node.LinkRestored -= ForwardLinkRestored;
-                    node.AdvertisedSubnetRoutesChanged -= subnetRoutesHandler;
                     node.UpdateChanged -= updateHandler; // plan client-auto-update: same exact-delegate rule as the other handlers
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
                 }
             }
@@ -1066,41 +1054,6 @@ public sealed class Engine
     {
         AppLog.Info($"control link restored after {d.Downtime.TotalSeconds:0.#}s down");
         LinkRestored?.Invoke(d);
-    }
-
-    /// <summary>Advertised LAN subnets changed in the directory (plan exit-node-lan-access) — a gateway joined/left/was demoted or its list moved: re-apply the local-exit router on a worker thread so into-tunnel subnet rules track it, and (plan traffic-rules-app-groups) tell the platform of a rule-applying session, whose own subnet-following rules (Linux app mode) live in either base. No-op when this session has neither.</summary>
-    private void OnAdvertisedSubnetsChanged(MeshNode node)
-    {
-        Session? s;
-        lock (_gate)
-        {
-            s = _session;
-        }
-
-        if (s is null || !ReferenceEquals(s.Node, node))
-        {
-            return; // the node no longer owns a session — same guard as the DNS policy handler
-        }
-
-        var le = s.LocalExit;
-        var platformFollows = s.Params.RulesApply;
-        if (le is null && !platformFollows)
-        {
-            return;
-        }
-
-        _ = Task.Run(() =>
-        {
-            if (platformFollows)
-            {
-                try { _platform.AdvertisedSubnetsChanged(); } catch (Exception e) { AppLog.Warn($"app groups: could not follow an advertised-subnet change: {e.Message} — the next change retries"); } // best effort by contract — belt and braces
-            }
-
-            if (le is not null)
-            {
-                try { le.Apply(); FireStateChanged(); /* plan local-exit-node: LAN destinations may now follow a different gateway — push a fresh frame once applied */ } catch (Exception e) { AppLog.Warn($"local-exit: could not re-apply after an advertised-subnet change: {e.Message} — the next observation retry will pick it up"); }
-            }
-        });
     }
 
     /// <summary>The registration's artifact announcement changed on this node (plan client-auto-update): forward it to the host app. No-op when the node no longer owns a session.</summary>
@@ -1703,7 +1656,6 @@ public sealed class Engine
                     {
                         s.LocalExit = new LocalExitRouter(_platform, () => ExitRouting, s.Domains!, () => s.Node.PreferredGatewayNodeId, m => AppLog.Debug($"local-exit: {m}"), LocalExitStatePath ?? ConfigPaths.File("local-exit-routes.json"), s.AppMode ? localTarget : wantLocalBase,
                             excluded: ip => s.ProviderRoutes?.Owns(ip) == true, // plan client-dns-modes: pinned provider IPs belong to the provider routes — never both owners on one route
-                            advertisedSubnetsProvider: () => s.Node.AdvertisedSubnetRoutes.Select(r => r.Cidr).ToList(), // plan exit-node-lan-access: the directory's LANs, read live at every apply (the node's event re-applies when they move)
                             missingDefault: null, // plan full-tunnel-app-domain-rules: a missing default is auto (TUN-default) — the same reading wantLocalBase used above
                             noCarveOuts: s.AppMode); // plan macos-app-groups: app mode tracks the effective default only — the node decides per flow
                     }
@@ -2092,11 +2044,6 @@ public sealed class Engine
             {
                 s.Node.LinkLost -= ForwardLinkLost;
                 s.Node.LinkRestored -= ForwardLinkRestored;
-                if (s.SubnetRoutesHandler is { } sh)
-                {
-                    s.Node.AdvertisedSubnetRoutesChanged -= sh; // plan exit-node-lan-access: same exact-delegate rule as the other handlers
-                }
-
                 if (s.UpdateHandler is { } uh)
                 {
                     s.Node.UpdateChanged -= uh; // plan client-auto-update: same exact-delegate rule as the DNS policy handler

@@ -312,10 +312,8 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) { }
         public void AddTunnelRoute(IPAddress d) { }
-        public void AddTunnelSubnet(string cidr) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
@@ -340,10 +338,8 @@ public class ManageCliTests : IAsyncLifetime, IDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(IPAddress d) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() => throw new PlatformNotSupportedException();
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }

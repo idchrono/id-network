@@ -147,7 +147,6 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         /// <c><name>.<networkId>.idnet</c> resolves.</summary>
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
-        public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways
         public List<string>? LanAddresses;      // plan lan-direct #178: this member's declared LAN endpoints ("ip:port" of its UDP data socket), sanitized at registration (LanEndpoints.Sanitize) — null when none or an old client never sent them
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
@@ -658,8 +657,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             wasGateway = member.IsGateway;                                              // gateway advertisement may change
             member.IsGateway = reg.Gateway;
             _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
-            member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
-            member.LanAddresses = LanEndpoints.Sanitize(reg.LanAddresses);              // plan lan-direct #178: self-declared LAN endpoints, sanitized like LAN advertisements (RFC1918 only, cap 8) but with NO gateway gate — every member may declare; absent = pre-lan-direct client
+            member.LanAddresses = LanEndpoints.Sanitize(reg.LanAddresses);              // plan lan-direct #178: self-declared LAN endpoints, sanitized (RFC1918 only, cap 8) but with NO gateway gate — every member may declare; absent = pre-lan-direct client
             member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
@@ -1188,33 +1186,9 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         OverlayIp = m.OverlayIp,
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
-        LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty
         LanAddresses = m.LanAddresses is { Count: > 0 } a ? [.. a] : null,               // plan lan-direct #178: the sanitized LAN endpoint claims ride the directory; omitted when none — presence is the direct-capability marker
         ClientVersion = m.ClientVersion,
     };
-
-    /// <summary>Plan exit-node-lan-access: sanitize a LAN advertisement before it is stored and broadcast — accepted only while the
-    /// gateway role is active (same authority rule as <c>IsGateway</c>: a non-gateway never advertises, even with a list), and each
-    /// entry must be an acceptable IPv4 CIDR per <see cref="LanCidr"/>. Malformed entries are DROPPED rather than rejecting the whole
-    /// registration (a typo in one subnet must not take the exit service down); duplicates collapse to their canonical form.</summary>
-    private static List<string>? SanitizeLanSubnets(Register reg)
-    {
-        if (!reg.Gateway || reg.LanSubnets is not { Count: > 0 } list)
-        {
-            return null;
-        }
-
-        var clean = new List<string>(list.Count);
-        foreach (var raw in list)
-        {
-            if (LanCidr.TryParse(raw, out var parsed) && LanCidr.ValidatePolicy(parsed) is null && !clean.Contains(parsed.Cidr))
-            {
-                clean.Add(parsed.Cidr); // canonical: host bits masked off — "192.168.50.7/24" and ".0/24" are one subnet
-            }
-        }
-
-        return clean.Count > 0 ? clean : null;
-    }
 
     private static string RefusedAddr(TcpClient c) => c.Client.RemoteEndPoint is IPEndPoint ep ? $"{ep.Address}:{ep.Port}" : "unknown";
 

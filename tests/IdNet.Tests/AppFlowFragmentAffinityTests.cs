@@ -183,7 +183,7 @@ public sealed class AppFlowFragmentAffinityTests
 
         Assert.True(IpV4.TryFragment(parts[0], out var first, out var isFirst));
         Assert.True(isFirst);
-        Assert.Equal(new FragmentKey(LanCidr.ToUInt32(src), LanCidr.ToUInt32(dst), 17, 0xBEEF), first);
+        Assert.Equal(new FragmentKey(Ipv4Cidr.ToUInt32(src), Ipv4Cidr.ToUInt32(dst), 17, 0xBEEF), first);
         Assert.True(IpV4.TryFlow(parts[0], out var flow)); // the first fragment still carries its ports
         Assert.Equal(AppPort, flow.SrcPort);
 

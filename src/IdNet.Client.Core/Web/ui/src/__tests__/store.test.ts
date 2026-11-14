@@ -152,7 +152,6 @@ describe("app rules editor (flat assignments, plan static-exit-node-groups)", ()
 describe("routing-settings + discard (the working set and the snapshot)", () => {
   const settings = {
     localSubnets: [],
-    advertisedSubnets: [],
     observeDns: false,
     dnsMode: "system",
     dnsProviders: ["cloudflare"],
@@ -207,7 +206,7 @@ describe("traffic rules switches (plan traffic-rules-switches + static-exit-node
     reducer(store(), {
       type: "routing-settings",
       settings: {
-        localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], transport: "udp" as const,
+        localSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], transport: "udp" as const,
         exitDefault: "", exitRules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true,
       },
     });
@@ -241,7 +240,7 @@ describe("traffic rules switches (plan traffic-rules-switches + static-exit-node
   });
 
   it("an off-listed gateway stays editable: its rules and apps are kept, the off-list only drives the view", () => {
-    let s = reducer(fetched(), { type: "routing-settings", settings: { localSubnets: [], advertisedSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], transport: "udp" as const, exitDefault: "", exitRules: [rule("a", "gwA", "1", "r1")], apps: [asg("firefox", "gwA", "x1")], domainOff: ["gwA"], appOff: [], appRulesEnabled: true, domainRulesEnabled: true } });
+    let s = reducer(fetched(), { type: "routing-settings", settings: { localSubnets: [], observeDns: false, dnsMode: "system", dnsProviders: ["cloudflare"], transport: "udp" as const, exitDefault: "", exitRules: [rule("a", "gwA", "1", "r1")], apps: [asg("firefox", "gwA", "x1")], domainOff: ["gwA"], appOff: [], appRulesEnabled: true, domainRulesEnabled: true } });
     s = reducer(s, { type: "add-rule", gateway: "gwA", pattern: "b" });
     s = reducer(s, { type: "add-app", gateway: "gwA", app: "mpv" });
     expect(s.exitRules.map((r) => r.pattern)).toEqual(["a", "b"]); // the off section still takes edits
@@ -409,10 +408,10 @@ describe("update-changed (plan update-push-on-publish)", () => {
 describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
   it("flags one card's draft without touching the others; clearing it is per key", () => {
     const on = reducer(store(), { type: "draft-dirty", key: "localSubnets", dirty: true });
-    expect(on.draftDirty).toEqual({ localSubnets: true, advertisedLans: false, dns: false });
+    expect(on.draftDirty).toEqual({ localSubnets: true, dns: false });
     const dns = reducer(on, { type: "draft-dirty", key: "dns", dirty: true });
-    expect(dns.draftDirty).toEqual({ localSubnets: true, advertisedLans: false, dns: true }); // the keys are independent — each card owns one
-    expect(reducer(dns, { type: "draft-dirty", key: "localSubnets", dirty: false }).draftDirty).toEqual({ localSubnets: false, advertisedLans: false, dns: true });
+    expect(dns.draftDirty).toEqual({ localSubnets: true, dns: true }); // the keys are independent — each card owns one
+    expect(reducer(dns, { type: "draft-dirty", key: "localSubnets", dirty: false }).draftDirty).toEqual({ localSubnets: false, dns: true });
   });
 
   it("the identical answer is silent — the reducer returns the SAME state, no listeners wake on every keystroke", () => {
@@ -427,7 +426,7 @@ describe("draft-dirty registry (plan #74 — the honest unsaved guard)", () => {
     const dirtyTraffic = store({ exitRules: [rule("a.com", "gw1")] }); // no snapshot → differs from the empty saved one
     expect(isTrafficDirty(dirtyTraffic)).toBe(true);
     expect(isAnyRoutingDraftDirty(dirtyTraffic)).toBe(true);
-    for (const key of ["localSubnets", "advertisedLans", "dns"] as const) {
+    for (const key of ["localSubnets", "dns"] as const) {
       expect(isAnyRoutingDraftDirty(reducer(store(), { type: "draft-dirty", key, dirty: true }))).toBe(true); // traffic rules clean, only this card's draft dirty
       expect(isTrafficDirty(reducer(store(), { type: "draft-dirty", key, dirty: true }))).toBe(false); // …and the traffic predicate alone stays blind to it
     }

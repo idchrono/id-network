@@ -282,11 +282,8 @@ public sealed class InternetFilterAndroidTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) { } // per-IP routes for the DNS pins exist on Android too (VpnService routes baked per Establish)
         public void AddTunnelRoute(IPAddress d) { }
-        public void AddTunnelSubnet(string cidr) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
-        public void AdvertisedSubnetsChanged() { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }
@@ -309,10 +306,8 @@ public sealed class InternetFilterAndroidTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) => throw new NotSupportedException();
         public void AddTunnelRoute(IPAddress d) => throw new NotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }

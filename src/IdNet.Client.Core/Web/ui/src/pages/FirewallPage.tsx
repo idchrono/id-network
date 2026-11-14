@@ -1,5 +1,5 @@
-// The Firewall page (old #page-firewall): the peer table with its per-peer block toggle + copy helpers, the
-// overlapping-advertised-LAN warning (plan exit-node-lan-access) and the access-rule table with its add modal. The peer
+// The Firewall page (old #page-firewall): the peer table with its per-peer block toggle + copy helpers and
+// the access-rule table with its add modal. The peer
 // list has a search box, all/online/blocked chips and an "online first" sort — client-only choices kept in localStorage.
 import { useState } from "react";
 import { PageHeader, Split, Stack } from "@idnet/ui";
@@ -16,7 +16,6 @@ import {
   filterPeers,
   fmtForwardTarget,
   fmtPorts,
-  lanCollisionWarning,
   parsePeerView,
   parsePortSpecs,
   peerDefaultAction,
@@ -43,7 +42,6 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
 
   const peers = s.peers || [];
   const shownPeers = sortPeers(filterPeers(peers, s.accessRules, view), view.onlineFirst);
-  const warn = lanCollisionWarning(peers); // two gateways claiming overlapping prefixes — surface the collision instead of letting it silently pick one
 
   const peerNameFor = (nodeId: string): string | null => {
     const p = peers.find((x) => x.nodeId === nodeId);
@@ -134,11 +132,6 @@ export default function FirewallPage({ hidden }: { hidden: boolean }) {
         {peers.length > 0 && shownPeers.length === 0 && (
           <p id="peers-none-shown" className="dim">
             no devices match the search / filter.
-          </p>
-        )}
-        {warn && (
-          <p id="peers-lan-warn" className="warn-text">
-            {warn}
           </p>
         )}
         </Section>
@@ -278,7 +271,6 @@ function PeerRow({
             v{p.version}
           </span>
         ) : null}
-        {(p.lanSubnets || []).length ? <span className="dim mono" title="LAN subnets this exit node advertises reaching — peers route them here (longest prefix wins)"> · LAN {(p.lanSubnets || []).join(", ")}</span> : null}
       </Td>
       <Td label="overlay ip" className="mono">{p.overlayIp || "—"}</Td>
       <Td label="status">

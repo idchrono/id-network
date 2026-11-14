@@ -80,8 +80,8 @@ public class MacPlatformTests
 
     private const byte Tcp = 6;
     private const byte Icmp = 1;
-    private static readonly uint Overlay = LanCidr.ToUInt32(IPAddress.Parse("100.64.0.7"));
-    private static readonly uint Remote = LanCidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
+    private static readonly uint Overlay = Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.7"));
+    private static readonly uint Remote = Ipv4Cidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
 
     [Fact]
     public void App_Group_Capabilities_Are_Node_Pinning_And_Paths_But_Not_This_Device_Yet()

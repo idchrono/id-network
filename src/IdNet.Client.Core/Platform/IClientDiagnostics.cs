@@ -52,7 +52,7 @@ public interface IClientDiagnostics
     /// <summary>Is the policy routing around that device intact — judged against what the session's EFFECTIVE route mode
     /// (plan full-tunnel-app-domain-rules) should have installed: on Linux Full wants the fwmark prio-99→main escape on either
     /// base — the prio-100 catch-all (TUN base) or per-domain rules (LOCAL base, "this device" target), the selected-app rule at
-    /// prio 97 and the advertised-subnet rules are reported, not required. macOS checks the server escape
+    /// prio 97 is reported, not required. macOS checks the server escape
     /// route leaving via the physical gateway (not back through utun); Windows the DNS-override state file being readable and
     /// pointing at a recognized resolver marker.
     /// <paramref name="active"/> is the live session's routing when the caller knows it (its ServerIp anchors the escape-route

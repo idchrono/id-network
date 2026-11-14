@@ -8,13 +8,9 @@ namespace IdNet.Client.Platform;
 /// resolved server address (carved back out of a full tunnel so idnet's own traffic never loops) and the overlay
 /// address the mesh handed out, plus the LAN CIDRs that must stay on the physical interface.</summary>
 /// <remarks><paramref name="ServerIp"/> and <paramref name="OverlayIp"/> are null only on the teardown path taken
-/// before a session ever registered — a platform that needs them must degrade to a best-effort flush.
-/// <paramref name="AdvertisedSubnets"/> (plan traffic-rules-app-groups) reads the LAN subnets the directory's gateways currently
-/// advertise, live — for routing that must follow them in EITHER base (Linux app mode: the "this device" apps' advertised-LAN rules),
-/// re-read on every <see cref="IClientPlatform.AdvertisedSubnetsChanged"/>; null = none known (teardown paths, tests).</remarks>
+/// before a session ever registered — a platform that needs them must degrade to a best-effort flush.</remarks>
 public sealed record TunnelRouting(
-    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets,
-    Func<IReadOnlyList<string>>? AdvertisedSubnets = null);
+    string Interface, IPAddress? ServerIp, IPAddress? OverlayIp, IReadOnlyList<string>? LocalSubnets);
 
 /// <summary>One DNS server the host operating system currently uses (plan system-dns #167): <paramref name="Address"/>
 /// is a bare dotted-IPv4 text (the text form of a plain forwarder entry — dialed at :53, no port suffix), <paramref
@@ -158,19 +154,9 @@ public interface IClientPlatform
     /// <summary>Add a per-destination route so traffic to this IP enters the tunnel — LOCAL-default mode, for domains whose rule names a real node. Idempotent; throws on failure.</summary>
     void AddTunnelRoute(IPAddress destination);
 
-    /// <summary>Add a route so traffic destined for an ADVERTISED LAN subnet (a CIDR some gateway says it can reach) enters the tunnel — LOCAL-default mode only, plan exit-node-lan-access. Idempotent; throws on failure.</summary>
-    void AddTunnelSubnet(string cidr);
-
     /// <summary>Remove one of each (best effort, never throws) — session teardown and crash recovery go through these too.</summary>
     void RemoveDirectRoute(IPAddress destination);
     void RemoveTunnelRoute(IPAddress destination);
-    void RemoveTunnelSubnet(string cidr);
-
-    /// <summary>The directory's advertised LAN subnets moved (plan traffic-rules-app-groups): re-read
-    /// <see cref="TunnelRouting.AdvertisedSubnets"/> of the current session and converge whatever follows them in EITHER base (Linux
-    /// app mode keeps the "this device" apps' advertised LANs in the tunnel). Called off the control thread for rule-applying sessions;
-    /// best effort, must not throw. Default no-op — the LOCAL base's own into-tunnel subnet rules ride <see cref="AddTunnelSubnet"/>.</summary>
-    void AdvertisedSubnetsChanged() { }
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: remove whatever routing/DNS state a killed
     /// process may have left behind (incl. per-destination local-exit routes).</summary>
@@ -241,10 +227,8 @@ public sealed class NoClientPlatform : IClientPlatform
     public void RemoveGlobalTunnelDefault() { } // nothing was ever installed — best-effort by contract
     public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
     public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(Reason);
-    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException(Reason);
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
-    public void RemoveTunnelSubnet(string cidr) { }
     public void CleanupRouting() { }
     public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException(Reason); // refuses by name like its other kernel-touching members — a host without a platform cannot replace itself
 }

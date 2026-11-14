@@ -5,7 +5,7 @@ using IdNet.Core.Protocol;
 namespace IdNet.Client.Tunnel;
 
 /// <summary>The internet-filter methodologies (plan internet-filter #161): <see cref="All"/> refuses every internet-bound
-/// destination (LAN, mesh and advertised LANs stay reachable — they never reach the filter), <see cref="Whitelist"/>
+/// destination (LAN and mesh stay reachable — they never reach the filter), <see cref="Whitelist"/>
 /// refuses everything OUTSIDE the list, <see cref="Blacklist"/> refuses only what the list names. <see cref="Off"/> (the
 /// absent <c>InternetFilter</c> key) never consults anything. Wire names: <c>all</c> | <c>whitelist</c> | <c>blacklist</c>
 /// — <c>off</c> (or no key) is the filter-free file shape.</summary>
@@ -173,7 +173,7 @@ public sealed class InternetFilterPolicy
     }
 
     /// <summary>Compiles one snapshot: regexes case-insensitive and culture-invariant (DNS names carry neither), CIDRs
-    /// through the shared <see cref="LanCidr"/> grammar; entries that fail to compile — possible only via a hand-edited
+    /// through the shared <see cref="Ipv4Cidr"/> grammar; entries that fail to compile — possible only via a hand-edited
     /// file, every write path validates — are skipped (see the type doc). The fingerprint is the content identity for
     /// the no-op check: mode + every raw entry in order.</summary>
     private static Snapshot Compile(InternetFilterMode mode, IEnumerable<string> domains, IEnumerable<string> cidrs)
@@ -191,7 +191,7 @@ public sealed class InternetFilterPolicy
         var parsed = new List<Cidr>(cidrList.Count);
         foreach (var c in cidrList)
         {
-            if (LanCidr.TryParse(c, out var p))
+            if (Ipv4Cidr.TryParse(c, out var p))
             {
                 parsed.Add(new Cidr(p.Network, Mask(p.PrefixLen)));
             }

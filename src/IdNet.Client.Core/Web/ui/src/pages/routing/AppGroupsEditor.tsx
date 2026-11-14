@@ -118,13 +118,13 @@ export default function AppGroupsEditor() {
   };
 
   const sections = appSectionIds(s.gateways, s.apps, s.appOff, s.platform?.appExitNodes !== true);
-  const advertised = new Set((s.gateways || []).map((g) => g.nodeId));
+  const gatewayIds = new Set((s.gateways || []).map((g) => g.nodeId));
   const rows: ReactNode[] = [];
   for (const id of sections) {
     const members = s.apps.filter((a) => a.gateway === id).map((a) => a.app);
     const collapsed = !expanded.has(id);
     const off = s.appOff.includes(id);
-    const offline = id !== LOCAL_EXIT && id !== FOLLOW_TARGET && !advertised.has(id);
+    const offline = id !== LOCAL_EXIT && id !== FOLLOW_TARGET && !gatewayIds.has(id);
     const addDisabled = id === LOCAL_EXIT && s.platform?.appLocal === false;
     rows.push(
       <RuleGroup
@@ -135,7 +135,7 @@ export default function AppGroupsEditor() {
         switchId={`app-section-enabled-${id}`}
         addId={`add-app-${id}`}
         title={sectionLabel(id, s.gateways)}
-        meta={<>{off && <span className="group-off">off</span>}{offline && <span className="group-off" title="this node is not advertised right now — its stored members are kept">offline</span>}<span>{members.length} app{members.length === 1 ? "" : "s"}</span></>}
+        meta={<>{off && <span className="group-off">off</span>}{offline && <span className="group-off" title="this node is not online right now — its stored members are kept">offline</span>}<span>{members.length} app{members.length === 1 ? "" : "s"}</span></>}
         enabled={!off}
         expanded={!collapsed}
         onToggleEnabled={(on) => d({ type: "set-app-off", gateway: id, on })}

@@ -27,7 +27,6 @@ export interface PeerInfo {
   name?: string | null;
   overlayIp?: string | null;
   dnsName?: string | null;
-  lanSubnets?: string[] | null; // advertised LANs of an exit node (plan exit-node-lan-access)
   sameSubnet?: boolean; // a LAN endpoint on one of this host's subnets (plan lan-direct #178) — the LAN badge
   directActive?: boolean; // frames to this peer currently bypass the server over the direct path (tooltip wording)
   online?: boolean;
@@ -64,7 +63,7 @@ export interface StateFrame {
   peers?: PeerInfo[] | null;
   appVersion?: string | null;
   serverVersion?: string | null;
-  exitNode?: boolean; // this device currently runs as an exit node (advertised-LANs card shows only then)
+  exitNode?: boolean; // this device currently runs as an exit node
   leakGuard?: boolean | null; // plan leak-guard-desktop: the OS block on plain internet is armed (lifecycle truth of the desktop guard) — true BEFORE the first packet of the first session and after every drop, false/absent on guard-less hosts (Android) and after Disconnect; the hero says LAN-only while it stands off a live session
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
@@ -233,7 +232,6 @@ export interface SystemDnsServer {
 // `data.x || …` / `!== false` / `=== true` chain of App's refreshRoutingSettings.
 export interface RoutingResponse {
   localSubnets?: string[] | null;
-  advertisedSubnets?: string[] | null; // plan exit-node-lan-access
   appRulesEnabled?: boolean | null; // plan traffic-rules-switches: the App rules section switch — missing reads as on
   domainRulesEnabled?: boolean | null; // plan traffic-rules-switches: the Domain rules section switch; missing = on
   observeDns?: boolean | null; // missing key reads as off

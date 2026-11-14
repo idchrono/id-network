@@ -17,11 +17,11 @@ namespace IdNet.Tests;
 /// through the <see cref="ILinuxRoutingOps"/> seam (recorded here, never executed) and the scope watcher is a real
 /// <see cref="LinuxAppScopeWatcher"/> on a temp-dir fake cgroup tree with a recording runner — so the tests run on any OS and prove:
 /// routes that name no app issue exactly today's steps; routes naming apps add app mode (LAN bypass + the app rule at prio 97, the
-/// "this device" rule at 98 and its advertised-LAN rules) on top of EITHER base — the TUN base keeps its prio-100 catch-all, the
+/// "this device" rule at 98) on top of EITHER base — the TUN base keeps its prio-100 catch-all, the
 /// LOCAL base keeps none (plan full-tunnel-app-domain-rules); the live base flips never touch the app rules; teardown stops the
 /// watcher (per-scope rules flushed) before the app chains go. The host's provider answers per the SESSION's route mode — a
 /// stored-mode switch mid-session never flips a live session. Plan traffic-rules-app-groups: tunnel and "this device" apps are both
-/// marked (their own values), "this device" alone turns app mode on, the advertised LANs follow the directory in both bases, and the
+/// marked (their own values), "this device" alone turns app mode on, and the
 /// flow hook reads an app's node back from its SNAT slot port.</summary>
 public sealed class LinuxPlatformAppModeTests : IDisposable
 {
@@ -38,7 +38,6 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     private readonly List<string> _allowed = [];                                       // tunnel apps of a group without a node (a "not chosen" group)
     private readonly Dictionary<string, string> _viaNode = new(StringComparer.Ordinal); // tunnel apps pinned to a node: app → node
     private readonly List<string> _local = [];                                         // "this device" apps
-    private readonly List<string> _advertised = [];                                    // the directory's advertised LANs
     private readonly LinuxPlatform _platform;
     private readonly TunnelRouting _routing;
     private int _watchersCreated;
@@ -48,7 +47,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, Firefox)); // one running GNOME Firefox scope
         var controllers = Path.Combine(_root, "cgroup.controllers");
         File.WriteAllText(controllers, "cpu io memory pids");
-        _routing = new(Iface, IPAddress.Parse("203.0.113.1"), Overlay, [Lan], AdvertisedSubnets: () => [.. _advertised]);
+        _routing = new(Iface, IPAddress.Parse("203.0.113.1"), Overlay, [Lan]);
         _platform = new LinuxPlatform
         {
             Routing = new RecordingOps(Record),
@@ -132,12 +131,10 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     [Fact]
     public void Empty_Allowlist_Local_Exit_Live_Members_And_Teardown_Are_Todays()
     {
-        _advertised.Add("10.20.0.0/16");
         _platform.SetupLocalExitBase(_routing);
         _platform.InstallGlobalTunnelDefault();
         _platform.RemoveGlobalTunnelDefault();
         _platform.AddTunnelRoute(Dest);
-        _platform.AdvertisedSubnetsChanged(); // no app session: nothing follows the advertised LANs here
         _platform.TeardownFullTunnel(_routing);
 
         Assert.Equal(
@@ -301,7 +298,7 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.False(_platform.AppModeActive);
     }
 
-    // ---- app groups: marks, "this device", advertised LANs, the flow hook (plan traffic-rules-app-groups) ---
+    // ---- app groups: marks, "this device", the flow hook (plan traffic-rules-app-groups) ---
 
     [Fact]
     public void Tunnel_And_This_Device_Apps_Are_Marked_With_Their_Own_Values()
@@ -346,10 +343,12 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void This_Device_Apps_Keep_The_Advertised_Lans_In_Either_Base_And_Follow_Directory_Changes(bool tunBase)
+    public void This_Device_Apps_Install_Nothing_Advertised_In_Either_Base(bool tunBase)
     {
+        // Issue #180: the advertised-LAN rules are gone — the exact install list of both bases carries no priority-101
+        // into-tunnel subnet rule and no per-CIDR priority-97 "this device" rule; only the drained selector in
+        // InstallAppLocalRule still clears such stale rules of a pre-upgrade host.
         _local.Add("firefox");
-        _advertised.AddRange(["192.168.50.0/24", "10.20.0.0/16", " "]);
 
         if (tunBase)
         {
@@ -366,53 +365,21 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
             $"SetupAppMode {Iface} {Overlay}",
             $"InstallAppTunnelDefault {Lan}",
             "InstallAppLocalRule",
-            "AddAppLocalSubnet 10.20.0.0/16",   // one rule per advertised LAN, before any scope is marked
-            "AddAppLocalSubnet 192.168.50.0/24",
-            $"watcher {Firefox}=0x4946",
+            $"watcher {Firefox}=0x4946", // Firefox leaves by the local rule at 98 — nothing per-CIDR in front of it
         ], _steps);
-        _steps.Clear();
+        Assert.DoesNotContain(_steps, s => s.Contains("Subnet", StringComparison.Ordinal)); // no advertised rule in either base
 
-        _advertised.Remove("10.20.0.0/16");  // the directory moved: one advertiser left…
-        _advertised.Add("172.16.0.0/12");    // …another joined
-        _platform.AdvertisedSubnetsChanged(); // what the engine calls on the node's subnet-routes event
-        Assert.Equal(["RemoveAppLocalSubnet 10.20.0.0/16", "AddAppLocalSubnet 172.16.0.0/12"], _steps);
         _steps.Clear();
-
         if (tunBase)
         {
-            _platform.RemoveGlobalTunnelDefault(); // a live base flip leaves them alone
+            _platform.RemoveGlobalTunnelDefault(); // a live base flip changes the global default only — no app rule, nothing advertised-shaped
         }
         else
         {
             _platform.InstallGlobalTunnelDefault();
         }
 
-        _platform.AdvertisedSubnetsChanged(); // nothing moved: nothing to do
-        Assert.DoesNotContain(_steps, s => s.Contains("AppLocalSubnet", StringComparison.Ordinal));
-
-        _platform.TeardownFullTunnel(_routing);
-        _steps.Clear();
-        _platform.AdvertisedSubnetsChanged(); // a late event after the session: nothing
-        Assert.Empty(_steps);
-    }
-
-    [Fact]
-    public void A_Failed_Advertised_Lan_Rule_Is_Retried_On_The_Next_Directory_Change()
-    {
-        _local.Add("firefox");
-        _advertised.Add("10.20.0.0/16");
-        var ops = new RecordingOps(Record) { FailOn = "AddAppLocalSubnet" };
-        _platform.Routing = ops;
-
-        _platform.SetupFullTunnel(_routing); // a failed LAN rule never fails the session
-
-        Assert.True(_platform.AppModeActive);
-        Assert.Contains($"watcher {Firefox}=0x4946", _steps);
-        _steps.Clear();
-        ops.FailOn = null;
-
-        _platform.AdvertisedSubnetsChanged();
-        Assert.Equal(["AddAppLocalSubnet 10.20.0.0/16"], _steps);
+        Assert.DoesNotContain(_steps, s => s.Contains("App", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -421,8 +388,8 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Directory.CreateDirectory(Path.Combine(_root, Terminal));
         _viaNode["firefox"] = "gw-eu";
         _viaNode["org.gnome.Terminal"] = "gw-us";
-        var self = LanCidr.ToUInt32(Overlay);
-        var web = LanCidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
+        var self = Ipv4Cidr.ToUInt32(Overlay);
+        var web = Ipv4Cidr.ToUInt32(IPAddress.Parse("93.184.216.34"));
         FlowKey Tcp(int srcPort, uint src = 0, uint dst = 0) => new(6, src == 0 ? self : src, srcPort, dst == 0 ? web : dst, 443);
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First))); // no app session yet: no opinion
 
@@ -434,8 +401,8 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(0).First)));  // range 0: non-app traffic, groups without a node
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(0).Last)));
         Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(3).First)));  // a slot no node holds
-        Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First, dst: LanCidr.ToUInt32(IPAddress.Parse("100.64.0.9"))))); // an overlay destination: mesh traffic
-        Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First, src: LanCidr.ToUInt32(IPAddress.Parse("100.64.0.8"))))); // a foreign source: not our SNAT
+        Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First, dst: Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.9"))))); // an overlay destination: mesh traffic
+        Assert.Null(_platform.GatewayFor(Tcp(Rt.AppPortRange(1).First, src: Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.8"))))); // a foreign source: not our SNAT
         Assert.Null(_platform.GatewayFor(new FlowKey(1, self, Rt.AppPortRange(1).First, web, 0)));                               // not TCP / UDP
 
         _platform.TeardownFullTunnel(_routing);
@@ -466,7 +433,6 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
     public void Local_Base_App_Session_Teardown_Removes_App_Mode_Then_Todays_Teardown()
     {
         _allowed.Add("firefox");
-        _advertised.Add("10.20.0.0/16");
         _platform.SetupLocalExitBase(_routing);
         _steps.Clear();
 
@@ -476,8 +442,8 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         Assert.False(_platform.AppModeActive);
 
         _steps.Clear();
-        _platform.SetupLocalExitBase(_routing); // the next session starts from an empty applied set: every advertised LAN again
-        Assert.Contains("AddAppLocalSubnet 10.20.0.0/16", _steps);
+        _platform.SetupLocalExitBase(_routing); // the next session installs the app rules again — and since #180, nothing advertised-shaped with them
+        Assert.DoesNotContain(_steps, s => s.Contains("Subnet", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -619,7 +585,5 @@ public sealed class LinuxPlatformAppModeTests : IDisposable
         public void InstallAppTunnelDefault(IReadOnlyList<string>? localSubnets) => Step(nameof(InstallAppTunnelDefault), Subnets(localSubnets));
         public void RemoveAppTunnelDefault() => Step(nameof(RemoveAppTunnelDefault));
         public void InstallAppLocalRule() => Step(nameof(InstallAppLocalRule));
-        public void AddAppLocalSubnet(string cidr) => Step(nameof(AddAppLocalSubnet), cidr);
-        public void RemoveAppLocalSubnet(string cidr) => Step(nameof(RemoveAppLocalSubnet), cidr);
     }
 }

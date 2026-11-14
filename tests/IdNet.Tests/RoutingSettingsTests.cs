@@ -702,72 +702,32 @@ public class RoutingSettingsTests
         Assert.Null(RoutingSettings.Validate("gw-1", [new IdNet.Client.Tunnel.ExitNodeRule("", "a\\.", "gw-x")]));
     }
 
-    // ---- advertised LAN subnets (plan exit-node-lan-access) ---------------------------------------------------
+    // ---- the retired advertised-LAN key (#180): an old file loads clean, the key never comes back ----------------
 
     [Fact]
-    public void SetAdvertisedSubnets_Normalizes_Dedupes_And_Roundtrips()
+    public void Legacy_Advertised_Key_Loads_Clean_And_Never_Comes_Back_On_Save()
     {
+        // Issue #180 AC2: no backward-compat shim — the key is an ordinary unknown key (the standing load convention).
         var path = TempPath();
         try
         {
-            using var r = new RoutingSettings(path);
-            Assert.Empty(r.AdvertisedSubnets); // a fresh store advertises nothing
+            File.WriteAllText(path, """{"LocalSubnets":["10.20.30.0/24"],"AdvertisedSubnets":["10.20.0.0/16"],"ObserveDns":true}""");
 
-            Assert.Null(r.SetAdvertisedSubnets([" 192.168.50.7/24 ", "192.168.50.0/24", "", "   ", "10.10.0.0/16"])); // host bits + a duplicate of the same subnet
-            Assert.Equal(new[] { "192.168.50.0/24", "10.10.0.0/16" }, r.AdvertisedSubnets);
-
-            var raw = File.ReadAllText(path); // canonical form on disk, and the key IS present while non-empty
-            Assert.Contains("\"AdvertisedSubnets\":[\"192.168.50.0/24\",\"10.10.0.0/16\"]", raw);
-
-            using (var reloaded = new RoutingSettings(path)) // a fresh process reads the same list back
+            using (var r = new RoutingSettings(path)) // a file from before #180 loads with no error and no reseed…
             {
-                Assert.Equal(new[] { "192.168.50.0/24", "10.10.0.0/16" }, reloaded.AdvertisedSubnets);
+                Assert.Equal(["10.20.30.0/24"], r.LocalSubnets); // …its neighbours load as always…
+                Assert.True(r.ObserveDns);                      // …and the advertised list is simply gone, not refused
             }
 
-            Assert.Null(r.SetAdvertisedSubnets([])); // an explicit empty list clears it…
-            Assert.Empty(new RoutingSettings(path).AdvertisedSubnets);
-            Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(path)); // …and the key disappears again — pre-feature file shape for non-exit machines
-        }
-        finally
-        {
-            if (File.Exists(path))
+            using (var r = new RoutingSettings(path))
             {
-                File.Delete(path);
-            }
-        }
-    }
-
-    [Theory]
-    [InlineData(null, "192.168.50")]          // bare IP — no explicit prefix
-    [InlineData("not-a-cidr", null)]          // garbage
-    [InlineData("300.1.1.1/24", null)]        // octet out of range
-    [InlineData(null, "0.0.0.0/7")]           // too broad — the policy floor
-    [InlineData(null, "100.64.0.0/12")]       // claims mesh overlay space
-    public void SetAdvertisedSubnets_Rejects_Unacceptable_Entries(string? bad, string? alsoBad)
-    {
-        var path = TempPath();
-        try
-        {
-            using var r = new RoutingSettings(path);
-            Assert.Null(r.SetAdvertisedSubnets(["192.168.50.0/24"])); // a good baseline first…
-
-            var entries = new List<string>();
-            if (bad is not null)
-            {
-                entries.Add(bad);
+                r.SetLocalSubnets(["10.20.30.0/24"]); // any save rewrites the file through the current shape
+                Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(path)); // never comes back on save…
+                Assert.Contains("\"LocalSubnets\":[\"10.20.30.0/24\"]", File.ReadAllText(path)); // …while the rest stays intact
             }
 
-            if (alsoBad is not null)
-            {
-                entries.Add(alsoBad);
-            }
-
-            var err = r.SetAdvertisedSubnets(entries);
-            Assert.NotNull(err); // the bad value is refused with its reason…
-            using (var reloaded = new RoutingSettings(path))           // …and nothing was written — a 400 must never leave a partial save
-            {
-                Assert.Equal(new[] { "192.168.50.0/24" }, reloaded.AdvertisedSubnets);
-            }
+            using var reloaded = new RoutingSettings(path); // and the rewritten file loads identically
+            Assert.Equal(["10.20.30.0/24"], reloaded.LocalSubnets);
         }
         finally
         {

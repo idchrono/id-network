@@ -276,14 +276,13 @@ public class DiagChecksTunRoutingTests
         var rules = LinuxProbe.ParseRules("""
             0:	from all lookup local
             99:	from all fwmark 0x4944/0xffffffff lookup main
-            101:	from all to 10.20.0.0/16 lookup 200
             32766:	from all lookup main
             """);
-        Assert.True(rules.TunnelSubnetAtPrio101); // an advertised LAN subnet
 
         var (ok, detail) = LinuxProbe.Assess(rules);
 
         Assert.True(ok);
+        Assert.False(rules.TableWired); // nothing sends into table 200 — the prio-101 advertised slot is gone with #180
         Assert.Contains("no rule at prio 100 yet", detail);
     }
 
@@ -293,7 +292,6 @@ public class DiagChecksTunRoutingTests
         0:	from all lookup local
         96:	from all to 192.168.1.0/24 lookup main
         97:	from all fwmark 0x4945/0xffff lookup 200
-        97:	from all to 10.20.0.0/16 fwmark 0x4946/0xffff lookup 200
         98:	from all to 203.0.113.9 lookup main
         98:	from all fwmark 0x4946/0xffff lookup main
         99:	from all fwmark 0x4944/0xffffffff lookup main
@@ -307,16 +305,13 @@ public class DiagChecksTunRoutingTests
     {
         var rules = LinuxProbe.ParseRules(LinuxRulesAppGroups);
         Assert.True(rules.AppRuleAtPrio97);         // the masked rule routes every tunnel slot
-        Assert.True(rules.LocalAppSubnetAtPrio97);  // a "this device" app's advertised LAN — not mistaken for the tunnel-app rule…
-        Assert.True(rules.LocalAppRuleAtPrio98);    // …and their rule next to the direct carve-outs (which carry no fwmark)
-        Assert.False(rules.TunnelSubnetAtPrio101);
+        Assert.True(rules.LocalAppRuleAtPrio98);    // …and the "this device" rule next to the direct carve-outs (which carry no fwmark)
 
         var (ok, detail) = LinuxProbe.Assess(rules);
 
         Assert.True(ok); // no stale-rule finding for the new rules
         Assert.Contains("selected-app rule at prio 97", detail);
         Assert.Contains("this-device app rule at prio 98", detail);
-        Assert.Contains("this-device advertised-LAN rules at prio 97", detail);
         Assert.DoesNotContain("stale", detail);
     }
 

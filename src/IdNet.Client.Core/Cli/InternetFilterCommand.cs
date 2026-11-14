@@ -148,5 +148,5 @@ internal static class InternetFilterCommand
         return slash > 0 && entry.IndexOf('.') > 0 && IPAddress.TryParse(entry[..slash], out _);
     }
 
-    private static string CanonicalCidr(string entry) => LanCidr.TryParse(entry, out var p) ? p.Cidr : entry;
+    private static string CanonicalCidr(string entry) => Ipv4Cidr.TryParse(entry, out var p) ? p.Cidr : entry;
 }

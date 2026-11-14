@@ -4,8 +4,11 @@ title: Internet filter (All / WhiteList / BlackList egress control)
 description: 'Client-side per-session Internet filter: mode all refuses every internet destination, whitelist/blacklist judge domain regexes and IP/CIDR lists after the app assignments and before the exit rules; refused flows are answered with TCP RST / ICMP admin-prohibited, LAN/mesh/advertised-LAN and the DNS forwarders are never judged; routing.json block, hot-reloaded, CLI, API slot, doctor check; every platform observes DNS answers — Android through the in-tunnel responder since #160.'
 tags: [client, tunnel, firewall, dns]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T00:45:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
 sources:
+  - id: issue-180
+    resource: https://github.com/idchrono/id-network/issues/180
+    title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
   - id: spec-161
     resource: https://github.com/idchrono/id-network/issues/161
     title: 'Internet filter: All / WhiteList / BlackList client egress control with domain + CIDR lists'
@@ -51,7 +54,7 @@ per-session egress control with three methodologies over two kinds of lists:
 | `blacklist` | refuse what the lists name; everything else flows |
 
 Lists: **domains** are regexes matched against DNS-observed names (the same `ValidatePattern` grammar as exit rules,
-compiled once per apply), **CIDRs** are IPv4 ranges (`a.b.c.d/prefix`, canonicalized + deduped by `LanCidr`). A CIDR match
+compiled once per apply), **CIDRs** are IPv4 ranges (`a.b.c.d/prefix`, canonicalized + deduped by `Ipv4Cidr`). A CIDR match
 short-circuits before the name lookup, so the filter **works without DNS observation for pure-IP traffic**; the domain side
 needs the observation the exit rules already drive (see `Engine + observation wish` below).
 

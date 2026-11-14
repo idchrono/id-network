@@ -186,12 +186,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         MacNetConfig.AddTunnelRoute(ip, _overlayIp);
     }
 
-    // Plan exit-node-lan-access v1 scope: advertised-LAN subnet routing ships for Linux desktop only. The router catches this once and degrades to per-IP rules (a macOS `route -net` port is the natural follow-up).
-    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException("advertised-LAN subnet routing is not supported on macOS in v1");
-
     public void RemoveDirectRoute(IPAddress ip) => MacNetConfig.RemoveDirectRoute(ip); // best effort by contract — destination-matched delete needs no stored state
     public void RemoveTunnelRoute(IPAddress ip) => MacNetConfig.RemoveTunnelRoute(ip);
-    public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1: identity + node pinning) -----------------------
 

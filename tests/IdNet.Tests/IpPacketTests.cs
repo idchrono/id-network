@@ -98,8 +98,8 @@ public class IpPacketTests
     {
         Assert.True(IpV4.TryFlow(FlowPacket(6, 51234, 443), out var flow));
         Assert.Equal(new FlowKey(6, 0xC000020Au, 51234, 0xC6336414u, 443), flow); // addresses big-endian: the first octet is the top byte
-        Assert.Equal(LanCidr.ToUInt32(IPAddress.Parse("192.0.2.10")), flow.SrcIp);     // the same form the subnet matcher uses…
-        Assert.Equal(IPAddress.Parse("198.51.100.20"), LanCidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
+        Assert.Equal(Ipv4Cidr.ToUInt32(IPAddress.Parse("192.0.2.10")), flow.SrcIp);     // the same form the subnet matcher uses…
+        Assert.Equal(IPAddress.Parse("198.51.100.20"), Ipv4Cidr.FromUInt32(flow.DstIp)); // …and its inverse gives the address back
     }
 
     [Theory]

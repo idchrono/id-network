@@ -179,8 +179,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     {
         var cm = (ConnectivityManager?)global::Android.App.Application.Context.GetSystemService(global::Android.Content.Context.ConnectivityService)
             ?? throw new InvalidOperationException("no ConnectivityManager");
-        using var localIp = Java.Net.InetAddress.GetByAddress(LanCidr.FromUInt32(flow.SrcIp).GetAddressBytes()); // raw bytes: never a name lookup
-        using var remoteIp = Java.Net.InetAddress.GetByAddress(LanCidr.FromUInt32(flow.DstIp).GetAddressBytes());
+        using var localIp = Java.Net.InetAddress.GetByAddress(Ipv4Cidr.FromUInt32(flow.SrcIp).GetAddressBytes()); // raw bytes: never a name lookup
+        using var remoteIp = Java.Net.InetAddress.GetByAddress(Ipv4Cidr.FromUInt32(flow.DstIp).GetAddressBytes());
         using var local = new Java.Net.InetSocketAddress(localIp, flow.SrcPort);
         using var remote = new Java.Net.InetSocketAddress(remoteIp, flow.DstPort);
         var protocol = flow.Protocol == AppFlowGatewayResolver.IpProtoTcp
@@ -409,10 +409,8 @@ public sealed class AndroidPlatform : IClientPlatform, IAppFlowGateways, ILeakGu
     public void RemoveGlobalTunnelDefault() { } // never installed — best effort by contract
     public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException(LocalExitUnsupported);
     public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException(LocalExitUnsupported);
-    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException(LocalExitUnsupported);
     public void RemoveDirectRoute(IPAddress destination) { }
     public void RemoveTunnelRoute(IPAddress destination) { }
-    public void RemoveTunnelSubnet(string cidr) { }
 
     public void SetupExitNodeNat() => throw new PlatformNotSupportedException(ExitNodeUnsupported); // Engine refuses the role earlier; belt + braces
 

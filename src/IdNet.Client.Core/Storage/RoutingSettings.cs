@@ -25,7 +25,6 @@ public sealed class RoutingSettings : IDisposable
     private readonly object _gate = new();
     private readonly string _path;
     private List<string> _localSubnets;
-    private List<string> _advertisedSubnets; // LAN CIDRs this device advertises as reachable through its exit node (plan exit-node-lan-access) — sent at registration only while the exit role is active
     private bool? _observeDns;  // null = never set (pre-feature file) — treated as OFF: observation follows rule presence only
     private string? _dnsMode;     // null = never set (pre-move file) — reads as system; wire name, normalized on load/save (plan dns-two-mode-unification)
     private List<string>? _dnsProviders; // null = never set — reads as DohProviders.DefaultProviders; ordered preset names / http(s) URLs, each validated on load/save (plan dns-doh-failover-cache)
@@ -84,7 +83,7 @@ public sealed class RoutingSettings : IDisposable
         }
 
         MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
-        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _direct, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _direct, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         ApplyFilterLocked();
         StartWatcher();
@@ -191,7 +190,7 @@ public sealed class RoutingSettings : IDisposable
             for (var i = 0; i < cidrs.Count; i++)
             {
                 var raw = (cidrs[i] ?? "").Trim();
-                if (!LanCidr.TryParse(raw, out var parsed))
+                if (!Ipv4Cidr.TryParse(raw, out var parsed))
                 {
                     return $"cidr #{i + 1}: '{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
                 }
@@ -435,8 +434,6 @@ public sealed class RoutingSettings : IDisposable
 
     private sealed record FileShape(
         List<string>? LocalSubnets,
-        // Omitted from the file entirely when empty — non-exit machines (and pre-feature files) keep their exact old shape.
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<string>? AdvertisedSubnets,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ObserveDns,
         // DNS egress (plan client-dns-modes): omitted while never set, so a pre-move file keeps its exact old shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DnsMode,
@@ -488,45 +485,6 @@ public sealed class RoutingSettings : IDisposable
     /// <summary>The CIDRs that must bypass the tunnel (LAN, printer, NAS…). A missing/corrupt file falls back to
     /// <see cref="DefaultLan"/>; an explicit list — even empty ("route everything through the mesh") — is respected.</summary>
     public IReadOnlyList<string> LocalSubnets { get { lock (_gate) { return _localSubnets; } } }
-
-    /// <summary>The LAN CIDRs this device advertises as reachable THROUGH its exit node (plan exit-node-lan-access): relayed to
-    /// peers in the directory at registration so they can route per-subnet here. Sent only while the exit role is active — a saved
-    /// list on a non-exit machine never leaves it. Empty = advertise nothing.</summary>
-    public IReadOnlyList<string> AdvertisedSubnets { get { lock (_gate) { return _advertisedSubnets; } } }
-
-    /// <summary>Bulk-replaces the advertised LAN list and persists it (the web UI's save path): every entry must be an acceptable
-    /// IPv4 CIDR per <see cref="LanCidr"/> — a bad value is rejected with a clear error before anything reaches disk or the directory.
-    /// Entries are normalized to their canonical form ("192.168.50.7/24" → "192.168.50.0/24") and deduped on it. Returns an error
-    /// message, or null when persisted.</summary>
-    public string? SetAdvertisedSubnets(IEnumerable<string>? subnets)
-    {
-        var clean = new List<string>();
-        foreach (var raw in (subnets ?? []).Select(s => s.Trim()).Where(s => s.Length > 0))
-        {
-            if (!LanCidr.TryParse(raw, out var parsed))
-            {
-                return $"'{raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'";
-            }
-
-            if (LanCidr.ValidatePolicy(parsed) is { } err)
-            {
-                return $"'{parsed.Cidr}': {err}";
-            }
-
-            if (!clean.Contains(parsed.Cidr))
-            {
-                clean.Add(parsed.Cidr); // canonical dedupe: host bits are masked off at parse time
-            }
-        }
-
-        lock (_gate)
-        {
-            _advertisedSubnets = clean;
-        }
-
-        PersistLocked();
-        return null;
-    }
 
     /// <summary>The persisted default exit-node (fallback when no rule matches), or null = auto-pick as before this feature.</summary>
     public string? DefaultExitNodeId { get { lock (_gate) { return _defaultExitNode; } } }
@@ -743,7 +701,6 @@ public sealed class RoutingSettings : IDisposable
             }
 
             _localSubnets = fresh.Value.Subnets;
-            _advertisedSubnets = fresh.Value.Advertised; // a hand edit / CLI write that drops the key clears it — same last-good-state rule as subnets themselves
             _observeDns = fresh.Value.Observe;
             _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
             _dnsProviders = fresh.Value.Providers;
@@ -818,15 +775,16 @@ public sealed class RoutingSettings : IDisposable
 
     /// <summary>Null on read/parse failure (the caller keeps what it has); a missing file reseeds the defaults. Absent or
     /// unknown keys fall back to their defaults (no apps → an empty assignment list; a file still carrying the retired
-    /// <c>Groups</c>/<c>AppGroups</c> keys simply has those keys ignored — plan static-exit-node-groups, no migration). DNS values are
+    /// <c>Groups</c>/<c>AppGroups</c> keys simply has those keys ignored — plan static-exit-node-groups, no migration; same for a file
+    /// still carrying the retired advertised-LAN key of #180 — it loads clean and never comes back on save). DNS values are
     /// normalized here: an unknown mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never
     /// reaches connect. App assignments (<see cref="ReadApps"/>): <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>, none when absent.
     /// The switches (plan traffic-rules-switches) load normalized: a section key reads as off only when it is <c>false</c>.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, string? Direct, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
+    private static (List<string> Subnets, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, string? Direct, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
+            return ([DefaultLan], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
         }
 
         try
@@ -834,7 +792,6 @@ public sealed class RoutingSettings : IDisposable
             var shape = JsonSerializer.Deserialize<FileShape>(File.ReadAllText(path));
             // Trim on read so a hand-edited file with stray whitespace still validates at the next save; empties drop out.
             return (shape?.LocalSubnets is not null ? new List<string>(shape.LocalSubnets) : [DefaultLan],
-                shape?.AdvertisedSubnets is { } adv ? [.. adv.Select(s => s.Trim()).Where(s => s.Length > 0)] : [],
                 shape?.ObserveDns,
                 ClientDnsModes.TryParse(shape?.DnsMode)?.ToWire(),
                 shape?.DnsProviders is { } dpl // ordered, entries trimmed; an unresolvable entry drops out (garbage reads as the defaults, like the old scalar did); an empty surviving list stays EMPTY (a configured choice, plan dns-doh-failover-cache)
@@ -861,7 +818,7 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start.</summary>
-    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
+    private static (List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
 
     /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
     /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>
@@ -952,9 +909,9 @@ public sealed class RoutingSettings : IDisposable
             }
 
             FileShape shape;
-            lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
+            lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets persists after releasing it
             {
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, _direct,
+                shape = new FileShape(new List<string>(_localSubnets), _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, _direct,
                     _appRulesEnabled, _domainRulesEnabled, BuildFilterBlock(_internetFilter));
             }
 

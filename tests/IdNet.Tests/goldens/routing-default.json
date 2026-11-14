@@ -7,7 +7,6 @@
     "localSubnets": [
       "192.168.1.0/24"
     ],
-    "advertisedSubnets": [],
     "appRulesEnabled": true,
     "domainRulesEnabled": true,
     "observeDns": false,

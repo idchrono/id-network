@@ -171,8 +171,7 @@ idnet-client-linux peers        # every member's name, IP and status
   [route modes](knowledge-base/features/exit-routing/route-modes.md).
 - **Exit nodes**: the server's built-in exit carries unmatched traffic; add more with
   `idnet-client-linux --config <link> --exit-node` on a Linux (or macOS) host you trust, and steer apps or domains to
-  them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md) and
-  [LAN access through an exit node](knowledge-base/features/exit-routing/lan-subnet-access.md).
+  them. See [exit-node domain routing](knowledge-base/features/exit-routing/exit-node-domain-routing.md).
 - **DNS**: `system` (default) touches nothing — reach peers by IP; `direct-doh` makes `*.idnet` names resolve
   system-wide and sends other lookups over DoH from this machine. See
   [client DNS modes](knowledge-base/features/system-dns/client-dns-modes.md).

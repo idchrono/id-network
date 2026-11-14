@@ -4,8 +4,11 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
 sources:
+  - id: issue-180
+    resource: https://github.com/idchrono/id-network/issues/180
+    title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps — <data>/web-token (0600) for the generated admin code; non-consuming /join/{token}/status; join-link re-issue burns the old token"
@@ -117,7 +120,6 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; the overlay is `100.64.0.0/16`).
-- Advertised LAN subnets ([lan-subnet-access](../features/exit-routing/lan-subnet-access.md)) are **self-declared by the gateway** — the handshake authenticates who registers, not what it advertises; same trust level as the `Gateway` flag itself: a compromised or misconfigured gateway can advertise any CIDR, and clients will route matching traffic into its tunnel. The LanCidr policy bounds this to explicit /8-or-narrower non-overlay CIDRs; it is an operator-trust feature, not a verified one.
 - Linux and macOS nodes for the real TUN path (Windows not implemented); tests use in-memory loopback TUNs.
 
 ### Web management UI

@@ -193,7 +193,7 @@ const PEER_NAMES = [
   "tablet-warehouse",
   "smart-tv",
 ];
-const GATEWAYS: Record<number, string[]> = { 0: ["192.168.10.0/24", "10.200.0.0/16"], 8: ["172.20.0.0/14"], 14: ["192.168.88.0/24"] };
+const GATEWAY_IDX = new Set([0, 8, 14]); // the peer indexes that act as exit gateways
 const OFFLINE = new Set([2, 5, 11, 14, 17, 20, 22, 26]); // incl. the Warsaw exit — rules keep pointing at it while it is away
 
 function makePeers(): PeerInfo[] {
@@ -202,12 +202,11 @@ function makePeers(): PeerInfo[] {
     name,
     overlayIp: `10.77.0.${i + 2}`,
     dnsName: `${name}.mesh.idnet`,
-    lanSubnets: GATEWAYS[i] ?? null,
     sameSubnet: i === 3 || i === 7, // plan lan-direct #178: two same-LAN devices — one with the direct path live, one only reachable-direct
     directActive: i === 3,
     online: !OFFLINE.has(i),
     lastSeenUtc: OFFLINE.has(i) ? ago(600 + i * 2377) : ago(i % 4),
-    gateway: i in GATEWAYS,
+    gateway: GATEWAY_IDX.has(i),
     version: i % 5 === 3 ? "2026.09.30-7c1d2e" : "2026.10.20-1a2b3c",
   }));
 }
@@ -320,7 +319,6 @@ export function createDemoState(platformKey = "linux"): DemoState {
     activeId: "p-home",
     routing: {
       localSubnets: ["192.168.1.0/24", "10.20.0.0/16"],
-      advertisedSubnets: [],
       appRulesEnabled: true, // plan traffic-rules-switches: both section switches on (id(14)'s sections are off via the lists below)
       domainRulesEnabled: true,
       observeDns: true,

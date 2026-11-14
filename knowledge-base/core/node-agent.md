@@ -4,8 +4,11 @@ title: Node agent (MeshNode)
 description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers) and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
 sources:
+  - id: issue-180
+    resource: https://github.com/idchrono/id-network/issues/180
+    title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
   - id: tun-errno
     resource: src/IdNet.Core/Tun/Tun.cs
     title: LinuxTun.Describe — errno translation for /dev/net/tun open + TUNSETIFF failures (EPERM/EACCES → root/CAP_NET_ADMIN, ENOENT/ENODEV → sudo modprobe tun), plan manage-running-client #73
@@ -228,7 +231,7 @@ the first seen) → any available → none. A runtime switch needs no reconnect 
 outbound packet, so the server stores the per-client preference. DNS does not follow the selection — foreign-name
 egress is each client's own DNS mode ([client DNS modes](../features/system-dns/client-dns-modes.md)). When the preferred gateway leaves (`PeerLeft`) its
 preference clears and traffic falls back automatically. The desktop web UI exposes an "Exit node" dropdown on the Connection card
-(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit or exit-node sessions): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`, skipped for destinations inside a live advertised LAN subnet; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it; independent of the hooks, the advertiser of a LAN subnet containing the destination ([LAN access](../features/exit-routing/lan-subnet-access.md)) is picked right after the rules, before the preference ([full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
+(`GET /api/gateways`, `POST /api/gateway/select` — see [desktop-client.md](../clients/desktop-client.md#exit-node-selection)) and Android a spinner on the main screen (see [android-client.md](../clients/android-client.md)); with no preference set, behavior is exactly as before. Client full-tunnel sessions hand the node hooks that wrap this order (none of them on the server's embedded exit or exit-node sessions): `Options.FlowGatewayFor` — the exit node a flow's app group names (plan traffic-rules-app-groups; only for non-DNS IPv4 TCP/UDP packets, parsed allocation-free by `IpV4.TryFlow` into a `FlowKey`; the later fragments of a datagram whose first fragment it routed follow that node through `FragmentAffinity`) — then the matched domain rules (`RuleGatewaysFor`) ahead of the preference and the policy candidates (`GatewayCandidatesFor`) after it ([full tunnel](../features/exit-routing/full-tunnel.md#engine-gating)). The chain-connection feature that once let clients hop through two servers was removed in favor of this selection model — there are no nested TUNs or multi-hop profiles anymore.
 
 ## Heartbeat & reconnect (control channel)
 

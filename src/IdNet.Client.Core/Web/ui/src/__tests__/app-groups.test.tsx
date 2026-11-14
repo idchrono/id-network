@@ -1,7 +1,7 @@
 // The Traffic rules sub-tab's App rules section (plan traffic-rules-app-groups; STATIC per-exit-node sections since plan
 // static-exit-node-groups — the named app groups are gone: an assignment is a flat {app, gateway} pair and the gateway IS the
 // section) against the real App wiring. Pinned here:
-// - the static sections: one header row per advertised exit node, then "this device", then — only where the host cannot pick a node
+// - the static sections: one header row per gateway, then "this device", then — only where the host cannot pick a node
 //   per app — the "follow the Connection page target" bucket, then the offline tail (dimmed, sorted); each is folded by default and
 //   keyed on the GATEWAY id, so a save never folds it; there is nothing to create, rename, re-point or delete, and no global add button;
 // - "+ add app" on a header opens the picker PINNED to that section (no group select): apps already in ANY section are left out, the
@@ -169,7 +169,7 @@ describe("Traffic rules → app rules: capability gating", () => {
     const { c } = await openTraffic(ANDROID9, routing([{ app: "firefox.desktop", gateway: "" }]));
     expect(c.querySelector("#app-groups-nodes-unavailable")!.textContent).toContain("choosing an exit node per app needs Android 10 or newer");
     expect(c.querySelector("#app-groups-nodes-unavailable")!.textContent).toContain("apps route through the target bucket or out this device");
-    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local", ""]); // advertised → this device → the target bucket
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local", ""]); // directory order → this device → the target bucket
     // NOTE (app bug, reported, not fixed): the bucket's words render as the unknown-id short form "…" — AppGroupsEditor.tsx:142 hands
     // gatewayLabel to the header where followLabel is due, so only the shape is pinned here (it accepts the fixed wording too).
     expect(sectionLabel(c, "")).toBe("follow the Connection page target"); // the bucket speaks, not gatewayLabel's short form (bug fixed with sectionLabel)
@@ -208,7 +208,7 @@ describe("Traffic rules → app rules: capability gating", () => {
 describe("Traffic rules → app rules: the static sections", () => {
   it("one section per exit node in fixed order, folded by default; the chevron shows its members (label + id + remove); a save keeps it unfolded", async () => {
     const { c, fetchMock } = await openTraffic(LINUX, routing(), { persist: true });
-    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // advertised order → this device → (target bucket) → offline tail
+    expect(sectionIds(c)).toEqual(["gw1", "gw2", "local"]); // directory order → this device → (target bucket) → offline tail
     expect(sectionLabel(c, "gw1")).toBe("frankfurt");
     expect(sectionLabel(c, "local")).toBe("this device (direct)");
     expect(members(c)).toEqual([]); // folded by default
@@ -238,7 +238,7 @@ describe("Traffic rules → app rules: the static sections", () => {
     const gone = row(c, "gw9deadbeef");
     expect(gone.classList.contains("dim")).toBe(true);
     expect(gone.querySelector(".group-off")!.textContent).toBe("offline");
-    expect(gone.querySelector(".group-off")!.getAttribute("title")).toBe("this node is not advertised right now — its stored members are kept");
+    expect(gone.querySelector(".group-off")!.getAttribute("title")).toBe("this node is not online right now — its stored members are kept");
     expect(gone.querySelector(".er-gname")!.textContent).toBe("gw9deadbeef…"); // the short form of an unknown id
     act(() => chevron(c, "gw9deadbeef").click());
     expect(members(c)).toEqual(["vlc.desktop"]);

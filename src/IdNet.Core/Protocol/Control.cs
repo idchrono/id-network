@@ -79,8 +79,6 @@ public sealed record Register : ControlMessage
     public required string Hostname { get; init; }
     public bool Gateway { get; init; }                   // this node offers internet exit (full-tunnel) service
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }       // physical LAN CIDRs reachable through this exit node (plan exit-node-lan-access) — sent only while the Gateway role is active, sanitized server-side; omitted (null) otherwise. An unverified claim at the same trust level as the Gateway flag
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanAddresses { get; init; }     // plan lan-direct #178: "ip:port" pairs of this member's own UDP data socket on its LAN interfaces, declared so same-subnet peers can reach it directly; sanitized server-side (LanEndpoints.Sanitize), omitted when none or direct=off
     public string? ClientVersion { get; init; }          // app build stamp for server-side diagnostics
     public required string Network { get; init; }        // target network id — must name the server's hosted network
@@ -136,8 +134,6 @@ public sealed record PeerEntry
     public string Hostname { get; init; } = "";            // device name reported at registration (display label)
     public bool Gateway { get; init; }                     // advertises itself as an internet exit node for full-tunnel clients
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<string>? LanSubnets { get; init; }         // physical LAN CIDRs this exit node can reach (plan exit-node-lan-access) — sanitized server-side, omitted when empty/absent
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? LanAddresses { get; init; }       // plan lan-direct #178: the member's sanitized LAN endpoint claims ("ip:port"); omitted when none — presence doubles as the direct-capability marker (old builds send none)
     public string? ClientVersion { get; init; }            // app build stamp reported at registration (display/diagnostics)
 }
@@ -149,9 +145,8 @@ public sealed record MeshPresence(string NodeIdHex, string Name, string? Overlay
 /// <summary>In-process view-model describing one peer in the local directory (for listing connected devices). NOT a wire message.
 /// The last four fields are display-only liveness/identity extras for the peer panels: <see cref="LastSeenUtc"/> is when we last
 /// authenticated traffic from this peer, <see cref="Online"/> whether it has a live session or was seen recently (plan mesh-inter-device-access),
-/// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>), and <see cref="LanSubnets"/> the physical LAN CIDRs its
-/// exit node advertises reaching (plan exit-node-lan-access) — empty for non-gateways.</summary>
-public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, IReadOnlyList<string>? LanSubnets = null, bool SameSubnet = false, bool DirectActive = false); // nullable (no constant default is allowed for a collection): consumers treat null as "none advertised"; SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay
+/// <see cref="DnsName"/> the name it answers under (<c>&lt;device&gt;&lt;network&gt;.idnet</c>).</summary>
+public sealed record MeshPeer(string NodeIdHex, string Name, string? OverlayIp, bool Gateway = false, string Version = "", DateTime? LastSeenUtc = null, bool Online = true, string? DnsName = null, bool SameSubnet = false, bool DirectActive = false); // SameSubnet (plan lan-direct #178): the peer has a LAN endpoint on one of this host's subnets — reachability hint, shown even with direct=off; DirectActive: an authenticated frame arrived over the direct path — traffic to this peer actually bypasses the relay
 
 /// <summary>A control frame whose message type this build does not know (a NEWER peer). Produced by
 /// <see cref="ControlFraming.ReadAsync"/> instead of throwing — skipped by both ends, so protocol evolution

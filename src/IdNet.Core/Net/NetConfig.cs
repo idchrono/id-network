@@ -10,9 +10,9 @@ namespace IdNet.Core.Net;
 /// main table; all other traffic uses <see cref="Table"/> (default via TUN). Used by <see cref="SetupFullTunnel"/>
 /// and by clients' crash-recovery (<c>cleanup-routing</c>).</summary>
 /// <remarks>The <c>ip rule</c> order (plan full-tunnel-app-domain-rules, app groups by plan traffic-rules-app-groups), first match
-/// wins: 96 LAN bypass → 97 tunnel apps (every slot) + the "this device" apps' advertised LANs → 98 direct domain carve-outs + the
-/// "this device" apps → 99 idnet's own sockets → 100 catch-all (TUN base) or per-domain into-tunnel /32s (LOCAL base) → 101
-/// advertised LAN subnets. So an app group's gateway beats every domain rule, while the LAN stays physical for every app.</remarks>
+/// wins: 96 LAN bypass → 97 tunnel apps (every slot) → 98 direct domain carve-outs + the
+/// "this device" apps → 99 idnet's own sockets → 100 catch-all (TUN base) or per-domain into-tunnel /32s (LOCAL base).
+/// So an app group's gateway beats every domain rule, while the LAN stays physical for every app.</remarks>
 public static class Rt
 {
     public const int Table = 200;
@@ -25,23 +25,16 @@ public static class Rt
     /// traffic-rules-app-groups): <c>fwmark 0x4945/0xffff lookup <see cref="Table"/></c> — every tunnel slot (<see cref="AppTunnelMark"/>)
     /// matches it. Independent of the base — installed for the whole app session, next to either the prio-100 catch-all (TUN base) or
     /// the LOCAL base. Before the direct carve-outs at <see cref="PrioDirect"/> so a tunnel app enters the tunnel even for a domain whose
-    /// rule says "this device". The "this device" apps' advertised-LAN rules (<c>to &lt;cidr&gt; fwmark 0x4946/0xffff lookup 200</c>)
-    /// share the slot — the marks keep them apart. Every add/delete carries the fwmark selector.</summary>
+    /// rule says "this device". Every add/delete carries the fwmark selector.</summary>
     public const int PrioAppTunnel = 97;
 
     /// <summary>Per-destination direct carve-outs (<c>to &lt;ip&gt;/32 lookup main</c>) — TUN-default mode, for domains whose rule
     /// says local: first match beats the catch-all at <see cref="PrioTunnel"/>, but not a tunnel app (<see cref="PrioAppTunnel"/>).
-    /// Plan traffic-rules-app-groups: the "this device" apps' rule (<c>fwmark 0x4946/0xffff lookup main</c>) shares the slot — after
-    /// their advertised-LAN rules at <see cref="PrioAppTunnel"/>, before the catch-all and the per-domain into-tunnel rules.</summary>
+    /// Plan traffic-rules-app-groups: the "this device" apps' rule (<c>fwmark 0x4946/0xffff lookup main</c>) shares the slot.</summary>
     public const int PrioDirect = 98;
 
     public const int PrioMarked = 99;   // fwmark rule: idnet's own traffic -> main table (loop avoidance)
     public const int PrioTunnel = 100;  // all other traffic -> tunnel table
-
-    /// <summary>Into-tunnel rules for ADVERTISED LAN subnets in LOCAL-default mode (plan exit-node-lan-access) — alone in this slot
-    /// since the app rule moved to <see cref="PrioAppTunnel"/>. Its own slot, deliberately: it must sit AFTER the fwmark rule so idnet's
-    /// own sockets keep their loop-avoidance escape, and it must NOT share priority 100 — <see cref="NetConfig.InstallGlobalTunnelDefault"/>/<see cref="NetConfig.RemoveGlobalTunnelDefault"/> delete "the first" rule at that priority without a selector, which would eat a subnet rule (or leave the catch-all behind) on a live mode switch.</summary>
-    public const int PrioTunnelSubnet = 101;
 
     /// <summary>Packet/connection mark of the tunnel apps' traffic (plan linux-per-app-split-tunnel) — "IE", next to
     /// idnet's own socket mark <see cref="MeshNode.SocketMark"/> (0x4944, "ID"), which it must never overwrite. Plan
@@ -49,8 +42,7 @@ public static class Rt
     public const int AppMark = 0x4945;
 
     /// <summary>Mark of the "this device" app groups' traffic (plan traffic-rules-app-groups) — "IF": it leaves outside the tunnel by
-    /// the local rule at <see cref="PrioDirect"/>, except the advertised LANs (their rules at <see cref="PrioAppTunnel"/>) and the mesh
-    /// (the main table's overlay route). Never SNATed into a port slot.</summary>
+    /// the local rule at <see cref="PrioDirect"/>, except the mesh (the main table's overlay route). Never SNATed into a port slot.</summary>
     public const int AppLocalMark = 0x4946;
 
     /// <summary>The mark bits every app <c>ip rule</c> compares (<c>fwmark 0x4945/0xffff</c>): the slot number above them is ignored,
@@ -251,12 +243,6 @@ public static class NetConfig
     public static void AddTunnelRoute(IPAddress ip) { RunIpcQuiet(TunnelRouteDeleteCommand(ip)); RunIpc(TunnelRouteCommand(ip)); } // delete-then-add: idempotent over stale state
     public static void RemoveTunnelRoute(IPAddress ip) => RunIpcQuiet(TunnelRouteDeleteCommand(ip));
 
-    /// <summary>Send an ADVERTISED LAN subnet into the tunnel — LOCAL-default mode only (plan exit-node-lan-access): traffic for a CIDR some gateway says it can reach goes through the mesh to get there. Own priority slot (<see cref="Rt.PrioTunnelSubnet"/>) so these rules coexist with, and are removed independently of, the catch-all at <see cref="Rt.PrioTunnel"/> (whose non-selective delete would eat them). Delete-then-add: idempotent over stale state. Linux-only — other platforms refuse by name in their platform layer.</summary>
-    public static void AddTunnelSubnet(string cidr) { RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); RunIpc($"rule add to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}"); }
-
-    /// <summary>Remove the into-tunnel rule for an advertised LAN subnet (best effort, never throws) — its gateway left or was demoted.</summary>
-    public static void RemoveTunnelSubnet(string cidr) => RunIpcQuiet($"rule del to {cidr} priority {Rt.PrioTunnelSubnet} lookup {Rt.Table}");
-
     // ---- per-app split tunnel: cgroup-scoped marking (plan linux-per-app-split-tunnel) ------------------------------
     // Only used while app groups route an app (plan traffic-rules-app-groups); without any none of this runs and every builder above
     // is unchanged.
@@ -348,7 +334,8 @@ public static class NetConfig
     /// tolerant of "doesn't exist" (never installed, already removed). The per-scope chains are flushed FIRST: under
     /// iptables-legacy a stale cgroup rule makes every other edit of its table fail, unhooking included (spike finding 2b).
     /// The app rule goes from its slot (<see cref="AppTunnelDefaultDeleteCommands"/>). Plan traffic-rules-app-groups: every "this
-    /// device" rule — the local rule at 98 and its advertised-LAN rules at 97 — is drained by its fwmark selector until none is left
+    /// device" rule — the local rule at 98, and the pre-#180 advertised-LAN rules at 97 a killed or pre-upgrade run may have left —
+    /// is drained by its fwmark selector until none is left
     /// (no CIDR needs to be known, so crash recovery removes them too).</summary>
     public static IReadOnlyList<NetCommand> AppModeTeardownCommands() =>
     [
@@ -439,24 +426,17 @@ public static class NetConfig
     ];
 
     /// <summary>The <c>ip</c> arguments of the "this device" apps' rule (plan traffic-rules-app-groups): their marked traffic →
-    /// the main table at <see cref="Rt.PrioDirect"/> — after their advertised-LAN rules (<see cref="AppLocalSubnetCommand"/>), before
-    /// the catch-all / the per-domain into-tunnel rules. The mesh stays reachable: the main table routes the overlay subnet via the TUN.</summary>
+    /// the main table at <see cref="Rt.PrioDirect"/>, before the catch-all / the per-domain into-tunnel rules. The mesh stays
+    /// reachable: the main table routes the overlay subnet via the TUN.</summary>
     public static string AppLocalRuleCommand() => $"rule add fwmark {AppLocalSelector} priority {Rt.PrioDirect} lookup main";
 
     /// <summary>Its delete — by the fwmark selector, so the slot's direct carve-outs are never touched.</summary>
     public static string AppLocalRuleDeleteCommand() => $"rule del fwmark {AppLocalSelector} priority {Rt.PrioDirect} lookup main";
 
-    /// <summary>The <c>ip</c> arguments keeping one ADVERTISED LAN subnet in the tunnel for the "this device" apps (plan
-    /// traffic-rules-app-groups): without it their LAN traffic would match the local rule and leave physically, where that LAN is not
-    /// reachable. Installed in BOTH bases while app mode is on.</summary>
-    public static string AppLocalSubnetCommand(string cidr) => $"rule add to {cidr} fwmark {AppLocalSelector} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
-
-    /// <summary>Its delete (by destination and selector — the tunnel apps' rule in the same slot stays).</summary>
-    public static string AppLocalSubnetDeleteCommand(string cidr) => $"rule del to {cidr} fwmark {AppLocalSelector} priority {Rt.PrioAppTunnel} lookup {Rt.Table}";
-
-    /// <summary>Drain every "this device" rule (exposed for tests; no execution): the local rule at 98 and its advertised-LAN rules at
-    /// 97, each delete repeated until it fails — a delete naming no destination matches any of them, so no CIDR has to be known (crash
-    /// recovery, a session start converging over a killed run).</summary>
+    /// <summary>Drain every "this device" rule (exposed for tests; no execution): the local rule at 98 and the pre-#180 advertised-LAN
+    /// rules a killed or upgraded run may have left at 97 (<c>to &lt;cidr&gt; fwmark 0x4946/0xffff lookup 200</c> — the feature is gone,
+    /// nothing installs them any more; this line only drains them), each delete repeated until it fails — a delete naming no destination
+    /// matches any of them, so no CIDR has to be known (crash recovery, a session start converging over a killed run).</summary>
     public static IReadOnlyList<NetCommand> AppLocalDrainCommands() =>
     [
         new("ip", AppLocalRuleDeleteCommand(), Quiet: true, UntilFails: true),
@@ -502,14 +482,8 @@ public static class NetConfig
     public static void RemoveAppTunnelDefault() => RunAll(AppTunnelDefaultDeleteCommands());
 
     /// <summary>Add the "this device" apps' rule (<see cref="Rt.PrioDirect"/>) after draining every "this device" rule a killed run may
-    /// have left (their advertised-LAN rules included — the session re-adds the live ones). Throws when the add fails.</summary>
+    /// have left — the selector-matched delete also drains the pre-#180 advertised-LAN rules at 97 of an upgraded host. Throws when the add fails.</summary>
     public static void InstallAppLocalRule() { RunAll(AppLocalDrainCommands()); RunIpc(AppLocalRuleCommand()); }
-
-    /// <summary>Keep one advertised LAN in the tunnel for the "this device" apps; delete-then-add converges over stale state.</summary>
-    public static void AddAppLocalSubnet(string cidr) { RunIpcQuiet(AppLocalSubnetDeleteCommand(cidr)); RunIpc(AppLocalSubnetCommand(cidr)); }
-
-    /// <summary>Its removal (best effort, never throws) — the advertiser left or stopped advertising it.</summary>
-    public static void RemoveAppLocalSubnet(string cidr) => RunIpcQuiet(AppLocalSubnetDeleteCommand(cidr));
 
     /// <summary>Crash recovery: remove full-tunnel rules/table and the DNS-redirection chain left behind (also
     /// used as systemd ExecStopPost / launchd recovery). No server IP is known here, so on macOS this flushes the

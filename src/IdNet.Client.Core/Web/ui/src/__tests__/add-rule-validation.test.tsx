@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-// One advertised node with one member — the anchor row the "no extra row" checks count against.
+// One gateway with one member — the anchor row the "no extra row" checks count against.
 const ROUTING = {
   localSubnets: [],
 

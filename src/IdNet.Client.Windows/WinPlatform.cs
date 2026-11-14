@@ -198,12 +198,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         WinNetConfig.AddHostRoute(_tun.Luid, ip, IPAddress.Any); // no gateway: the driver takes whole packets (same as the /1 halves)
     }
 
-    // Plan exit-node-lan-access v1 scope: advertised-LAN subnet routing ships for Linux desktop only. The router catches this once and degrades to per-IP rules (a Wintun prefix-route port is the natural follow-up).
-    public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException("advertised-LAN subnet routing is not supported on Windows in v1");
-
     public void RemoveDirectRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip); // best effort by contract — destination-matched delete needs no stored state; works in crash recovery too
     public void RemoveTunnelRoute(IPAddress ip) => WinNetConfig.RemoveHostRoute(ip);
-    public void RemoveTunnelSubnet(string cidr) { } // nothing was ever installed on this platform — best-effort by contract
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
     /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>

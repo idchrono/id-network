@@ -24,8 +24,8 @@ public sealed class AppFlowGatewayResolverTests
     private const int EmptyUid = 10_106;   // a uid without packages
     private const int SharedUid = 10_107;  // several packages under one shared uid
 
-    private static readonly uint Self = LanCidr.ToUInt32(IPAddress.Parse("100.64.0.7"));  // the session's tunnel address
-    private static readonly uint Web = LanCidr.ToUInt32(IPAddress.Parse("203.0.113.10"));
+    private static readonly uint Self = Ipv4Cidr.ToUInt32(IPAddress.Parse("100.64.0.7"));  // the session's tunnel address
+    private static readonly uint Web = Ipv4Cidr.ToUInt32(IPAddress.Parse("203.0.113.10"));
 
     private readonly Dictionary<int, int> _owners = [];      // source port → the uid owning that socket (absent: unknown owner)
     private readonly Dictionary<int, string[]> _packages = new()

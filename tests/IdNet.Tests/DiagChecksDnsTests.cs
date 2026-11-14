@@ -223,10 +223,8 @@ public class DiagChecksDnsTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
     }

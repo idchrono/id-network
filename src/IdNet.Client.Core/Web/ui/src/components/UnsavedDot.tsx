@@ -1,6 +1,6 @@
 // The Traffic tab's "unsaved changes" dot: rendered inside the nav button while the traffic rules working set — app groups, domain
 // groups and rules, the Traffic rules sub-tab's one Save (plan traffic-rules-app-groups) — differs from the last save (isTrafficDirty),
-// or while the card-local Local subnets / Advertised LANs drafts differ from the stored truth (plan #74 — a reload silently lost
+// or while the card-local Local subnets / DNS drafts differ from the stored truth (plan #74 — a reload silently lost
 // them). The dot's aria-label names exactly what is dirty. This component is also the ONE place a beforeunload guard is registered
 // — on the combined predicate isAnyRoutingDraftDirty, so a reload warns for every draft including the DNS card's — and only while
 // dirty, so a clean page never triggers the browser's leave prompt. Its own subscriber, so the shell doesn't re-render on edits.
@@ -9,8 +9,8 @@ import { shallowEqual, useStore } from "../store";
 import { isAnyRoutingDraftDirty, isTrafficDirty } from "../utils";
 
 export default function UnsavedDot() {
-  const { traffic, subnets, lans, anyDirty } = useStore(
-    (x) => ({ traffic: isTrafficDirty(x), subnets: x.draftDirty.localSubnets, lans: x.draftDirty.advertisedLans, anyDirty: isAnyRoutingDraftDirty(x) }),
+  const { traffic, subnets, anyDirty } = useStore(
+    (x) => ({ traffic: isTrafficDirty(x), subnets: x.draftDirty.localSubnets, anyDirty: isAnyRoutingDraftDirty(x) }),
     shallowEqual,
   );
 
@@ -24,7 +24,7 @@ export default function UnsavedDot() {
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
   }, [anyDirty]);
 
-  const what = [traffic && "traffic rules", subnets && "local subnets", lans && "advertised LANs"].filter(Boolean).join(", ");
+  const what = [traffic && "traffic rules", subnets && "local subnets"].filter(Boolean).join(", ");
   return what ? (
     <span className="dirty-dot" role="img" aria-label={`unsaved ${what}`} title={`unsaved ${what} — save or discard them on Traffic`}>
       •

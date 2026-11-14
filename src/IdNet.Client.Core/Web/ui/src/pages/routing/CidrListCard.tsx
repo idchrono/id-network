@@ -1,12 +1,12 @@
-// One CIDR-list card for the Routing page's two CIDR editors (plan #92 code-twin consolidation): LocalSubnetsCard
-// and AdvertisedLansCard are thin adapters that pass field / dirty-key / texts / ids. The flow lives here once: the
+// One CIDR-list card for the Routing page's CIDR editors (plan #92 code-twin consolidation): LocalSubnetsCard is a
+// thin adapter that passes field / dirty-key / texts / ids. The flow lives here once: the
 // text input is a card-local draft (vanilla kept it in the DOM) that re-syncs from the store on routingRev — exactly
 // the moments app.js re-rendered it from state. The unsaved guard (plan #74): store.draftDirty[dirtyKey] is kept
 // exactly "this draft differs from the stored truth" — the comparison runs on every edit, re-sync and save (the
 // save's routing-patch lands the typed list, making it equal). The save goes through useRoutingPut behind the inline
-// gate (plan 72-state-to-action task 07): the server's own LanCidr refusal for the first bad segment, before any 400
+// gate (plan 72-state-to-action task 07): the server's own CIDR refusal for the first bad segment, before any 400
 // round-trip. An adapter can raise a reconnect-pending reason on success (local subnets) and pass a post-save
-// canonical re-read (advertised LANs) that re-syncs only this field's draft.
+// canonical re-read that re-syncs only this field's draft.
 import { useEffect, useState, type ReactNode } from "react";
 import { ApplyBadge, Button, Hint, Input, Section, SectionHead, type ApplyKind } from "@idnet/ui";
 import { useClient } from "../../client";
@@ -15,7 +15,7 @@ import { shallowEqual, useStore, type DraftDirtyKey, type ReconnectReason } from
 import { cidrDraftDirty, validateCidrList } from "../../utils";
 
 export interface CidrListCardProps {
-  field: "localSubnets" | "advertisedSubnets"; // the store field holding the stored truth
+  field: "localSubnets"; // the store field holding the stored truth
   dirtyKey: DraftDirtyKey; // the unsaved-guard key this card owns
   summaryNoun: string; // the collapsed summary — the card's single name/state line: "<summaryNoun>: N" + the apply badge
   applyKind: ApplyKind;
@@ -28,8 +28,8 @@ export interface CidrListCardProps {
   inputAriaLabel: string;
   placeholder: string;
   hint: ReactNode; // the card's single full explanation (plan #102: no headHint twin — one text per card)
-  sectionId?: string; // the wrapper id (advertised-lans-card)
-  sectionClassName?: string; // …and its hidden toggle (a non-exit device never advertises)
+  sectionId?: string; // the wrapper id
+  sectionClassName?: string; // …and its hidden toggle
 }
 
 export default function CidrListCard({ field, dirtyKey, summaryNoun, applyKind, saveId, savedToast, reconnectReason, patch, reread, inputId, inputAriaLabel, placeholder, hint, sectionId, sectionClassName }: CidrListCardProps) {
@@ -58,7 +58,7 @@ export default function CidrListCard({ field, dirtyKey, summaryNoun, applyKind, 
     if (ok && reconnectReason) d({ type: "reconnect-pending", reason: reconnectReason });
   };
 
-  // inline gate (plan 72-state-to-action task 07): the server's own LanCidr refusal for the first bad segment, before any 400 round-trip
+  // inline gate (plan 72-state-to-action task 07): the server's own CIDR refusal for the first bad segment, before any 400 round-trip
   const err = validateCidrList(draft);
 
   return (

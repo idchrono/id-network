@@ -10,8 +10,8 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan traffic-rules-app-groups, the engine half: <see cref="MeshNode.Options.FlowGatewayFor"/> is asked FIRST in the exit
-/// pick for a full tunnel's non-DNS IPv4 TCP/UDP packets. End to end at the mesh level (the IntegrationTests / LanSubnetAccessTests
-/// style): three advertised gateways — the Connection-page selection, a domain rule's gateway that also advertises a LAN, and the
+/// pick for a full tunnel's non-DNS IPv4 TCP/UDP packets. End to end at the mesh level (the IntegrationTests
+/// style): three gateway nodes — the Connection-page selection, a domain rule's gateway, and the
 /// node an app is pinned to — and a full-tunnel client whose hook answers by source port (what Linux reads back from its SNAT
 /// slots). The very same packets run once without the hook and must follow today's order.</summary>
 public sealed class AppFlowGatewayPickTests
@@ -24,7 +24,6 @@ public sealed class AppFlowGatewayPickTests
 
     private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");     // observed as example.ru → the rule's gateway
     private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");    // no rule → the selection
-    private static readonly IPAddress LanHost = IPAddress.Parse("192.168.50.7");    // inside the rule gateway's advertised LAN
     private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");        // in Options.DnsServers → a DNS packet
     private static readonly IPAddress PingTarget = IPAddress.Parse("203.0.113.10"); // ICMP — no ports, no flow
 
@@ -41,7 +40,6 @@ public sealed class AppFlowGatewayPickTests
         new("dead-app-unmapped", 17, DeadPort, Unmapped, 443, Gw.Selection, Gw.Selection),    // …or the selection, exactly as today
         new("no-opinion-rule", 6, OtherPort, RuDst, 443, Gw.RuleAndLan, Gw.RuleAndLan),       // no answer from the host: today's order
         new("no-opinion-unmapped", 6, OtherPort, Unmapped, 443, Gw.Selection, Gw.Selection),
-        new("app-to-lan", 6, AppPort, LanHost, 445, Gw.RuleAndLan, Gw.RuleAndLan),            // an advertised LAN stays with its advertiser
         new("app-dns", 17, AppPort, Resolver, 53, Gw.Selection, Gw.Selection),                // DNS never asks the host…
         new("app-icmp", 1, 0, PingTarget, 0, Gw.Selection, Gw.Selection),                     // …nor does a packet without ports
     ];
@@ -55,9 +53,9 @@ public sealed class AppFlowGatewayPickTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = new Dictionary<Gw, EgressCollector> { [Gw.Selection] = new(), [Gw.RuleAndLan] = new(), [Gw.App] = new() };
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Gw.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, ["192.168.50.0/24"], collectors[Gw.RuleAndLan], cts.Token);
-        await using var gwApp = await StartGatewayAsync(fx, [], collectors[Gw.App], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Gw.Selection], cts.Token);
+        await using var gwRule = await StartGatewayAsync(fx, collectors[Gw.RuleAndLan], cts.Token);
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Gw.App], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("example.ru", [RuDst], 60);
@@ -81,8 +79,7 @@ public sealed class AppFlowGatewayPickTests
             FlowGatewayFor = withHook ? Hook : null,
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3
-            && (client.GetPeers().First(p => p.NodeIdHex == gwRule.NodeIdHex).LanSubnets ?? []).Contains("192.168.50.0/24"), 10_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
         Assert.Equal(gwSel.NodeIdHex, client.ActiveGatewayNodeId); // the state read carries no flow: still the selection
 
         foreach (var s in Scenarios)
@@ -111,21 +108,21 @@ public sealed class AppFlowGatewayPickTests
         }
 
         // The host saw the real 5-tuple of the flows it was asked about, and never a DNS or an ICMP packet.
-        var self = LanCidr.ToUInt32(client.OverlayIp!);
-        Assert.Contains(new FlowKey(6, self, AppPort, LanCidr.ToUInt32(RuDst), 443), asked);
-        Assert.Contains(new FlowKey(17, self, DeadPort, LanCidr.ToUInt32(Unmapped), 443), asked);
-        Assert.Contains(new FlowKey(6, self, OtherPort, LanCidr.ToUInt32(Unmapped), 443), asked);
-        Assert.DoesNotContain(asked, f => f.DstIp == LanCidr.ToUInt32(Resolver));
-        Assert.DoesNotContain(asked, f => f.DstIp == LanCidr.ToUInt32(PingTarget));
+        var self = Ipv4Cidr.ToUInt32(client.OverlayIp!);
+        Assert.Contains(new FlowKey(6, self, AppPort, Ipv4Cidr.ToUInt32(RuDst), 443), asked);
+        Assert.Contains(new FlowKey(17, self, DeadPort, Ipv4Cidr.ToUInt32(Unmapped), 443), asked);
+        Assert.Contains(new FlowKey(6, self, OtherPort, Ipv4Cidr.ToUInt32(Unmapped), 443), asked);
+        Assert.DoesNotContain(asked, f => f.DstIp == Ipv4Cidr.ToUInt32(Resolver));
+        Assert.DoesNotContain(asked, f => f.DstIp == Ipv4Cidr.ToUInt32(PingTarget));
     }
 
     // ---- helpers ------------------------------------------------------------------------------------------------------------
 
-    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, IReadOnlyList<string> lans, EgressCollector col, CancellationToken ct)
+    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = lans });
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await node.StartAsync(ct);
         return node;
     }

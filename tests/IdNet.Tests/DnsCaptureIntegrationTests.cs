@@ -70,10 +70,8 @@ public sealed class DnsCaptureIntegrationTests : IAsyncDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) { }
         public void AddTunnelRoute(IPAddress destination) { }
-        public void AddTunnelSubnet(string cidr) { } // plan exit-node-lan-access: out of scope for a DNS-plumbing test — the router never gets subnets here (no advertised routes in this fixture)
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) { Log("install-self-update"); return Task.FromResult<string?>(null); } // plan client-auto-update: present for the interface — this test never installs anything
 
