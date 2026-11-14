@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T13:46:00+05:00 }
 sources:
   - id: spec-168
     resource: https://github.com/idchrono/id-network/issues/168
@@ -525,7 +525,7 @@ visible word), the section add buttons say **"+ add rule"** / **"+ add app"** (n
 
 ### SPA architecture (`Web/ui/src`)
 
-> **Current shell (#144):** six first-level views — Connection, Profiles, DNS, Traffic, Devices, Diagnostics — with a two-column Connection page (settings left; Profile/DNS/Updates right), dedicated Profiles/DNS pages, conditional inline Updates and no Capture/Advertised-LANs UI. The per-plan narrative below predates #144 where it says four tabs, a profiles table, DNS/Updates cards on Connection, Capture/Advertised LANs, or a fixed connect dock; the current structure is documented in [control-center-shell](../features/client-web-ui/control-center-shell.md).
+> **Current shell (#144, Updates panel since #183):** six first-level views — Connection, Profiles, DNS, Traffic, Devices, Diagnostics — with a two-column Connection page (settings left; Profile/DNS/Updates right), dedicated Profiles/DNS pages, an always-visible inline Updates panel (state line + `check`, `Install` while an offer stands) and no Capture/Advertised-LANs UI. The per-plan narrative below predates #144 where it says four tabs, a profiles table, DNS/Updates cards on Connection, Capture/Advertised LANs, or a fixed connect dock; the current structure is documented in [control-center-shell](../features/client-web-ui/control-center-shell.md).
 
 - **Shared kit (`@idnet/ui`, [#52](https://github.com/idchrono/id-network/issues/52); nav strips [#57](https://github.com/idchrono/id-network/issues/57) + [#60](https://github.com/idchrono/id-network/issues/60); full adoption [#66](https://github.com/idchrono/id-network/issues/66)).** The app is one of three
   npm workspaces of the root `package.json` (with the server SPA and `packages/ui`) — deps install once at the repo
