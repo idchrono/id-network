@@ -4,8 +4,11 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:10:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-15T01:55:00+05:00 }
 sources:
+  - id: spec-202
+    resource: https://github.com/idchrono/id-network/issues/202
+    title: "Deploy scripts: git-keyed build reuse (client .idnet-client.built marker), RID-honest pre-seed (.server.<rid> stashes), --no-macos/--no-windows deploy builds; guarded by scripts/tests/deploy-build.test.sh"
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
@@ -111,8 +114,14 @@ From any dev machine, without SSHing in first — [`scripts/deploy-server.sh`](.
   ssh; a byte-identical re-publish is skipped) — one command
   ships server + clients. `--no-clients` skips staging + publishing (the target keeps serving whatever is already
   there); `--remove` / `--restore` never touch client artifacts. Staging happens BEFORE the server deploy, so a
-  failed client build never touches a running server, and the staged linux-x64 `idnet-server` is reused by the
-  deploy step on a clean tree (nothing compiles twice). Alternatively, releases can still be published from the
+  failed client build never touches a running server; staging also keeps the built server per target architecture
+  (hidden stashes `.server.linux-x64` / `.server.linux-arm64` in the release dir — never published, the rsync and
+  the manifest take the `ARTIFACT_NAMES` files only), and on a clean tree the deploy reuses **the stash matching the
+  target's own arch** — the reuse marker names that RID, so a narrowed `CLIENT_RIDS` can never seed a wrong-arch
+  binary (#202). Deploy-time rebuilds are target-RID only (`build.sh -r <rid> --no-macos --no-windows --no-android`)
+  — nothing compiles twice and no macOS/Windows cross (or wintun download) rides a server deploy. The `.release-stamp`
+  reuse key is recorded only for a clean HEAD: a release staged from dirty sources is never reused by a later clean
+  run. Alternatively, releases can still be published from the
   **admin web UI's Downloads card** (reach it via `ssh -L 8787:127.0.0.1:8787 <host>`): pick a release folder
   (`scripts/build.sh` output or `deploy-server.sh --publish-clients DIR`), upload its whitelisted artifacts, and
   the server writes `<dl-dir>/<version>/`, retains one latest artifact per platform, merges `manifest.json`, and
@@ -635,7 +644,9 @@ sudo ./scripts/install-service-linux.sh desktop --config /etc/idnet/office.json
 ```
 
 The consumer role has a one-SSH deploy script, [`scripts/deploy-client-node.sh`](../../scripts/deploy-client-node.sh)
-(build here → rsync → `install-service-linux.sh` on the target, no .NET needed there): it
+(build here → rsync → `install-service-linux.sh` on the target, no .NET needed there; re-runs **reuse** the built
+binary while `artifacts/.idnet-client.built` matches the target RID + a clean HEAD — dirty tree, no git or a different
+target arch always rebuild, the same rule as the server script, #202): it
 installs a **consumer full-tunnel node** — all of its traffic routes through the mesh's exit-nodes, with runtime
 exit-node selection available in its web UI (`GET /api/gateways`, `POST /api/gateway/select`). It takes `<user@host>`
 and supports `--firewall`, `--web-port/--web-host/--web-token`, `-n/--dry-run`, `--remove [--purge-data]` and — since plan
