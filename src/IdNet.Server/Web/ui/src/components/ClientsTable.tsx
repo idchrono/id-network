@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { Badge, Button, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
-import { isEmbeddedExitNode } from "../utils";
+import { isEmbeddedServerNode } from "../utils";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
@@ -278,10 +278,10 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                             traffic
                         </Button>
                     )}
-                    {!c.revoked && !isEmbeddedExitNode(c.name) && (
+                    {!c.revoked && !isEmbeddedServerNode(c.name) && (
                         // plan #81 item 4: a device's one-time link had exactly one copy; re-issue instead of re-adding (which
                         // 409s on the taken name). #197: a joined device's re-issue is a confirmed replacement; never for the
-                        // server's own embedded exit node (it is a client record, not a device).
+                        // server's own embedded server node (it is a client record, not a device).
                         <Button
                             variant="ghost"
                             title={

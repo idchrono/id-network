@@ -13,13 +13,13 @@ namespace IdNet.Tests;
 /// POST /api/clients/{clientId}/join-link must answer the never-connected admin with a fresh WORKING link whose old
 /// token is atomically burned; a client that HAS connected (registry presence, or the durable assigned overlay IP) is
 /// refused with 409 until the caller sends {"replace":true}, which rotates the identity in place, burns every old link,
-/// keeps clientId/name/address and raises exactly one ClientIdentityRotated event; the embedded exit node and revoked
+/// keeps clientId/name/address and raises exactly one ClientIdentityRotated event; the embedded server node and revoked
 /// clients stay refused, and revocation after a re-issue still blocks redemption.</summary>
 public class JoinLinkReissueWebApiTests : IAsyncLifetime
 {
     private const string Token = "reissue-admin-token";
 
-    private string? _exitNodeId; // what the host's WebOptions.ExitNodeId returns (the embedded node's id once loaded)
+    private string? _serverNodeId; // what the host's WebOptions.ServerNodeId returns (the embedded node's id once loaded)
 
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly ClientStore _clients = new(path: null, serverPub: KeyPair.Generate().Public);
@@ -29,7 +29,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks, ExitNodeId: () => _exitNodeId));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks, ServerNodeId: () => _serverNodeId));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         return Task.CompletedTask;
@@ -236,10 +236,10 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reissue_Refuses_The_Embedded_Exit_Node_By_Name_And_By_Node_Id()
+    public async Task Reissue_Refuses_The_Embedded_Server_Node_By_Name_And_By_Node_Id()
     {
-        // The server's own mesh identity is a client record; rotating it would orphan exit-node-key.json's keypair.
-        foreach (var name in new[] { "exit-node", "exit-node-abc12345" })
+        // The server's own mesh identity is a client record; rotating it would orphan server-node-key.json's keypair.
+        foreach (var name in new[] { "server", "server-abc12345" })
         {
             var (clientId, _) = await AddDeviceAsync(name);
             var nodeId = NodeIdOf(clientId);
@@ -248,7 +248,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
 
             using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link", new { replace = true });
             Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
-            Assert.Contains("embedded exit node", await res.Content.ReadAsStringAsync());
+            Assert.Contains("embedded node", await res.Content.ReadAsStringAsync());
             Assert.Equal(nodeId, NodeIdOf(clientId));
         }
 
@@ -256,7 +256,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         var (routerId, _) = await AddDeviceAsync("router");
         var routerNode = NodeIdOf(routerId);
         _clients.SetAssignedIp(routerNode, "100.64.0.2");
-        _exitNodeId = routerNode;
+        _serverNodeId = routerNode;
 
         using var byId = await AuthAsync(HttpMethod.Post, $"/api/clients/{routerId}/join-link", new { replace = true });
         Assert.Equal(HttpStatusCode.Conflict, byId.StatusCode);

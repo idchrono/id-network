@@ -4,8 +4,11 @@ title: Log storage + incident analysis (client & server)
 description: Leveled logging on a Serilog engine persisted into SQLite (<data|config>/idnet.db, 7-day retention) on the server and desktop clients, live level control, the /api/logs query/download/clean/archive routes and the shared LogConsole.
 tags: [logging, observability, web-ui, diagnostics]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T11:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:12:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-106-compact-ts
     resource: https://github.com/idchrono/id-network/issues/106
     title: 'Phone-class polish: LogConsole rows lead with a compact MM-DD HH:MM:SS stamp under the kit compact zone; full ISO stays in the tooltip + detail pane (vitest case in the client kit suite)'
@@ -151,12 +154,12 @@ lowercase name. What lands where:
 
 | level | used for | store + ring + web UI | stdout/stderr mirror (journald) | Android logcat |
 |---|---|---|---|---|
-| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded exit-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
+| `debug` | diagnostics: every former `[diag]` channel (MeshNode handshakes/stale sessions, the minute `stats:` heartbeat, DNS/DoH, port-forward, local-exit, platform TUN/DNS plumbing, server `_diag`, embedded server-node bootstrap) | yes while the configured level is `debug` | **never** | `d` |
 | `info` | lifecycle: connect/disconnect, mesh up, presence, listeners, banners | yes | yes | `i` |
 | `warn` | degradation that self-heals or falls back: retries, refusals, fallbacks, reconnects | yes | yes | `w` |
 | `error` | did not happen and will not heal this session: failed connect, failed NAT, unhandled exception | yes | yes | `e` |
 
-* **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[exit-node]`,
+* **No `[diag]` prefix, no `ERROR:` text** — severity is the level. Component prefixes stay (`[dns]`, `[server-node]`,
   `port-forward:`, `udp:`).
 * **Effective level precedence** (identical resolver on both sides, `StartupLogLevel.Resolve`): an explicit
   **`--log-level LEVEL` flag** beats env **`IDNET_LOG_LEVEL`**, both beat **settings.json** (`"logLevel"` key), which
@@ -304,8 +307,8 @@ reads back via logcat; the old native `LogActivity` panel is deleted.
 
 * Public `Debug/Info/Warn/Error(string)`; every Program.cs log site goes through it while mirroring to **stdout
   byte-identically** for `max(info, effective level)` and up. All diag sinks (CoordinationServer `diag`,
-  `PublicAddress` diag, the embedded exit node's `nodeDiag`) are wired to `ServerLog.Debug` **unconditionally**.
-  `BackupService`, `EmbeddedExitNode` and `NetworkStore` log through leveled `Action<LogLevel, string>` channels.
+  `PublicAddress` diag, the embedded server node's `nodeDiag`) are wired to `ServerLog.Debug` **unconditionally**.
+  `BackupService`, `EmbeddedServerNode` and `NetworkStore` log through leveled `Action<LogLevel, string>` channels.
   Before `Initialize(dataDir)` calls mirror + buffer only; `Shutdown()` drains the async writer and checkpoints the
   WAL last in teardown.
 * `Initialize(dataDir)` opens the shared `SqliteLogStore` at `<data>/idnet.db` — the SAME file the traffic and host

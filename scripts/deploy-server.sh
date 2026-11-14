@@ -10,9 +10,9 @@
 # <data>/server-key.json on first start (kept on re-deploys, logged as a public key at startup). sudo is
 # used on the target only when the ssh user is not root (the ssh user must then be a passwordless sudoer).
 #
-# Internet exit is BUILT IN: the deployed server always joins its own mesh as the `exit-node` device —
-# it NATs members' internet traffic out this host (ip_forward persisted in /etc/sysctl.d/90-idnet.conf)
-# and serves mesh DNS on its overlay IP:53. No exit flags exist; a separate exit host is optional.
+# The deployed server always joins its own mesh as its own node (device `server`) — that overlay address is where
+# the web ui and the proxies answer. It is NOT an internet exit: no gateway role, no NAT here, no exit flags. The
+# mesh's internet exits are external `idnet-client-linux --exit-node` hosts, deployed separately.
 
 set -euo pipefail
 
@@ -52,10 +52,9 @@ The standalone binary is built here, rsynced to the target and installed as a sy
 scripts/install-service-linux.sh (no .NET needed on the target; systemd required). A re-run replaces
 it in place — state (/var/lib/idnet) and the pinned web token survive.
 
-The server IS the mesh's internet exit out of the box: an always-on embedded exit node joins its own
-mesh (device `exit-node`), NATs members' traffic out the host and serves mesh DNS — no exit flags, no
-separate exit host needed. An external `idnet-client-linux --exit-node` on another host still works
-alongside it as just another gateway.
+The server always joins its own mesh as its own node (device `server`): that overlay address is where the web ui
+and the proxies answer. It is NOT an internet exit — no gateway role and no NAT on this host. The mesh's internet
+exits are external `idnet-client-linux --exit-node` hosts you add alongside; nothing here enables or needs one.
 
 Artifact reuse: a re-run uploads what was already built instead of rebuilding — the staged client release
 in artifacts/release-<stamp>/ and the idnet-server binary are reused while HEAD matches their recorded
@@ -708,7 +707,7 @@ cat <<EOF
   logs   : ssh $TARGET '$SUDO journalctl -u $UNIT -f'
   update : re-run this script — binary and unit are replaced in place (data + server key + token survive)
   remove : scripts/deploy-server.sh $TARGET --remove$([[ "$PURGE_DATA" == true ]] && echo ' --purge-data')
-  exit   : built in — the server is the mesh's internet exit (embedded exit-node device; NAT + mesh dns out of the box, forwarding persisted in /etc/sysctl.d/90-idnet.conf)
+  exit   : not built in — this server is NOT an internet exit (its 'server' device only carries the web ui + proxies on the mesh); add an exit with 'idnet-client-linux --exit-node' on another host
   clients: add them in the web UI — ${ADMIN_ACCESS}   ($ADMIN_NOTE)
   ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); ${WEB_BIND_NOTE}.
   clients: $CLIENTS_NOTE

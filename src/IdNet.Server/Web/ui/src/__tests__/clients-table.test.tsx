@@ -206,11 +206,11 @@ describe("regenerate join link (plan #81 item 4; #197 replaces a joined identity
         expect(document.querySelector("#modal-card")?.textContent).toContain("The previous config for laptop no longer works");
     });
 
-    it("offers no regenerate action on the embedded exit node — it is a client record, not a device", async () => {
-        const exit: ClientRow = { clientId: "c-exit", name: "exit-node-1a2b3c4d", nodeIdHex: "ee04", online: true, overlayIp: "100.64.0.1", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
+    it("offers no regenerate action on the embedded server node — it is a client record, not a device", async () => {
+        const exit: ClientRow = { clientId: "c-exit", name: "server-1a2b3c4d", nodeIdHex: "ee04", online: true, overlayIp: "100.64.0.1", lastSeenUtc: "2026-01-15T11:59:00.000Z", everConnected: true };
         await bootDevices({ "/api/clients": { clients: [JOINED, exit] } });
-        const exitRow = [...document.querySelectorAll("#clients tbody tr")].find((r) => r.textContent?.includes("exit-node-1a2b3c4d"));
-        if (!exitRow) throw new Error("the exit-node row is missing from the table");
+        const exitRow = [...document.querySelectorAll("#clients tbody tr")].find((r) => r.textContent?.includes("server-1a2b3c4d"));
+        if (!exitRow) throw new Error("the server node row is missing from the table");
         expect(rowButton(exitRow, "regenerate join link")).toBeUndefined();
         expect(rowButton(exitRow, "revoke")).toBeDefined(); // the rest of the row actions stay
     });

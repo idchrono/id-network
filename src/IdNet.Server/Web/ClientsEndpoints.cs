@@ -19,13 +19,16 @@ internal static class ClientsEndpoints
     // caller says so. A missing or malformed body means false — the safe direction.
     private sealed record JoinLinkBody(bool? Replace);
 
-    /// <summary>The embedded exit node is a client record too, but rotating it would orphan the server's own mesh identity
-    /// (its keypair lives in exit-node-key.json, not in the rotated record) — never a device to regenerate. The name
-    /// prefix catches it before the embedded identity has loaded; the node id is the real guard once it has (#197).</summary>
-    private static bool IsEmbeddedExitNode(WebOptions o, ClientRecord record) =>
-        record.Name.Equals("exit-node", StringComparison.OrdinalIgnoreCase)
-        || record.Name.StartsWith("exit-node-", StringComparison.OrdinalIgnoreCase)
-        || (o.ExitNodeId?.Invoke() is { } id && string.Equals(record.NodeIdHex, id, StringComparison.OrdinalIgnoreCase));
+    /// <summary>The embedded server node is a client record too, but rotating it would orphan the server's own mesh identity
+    /// (its keypair lives in server-node-key.json, not in the rotated record) — never a device to regenerate. The name
+    /// forms catch it before the embedded identity has loaded; the node id is the real guard once it has (#197). The
+    /// suffix form is exact — a broad <c>server-</c> prefix would swallow a user device like <c>server-room</c> (#189).</summary>
+    private static readonly System.Text.RegularExpressions.Regex ServerNodeSuffix = new(@"^server-[0-9a-f]{8}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static bool IsEmbeddedServerNode(WebOptions o, ClientRecord record) =>
+        record.Name.Equals("server", StringComparison.OrdinalIgnoreCase)
+        || ServerNodeSuffix.IsMatch(record.Name)
+        || (o.ServerNodeId?.Invoke() is { } id && string.Equals(record.NodeIdHex, id, StringComparison.OrdinalIgnoreCase));
 
     public static void Map(WebApplication app, WebOptions o, EmbeddedUi ui)
     {
@@ -176,9 +179,9 @@ internal static class ClientsEndpoints
                 return ApiResults.Err(ctx, "the device was revoked — its identity is in use and cannot be rotated; add a new device instead", StatusCodes.Status409Conflict);
             }
 
-            if (IsEmbeddedExitNode(o, record))
+            if (IsEmbeddedServerNode(o, record))
             {
-                return ApiResults.Err(ctx, "the server's embedded exit node is not a device — its identity cannot be rotated", StatusCodes.Status409Conflict);
+                return ApiResults.Err(ctx, "the server's embedded node is not a device — its identity cannot be rotated", StatusCodes.Status409Conflict);
             }
 
             // The destructive intent is explicit; a malformed or missing body means "no replacement" (the safe direction).

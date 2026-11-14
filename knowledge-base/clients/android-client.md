@@ -6,6 +6,9 @@ tags: [android, client]
 status: stable
 generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T15:56:00+05:00}
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-168-reconnect-guard
     resource: https://github.com/idchrono/id-network/issues/168
     title: 'Reconnect banner gap: the STOP intent''s KEEP_LEAK_GUARD extra tears the session down while the guard and the service stay — the blocking stub holds the gap'
@@ -252,7 +255,7 @@ Copy-paste / file import moved into the SPA's Import modal (link URL or raw conf
 
 ## Exit-node selection
 
-The phone **consumes** exit-nodes advertised by other members (the server's embedded exit, Linux clients running `--exit-node`) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only while the hero's `#hero-exit` line prints nothing — the shared exported `heroExitLine` rule names any live target, auto-pick or explicit (plans #92, #101); no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect".
+The phone **consumes** exit-nodes advertised by other members (Linux/macOS clients running `--exit-node`; since #189 the server never advertises one) and cannot advertise one itself ([node-agent.md](../core/node-agent.md)). Selection is identical to desktop in Full tunnel: gateways arrive in the state frame (`gateways[]`, `activeGateway`); the SPA's "Exit node" picker (in the hoisted connect bar since plan #74; its status/hint lines stay in the Connection card, the `#gateway-status` copy rendering only while the hero's `#hero-exit` line prints nothing — the shared exported `heroExitLine` rule names any live target, auto-pick or explicit (plans #92, #101); no separate Exit Node card, and the Connection page is one column at every width, ≥1200px tablets included) is the Full-tunnel target picker — "auto (first available)", the gateways, and "this device (direct)" (offered because `platform.apps` is true; its hint `#gateway-local-hint` reads "only the selected apps use the tunnel"). A pick persists `ExitNodes.Default` and, while connected, POSTs `/api/gateway/select` — a live re-preference between nodes with no reconnect, cleared automatically when that gateway leaves. A pick that crosses the connect-time "this device" ↔ node boundary would need a new `Establish`, so the engine returns `appliesAtNextConnect` and the SPA toasts "applies at the next connect".
 
 ## Android surfaces in the shared SPA
 

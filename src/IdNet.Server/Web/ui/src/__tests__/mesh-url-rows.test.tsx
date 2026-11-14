@@ -25,12 +25,12 @@ describe("mesh URL rows are rows-grid groups (plan #125 C2)", () => {
     expect(row!.textContent).toContain("100.64.0.1");
   });
 
-  it("a stale card keeps the reason line above the grid and the exit line below", () => {
+  it("a stale card keeps the reason line above the grid and the reminder line below", () => {
     const { container } = render(<MeshStatusView status={{ state: "up", overlayIp: "100.64.0.1", port: 8787 }} reason="poll failed" />);
     const stale = container.querySelector("#mesh-stale");
     expect(stale!.textContent).toBe("stale — poll failed");
     const row = container.querySelector(".mesh-url-row.rows-grid")!;
     expect(stale!.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(container.textContent).toContain("internet exit");
+    expect(container.textContent).toContain("sign in with the same token as loopback"); // the trimmed #189 reminder still renders below the grid
   });
 });

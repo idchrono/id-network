@@ -1,11 +1,14 @@
 ---
 type: Feature
 title: Proxy on the mesh IP (SOCKS5 + HTTP)
-description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
+description: Server-side SOCKS5 and HTTP forward proxies bound to the embedded server node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 tags: [proxy, socks5, http-proxy, server, mesh-restricted]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T18:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:00:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
     title: "Web UI: replace every on/off checkbox with the Storybook ui/Switch toggle"
@@ -49,11 +52,11 @@ sources:
 
 # Proxy on the mesh IP (SOCKS5 + HTTP)
 
-The coordination server runs two optional forward proxies bound to the embedded exit node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156)); they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Access** page (the proxy section; `GET/PUT /api/proxy`).
+The coordination server runs two optional forward proxies bound to the embedded server node's overlay IP: a **SOCKS5 proxy** (RFC 1928 CONNECT + RFC 1929 username/password, default port **1080**) and an **HTTP forward proxy** (CONNECT for TLS plus absolute-form requests for plain HTTP, `Proxy-Authorization: Basic`, default port **3128**). Each has its own enable switch (the kit `Switch` since plan [#156](https://github.com/idchrono/id-network/issues/156)); they share one device gate, destination filter and credential pair. Mesh peers can route internet traffic through them; non-mesh sources are rejected before any auth exchange. The proxies are configured and monitored through the admin web UI's **Access** page (the proxy section; `GET/PUT /api/proxy`).
 
 ## Purpose and scope
 
-- **Mesh-only access.** Each listener binds `<exit-node-overlay-ip>:<port>` (SOCKS5 default **1080**, HTTP default **3128**; a port collision between them is refused). Only packets arriving from the overlay space (`100.64.0.0/10`) are accepted; everything else is dropped before authentication. This makes the proxies unreachable from the public internet or the host's LAN.
+- **Mesh-only access.** Each listener binds `<server-node-overlay-ip>:<port>` (SOCKS5 default **1080**, HTTP default **3128**; a port collision between them is refused). Only packets arriving from the overlay space (`100.64.0.0/10`) are accepted; everything else is dropped before authentication. This makes the proxies unreachable from the public internet or the host's LAN.
 - **Public-internet egress only.** The `Socks5DestinationFilter` denies every non-routable destination: loopback, RFC1918, CGNAT/overlay (`100.64.0.0/10`), link-local, multicast, reserved, broadcast, IPv6 ULA/site-local/link-local/multicast, and the server's own addresses (public + all interface addresses, refreshed on change). IPv6 forms embedding IPv4 (mapped, compatible, NAT64) are judged as their inner IPv4 address. The proxy never reaches back into the mesh or the server itself.
 - **Not a general-purpose proxy.** SOCKS5 supports only the CONNECT command; BIND and UDP ASSOCIATE return `command not supported`, authentication is username/password only (method `0x02`). The HTTP listener speaks forward-proxy HTTP/1.1: `CONNECT host:port` for TLS, absolute-form `http://host/path` requests relayed as origin-form (any method), everything else — relative paths, unknown schemes — answered `400`. Neither proxy terminates or re-encrypts TLS; there is no listener-level HTTPS.
 
@@ -63,9 +66,9 @@ Persisted in `<data>/proxy.json` (atomic tmp+move, mode 0600 on Unix), hot-reloa
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `enabled` | bool | `false` | SOCKS5 listener binds only when true AND the exit node is Up |
+| `enabled` | bool | `false` | SOCKS5 listener binds only when true AND the server node is Up |
 | `port` | int | `1080` | Range 1024..65535; refused if it collides with a server port or with `httpPort` |
-| `httpEnabled` | bool | `false` | HTTP listener binds independently of the SOCKS5 toggle (also needs exit node Up) |
+| `httpEnabled` | bool | `false` | HTTP listener binds independently of the SOCKS5 toggle (also needs server node Up) |
 | `httpPort` | int | `3128` | Same range and collision rules as `port`; clamped to 3128 when out of range on load |
 | `username` | string? | null | Required when enabled; trimmed; ≤255 UTF-8 bytes |
 | `password` | object? | null | PBKDF2-SHA256 hash (see below); required when enabled |
@@ -90,7 +93,7 @@ Before any authentication exchange, the proxy resolves the source overlay IP to 
 
 1. Look up the live member directory (`CoordinationServer.SnapshotMembers`) by overlay IP.
 2. Fall back to the persisted IP assignment (`ClientStore.GetAssignedIps`) for offline-but-assigned addresses.
-3. Reject if no record exists, the record is revoked, or the device is the embedded exit node itself.
+3. Reject if no record exists, the record is revoked, or the device is the server's own node (node-id match, name exactly `server` case-insensitively, or the suffixed self-name `server-<8 hex>` — the old broad `server-` prefix match is gone: a user device like `server-room` is served).
 4. In `selected` mode, reject unless the node ID appears in `allowedDevices`.
 
 The result is a `Socks5Peer(deviceId, name)` used for logging and per-device limits. Unknown or revoked devices are closed silently before any auth exchange.
@@ -120,10 +123,10 @@ Own-address detection enumerates all local interface addresses plus the server's
 
 ## Lifecycle
 
-The proxy follows the embedded exit node:
+The proxy follows the embedded server node:
 
-1. `ProxyService.AttachExitNode(exit)` subscribes to `OverlayIpChanged` and waits for the exit node's startup to settle.
-2. When the exit node is Up, each enabled protocol binds its own `<overlay-ip>:<port>` — one shared read drives both listeners; a disabled or unbound protocol simply has no entry in `Status.Listeners`.
+1. `ProxyService.AttachServerNode(node)` subscribes to `OverlayIpChanged` and waits for the node's startup to settle.
+2. When the node is Up, each enabled protocol binds its own `<overlay-ip>:<port>` — one shared read drives both listeners; a disabled or unbound protocol simply has no entry in `Status.Listeners`.
 3. An overlay-IP reassignment triggers a rebind of every bound listener (stop + start on the new endpoint).
 4. Config changes apply live: each toggle starts/stops only its own listener; port changes rebind it; credential and allow-list changes affect only new connections (existing relays survive both proxies).
 5. A bind failure is recorded per protocol in `Status.Reason` (reasons joined with "; ") and logged; the other proxy keeps running, and retries happen on the next config or overlay-IP event.
@@ -140,7 +143,7 @@ Disposal stops both listeners and closes every active relay. `Status.state` is `
 ## Trust model
 
 - **The proxy trusts the overlay source IP.** AEAD proves which peer sent a frame, but the inner source address could be spoofed by any member. The companion **inbound source-IP anti-spoofing** policy (`InboundSourcePolicy`) ensures decrypted packets carry only the source their sender is entitled to — without it, any member could impersonate another's overlay IP and pass the device gate. See [security-and-limitations](../core/security-and-limitations.md).
-- **The server sees proxied traffic in plaintext.** Like all exit traffic, proxied connections are decrypted at the embedded exit node. The proxy adds no additional encryption layer beyond the mesh's existing AEAD.
+- **The server sees proxied traffic in plaintext.** A forward proxy terminates the TCP session at application layer by nature: proxied connections are readable at the ProxyService. The proxy adds no additional encryption layer beyond the mesh's existing AEAD. (#189 note: this has nothing to do with the exit role — the server embeds no exit; the proxies simply terminate their own connections.)
 - **Password is the shared secret.** Any mesh peer with valid credentials can use the proxy (subject to the device gate). There is no per-user credential; the single username/password pair is shared among allowed devices.
 
 ## Logging
@@ -159,7 +162,7 @@ Credentials are never logged.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Status shows `unavailable: waiting for the embedded exit node` | Exit node hasn't started yet | Wait; check server logs for exit-node errors |
+| Status shows `unavailable: waiting for the embedded server node` | The server node hasn't started yet | Wait; check server logs for server-node errors |
 | Status shows `unavailable: cannot bind …` | Port collision or permission error | Choose a different port; check `ss -ltnp` |
 | Connection closed before auth | Non-overlay source, revoked device, or lockout | Connect from within the mesh; check device revocation; wait out lockout |
 | `not allowed` reply | Destination is non-public or is the server itself | The proxy reaches only the public internet |

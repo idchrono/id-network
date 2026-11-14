@@ -16,7 +16,7 @@ namespace IdNet.Server.Web;
 
 /// <summary>Options for the embedded web control plane. Plain HTTP on a configurable bind address — 127.0.0.1 by
 /// default (the safe posture: outside access normally goes through ssh -L); <c>--web-host</c> / <c>IDNET_WEB_HOST</c>
-/// is the only way to widen it, and that is an explicit operator choice. The exit node's overlay listener is added
+/// is the only way to widen it, and that is an explicit operator choice. The server node's overlay listener is added
 /// separately by <see cref="WebServer.StartMeshListener"/> (never a public interface, never a wildcard). The port is
 /// configurable; in tests pass 0 for an ephemeral one.
 /// <see cref="Clients"/> is the clients.json admin (plan SPLIT) — "Add device" / "Revoke" live here, not in the
@@ -35,7 +35,7 @@ namespace IdNet.Server.Web;
 /// that don't wire it). <see cref="DownloadsState"/> (plan release-upload-web-ui task 03) is the mutable catalog
 /// holder Program.cs resolves ONCE and shares with the public endpoint and the announcement, so this card can never
 /// disagree about versions — the GET card reads its <c>Current</c> per request (a publish appears without a restart)
-/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="Exit"/> is the embedded exit node's state holder (plan server-embedded-exit-node
+/// and the SSE stream bridges its <c>Changed</c> to a <c>downloads</c> event (null in tests that don't wire it). <see cref="ServerNode"/> is the embedded server node's state holder (plan server-embedded-exit-node
 /// step 2.3) rendered by /api/server/mesh as the server's one merged node view — null in tests that don't wire it,
 /// which reports the node disabled. <see cref="Proxy"/> is the SOCKS5 proxy on the mesh IP (plan server-socks5-proxy)
 /// managed by <c>/api/proxy</c> — null in tests that don't wire it, which answers those routes 503. <see cref="Security"/>
@@ -50,9 +50,9 @@ namespace IdNet.Server.Web;
 /// data dir for the live disk path; null in tests that don't wire it, where the endpoint answers with empty rows and no host block.
 /// <see cref="DownloadsSource"/> is the server's public update source (plan client-update-sources #38, task 08) behind
 /// GET/PUT /api/downloads/source — Program.cs builds it only when downloads are on, so null answers those routes 503.
-/// <see cref="ExitNodeId"/> resolves the embedded exit node's node id (its identity loads asynchronously) — the clients
+/// <see cref="ServerNodeId"/> resolves the embedded server node's node id (its identity loads asynchronously) — the clients
 /// area refuses to rotate it (#197); null in tests that do not care, and the name guard still applies.</summary>
-public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ExitNodeState? Exit = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ExitNodeId = null)
+public sealed record WebOptions(int Port, string Token, INetworkRegistry Registry, IClientAdmin Clients, JoinLinkStore? JoinLinks = null, TimeSpan? JoinLinkTtl = null, IServerAddress? ServerAddress = null, BackupService? Backups = null, bool DownloadsEnabled = false, string? DownloadsDir = null, ReleasePublisher? DownloadsPublisher = null, IdNet.Server.Web.DownloadsState? DownloadsState = null, ServerNodeState? ServerNode = null, IdNet.Server.Proxy.ProxyService? Proxy = null, SecurityService? Security = null, ProxyTrust? TrustProxy = null, SettingsStore? Settings = null, DashboardSources? Dashboard = null, PublicDownloadsSource? DownloadsSource = null, Func<string?>? ServerNodeId = null)
 {
     /// <summary>Bind address of the PRIMARY admin listener (default <c>127.0.0.1</c>). Set only from
     /// <c>--web-host</c> / <c>IDNET_WEB_HOST</c>; a wildcard makes the primary listener cover the mesh endpoint too,
@@ -74,7 +74,7 @@ public sealed class WebServer : IAsyncDisposable
     private readonly EmbeddedUi _ui; // loaded once — the primary host and any mesh host serve statics from the same reader
     private readonly IPAddress _bindHost; // the primary listener's configured address (WebOptions.Host, loopback by default)
 
-    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the exit node's overlay IP, mapping the
+    // Mesh listener (plan server-mesh-web-ui task 03): a SECOND Kestrel host bound to the server node's overlay IP, mapping the
     // identical route table with the SAME token. A runtime `_app.Urls.Add` after Start is rejected by ASP.NET Core 10
     // ("IServerAddressesFeature.Addresses cannot be modified after the server has started." — proven by MeshWebApiTests), so a
     // dedicated host reusing MapRoutes is the supported way to widen the bind without touching the primary listener. All three
@@ -351,7 +351,7 @@ public sealed class WebServer : IAsyncDisposable
         LogsEndpoints.Map(app, o); // GET /api/logs — day files + live ring for the admin UI (plan file-logging-incident-analysis task 04)
         DownloadsEndpoints.Map(app, o);
         EventsEndpoint.Map(app, o);
-        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ExitNodeState holder + this host's live mesh bind
+        MeshStatusEndpoint.Map(app, o, () => MeshPortSnapshot); // { state, overlayIp?, port?, reason? } from the ServerNodeState holder + this host's live mesh bind
         DashboardEndpoint.Map(app, o); // GET /api/dashboard — host vitals + per-device monthly traffic for the SPA dashboard (plan sqlite-storage-and-server-dashboard task 09)
         AuthEndpoints.Map(app, o); // GET /api/auth/status + POST /api/auth/login — the only API routes outside the gate (plan server-web-2fa-totp)
         PublicDownloadsEndpoints.Map(app, o, _ui); // GET /downloads/, /downloads/manifest.json, /downloads/{version}/{file} — public, outside the /api session gate (issue #40); unmapped while downloads are off

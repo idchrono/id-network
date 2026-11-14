@@ -4,8 +4,12 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
+
 generated: { by: agent/deepseek-flash, at: 2026-11-14T23:05:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
@@ -60,12 +64,12 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 - **The server static key** (`<data>/server-key.json`, minted on first boot, 0600, never silently re-minted) is the server's identity: every client authenticates the server by it in the session handshake, so whoever holds its private half can impersonate the server to every client (see [residual risks](#residual-risks-of-the-session-layer)).
 - **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the session handshake proves the key, and the server admits the client only if the record for that key exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
-- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Member-to-member traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. While members are not LAN-direct, their frames transit the server, which sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below). LAN-direct frames (plan #178) skip the server entirely — a different observer sees them instead, on the local network ([LAN-direct paths](#lan-direct-paths-plan-178)).
+- **The server is trusted for coordination — and only for coordination since [#189](https://github.com/idchrono/id-network/issues/189) stripped its embedded exit.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; its embedded mesh node (device `server`) is a plain member with no gateway role, so the server decrypts nothing addressed to it beyond its own traffic. Member-to-member traffic stays end-to-end; the server gains its own node identity, not anyone else's. Exit trust, where the mesh runs exits at all, belongs to the external gateway hosts the operator brings up (`idnet-client-linux --exit-node`) — see [Exit-traffic trust](#exit-traffic-trust-external-exit-nodes). While members are not LAN-direct, their frames transit the server, which sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below). LAN-direct frames (plan #178) skip the server entirely — a different observer sees them instead, on the local network ([LAN-direct paths](#lan-direct-paths-plan-178)).
 
 ## What the data plane does protect
 
 Between two nodes that completed a handshake:
-- **Confidentiality & integrity of every packet**, end-to-end (ChaCha20-Poly1305; the server relays opaque bytes — except frames addressed to the embedded exit gateway, which the exit role opens by definition: see the trust model).
+- **Confidentiality & integrity of every packet**, end-to-end (ChaCha20-Poly1305; the server relays opaque bytes — frames addressed to a gateway member are opened only at that member's host, per the exit-role trust note).
 - **Peer authentication** on session completion — an attacker lacking the right static keys can't establish a working session.
 - **Forward secrecy per handshake** from ephemeral X25519 (`ee`, `es`).
 - **Replay protection**: counter bound into each frame's AEAD + 64-frame sliding window.
@@ -109,8 +113,8 @@ The data plane is relay-only, so the server delivers every frame addressed to a 
 
 ### Server is a single point of failure & metadata sink
 - **It is the default data path.** Relayed traffic crosses the server twice (in and out), so a server outage stops it — but not every frame does: same-subnet members that already talk over the [LAN-direct lane](#lan-direct-paths-plan-178) (or can handshake from the outage directory cache) keep exchanging frames while the server is down. The server's bandwidth still bounds everything the relay carries, and every path not on one shared LAN.
-- The network definition (id / name / subnet only) persists in `networks.json`, the server static key in `server-key.json`, and client records (node key fingerprints, revocation) in `clients.json`; **live membership, sessions and the handshake replay table are in-memory** — a restart forces every node to re-register with a fresh handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
-- The server (and anyone watching it) sees connection timing and which members exchange traffic — the standard metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and (in the default `system` mode) the tunneled DNS queries of its exit users.
+- The network definition (id / name / subnet only) persists in `networks.json`, the server static key in `server-key.json`, and client records (node key fingerprints, revocation) in `clients.json`; **live membership, sessions and the handshake replay table are in-memory** — a restart forces every node to re-register with a fresh handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded server node re-registers from its persisted keypair (`<data>/server-node-key.json`) with its previous overlay IP.
+- The server (and anyone watching it) sees connection timing and which members exchange traffic — the standard metadata caveat for any relay/coordination design. Since #189 it sees no exit traffic of its own accord — the embedded node carries no gateway role; exit plaintext is visible only at the external gateway hosts that run the exit role (see the trust model).
 
 ### LAN-direct paths (plan #178)
 
@@ -198,10 +202,10 @@ Pure and allocation-free (`ReadOnlySpan<byte>` + `stackalloc`), called per packe
 The protection is receiver-side. The gateway promotion race (a node becomes a
 gateway mid-session) is safe: the verdict re-evaluates per packet against the current directory entry.
 
-### Exit-traffic trust (embedded exit node)
+### Exit-traffic trust (external exit nodes)
 
-- The server hosts the mesh's always-on exit: it decrypts full-tunnel frames (NAT egress out its public IP). There is no off switch — a deployment that needs a blind coordination server must run one that never carries exit duty, i.e. keep coordination off untrusted exit duty entirely or accept the exposure. The previous design ("internet exit is a client duty — run an exit-role client on any trusted egress host") remains available for exactly that case: an external `idnet-client-linux --exit-node` still works alongside the embedded one, and full-tunnel clients can prefer it — but the embedded exit is registered regardless.
-- The optional **SOCKS5 proxy** ([socks-proxy.md](../server/socks-proxy.md)) shares this trust: proxied traffic transits the same exit path and is visible to the server in plaintext. The proxy adds a device gate (overlay-source → registry device) and password authentication, but does not add encryption beyond the mesh's existing AEAD.
+- Since [#189](https://github.com/idchrono/id-network/issues/189) the coordination server **embeds no exit**: it never advertises the gateway role, never enables forwarding/NAT, and opens no one's full-tunnel frames. Internet exit duty belongs exclusively to external hosts the operator runs in the gateway role (`idnet-client-linux --exit-node`) — those hosts decrypt the traffic they egress, and a deployment that runs no exit at all simply has none: full-tunnel members drop non-mesh traffic per their leak guard. A pre-#189 deployment may still carry the old exit's fingerprints on the server host (an `exit-node` device record, `<data>/exit-node-key.json`, IDNET/IDFWD iptables chains, `sysctl.d/90-idnet.conf`) — they are inert for traffic but are operator cleanup, not startup work ([server.md](../server/server.md#embedded-mesh-node-embeddedservernode)).
+- The optional **SOCKS5/HTTP proxies** ([socks-proxy.md](../server/socks-proxy.md)) carry their own, exit-independent trust: as forward proxies they terminate their clients' connections at application layer, so proxied traffic is visible in plaintext to the server process by design. The proxies add a device gate (overlay-source → registry device) and password authentication, but do not add encryption beyond the mesh's existing AEAD.
 
 ### Single network
 

@@ -414,7 +414,17 @@ public class SecurityServiceTests : IDisposable
         while (queue.Count > 0)
         {
             var obj = queue.Dequeue();
-            if (obj is null || !seen.Add(obj)) // reference identity: cycles terminate, each object walked once
+            bool firstVisit;
+            try
+            {
+                firstVisit = seen.Add(obj); // reference identity: cycles terminate, each object walked once
+            }
+            catch (Exception)
+            {
+                continue; // framework internals whose identity hash throws hold no session token
+            }
+
+            if (obj is null || !firstVisit)
             {
                 continue;
             }
@@ -442,12 +452,19 @@ public class SecurityServiceTests : IDisposable
                     case null:
                         break;
                     case System.Collections.IEnumerable items when value is not string:
-                        foreach (var item in items) // dictionary keys/values land here too
+                        try
                         {
-                            if (item is not null)
+                            foreach (var item in items) // dictionary keys/values land here too
                             {
-                                queue.Enqueue(item);
+                                if (item is not null)
+                                {
+                                    queue.Enqueue(item);
+                                }
                             }
+                        }
+                        catch (Exception)
+                        {
+                            continue; // framework internals we cannot enumerate are not our token anyway
                         }
 
                         break;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install idnet as a systemd service on Debian/Ubuntu (and other systemd distros).
 # Pick the role with the first argument (each installs its own binary):
-#   scripts/install-service-linux.sh server [options]     coordination + relay server (VPS; BUILT-IN internet exit)  -> idnet-server
+#   scripts/install-service-linux.sh server [options]     coordination + relay server (VPS; joins its own mesh as device `server`, NOT an exit)  -> idnet-server
 #   scripts/install-service-linux.sh desktop --config FILE|URL [options]   the Linux mesh client as a headless
 #                                                                    service (web UI + tunnel; needs CAP_NET_ADMIN)
 #
@@ -74,9 +74,9 @@ Desktop options:
                      client config FILE (carries the device key + the server's public key). Without it the client
                      starts config-less (web-UI driven). Every desktop connection routes ALL of this host's traffic
                      through the mesh's advertised exit node (full tunnel)
-   --exit-node       run this device as an additional external internet exit gateway for the mesh (enables IP
-                     forwarding + MASQUERADE; runs as root). The server already embeds its own always-on exit
-                     node — this is for a second, external one only; the built-in exit needs no flag.
+   --exit-node       run this device as an internet exit gateway for the mesh (enables IP
+                     forwarding + MASQUERADE; runs as root). The server embeds no exit — an external exit
+                     like this one is how the mesh gets an internet egress point.
    --auto-update ON|OFF  unattended self-updates: apply newer versions announced by the server without
                      asking (desktop role only — ignored with a note on 'server'). Overrides env
                      IDNET_AUTO_UPDATE and ~/.config/idnet/update-settings.json for this service.
@@ -123,7 +123,7 @@ while [[ $# -gt 0 ]]; do
                   else shift; fi ;;
     --dl-dir)     DL_EXPLICIT=true; DL_DIR="$2"; shift 2 ;;
     --config)     CLIENT_CONFIG="$2"; shift 2 ;;
-    --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node no longer applies to the 'server' role — the server embeds its exit node, always on (no flag). For an additional external exit run 'idnet-client-linux --exit-node' on another host." >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
+    --exit-node)   if [[ "$ROLE" == server ]]; then echo "--exit-node does not apply to the 'server' role — the server is not an exit and embeds none. To add an internet exit run 'idnet-client-linux --exit-node' on another host." >&2; usage; exit 2; fi; EXIT_NODE=true; shift ;;
     --auto-update) [[ "${2:-}" =~ ^([Oo][Nn]|[Oo][Ff][Ff])$ ]] || { echo "error: --auto-update needs 'on' or 'off'" >&2; usage; exit 2; }
                    AUTO_UPDATE="${2,,}"; shift 2 ;;
     -h|--help)    usage; exit 0 ;;
@@ -150,7 +150,7 @@ if [[ "$ROLE" != server && ${#TRUST_PROXY[@]} -gt 0 ]]; then
 fi
 INSTALLED_BIN="$PREFIX/$BIN_NAME"
 UNIT_PATH="/etc/systemd/system/${UNIT}.service"
-# Both roles always create TUN devices now (the server's embedded self-node + exit node; the desktop client
+# Both roles always create TUN devices now (the server's embedded mesh node; the desktop client
 # its tunnel) — make sure the kernel module loads at boot.
 if [[ "$ROLE" == desktop || "$ROLE" == server ]]; then
   MODULES_LOAD=/etc/modules-load.d/idnet.conf
@@ -242,9 +242,9 @@ if [[ "$ROLE" == server ]]; then
 fi
 
 # Exit-gateway duty: persist IP forwarding so it survives reboot even before the service starts.
-# The server IS the mesh's internet exit (always-on embedded exit node — plan server-embedded-exit-node);
-# the desktop --exit-node role needs the same setting. Idempotent: rewriting the same one-line file is a no-op.
-if [[ "$ROLE" == server ]] || $EXIT_NODE; then
+# Only the desktop --exit-node role needs it (#189: the server embeds no exit and never forwards).
+# Idempotent: rewriting the same one-line file is a no-op.
+if $EXIT_NODE; then
   echo "-- enabling IPv4 forwarding for exit-gateway duty (/etc/sysctl.d/90-idnet.conf)"
   if ! $DRY_RUN; then printf 'net.ipv4.ip_forward=1\n' > /etc/sysctl.d/90-idnet.conf && sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo "+ write /etc/sysctl.d/90-idnet.conf -> net.ipv4.ip_forward=1"; fi
 fi
@@ -313,9 +313,9 @@ Group=$(id -gn "$RUN_AS" 2>/dev/null || echo nobody)
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=true
-# The embedded self-node (admin UI on the mesh) AND the embedded exit node (the always-on internet exit —
-# plan server-embedded-exit-node) join the mesh over loopback and create TUN interfaces:
-# CAP_NET_ADMIN + /dev/net/tun. Without them they degrade gracefully ("[mesh-ui] self-node unavailable").
+# The embedded server node joins the mesh over loopback and creates a TUN interface:
+# CAP_NET_ADMIN + /dev/net/tun. Without them it comes up disabled with a "[server-node]"
+# reason — the server itself keeps running (plan server-embedded-exit-node, role stripped #189).
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 DeviceAllow=/dev/net/tun rw
@@ -382,7 +382,7 @@ cat <<EOF
   stop   : sudo systemctl stop ${UNIT}.service
   remove : sudo $0 ${ROLE} --remove
 $( [[ "$ROLE" == server ]] && echo "  NOTE: open TCP/UDP ${TCP_PORT}/${UDP_PORT} in your firewall; add clients via the web ui" )
-$( [[ "$ROLE" == server ]] && echo "        exit node: BUILT IN — the server NATs the mesh's internet out of the box (forwarding persisted in /etc/sysctl.d/90-idnet.conf)" )
+$( [[ "$ROLE" == server ]] && echo "        (the server joins its own mesh as device 'server' — web ui + proxies on the overlay; NOT an internet exit — add one with 'desktop --exit-node' on another host)" )
 $( [[ "$ROLE" == server && "$WEB_PORT" != off ]] && echo "        (admin code: $( [[ -n "$WEB_TOKEN" ]] && echo "the one you passed with --web-token; stored in ${WEB_ENV_FILE}" || echo "generated at startup and logged MASKED (first 4 chars) — pin your own with --web-token, or write one into ${WEB_ENV_FILE} + restart"))." )
 $( [[ "$ROLE" == desktop && "$WEB_PORT" != off ]] && echo "  web ui : $( [[ -n "$WEB_TOKEN" ]] && echo "the token you passed with --web-token; it lives in ${WEB_ENV_FILE}." || echo "the generated token lives in ~${RUN_AS}/.config/idnet/web-token (0600) — read it with: sudo cat ~${RUN_AS}/.config/idnet/web-token, then open http://127.0.0.1:${WEB_PORT:-8788}/?token=<its contents>. It is never printed to the journal." )" )
 EOF

@@ -25,7 +25,7 @@ SSH_PORT=""                             # empty = server port of the current ssh
 TRUST_PROXY=""                          # space-separated --trust-proxy values (IP|CIDR; validated below)
 WEB_ALLOW=""                            # space-separated --web-allow values (IP|CIDR; validated below)
 SYSFS_NET="${IDNET_SYSFS_NET:-/sys/class/net}"   # env override is a test seam
-TUN_DEFAULT="idnetE0"                   # the embedded exit node's first TUN (pattern idnetE%d)
+TUN_DEFAULT="idnetE0"                   # the embedded server node's first TUN (pattern idnetE%d)
 DRY_RUN=false
 SUDO=""
 

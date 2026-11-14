@@ -406,7 +406,7 @@ public class UpdateAnnouncementWiringTests : IAsyncLifetime
     // http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound > nothing. StartWired replays Program.cs's
     // wiring over real parts: a CoordinationServer whose provider is the source, a WebServer serving /downloads whose MeshUrl feeds
     // the source's mesh root and whose MeshListenerChanged re-announces it, and PushUpdate's one-line body on the source's Changed.
-    // A loopback alias (127.0.0.x) stands in for the exit node's overlay IP, bound with port 0.
+    // A loopback alias (127.0.0.x) stands in for the server node's overlay IP, bound with port 0.
 
     private const string MeshAlias = "127.0.0.2";
     private const string MovedMeshAlias = "127.0.0.3"; // the overlay IP after a reassignment (a server restart resets the allocator)

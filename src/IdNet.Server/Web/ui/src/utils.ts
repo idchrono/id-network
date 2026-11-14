@@ -18,6 +18,9 @@ export function detectReleaseStamp(segments: string[]): string | null {
 }
 
 // The server's embedded mesh node is a client record too, but it is not a device: the proxy never authorizes it and its
-// identity must never be rotated (#197) — its name is `exit-node`, or `exit-node-<8 hex>` after a registration collision.
-export const EXIT_NODE_NAME = "exit-node";
-export const isEmbeddedExitNode = (name: string): boolean => name === EXIT_NODE_NAME || name.startsWith(EXIT_NODE_NAME + "-");
+// identity must never be rotated (#197) — its name is `server`, or the collision self-name `server-<8 hex>`. A broad
+// `server-` prefix would swallow a user device like `server-room`, so the suffix form is exact (#189).
+export const SERVER_NODE_NAME = "server";
+export const SERVER_NODE_SUFFIX = /^server-[0-9a-f]{8}$/;
+export const isEmbeddedServerNode = (name: string): boolean =>
+  name === SERVER_NODE_NAME || SERVER_NODE_SUFFIX.test(name);
