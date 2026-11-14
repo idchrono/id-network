@@ -209,7 +209,7 @@ public sealed class UpdateService
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
             json = null; // whatever the seam or the wire threw — TLS failure, DNS, timeout: the silence rule treats it as "no manifest", never Error
-            AppLog.Debug($"update: fetching {manifestBase}/manifest.json failed — {e.Message}");
+            AppLog.Debug($"update: fetching {manifestBase}/manifest.json failed — {WhyFailed(e)}");
         }
 
         if (json is null)
@@ -303,7 +303,7 @@ public sealed class UpdateService
         }
         catch (Exception e) when (!ct.IsCancellationRequested)
         {
-            AppLog.Debug($"update: GET {url} failed — {e.Message}");
+            AppLog.Debug($"update: GET {url} failed — {WhyFailed(e)}"); // the cert rejection / handshake alert is the whole diagnostic story
             return null; // TLS/DNS/connect failure — exactly the silent case the check's contract is built around
         }
     }
@@ -365,7 +365,7 @@ public sealed class UpdateService
         }
         catch (Exception e) // an unattended run must NEVER take the tunnel down with it — log and settle into Error state instead
         {
-            FailWith($"auto-update failed: {e.Message}");
+            FailWith($"auto-update failed: {WhyFailed(e)}");
         }
         finally
         {
@@ -432,6 +432,17 @@ public sealed class UpdateService
         bool changed;
         lock (_gate) { changed = SetErrorLocked(message); }
         if (changed) { StateChanged?.Invoke(); }
+    }
+
+    /// <summary>The actionable reason behind a failed HTTP attempt: .NET wraps the real cause in a generic outer message
+    /// (TLS failures read "The SSL connection could not be established, see inner exception." — a dead end in the card and the log,
+    /// reported by users on macOS 2026-11), and the innermost message names what actually died (the rejected certificate, the TLS
+    /// alert, DNS, the refused port). Same convention as the Android UpdateFlow's download failures. A blank root message (exotic
+    /// exception types) renders as the type name, so a failure line never reads "download failed:  from …".</summary>
+    private static string WhyFailed(Exception e)
+    {
+        var root = e.GetBaseException();
+        return string.IsNullOrWhiteSpace(root.Message) ? root.GetType().Name : root.Message;
     }
 
     // ---- download pipeline --------------------------------------------------------------------------------------
@@ -520,7 +531,7 @@ public sealed class UpdateService
         catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
         { FailWith($"download timed out after {(int)DownloadTimeout.TotalMinutes} min from {target.Url!}"); return null; } // a stalled stream is not "cancelled by the user" — surface it as an error, never hang
         catch (Exception e) when (!ct.IsCancellationRequested)
-        { FailWith($"download failed: {e.Message} — try again, or download manually from the server's /downloads page"); return null; } // network/IO failure mid-download: a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
+        { FailWith($"download failed: {WhyFailed(e)} from {target.Url!} — try again, or download manually from the server's /downloads page"); return null; } // network/IO/TLS failure mid-download: the REAL reason (the rejected certificate, the TLS alert — not .NET's generic wrapper) + the URL are the whole diagnosis; a visible error beats an unobserved fault in the UI button flow (a caller cancellation still propagates as OperationCanceledException)
         finally
         {
             if (!succeeded)
