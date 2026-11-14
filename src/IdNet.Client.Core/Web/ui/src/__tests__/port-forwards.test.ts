@@ -42,6 +42,7 @@ describe("validateForwardIp", () => {
     expect(validateForwardIp("192.168.1.50")).toBe("");
     expect(validateForwardIp("0.0.0.0")).toBe("");
     expect(validateForwardIp(" 10.0.0.1 ")).toBe("");
+    expect(validateForwardIp("127.0.0.1")).toBe(""); // issue #191: a local-only service (the client web UI) is a valid target
   });
 });
 
@@ -54,6 +55,10 @@ describe("validatePortForward", () => {
 
   it("is empty for a fully valid draft", () => {
     expect(validatePortForward({ listenPort: "8080", targetIp: "192.168.1.50", targetPort: "80" })).toBe("");
+  });
+
+  it("is empty for a loopback-target draft — the client web UI recipe", () => {
+    expect(validatePortForward({ listenPort: "8788", targetIp: "127.0.0.1", targetPort: "8788" })).toBe("");
   });
 });
 

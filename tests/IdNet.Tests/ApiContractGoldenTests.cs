@@ -357,6 +357,13 @@ public sealed class ApiContractGoldenTests
         => await CaptureAsync("port-forward-add", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
             new { listenPort = 9001, targetIp = "10.0.0.5", targetPort = 8080 }));
 
+    // Issue #191: loopback is a valid target — a rule may expose a local-only service (the client web UI on
+    // 127.0.0.1:8788) to mesh peers. The shape is the same as port-forward-add; the pinned value is the accepted 127.0.0.1.
+    [Fact]
+    public async Task PortForward_Add_Loopback_Golden()
+        => await CaptureAsync("port-forward-add-loopback", HttpMethod.Post, "/api/port-forwards", fx => fx.SendAsync(HttpMethod.Post, "/api/port-forwards",
+            new { listenPort = 8788, targetIp = "127.0.0.1", targetPort = 8788 }));
+
     [Fact]
     public async Task PortForward_Duplicate_Listen_Golden()
         => await CaptureAsync("port-forward-duplicate-listen", HttpMethod.Post, "/api/port-forwards", async fx =>
