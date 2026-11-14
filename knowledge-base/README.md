@@ -38,7 +38,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam
   Security/      Totp.cs            # RFC 6238 TOTP for the server admin second factor
   Settings/      SettingsStore.cs   # versioned JSON settings document (<data|config>/settings.json), atomic tmp+move
-src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded exit node (Linux, loopback-only web)
+src/IdNet.Server/                # -> idnet-server: coordination + relay + embedded web UI + embedded exit node (Linux, loopback-by-default web)
   Program.cs EmbeddedExitNode.cs SecurityService.cs Net/GatewayIface.cs Net/PublicAddress.cs   # SecurityService: web-admin TOTP lifecycle, session store, login lockout
   Logging/       ServerLog.cs       # server log facade: live ring + SqliteLogStore
   Proxy/         ProxyConfig.cs ProxyService.cs   # SOCKS5/HTTP proxy settings + lifecycle (server/socks-proxy.md)

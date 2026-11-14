@@ -1,10 +1,10 @@
 ---
 type: Guide
 title: Exposing the web admin publicly (Nginx Proxy Manager)
-description: Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
+description: Put the loopback-by-default server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, hardening and a go-live checklist.
 tags: [deployment, security, reverse-proxy, nginx, tls, docker, firewall, guide]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-10T02:35:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-14T21:20:12+05:00 }
 sources:
   - id: issue-120-server-nav-4-tabs
     resource: https://github.com/idchrono/id-network/issues/120
@@ -69,12 +69,16 @@ sources:
   - id: backup-service
     resource: src/IdNet.Server/Backup/BackupService.cs
     title: root-level security.json excluded from every archive
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
 ---
 
 # Purpose
 
-The server's admin UI/API binds **`127.0.0.1:<web-port>` only** (default `8787`, flag/env
-`--web [PORT]` / `IDNET_WEB_PORT`; the bind address is not configurable — `src/IdNet.Server/Program.cs`)
+The server's admin UI/API binds **`127.0.0.1:<web-port>` by default** (default `8787`, flag/env
+`--web [PORT]` / `IDNET_WEB_PORT`; `--web-host HOST` / `IDNET_WEB_HOST` is the only way to move it —
+`src/IdNet.Server/Program.cs`)
 and normally you reach it via `ssh -L` ([deploy-run](deploy-run.md)). This guide covers the other supported
 shape: publishing it to the internet over HTTPS with **Nginx Proxy Manager (NPM)** in front of the loopback
 endpoint, and what plan **admin-public-exposure-hardening** changed so this can be done without losing
@@ -131,8 +135,15 @@ protocol — TLS terminates at NPM; the token/TOTP story is in
 
 ## NPM setup
 
-1. **Same host.** The admin endpoint exists only on the server machine's loopback, so run NPM on that same
-   host (or terminate its own tunnel there). The *Forward target* depends on how NPM runs:
+0. **Leave the bind loopback unless you have a reason.** This guide's shape is NPM on the same host hitting
+   `127.0.0.1:<web-port>`; `--web-host` does not add TLS, it only widens who can reach the plain-HTTP port. If a
+   default-deny firewall runs (`deploy-server.sh --firewall`), a widened bind needs the matching
+   `--web-allow <cidr>` — it opens the web port for that network without granting forwarded-header trust.
+
+1. **Same host.** With the default bind the admin endpoint exists only on the server machine's loopback, so run NPM
+   on that same host (or terminate its own tunnel there). (A deliberate `--web-host` LAN bind lets NPM live elsewhere,
+   but it puts the admin UI on that network in plain HTTP — keep it to a trusted one.) The *Forward target* depends on
+   how NPM runs:
    - **native nginx / NPM with `network_mode: host`** — NPM shares the host's network namespace, so
      `http://127.0.0.1:<web-port>` (default `8787`) reaches the admin directly.
    - **NPM in Docker on a bridge network** (the stock compose file) — `127.0.0.1` inside the container is the
