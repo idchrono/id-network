@@ -50,6 +50,8 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
     private IPAddress? _serverIp;      // whose escape route goes with the global tunnel default (live mode switches)
     private IReadOnlyList<string>? _localSubnets; // LAN bypass CIDRs — a live switch to full tunnel must install them with the /1s
     private WinNetConfig.Egress? _physEgress;     // physical egress LUID + gateway for direct routes — captured at setup (see each capture site)
+    private volatile bool _escapeInstalled; // #177: is the /1 split with the server escape row LIVE right now (both full-tunnel forms)? RefreshControlEscape re-carves exactly that row — and only that row
+    private WinNetworkMonitor? _networkMonitor; // #177: one OS route-change watch per process
 
     public string Name => "Windows";
 
@@ -87,9 +89,34 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         // routes need its LUID + gateway; null only if the table changed under us mid-call, and AddDirectRoute then
         // throws with an actionable message that LocalExitRouter retries on its next change.
         _physEgress = WinNetConfig.GetEgress(r.ServerIp);
+        _escapeInstalled = true; // from here the escape /32 is the control link's lifeline — every re-dial may need it re-carved (#177)
     }
 
-    public void TeardownFullTunnel(TunnelRouting r) => WinNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets); // stateless: matches routes by destination, no LUID needed
+    public void TeardownFullTunnel(TunnelRouting r)
+    {
+        _escapeInstalled = false; // the escape row goes with the /1s — nothing left to refresh (and no stale row may be re-added on a late event)
+        WinNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets); // stateless: matches routes by destination, no LUID needed
+    }
+
+    /// <inheritdoc />
+    /// <remarks>#177: only meaningful between the escape's install and teardown; the fresh egress comes from the REAL
+    /// default route (the /1 split never moves it), never from a lookup poisoned by a handover. Converges to no-op when
+    /// already current — that is what keeps the route-change notification loop honest. Best effort by contract.</remarks>
+    public void RefreshControlEscape()
+    {
+        if (_escapeInstalled && _serverIp is { } server)
+        {
+            WinNetConfig.RefreshControlEscape(server);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Starts the <c>NotifyRouteChange2</c> watch once (see <see cref="WinNetworkMonitor"/>); the HOST debounces.
+    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.</remarks>
+    public void WatchNetworkChanges(Action onChange)
+    {
+        _networkMonitor ??= WinNetworkMonitor.TryStart(onChange);
+    }
 
     /// <summary>Refused by name (deferred to v2): NATting the overlay range for other members' traffic needs a WFP
     /// callout driver — kernel-mode code plus signing. The refusal reason says so instead of pretending.</summary>
@@ -142,9 +169,14 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
         }
 
         _physEgress = WinNetConfig.InstallGlobalTunnelDefault(_tun.Luid, _serverIp, _localSubnets); // resolves the egress itself BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
+        _escapeInstalled = true; // the /1 pair + escape rows are live in this mode too — same re-carving need on a handover (#177)
     }
 
-    public void RemoveGlobalTunnelDefault() => WinNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    public void RemoveGlobalTunnelDefault()
+    {
+        _escapeInstalled = false; // back to local default: the escape rows left with the /1s (#177)
+        WinNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    }
 
     public void AddDirectRoute(IPAddress ip)
     {
@@ -233,6 +265,21 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
         var verdict = WinProbe.ParseDnsOverrideState(json);
         return new(verdict.Healthy, verdict.Detail);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>#177: walks the live forward table for the real 0.0.0.0/0 (<see cref="WinNetConfig.DefaultRouteEgress"/>)
+    /// — the /1 split never touches it, so a hit is the physical uplink path itself; an unreadable table answers null, not false.</remarks>
+    public bool? HasDefaultRoute()
+    {
+        try
+        {
+            return WinNetConfig.DefaultRouteEgress() is not null;
+        }
+        catch
+        {
+            return null; // cannot read the routing table ≠ no default route
+        }
     }
 
     /// <inheritdoc />

@@ -46,6 +46,8 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
     private IPAddress? _serverIp;    // whose escape route goes with the global tunnel default (live mode switches)
     private IPAddress? _overlayIp;   // the gateway for into-tunnel host routes in local-default mode
     private IReadOnlyList<string>? _localSubnets; // LAN bypass CIDRs — a live switch to full tunnel must install them with the /1s
+    private volatile bool _escapeInstalled; // #177: is a /1 split with the server escape route LIVE right now (both full-tunnel forms)? RefreshControlEscape repairs exactly that line — and only that line
+    private MacNetworkMonitor? _networkMonitor; // #177: one OS network-change watch per process
 
     public string Name => "macOS";
 
@@ -84,9 +86,34 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         }
 
         MacNetConfig.SetupFullTunnel(r.Interface, r.ServerIp, r.OverlayIp, r.LocalSubnets);
+        _escapeInstalled = true; // from here the escape route is the control link's lifeline — every re-dial may need it re-carved (#177)
     }
 
-    public void TeardownFullTunnel(TunnelRouting r) => MacNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets);
+    public void TeardownFullTunnel(TunnelRouting r)
+    {
+        _escapeInstalled = false; // the escape goes with the /1s — nothing left to refresh (and no stray host route may be re-added on a late event)
+        MacNetConfig.TeardownFullTunnel(r.ServerIp, r.LocalSubnets);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>#177: only meaningful between the escape's install and teardown; reads the fresh physical gateway off the
+    /// plain default route (never <c>ResolveGateway(serverIp)</c> — the live /1s poison that answer, the reason
+    /// <see cref="_physicalGw"/> exists). Best effort by contract: everything inside is.</remarks>
+    public void RefreshControlEscape()
+    {
+        if (_escapeInstalled && _serverIp is { } server)
+        {
+            MacNetConfig.RefreshControlEscape(server);
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Starts the <c>SCNetworkReachability</c> watch once (see <see cref="MacNetworkMonitor"/>); the HOST debounces.
+    /// Never throws — a monitor that cannot start leaves the dead-link deadline as the fallback, exactly the pre-#177 behavior.</remarks>
+    public void WatchNetworkChanges(Action onChange)
+    {
+        _networkMonitor ??= MacNetworkMonitor.TryStart(onChange);
+    }
 
     public string? ExitNodeUnsupported => null;
 
@@ -130,9 +157,14 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         }
 
         MacNetConfig.InstallGlobalTunnelDefault(_serverIp, _overlayIp, _localSubnets); // resolves the physical gateway itself — BEFORE its own /1 install; LAN bypass routes come with it (see method docs)
+        _escapeInstalled = true; // the /1 pair + escape are live in this mode too — same re-carving need on a handover (#177)
     }
 
-    public void RemoveGlobalTunnelDefault() => MacNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    public void RemoveGlobalTunnelDefault()
+    {
+        _escapeInstalled = false; // back to local default: the escape left with the /1s (#177)
+        MacNetConfig.RemoveGlobalTunnelDefault(_serverIp, _localSubnets); // best effort by contract; null server = never connected → quiet no-ops
+    }
 
     public void AddDirectRoute(IPAddress ip)
     {
@@ -511,6 +543,21 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
         catch (Exception ex)
         {
             return new(false, $"routing probe failed: {ex.Message}");
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>#177: <c>route -n get default</c> failing (non-zero exit) IS "no default route" on macOS, so a capture
+    /// failure honestly answers false; what the output means is judged by the pure <see cref="MacProbe.HasDefaultRoute"/>.</remarks>
+    public bool? HasDefaultRoute()
+    {
+        try
+        {
+            return MacProbe.HasDefaultRoute(Capture("route", "-n get default"));
+        }
+        catch
+        {
+            return false; // route(8) fails for exactly one thing here: there is no default route to report
         }
     }
 

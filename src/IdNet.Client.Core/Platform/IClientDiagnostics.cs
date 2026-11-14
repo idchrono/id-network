@@ -75,4 +75,11 @@ public interface IClientDiagnostics
     /// (loopback:port) — the answer only means something for THAT resolver. A default no-probe answers null: the
     /// platform is unknown to the doctor, never silently healthy.</summary>
     DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort) => null;
+
+    /// <summary>Does this machine have a default route at all — the uplink fact (plan #177): it separates a dead
+    /// <c>Network is unreachable</c> (uplink down: no default route, reconnect when the network is back) from FM2's
+    /// self-DoS (a default route exists but the client's own tunnel swallowed the control path) — the probes look
+    /// identical, the remedies are opposites. True = a default route exists; false = provably none; null (default) =
+    /// this platform does not answer, and consumers keep the generic hint.</summary>
+    bool? HasDefaultRoute() => null;
 }

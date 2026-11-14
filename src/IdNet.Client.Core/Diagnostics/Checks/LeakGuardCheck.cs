@@ -10,7 +10,9 @@ namespace IdNet.Client.Diagnostics.Checks;
 /// file on Windows). The verdict table is the spec's: armed+matching passes; armed-without-the-block FAILS — this is the
 /// detector for the exact leak this feature removes — and armed-with-a-stale-allow-list warns (it only ever narrows, and
 /// refreshes at the next session). Not armed while a block stands is debris (fail, cleanup-routing drains it); not armed and
-/// nothing installed is the honest idle state. The layer runs before Server on purpose: while the guard holds, "the server
+/// nothing installed is the honest idle state — UNLESS the arm itself failed for a standing connect desire (issue #177): the
+/// quiet pass hid the pfctl-bug session running unprotected, so a failed arm now FAILS beside the armed-but-open row.
+/// The layer runs before Server on purpose: while the guard holds, "the server
 /// is unreachable" reads very differently — and nothing may hide this check behind a lower gate.</summary>
 public sealed class LeakGuardCheck : IDiagCheck
 {
@@ -41,7 +43,7 @@ public sealed class LeakGuardCheck : IDiagCheck
             return Task.FromResult(Result(DiagStatus.Skip, "no leak-guard probe on this platform", null));
         }
 
-        return Task.FromResult(Judge(wanted.Armed, observed));
+        return Task.FromResult(Judge(wanted.Armed, observed, wanted.ArmError));
     }
 
     private static LeakGuardObserved? Probe(IClientDiagnostics diag, GuardPolicy? expected)
@@ -56,8 +58,8 @@ public sealed class LeakGuardCheck : IDiagCheck
         }
     }
 
-    /// <summary>The canonical verdict table (decision record of #123) — texts are wire contract for the UI copy.</summary>
-    internal static DiagCheckResult Judge(bool armed, LeakGuardObserved observed)
+    /// <summary>The canonical verdict table (decision record of #123, extended by #177) — texts are wire contract for the UI copy.</summary>
+    internal static DiagCheckResult Judge(bool armed, LeakGuardObserved observed, string? armError = null)
     {
         if (armed)
         {
@@ -83,6 +85,15 @@ public sealed class LeakGuardCheck : IDiagCheck
             return Result(DiagStatus.Fail,
                 "leak guard debris while disconnected — run cleanup-routing",
                 "the block stands with no connect intent behind it (a crashed predecessor?): `idnet cleanup-routing` drains it, or press Connect to take the tunnel back. Detail: " + observed.Detail);
+        }
+
+        if (armError is not null)
+        {
+            // #177 (the incident): an Install that threw leaves NOT armed + nothing installed — the quiet idle pass hid the
+            // pfctl-bug session running UNPROTECTED. A connect desire with a failed arm is that very leak, reported now.
+            return Result(DiagStatus.Fail,
+                "leak guard required by the connect intent but its install failed — traffic is leaving direct",
+                "reconnect (the guard re-installs at the Connect press) or restart the client; the doctor treats a failed arm as the leak this feature exists to catch. Arm error: " + armError);
         }
 
         return Result(DiagStatus.Pass, $"no guard installed, nothing blocked — {observed.Detail}", null);

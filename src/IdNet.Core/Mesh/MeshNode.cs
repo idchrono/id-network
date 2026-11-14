@@ -99,6 +99,12 @@ public sealed class MeshNode : IAsyncDisposable
     /// host's <c>EgressRefusal</c>) back into the session TUN. Called on the packet path once per blocked packet after
     /// the <c>RefusedFilterBlocked</c> count; like <see cref="LocalEgress"/> the span is valid only during the call and
     /// the sink must not throw. Null with a verdict hook wired = counted silent drop (tests).</param>
+    /// <param name="OnBeforeControlReconnect">Best-effort repair step at the top of every control-plane RE-DIAL (plan #177):
+    /// the supervisor awaits it after backoff, immediately before <c>ConnectAndRegisterAsync</c>, so a host can carve the
+    /// control path out of its own routes first (the desktop full-tunnel escape: after a network handover the stale escape
+    /// made the dial itself unreachable — FM2, the tunnel swallowing its own control traffic, forever). Exceptions are
+    /// reported via <see cref="Diag"/> and never abort the attempt; cancellation still abandons it. Never called before the
+    /// FIRST dial (routes do not exist yet there). Null = nothing to repair (every non-desktop host).</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
@@ -107,7 +113,8 @@ public sealed class MeshNode : IAsyncDisposable
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
         Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null,
-        bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null);
+        bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
+        Func<CancellationToken, Task>? OnBeforeControlReconnect = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -2198,6 +2205,16 @@ public sealed class MeshNode : IAsyncDisposable
             try { dead?.Dispose(); } catch { /* already gone */ }
             _controlStream = null; // no live channel until the dial below lands — the read phase above must not touch it
             StopDataLink(); // the data-link belongs to the dead registration — re-opened with the next registration's token
+            if (_opt.OnBeforeControlReconnect is { } repair)
+            {
+                // #177: give the host one route-repair step BEFORE the dial — on a desktop full tunnel a post-handover
+                // stale escape turns the dial itself into the FM2 self-loop, and nothing else ever repairs it while the
+                // session lives. Best effort by contract: a throw only narrates, the attempt dials anyway.
+                try { await repair(ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; } // shutting down mid-repair
+                catch (Exception e) { Diag?.Invoke($"tcp: control-path repair before reconnect failed ({e.GetType().Name}: {e.Message}) — dialling anyway"); }
+            }
+
             Diag?.Invoke($"tcp: reconnect attempt #{++_reconnects} to {_opt.ServerControlTcp}…");
             try
             {

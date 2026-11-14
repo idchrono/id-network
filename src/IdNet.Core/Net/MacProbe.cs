@@ -99,6 +99,12 @@ public static class MacProbe
     public static bool EscapeRouteIsPhysical(string routeGetOutput)
         => ParseField(routeGetOutput, "interface") is { } iface && !iface.StartsWith(TunPrefix, StringComparison.Ordinal);
 
+    /// <summary>Does a <c>route -n get default</c> answer describe a real default route — a <c>gateway:</c> or
+    /// <c>interface:</c> field present (both sides trimmed, the FM2 lesson)? A host without one makes route(8) exit
+    /// non-zero instead. The uplink fact of plan #177: dead network vs FM2 self-DoS.</summary>
+    public static bool HasDefaultRoute(string routeGetOutput)
+        => ParseField(routeGetOutput, "gateway") is not null || ParseField(routeGetOutput, "interface") is not null;
+
     /// <summary>Whether a pf-config body carries an app-direct pf block (<see cref="PfAppDirect"/>): its begin marker on a line of
     /// its own (indentation tolerated, like the strip). Nothing writes such a block any more — issue #19 terminated the relay in
     /// userspace and retired the pf redirection — so a hit is a stale block of an older-version run, see

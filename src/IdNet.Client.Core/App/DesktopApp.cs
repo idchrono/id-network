@@ -630,6 +630,7 @@ public sealed class DesktopApp
     private Profile? _guardProfile; // what the current arm was dialed against — the session-refresh rebuilds its policy from it
     private GuardPolicy? _guardPolicy; // the exact policy last handed to Install — the doctor's "stale?" question compares kernel reality against THIS
     private bool _guardArmed; // the lifecycle truth /api/state mirrors (the OS-state probe the doctor refines into a verdict)
+    private string? _guardArmError; // #177: the failed Install message of a STILL-STANDING connect desire — the doctor must report the gap, silence here is what hid the pfctl bug
     private bool _guardLive; // previous-Connected memory: the refresh rides the edge INTO a session, not every settle
     private bool _guardBlockMayStand = true; // plan leak-guard-yields-this-device #172: the OS may hold an idnet block (true at process start — a predecessor's debris is possible; true after an Install, false after a lift was attempted). Converges repeated events (every routing save fires the changed event at least once) into ONE best-effort Remove, keeping the lift idempotent and silent on a clean seam.
 
@@ -656,6 +657,7 @@ public sealed class DesktopApp
         _guardProfile = null;
         _guardPolicy = null;
         _guardArmed = false;
+        _guardArmError = null; // the connect desire left with the lift (#177)
         var guard = Guard;
         if (guard is null || !_guardBlockMayStand)
         {
@@ -677,7 +679,7 @@ public sealed class DesktopApp
     /// <summary>The doctor's leak-guard intent (plan leak-guard-desktop): the lifecycle truth plus the VERY policy last
     /// handed to the platform — a probe finding a different installed set means drift, not a different intent. Null on
     /// guard-less hosts (the CI fake): the check Skips rather than guessing.</summary>
-    public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy);
+    public DiagLeakGuardWanted? LeakGuardIntent() => Guard is null ? null : new(_guardArmed, _guardPolicy, _guardArmError);
 
     /// <summary>Plan leak-guard-yields-this-device #172: the client-start entry — the OS block survives process death
     /// (Windows survives reboot), and only the <c>--config</c> service start drained anything before (plan #148). When
@@ -701,6 +703,7 @@ public sealed class DesktopApp
     {
         _guardProfile = null;
         _guardArmed = false;
+        _guardArmError = null; // each press starts a clean arm verdict (#177)
         var guard = Guard;
         if (guard is null)
         {
@@ -729,6 +732,7 @@ public sealed class DesktopApp
         {
             _guardProfile = null;
             _guardPolicy = null;
+            _guardArmError = ex.Message; // #177: the desire still stands — the doctor's leak-guard check FAILS on this, the quiet idle pass used to hide the pfctl-bug leak
             AppLog.Error($"leak guard: could not arm: {ex.Message} — connect proceeds UNPROTECTED (the doctor reports this)");
         }
     }
@@ -740,6 +744,7 @@ public sealed class DesktopApp
         _guardProfile = null;
         _guardPolicy = null;
         _guardArmed = false;
+        _guardArmError = null; // an explicit Disconnect IS the intent — any failed-arm story dies with it (#177)
         try
         {
             Guard?.Remove();

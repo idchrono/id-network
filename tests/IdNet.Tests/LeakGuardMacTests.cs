@@ -100,19 +100,19 @@ public class LeakGuardMacTests : IDisposable
         Assert.Throws<Exception>(() => PfLeakGuard.ApplyTo(path, Policy(), (command, args) =>
         {
             calls.Add($"{command} {args}");
-            if (args.StartsWith("-n"))
+            if (args == $"-n -f {path}") // EXACT args: a dialect drift (bare "-n <file>") is the #177 bug — never match it by prefix
             {
-                throw new Exception("`pfctl -n` failed: rules out of order (scripted)");
+                throw new Exception("`pfctl -n -f` failed: rules out of order (scripted)");
             }
         })); // Install surfaces the failure to the caller (the lifecycle logs it) — after restoring the file
 
         Assert.Equal(AppleConf, File.ReadAllText(path)); // byte-identical restore — a broken pf.conf must never survive to the next boot
-        Assert.Equal([$"pfctl -n {path}"], calls); // load never attempted
+        Assert.Equal([$"pfctl -n -f {path}"], calls); // load never attempted
 
-        // Success path: -n then -f, block in the file.
+        // Success path: -n -f then -f, block in the file.
         calls.Clear();
         PfLeakGuard.ApplyTo(path, Policy(), (command, args) => calls.Add($"{command} {args}"));
-        Assert.Equal([$"pfctl -n {path}", $"pfctl -f {path}"], calls);
+        Assert.Equal([$"pfctl -n -f {path}", $"pfctl -f {path}"], calls);
         Assert.Contains(PfLeakGuard.MarkerBegin, File.ReadAllText(path));
     }
 

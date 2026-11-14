@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then the internet filter, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T01:05:00+05:00 }
+generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-14T02:45:00+05:00 }
 sources:
+  - id: issue-177
+    resource: https://github.com/idchrono/id-network/issues/177
+    title: 'escape-before-`/1` macOS install order; OS network-change monitors + escape refresh before every control re-dial (the healing section)'
   - id: spec-161
     resource: https://github.com/idchrono/id-network/issues/161
     title: 'Internet filter: All / WhiteList / BlackList client egress control — the filter step (2) in the rule order'
@@ -677,6 +680,14 @@ survives) and retries once. A second failure surfaces to the engine, whose degra
   ([diagnostics doctor](../observability/diagnostics-doctor.md)).
 
 More on the app mechanics (scopes, chains, marking, `run` helper): [per-app tunnel](../../clients/desktop-client.md#per-app-tunnel-linux).
+
+# Healing the control path (FM2, #177)
+
+**FM2** — the tunnel swallowing its own control traffic — is what the per-server escape exists to prevent; #177 gave the desktop full tunnels the two halves that keep it prevented when the network moves underneath the session:
+
+* **Install order invariant.** The server escape (and the LAN bypasses) are installed BEFORE the `/1` pair on both desktops — a half-installed state never has the tunnel capturing the control path. macOS used to add the two `/1`s first and the escape last; `MacNetConfig.FullTunnelCommands` now emits the escape at index 0, mirroring the order `FullTunnelRoutes` always had on Windows.
+* **The escape-healing chain (desktop).** OS network change → platform monitor ([macOS](../../clients/macos-client.md) `SCNetworkReachability`, [Windows](../../clients/windows-client.md) `NotifyRouteChange2`) → `ClientHost` debounce (`NetworkChangeDebounce`, 1.5 s quiet window) → `Engine.ForceReconnect` → the control supervisor re-dials — and BEFORE every re-dial (never the first dial: no routes exist yet there) the `MeshNode.Options.OnBeforeControlReconnect` hook runs `IClientPlatform.RefreshControlEscape()`: re-read the physical gateway off the REAL default route (the `/1` split deliberately never touches 0.0.0.0/0 — a server-address lookup IS poisoned by the split's own `/1`s, the very reason the install-time `_physicalGw`/`_physEgress` captures exist), then converge the escape line delete-then-add; the Windows plan converges to a NO-OP when already current — the terminator of the notification loop its own re-carving opens. Refresh is gated on "an escape is installed right now"; platforms without one answer the interface default (Linux's fwmark rule no handover invalidates, Android reruns the whole VpnService config per change — the pattern's origin). A throwing repair never aborts the attempt — the dial is the fallback, the failure narrates.
+* **Doctor corollary.** `server-tcp`'s unreachable hint distinguishes a dead uplink from FM2 via the three-valued `HasDefaultRoute()` probe, and `tun-routing` — the check that reads the escape — is `Unskippable`, so no failed lower gate hides its verdict ([doctor](../observability/diagnostics-doctor.md)).
 
 # Interface
 

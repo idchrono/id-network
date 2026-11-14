@@ -20,6 +20,8 @@ public sealed class TunRoutingCheck : IDiagCheck
 
     public bool Gate => true; // peers/egress measured over broken iface+routing are noise, not evidence
 
+    public bool Unskippable => true; // #177: the escape probe is THE FM2 signature — a failed server-tcp gate may never hide it
+
     public async Task<DiagCheckResult> RunAsync(DiagContext ctx, CancellationToken ct)
     {
         var control = ctx.ControlStatusProvider?.Invoke(); // read ONCE — one run must judge one consistent snapshot

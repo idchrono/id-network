@@ -86,6 +86,7 @@ public sealed class LeakGuardLifecycleTests
         public int Installs;
         public int Removes;
         public int TunsAtLastInstall;
+        public Exception? InstallThrows; // #177: the scripted arm failure (the pfctl-bug shape)
 
         public string Name => "guarded-fake";
         public ITun CreateTun() { TunCreations++; return LoopbackTun.CreatePair().A; }
@@ -109,7 +110,16 @@ public sealed class LeakGuardLifecycleTests
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 
-        public void Install(GuardPolicy policy) { Installs++; Policies.Add(policy); TunsAtLastInstall = TunCreations; }
+        public void Install(GuardPolicy policy)
+        {
+            Installs++;
+            Policies.Add(policy);
+            TunsAtLastInstall = TunCreations;
+            if (InstallThrows is { } boom)
+            {
+                throw boom; // #177: scripted arm failure — the lifecycle must keep the desire and mark it failed
+            }
+        }
         public void Remove() { Removes++; }
         public bool GuardInstalled => Installs > Removes;
     }
@@ -151,6 +161,27 @@ public sealed class LeakGuardLifecycleTests
         Assert.Null(fx.App.RequestConnect(p));
         Assert.Equal(0, fx.Platform.Installs);
         Assert.False(fx.LeakGuardFlag());
+    }
+
+    [Fact]
+    public void Arm_Failure_Marks_The_Intent_And_Disconnect_Clears_It()
+    {
+        // #177 (the incident): Install threw, the lifecycle cleared the desire and the doctor saw a quiet idle pass while
+        // the session ran UNPROTECTED. The failed-arm marker now stands with the desire until an explicit Disconnect.
+        using var fx = new Fixture();
+        fx.Platform.InstallThrows = new Exception("`pfctl -n -f` failed: unknown command line argument (scripted)");
+        var p = fx.AddDeadProfile("tunnel", FreeLoopbackPort());
+
+        Assert.Null(fx.App.RequestConnect(p)); // by design (#123): the connect proceeds UNPROTECTED, the doctor must say so
+        Assert.Equal(1, fx.Platform.Installs);
+
+        var intent = fx.App.LeakGuardIntent();
+        Assert.NotNull(intent);
+        Assert.False(intent.Armed); // no block stands — honest
+        Assert.Contains("pfctl", intent.ArmError); // …but the desire demanded one: the marker carries the failure to the check
+
+        fx.App.RequestDisconnect(); // an explicit Disconnect IS the intent — the failed-arm story dies with it
+        Assert.Null(fx.App.LeakGuardIntent()!.ArmError);
     }
 
     // ---- the block survives everything EXCEPT the press of Disconnect --------------------------------------------

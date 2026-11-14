@@ -13,7 +13,7 @@ namespace IdNet.Core.Net;
 /// <para/>The block COEXISTS with <see cref="PfDnsRedirect"/>'s and <see cref="PfNat"/>'s marker pairs — each manages only
 /// its own pair; pf evaluates first-match, so the block is inserted ahead of the filter anchors (the same placement
 /// helper — our passes and block must be evaluated before any pass rule further down the file). Unlike those two, the
-/// guard validates with <c>pfctl -n</c> BEFORE loading and restores the previous file byte-for-byte when validation fails
+/// guard validates with <c>pfctl -n -f</c> BEFORE loading and restores the previous file byte-for-byte when validation fails
 /// — a pf.conf that does not parse would brick the network on the NEXT boot's load, and that is exactly the failure mode
 /// issue #46 burned this repo once. The block builders are pure data (testable off-macOS); execution needs root.</summary>
 public static class PfLeakGuard
@@ -95,7 +95,7 @@ public static class PfLeakGuard
         catch { return false; }
     }
 
-    /// <summary>Write the block into <paramref name="path"/>, then run <paramref name="run"/> to validate (<c>-n</c>) and
+    /// <summary>Write the block into <paramref name="path"/>, then run <paramref name="run"/> to validate (<c>-n -f</c>) and
     /// load (<c>-f</c>) — the seam-dispatched core of <see cref="Install"/> so tests drive the validate-fails-restore
     /// path against a temp file with a scripted runner (exposed for tests).</summary>
     internal static void ApplyTo(string path, GuardPolicy policy, Action<string, string> run)
@@ -104,7 +104,7 @@ public static class PfLeakGuard
         File.WriteAllText(path, BuildFileContent(existing, policy));
         try
         {
-            run("pfctl", $"-n {path}"); // issue #46 rule: validate the WHOLE file before loading — after a write of ours
+            run("pfctl", $"-n -f {path}"); // issue #46 rule: validate the WHOLE file before loading — after a write of ours. macOS pfctl parses ONLY with the file after -f (`-n` alone rejects a bare path)
             run("pfctl", $"-f {path}");
         }
         catch

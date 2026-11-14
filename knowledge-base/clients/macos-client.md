@@ -4,8 +4,11 @@ title: macOS client (idnet-client-mac)
 description: 'macOS client on the shared Client.Core: utun TUN, ifconfig/route routing, pf marker blocks (DNS redirect, exit-node NAT; the app-direct pair is cleanup-only), per-app routing by socket-owner lookup, userspace termination relay for "this device", launchd service.'
 tags: [macos, client]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/175-qwen3.8-flash-next, at: 2026-11-14T02:45:00+05:00}
 sources:
+  - id: issue-177
+    resource: https://github.com/idchrono/id-network/issues/177
+    title: '#177 control-path healing on this platform (network-change monitor → debounce → re-dial → escape refresh)'
   - id: plan-macos-phase1-verify
     resource: https://github.com/idchrono/id-network/issues/45
     title: 'macOS app groups phase 1: finish on-host verification and commit real pcblist_n fixtures'
@@ -106,6 +109,7 @@ shared host.
 | `CreateTun()` | `MacTun` — a `utun` unit on the built-in kernel control socket (see below) |
 | `ConfigureInterface` | `ifconfig utunN inet <ip> <netmask>`, `mtu 1400`, `up` (the connected subnet route falls out of the address) |
 | `SetupFullTunnel` / `TeardownFullTunnel` | the `/1` default split + a per-server escape route (see below) — runs on every full-tunnel connect (every consumer session is one) |
+| `RefreshControlEscape` / `WatchNetworkChanges` | #177 healing pair: re-carve the escape route off the CURRENT physical gateway before every control re-dial (reads `route -n get default` — never the /1-poisoned server lookup; no-op unless a full-tunnel escape stands); `SCNetworkReachability` watch on a background run-loop → raw events, the HOST debounces + force-reconnects (see [full tunnel](../features/exit-routing/full-tunnel.md)) |
 | `SetupDnsRedirect` / `TeardownDnsRedirect` | marker block in `/etc/pf.conf` (`PfDnsRedirect`) — one rdr rule steering apps' loopback-bound DNS to the local resolver (see below) |
 | `ExitNodeUnsupported` | **null — supported**: `SetupExitNodeNat` installs the `PfNat` marker block (overlay space NATed out the WAN + ip forwarding on) — see [macOS exit-node NAT](../features/exit-routing/pf-nat.md) |
 | `LocalExitUnsupported` / `SetupLocalExitBase` / `AddDirectRoute` / `AddTunnelRoute` | null — per-destination host routes (domain rules, target "this device" = LOCAL base); `AddTunnelSubnet` throws `PlatformNotSupportedException` (advertised LAN subnets are per-IP on macOS in v1) |
@@ -172,6 +176,13 @@ command lists exposed as pure builders so they are asserted off-macOS in `MacNet
   (crash recovery) flushes the /1 defaults. Without that escape route a full-tunnel client cuts itself off from its
   own server within a minute of NAT/conntrack expiry — which is why setup refuses rather than installs it anyway
   (below).
+- **The escape goes FIRST (#177)** — `route add -host <server_ip> <gw>` precedes the two `/1` adds in
+  `FullTunnelCommands`; installing the split before its escape left a window where the client's own control traffic
+  rode the tunnel (FM2), and teardown+re-install did not close it on a moved network. Healing continues at runtime:
+  `MacNetworkMonitor` (SCNetworkReachability on 0.0.0.0, dedicated run-loop thread) → debounced
+  `Engine.ForceReconnect` → before every re-dial `RefreshControlEscape` re-reads the physical gateway from
+  `route -n get default` — the `/1` split never touches the real default route, while `route -n get -inet <server>`
+  is answered by the utun under it — and converges delete-then-add. Never throws, never re-adds after teardown.
 - Because the escape route needs the **resolved server IP** and the **physical gateway**, and the /1 routes need
   the **overlay IP** as gateway, `MacPlatform.SetupFullTunnel` refuses (before touching the kernel) when any of
   them is missing — including an unresolvable physical gateway (`ResolveGateway` returned null); the engine keeps
