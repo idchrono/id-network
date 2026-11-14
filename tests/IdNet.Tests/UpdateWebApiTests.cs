@@ -295,9 +295,33 @@ public class UpdateWebApiTests
         await using var fx = new Fixture(); // no update-settings.json in the fixture dir → default OFF everywhere
         var root = await fx.GetUpdateAsync();
         Assert.False(root.GetProperty("autoUpdate").GetBoolean());
+        Assert.False(root.TryGetProperty("autoUpdatePinned", out _)); // no deploy pin → the field is omitted (WhenWritingNull)
 
         var unauth = await fx.Http.SendAsync(new HttpRequestMessage(HttpMethod.Post, "/api/update/settings")); // the settings endpoint shares the token gate
         Assert.Equal(HttpStatusCode.Unauthorized, unauth.StatusCode);
+    }
+
+    // Issue #183: the deploy pin behind the effective switch — --auto-update / IDNET_AUTO_UPDATE resolved into
+    // DesktopApp.AutoUpdateOverride. The field rides ONLY while such a pin stands (JSON nulls are omitted), so the
+    // unpinned snapshot keeps its byte-identical golden, and the desktop panel can disable its switch instead of
+    // letting the user write a file value the deploy would overrule.
+    [Fact]
+    public async Task Get_Update_Reports_The_Deploy_Pin_Only_While_An_Override_Stands()
+    {
+        await using var fx = new Fixture();
+        var root = await fx.GetUpdateAsync();
+        Assert.False(root.TryGetProperty("autoUpdatePinned", out _)); // no override — exactly the pre-#183 snapshot shape
+
+        fx.App.AutoUpdateOverride = true; // what ClientHost sets from --auto-update on / IDNET_AUTO_UPDATE=on
+        root = await fx.GetUpdateAsync();
+        Assert.True(root.GetProperty("autoUpdate").GetBoolean());       // the effective value follows the pin…
+        Assert.True(root.GetProperty("autoUpdatePinned").GetBoolean()); // …and the pin itself rides along
+
+        fx.App.UpdateSettings.SetAutoUpdate(true); // file ON, deploy pin OFF — the pin still wins
+        fx.App.AutoUpdateOverride = false;
+        root = await fx.GetUpdateAsync();
+        Assert.False(root.GetProperty("autoUpdate").GetBoolean());
+        Assert.True(root.GetProperty("autoUpdatePinned").GetBoolean());
     }
 
     [Fact]

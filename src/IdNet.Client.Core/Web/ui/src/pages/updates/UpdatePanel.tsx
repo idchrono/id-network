@@ -5,10 +5,15 @@
 // with the fresh snapshot — a running check is a silent no-op) and re-renders through the same applyOffer funnel, so the
 // store mirror behind the offer dispatch stays the single truth. Single-title rule (plan #113): the panel title says
 // "Updates" once and no body line repeats the running build — the header #ver names it (plan #102 dedupe).
+// Issue #183 adds the opt-in auto-update Switch #144 had removed: it writes update-settings.json via
+// POST /api/update/settings and re-pulls the snapshot afterwards (so a deploy pin shows its EFFECTIVE value), disables
+// itself while autoUpdatePinned overrides the file, and is hidden inside the Android shell (isNativeMode) — the phone's
+// "auto" is a pre-download + system-install prompt, a different surface.
 import { useCallback, useEffect, useState } from "react";
-import { Button, Panel } from "@idnet/ui";
+import { Button, Panel, Switch } from "@idnet/ui";
 import { useClient } from "../../client";
 import { useStore } from "../../store";
+import { isNativeMode } from "../../transport";
 import type { UpdateResponse } from "../../types";
 
 export default function UpdatePanel() {
@@ -17,6 +22,7 @@ export default function UpdatePanel() {
   const [u, setU] = useState<UpdateResponse | null>(null);
   const [busy, setBusy] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [savingAuto, setSavingAuto] = useState(false);
 
   const applyOffer = useCallback(
     (next: UpdateResponse) => {
@@ -67,6 +73,20 @@ export default function UpdatePanel() {
     }
   };
 
+  // Issue #183: the persisted switch (POST writes ONLY update-settings.json) — the re-pull afterwards reports the
+  // EFFECTIVE value, so a deploy pin keeps the displayed position honest instead of echoing the file value.
+  const setAuto = async (on: boolean) => {
+    setSavingAuto(true);
+    try {
+      await api("/api/update/settings", { method: "POST", body: JSON.stringify({ autoUpdate: on }) });
+      applyOffer(await api<UpdateResponse>("/api/update"));
+    } catch (e) {
+      toast((e as Error).message, true); // the server's actionable error verbatim — the switch keeps its previous position
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
   return (
     <Panel id="updates-card" title="Updates" actions={
       <>
@@ -88,6 +108,28 @@ export default function UpdatePanel() {
           </>
         )}
       </div>
+      {/* issue #183: the opt-in auto-update switch — desktop only (Android's "auto" is a pre-download + system-install prompt).
+          Disabled without a snapshot, while the settings POST / an install runs, and while a deploy pin overrides the file;
+          enabled rows lead their text, the explanation stays outside the button (plan #156). */}
+      {!isNativeMode() && (
+        <div className="toggle-line">
+          <Switch
+            id="auto-update-switch"
+            ariaLabel="auto-update"
+            checked={!!u?.autoUpdate}
+            disabled={!u || savingAuto || busy || !!u?.autoUpdatePinned}
+            onChange={(on) => void setAuto(on)}
+          />{" "}
+          <span>
+            auto-update — install new versions without asking; the client restarts into them{" "}
+            <span className="dim">
+              {u?.autoUpdatePinned
+                ? "(pinned by the deploy-time --auto-update / IDNET_AUTO_UPDATE setting — change it there)"
+                : "(off by default; a standing offer is applied as soon as it is on)"}
+            </span>
+          </span>
+        </div>
+      )}
     </Panel>
   );
 }
