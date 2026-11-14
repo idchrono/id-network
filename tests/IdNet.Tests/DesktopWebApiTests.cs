@@ -184,11 +184,13 @@ public class DesktopWebApiTests : IAsyncLifetime
             Assert.Equal(0, root.GetProperty("drops").GetArrayLength());
             Assert.Equal(0, root.GetProperty("sessions").GetArrayLength());
             Assert.False(root.TryGetProperty("ping", out _)); // idle → no round trip to show (plan client-web-ui-server-ping)
+            Assert.False(root.TryGetProperty("exitPing", out _)); // …and none to the exit node either (plan exit-node-ping #190)
         }
 
         // a live source value surfaces as `ping` in the JSON (plan client-web-ui-server-ping) — the whole-snapshot
         // ride the dns/gwDns indicators use, so GET /api/stats and the SSE stats event need no endpoint change
         _app.Stats.SetPingSource(() => new Engine.ControlRttStatus(42, 45, 3, new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc)));
+        _app.Stats.SetExitPingSource(() => new Engine.ExitRttStatus(18, 16, 2, new DateTime(2026, 10, 16, 12, 0, 1, DateTimeKind.Utc), "aabbccddeeff00112233445566778899"));
         res = await SendAsync(HttpMethod.Get, "/api/stats");
         Assert.Equal(HttpStatusCode.OK, res.StatusCode);
         using (var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync()))
@@ -198,6 +200,13 @@ public class DesktopWebApiTests : IAsyncLifetime
             Assert.Equal(45, ping.GetProperty("avgMs").GetDouble());
             Assert.Equal(3, ping.GetProperty("jitterMs").GetDouble());
             Assert.Equal("2026-10-16T12:00:00Z", ping.GetProperty("atUtc").GetString());
+
+            var exit = doc.RootElement.GetProperty("exitPing"); // the exit twin (plan #190) — same ride, plus the measured node
+            Assert.Equal(18, exit.GetProperty("lastMs").GetDouble());
+            Assert.Equal(16, exit.GetProperty("avgMs").GetDouble());
+            Assert.Equal(2, exit.GetProperty("jitterMs").GetDouble());
+            Assert.Equal("2026-10-16T12:00:01Z", exit.GetProperty("atUtc").GetString());
+            Assert.Equal("aabbccddeeff00112233445566778899", exit.GetProperty("nodeId").GetString());
         }
     }
 

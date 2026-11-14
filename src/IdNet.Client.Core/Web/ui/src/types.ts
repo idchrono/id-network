@@ -162,6 +162,9 @@ export interface StatsFrame {
   // The control-link heartbeat RTT (plan client-web-ui-server-ping): StatsSnapshot.Ping (Engine.ControlRttStatus) in Web
   // camelCase, nulls omitted — so `lastMs` alone before 2 samples, aggregates added once they exist, absent entirely when idle.
   ping?: { lastMs?: number | null; avgMs?: number | null; jitterMs?: number | null; atUtc?: string | null } | null;
+  // The exit-node RTT (plan exit-node-ping #190): StatsSnapshot.ExitPing (Engine.ExitRttStatus) — the same shape plus
+  // `nodeId` naming the measured exit. Absent while idle, on a "local" target, with no gateway, or before the first probe answer.
+  exitPing?: { lastMs?: number | null; avgMs?: number | null; jitterMs?: number | null; atUtc?: string | null; nodeId?: string | null } | null;
 }
 
 // Live session's capture registry (plan exit-node-domain-capture), newest first.

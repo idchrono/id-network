@@ -168,6 +168,7 @@ public sealed class DesktopApp
         Stats.SetCounterSource(() => Engine.Traffic);
         Stats.SetDnsSource(() => Engine.DnsStatus); // DNS-observation verification indicators ride the 1 Hz stats frame (plan exit-node-domain-rules)
         Stats.SetPingSource(() => Engine.ControlRtt); // the heartbeat RTT to the server rides it as well (plan client-web-ui-server-ping)
+        Stats.SetExitPingSource(() => Engine.ExitRtt); // …and the ICMP RTT to the effective exit node (plan exit-node-ping #190)
         Engine.SessionStarted += Stats.BeginSession;
         Engine.SessionEnded += e => Stats.EndSession(e.Reason, e.Traffic);
         Engine.LinkLost += d => Stats.RecordLinkLost(d.At, d.Reason, d.Detail, d.LinkUptime.TotalSeconds, d.ReconnectAttempt);

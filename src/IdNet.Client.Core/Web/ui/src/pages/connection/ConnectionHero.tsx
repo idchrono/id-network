@@ -23,13 +23,36 @@ function HeroUptime() {
 }
 
 function HeroMetrics() {
-  const s = useStore((x) => ({ stats: x.stats, ip: x.st.overlayIp, up: x.st.state === "connected" }), shallowEqual);
+  const s = useStore((x) => ({
+    stats: x.stats,
+    ip: x.st.overlayIp,
+    up: x.st.state === "connected",
+    // The exit tile is only meaningful for a client whose traffic leaves through a real gateway node (plan #190):
+    // an exit-role process has no exit to measure, a "local" target echoes nothing, no gateway — nothing to probe.
+    exitOk: x.st.exitNode !== true && x.st.activeGateway !== "local" && (x.st.gateways?.length ?? 0) > 0,
+    gateways: x.st.gateways ?? [],
+  }), shallowEqual);
   if (!s.up) return null;
   const session = s.stats?.session;
   const ping = s.stats?.ping;
+  const exitPing = s.exitOk ? s.stats?.exitPing : null;
   const ms = (n: number) => String(Math.round(n));
   const pingText = ping?.lastMs != null ? `${ms(ping.lastMs)} ms` : "—";
   const pingSub = ping?.avgMs != null ? `avg ${ms(ping.avgMs)} ms · ±${ms(ping.jitterMs ?? 0)} ms` : "awaiting first pong";
+  // Hidden while there is no sample — a missing RTT is an honest absence, not a dash (settled in #190).
+  const exitName = exitPing?.nodeId
+    ? s.gateways.find((g) => g.nodeId === exitPing.nodeId)?.name || exitPing.nodeId.slice(0, 8)
+    : "exit";
+  const exitTile = exitPing?.lastMs != null && (
+    <div
+      className="metric"
+      title={`ICMP round trip to exit node ${exitName}` + (exitPing.atUtc ? ` — measured ${Math.max(0, Math.round((Date.now() - Date.parse(exitPing.atUtc)) / 1000))} s ago` : "")}
+    >
+      <div className="metric-label">Exit ping</div>
+      <div className="metric-value" id="hero-exit-ping">{ms(exitPing.lastMs)} ms</div>
+      <div className="metric-sub">{exitPing.avgMs != null ? `avg ${ms(exitPing.avgMs)} ms · ±${ms(exitPing.jitterMs ?? 0)} ms` : "awaiting more samples"}</div>
+    </div>
+  );
   return (
     <MetricGrid>
       <div className="metric">
@@ -47,6 +70,7 @@ function HeroMetrics() {
         <div className="metric-value" id="hero-ping">{pingText}</div>
         <div className="metric-sub">{pingSub}</div>
       </div>
+      {exitTile}
       <div className="metric">
         <div className="metric-label">Overlay IP</div>
         <div className="metric-value mono">

@@ -426,5 +426,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       filterInertReason: filterInert ? FILTER_INERT_REASON : undefined,
     },
     ping: live ? { lastMs: 38 + (t % 9), avgMs: 41, jitterMs: 3.2, atUtc: new Date().toISOString() } : null,
+    // The exit-node RTT (plan exit-node-ping #190): an exit-role PROCESS has no exit to measure — no frame, no tile.
+    exitPing: live && s.st.exitNode !== true ? { lastMs: 12 + ((t * 7) % 9), avgMs: 15, jitterMs: 1.8, atUtc: new Date().toISOString(), nodeId: s.st.activeGateway ?? null } : null,
   };
 }
