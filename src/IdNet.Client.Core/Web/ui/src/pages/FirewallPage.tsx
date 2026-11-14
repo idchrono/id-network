@@ -271,6 +271,7 @@ function PeerRow({
         {dnsSuffix ? <span className="dim mono">{dnsSuffix}</span> : null}
         {p.gateway ? ' ' : null}
         {p.gateway ? <Badge tone="accent">exit</Badge> : null}
+        {p.sameSubnet ? <Badge tone="accent" title={p.directActive ? "same local network — direct path active" : "same local network"}>LAN</Badge> : null}
         {p.version ? (
           <span className="dim mono ver">
             {" "}

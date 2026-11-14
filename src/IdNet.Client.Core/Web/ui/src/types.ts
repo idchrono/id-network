@@ -28,6 +28,8 @@ export interface PeerInfo {
   overlayIp?: string | null;
   dnsName?: string | null;
   lanSubnets?: string[] | null; // advertised LANs of an exit node (plan exit-node-lan-access)
+  sameSubnet?: boolean; // a LAN endpoint on one of this host's subnets (plan lan-direct #178) — the LAN badge
+  directActive?: boolean; // frames to this peer currently bypass the server over the direct path (tooltip wording)
   online?: boolean;
   lastSeenUtc?: string | null;
   gateway?: boolean; // this peer runs as an exit node

@@ -27,6 +27,8 @@ internal sealed class TrafficCounters
     private long _linkFramesSent, _linkFramesReceived; // frames carried by the TCP data-link (plan tcp-data-transport) — their bytes go into the wire totals too
     private long _dropDataLink;                        // tcp transport: frame lost because the data-link was down or its queue overflowed
     private long _reflected;                           // full-tunnel packets handed to Options.LocalEgress (plan macos-app-groups) — delivered, not dropped
+    private long _directFramesSent, _directBytesSent;   // plan lan-direct #178: bare envelopes sent straight to a peer's LAN endpoint (never counted as UDP relay wire bytes — a separate line in the stats heartbeat)
+    private long _directFramesReceived, _directBytesReceived; // bare envelopes that failed the server-plane open and parsed as ours on the direct line (counted before the AEAD decision, like the UDP line)
 
     /// <summary>One IP packet left the TUN toward the mesh (bytes + one packet).</summary>
     public void TunPacketSent(int bytes) { Interlocked.Add(ref _tunTxBytes, bytes); Interlocked.Increment(ref _tunTxPackets); }
@@ -73,6 +75,14 @@ internal sealed class TrafficCounters
     /// <summary>Tcp transport: a frame was dropped because the data-link was down, or evicted from its full send queue (drop-oldest).</summary>
     public void DropDataLink() => Interlocked.Increment(ref _dropDataLink);
 
+    /// <summary>One bare envelope went straight to a peer's LAN endpoint (plan lan-direct #178) — counted separately from the
+    /// relay's UDP frames: an unpinned dual-copy frame appears on both lines.</summary>
+    public void DirectFrameSent(int wireBytes) { Interlocked.Increment(ref _directFramesSent); Interlocked.Add(ref _directBytesSent, wireBytes); }
+
+    /// <summary>A direct-line frame arrived and parsed as one of ours (counted before the AEAD decision, like the UDP line;
+    /// a failed open additionally counts as <see cref="RxAuthFailed"/>).</summary>
+    public void DirectFrameReceived(int wireBytes) { Interlocked.Increment(ref _directFramesReceived); Interlocked.Add(ref _directBytesReceived, wireBytes); }
+
     /// <summary>An internet-bound full-tunnel packet the internet filter blocked — the host's sink answers it with an active
     /// refusal (plan internet-filter #161); the packet never reaches a peer, so it is neither a delivery nor a silent drop.</summary>
     public void RefusedFilterBlocked() => Interlocked.Increment(ref _refusedFilterBlocked);
@@ -87,6 +97,12 @@ internal sealed class TrafficCounters
 
     /// <summary>Frames sent over the TCP data-link since start.</summary>
     public long LinkFramesSent => Interlocked.Read(ref _linkFramesSent);
+
+    /// <summary>Bare envelopes sent on the LAN-direct line since start (plan lan-direct #178) — the minute <c>stats:</c> line.</summary>
+    public long DirectFramesSent => Interlocked.Read(ref _directFramesSent);
+
+    /// <summary>Direct-line frames received since start (plan lan-direct #178) — the minute <c>stats:</c> line.</summary>
+    public long DirectFramesReceived => Interlocked.Read(ref _directFramesReceived);
 
     /// <summary>Frames received over the TCP data-link since start.</summary>
     public long LinkFramesReceived => Interlocked.Read(ref _linkFramesReceived);

@@ -4,7 +4,7 @@ title: Web management API contract
 description: 'REST/SSE JSON shapes of the server web UI: client CRUD, join links, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status and auth/TOTP sessions.'
 tags: [api, web-ui, rest, sse]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
 sources:
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
@@ -878,8 +878,8 @@ a failure there stays silent, and the delta/poll machinery belongs to the Dashbo
   sample, or a newest sample older than the window start → the whole `host` property is omitted**, never faked with
   zeros; a delta with nothing newer keeps `host` with `history: []`. `diskPath` and `loadAvg` are read LIVE per
   request (persisted rows don't carry them; off-Linux they simply omit themselves). Counters cover everything the server RELAYS for that node plus the
-  exit subset (`exitTxBytes`/`exitRxBytes`) — with the relay-only data plane that is all of the node's mesh and exit
-  traffic.
+  exit subset (`exitTxBytes`/`exitRxBytes`) — everything the node sends through the server; #178 LAN-direct transfers are in
+  neither number (see the Overview footnote).
 
 ### GET /api/events — presence stream (SSE)
 

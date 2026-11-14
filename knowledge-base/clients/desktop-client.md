@@ -4,7 +4,7 @@ title: Linux desktop client (idnet-client-linux)
 description: 'Linux desktop client: profiles, embedded React web UI, service mode, full-tunnel connections over UDP or TCP, runtime exit-node selection, per-app routing by app assignment (cgroup v2) and the local DNS resolver.'
 tags: [linux, desktop, client]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T15:55:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
 sources:
   - id: spec-168
     resource: https://github.com/idchrono/id-network/issues/168
@@ -1122,7 +1122,7 @@ reassignment (a server restart resets its allocator) still uses the interface-re
 
 Plan tcp-data-transport: a machine-wide, manual choice of how this device's mesh traffic travels — `udp` (default:
 UDP to the coordination server, which relays every frame) or `tcp` (every frame over ONE TCP data-link to the
-coordination server — for networks where UDP is lossy, policed or blocked). Either way the data plane is relay-only. Mechanics:
+coordination server — for networks where UDP is lossy, policed or blocked). Either way the relay carries the traffic; the [#178 LAN-direct lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178) exists only for udp-transport clients on a shared LAN. Mechanics:
 [node-agent.md](../core/node-agent.md#data-plane-transport-udp--tcp-data-link); when to use it and the TCP-over-TCP caveat:
 [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).
 
@@ -1138,7 +1138,7 @@ coordination server — for networks where UDP is lossy, policed or blocked). Ei
 - **Escape routes.** The data-link dials the same server address as the control channel, so Linux full tunnel marks it
   (`SO_MARK`) and the macOS (`route add -host <server>`) / Windows (`<server>/32`) escape host routes — destination-only,
   no protocol selector — cover it exactly like control TCP and UDP (real-host verification remains a deployment item).
-- An exit node may run with tcp; its clients' exit traffic transits the server either way (relay-only data plane).
+- An exit node may run with tcp; its clients' exit traffic transits the server either way (relayed by definition — an exit client is not a LAN-direct candidate).
 
 ## Command-line surface
 

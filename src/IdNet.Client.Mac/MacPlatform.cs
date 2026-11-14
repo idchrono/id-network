@@ -432,7 +432,7 @@ public sealed class MacPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGate
             : throw new Exception($"the escape route to {server} does not leave through a physical interface — cannot relay direct flows");
     }
 
-    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
+    public void CleanupRouting() { NetConfig.CleanupRouting(); PfDnsRedirect.Remove(); PfNat.Remove(); PfAppDirect.Remove(); PfLeakGuard.Remove(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes); the pf marker blocks a killed run left behind (DNS redirection, exit-node NAT, app-direct relay — plan macos-app-groups — + the leak guard, plan leak-guard-desktop) and per-destination host routes (plan local-exit-node)
 
     // ---- leak guard (plan leak-guard-desktop): the pf marker block in /etc/pf.conf. Install throws (and restores the file)
     // on validation failure; Remove is the drain (also called by CleanupRouting); GuardInstalled is the marker read.

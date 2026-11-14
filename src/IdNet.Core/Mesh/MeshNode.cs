@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.NetworkInformation;
 using IdNet.Core;
 using IdNet.Core.Crypto;
 using IdNet.Core.Dns;
@@ -105,7 +106,8 @@ public sealed class MeshNode : IAsyncDisposable
         Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
-        Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null);
+        Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null,
+        bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -119,6 +121,127 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly Options _opt;
     private volatile IReadOnlyList<IPAddress>? _dnsServers;
     private readonly UdpClient _udp = new(AddressFamily.InterNetwork); // bound to an ephemeral port in the ctor
+
+    // ---- LAN direct plane (plan lan-direct #178) -------------------------------------------------------------
+
+    /// <summary>Cache TTL for the local-prefix enumeration behind the on-link predicate: interfaces come and go
+    /// (Wi-Fi ↔ cable), and a directory update forces a refresh too — but not per packet.</summary>
+    private static readonly TimeSpan LocalPrefixTtl = TimeSpan.FromSeconds(30);
+
+    private DateTime _localPrefixesAtUtc = DateTime.MinValue;
+    private IReadOnlyList<(uint Net, int Len)> _localPrefixes = [];
+    private readonly LanHandshakeBudget _hsBudget; // plan lan-direct #178: raw-LAN handshakes are answered only during a control outage, on a budget
+
+    /// <summary>The on-link address set: live non-loopback, non-TUN IPv4 prefixes, or the injected snapshot (tests).
+    /// <paramref name="LocalSubnetsProvider"/> (Options) returns CIDR strings; a malformed entry is skipped.</summary>
+    private IReadOnlyList<(uint Net, int Len)> LocalPrefixes()
+    {
+        if (_opt.LocalSubnetsProvider is { } provider)
+        {
+            return ParsePrefixes(provider());
+        }
+
+        if (DateTime.UtcNow - _localPrefixesAtUtc < LocalPrefixTtl)
+        {
+            return _localPrefixes;
+        }
+
+        var list = new List<(uint, int)>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up
+                    || ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue; // loopback never carries a (sanitized) candidate; our own TUN holds only overlay space
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && ua.PrefixLength is >= 0 and <= 32)
+                    {
+                        list.Add((LanCidr.ToUInt32(ua.Address), ua.PrefixLength));
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Enumeration is best-effort: a failure leaves the previous set (or empty) — no direct sends, relay unaffected.
+        }
+
+        _localPrefixes = list;
+        _localPrefixesAtUtc = DateTime.UtcNow;
+        return _localPrefixes;
+    }
+
+    private static IReadOnlyList<(uint Net, int Len)> ParsePrefixes(IReadOnlyList<string> cidrs)
+    {
+        var list = new List<(uint, int)>(cidrs.Count);
+        foreach (var cidr in cidrs)
+        {
+            if (LanCidr.TryParse(cidr, out var p))
+            {
+                list.Add((p.Network, p.PrefixLen));
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>True when <paramref name="ip"/> falls in the prefix <paramref name="net"/>/<paramref name="len"/> — the pure
+    /// predicate behind the on-link gate (tested directly).</summary>
+    internal static bool IpInPrefix(uint ip, uint net, int len) => (ip & Netmask(len)) == (net & Netmask(len));
+
+    private static uint Netmask(int len) => len <= 0 ? 0u : len >= 32 ? 0xFFFFFFFFu : ~0u << (32 - len); // C# shifts mod 32 — the /0 and /32 edges need explicit arms
+
+    /// <summary>True when an address belongs to one of this host's live local subnets — the gate every LAN candidate
+    /// must pass before a frame is ever aimed at it (the announced list alone never authorizes a send).</summary>
+    private bool IsOnLink(IPAddress ip)
+    {
+        var u = LanCidr.ToUInt32(ip);
+        return LocalPrefixes().Any(p => IpInPrefix(u, p.Net, p.Len));
+    }
+
+    /// <summary>Our own LAN endpoint claims for registration: the bound UDP port on each live RFC1918 interface, run
+    /// through the same sanitizer the server applies (canonical, deduped, capped). Null when disabled — the field is
+    /// then simply absent from the wire.</summary>
+    private List<string>? OwnLanAddressesForRegistration()
+    {
+        if (!_opt.Direct)
+        {
+            return null; // direct=off: no claim, nothing for a peer to try — byte-identical to the pre-lan-direct register
+        }
+
+        var port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+        var claims = new List<string>();
+        try
+        {
+            foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (ni.OperationalStatus != OperationalStatus.Up
+                    || ni.NetworkInterfaceType is NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+                {
+                    continue;
+                }
+
+                foreach (var ua in ni.GetIPProperties().UnicastAddresses)
+                {
+                    if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && LanEndpoints.IsPrivate(ua.Address))
+                    {
+                        claims.Add($"{ua.Address}:{port}");
+                    }
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // A host that cannot enumerate interfaces simply declares nothing — the relay carries everything, as before.
+        }
+
+        return LanEndpoints.Sanitize(claims);
+    }
 
     // ---- TCP data-link state (plan tcp-data-transport) ----
     private volatile int _activeTransport;           // (int)DataTransport — Tcp once registered with Options.Transport = Tcp
@@ -137,6 +260,28 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>Test hook — UDP data-plane frames this node sent (tcp transport must keep this at zero).</summary>
     internal long UdpFramesSent => _stats.UdpFramesSent;
+
+    /// <summary>Test hook — LAN-direct frames this node sent (plan lan-direct #178).</summary>
+    internal long DirectFramesSent => _stats.DirectFramesSent;
+
+    /// <summary>Test hook — LAN-direct frames this node received (plan lan-direct #178).</summary>
+    internal long DirectFramesReceived => _stats.DirectFramesReceived;
+
+    /// <summary>Test hook — this node's bound UDP data port: the address a loopback LAN candidate must name (plan lan-direct #178).</summary>
+    internal int TestUdpPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+
+    /// <summary>Test hook — replace a peer's LAN candidates directly, bypassing the server sanitizer so a single host
+    /// can inject 127.0.0.1 candidates (production path: UpsertPeer → <see cref="ApplyLanCandidates"/>).</summary>
+    internal void TestInjectLanCandidates(string nodeIdHex, IReadOnlyList<string> endpoints)
+    {
+        if (_peers.TryGetValue(nodeIdHex, out var p))
+        {
+            ApplyLanCandidates(p, endpoints);
+        }
+    }
+
+    /// <summary>Test hook — the endpoint pinned for <paramref name="nodeIdHex"/> (an authenticated direct frame's source), null when unpinned.</summary>
+    internal IPEndPoint? TestPeerDirectEp(string nodeIdHex) => _peers.TryGetValue(nodeIdHex, out var p) ? p.DirectEp : null;
 
     /// <summary>Test hook — frames this node sent over its TCP data-link.</summary>
     internal long LinkFramesSent => _stats.LinkFramesSent;
@@ -453,6 +598,7 @@ public sealed class MeshNode : IAsyncDisposable
         _rekeyTimeout = opt.RekeyTimeout ?? _rekeyTimeout;
         _rekeyGrace = opt.RekeyGrace ?? _rekeyGrace;
         NodeIdHex = Identity.Display(kp.Id);
+        _hsBudget = new LanHandshakeBudget(opt.DirectHsPerSourcePerMinute, opt.DirectHsGlobalPerMinute);
         _udp.Client.Bind(new IPEndPoint(IPAddress.Any, 0)); // reserve a local UDP port so receives work and WhoAmI reports it
         // Windows reports an ICMP port-unreachable for an earlier send as WSAECONNRESET on the NEXT receive — on a socket
         // that talks to many peers that is noise, not a failure. SIO_UDP_CONNRESET off makes it behave like Linux/macOS.
@@ -485,6 +631,13 @@ public sealed class MeshNode : IAsyncDisposable
         // written whole on a directory update, read off-thread by GetPeers and the subnet-route rebuild. Empty for non-gateways.
         private volatile IReadOnlyList<string> _lanSubnets = [];
         public IReadOnlyList<string> LanSubnets { get => _lanSubnets; set => _lanSubnets = value ?? []; } // whole-snapshot swap — readers never see a torn list
+
+        // LAN-direct plane (plan lan-direct #178): the peer's announced endpoints (whole-snapshot swap like LanSubnets —
+        // endpoints the on-link gate lets through are aimed at on the dual-copy path), and the one endpoint an
+        // AUTHENTICATED direct frame came from — the pin. The announced list alone never pins, never replies.
+        private volatile IReadOnlyList<IPEndPoint> _lanCandidates = [];
+        public IReadOnlyList<IPEndPoint> LanCandidates { get => _lanCandidates; set => _lanCandidates = value; }
+        public volatile IPEndPoint? DirectEp;
 
         // Session (populated once the handshake completes on either side).
         public CipherState? Send, Recv;
@@ -524,6 +677,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// <summary>Connect to the server, register, and start all loops. Returns once registration completes.</summary>
     public async Task StartAsync(CancellationToken ct)
     {
+        RestoreFromCache(); // plan lan-direct #178: seed the directory from the outage cache BEFORE dialing — a node that starts (or restarts) while the server is unreachable still knows whom it can reach on the LAN; the first registration replaces it wholesale
+
         var (control, stream) = await ConnectAndRegisterAsync(ct).ConfigureAwait(false); // first failure must surface to the caller
         _control = control;
 
@@ -553,6 +708,64 @@ public sealed class MeshNode : IAsyncDisposable
         }, ct), CancellationToken.None);
     }
 
+    /// <summary>True while a control session object is installed. The supervisor nulls it the moment a reconnect cycle
+    /// begins (<c>Interlocked.Exchange</c> before the dial), so "not up" means: the link dropped or never came up — the
+    /// outage window the LAN handshake responder listens in (plan lan-direct #178).</summary>
+    private bool ControlUp => Volatile.Read(ref _control) is not null;
+
+    /// <summary>Plan lan-direct #178, spec step 4: persist the directory (own assignment + members with their LAN claims)
+    /// so a later session can open peer sessions from the LAN while the server is unreachable. Fire-and-forget durable:
+    /// any I/O failure only costs the outage feature, never the live data plane. Disabled without a path or with direct=off.</summary>
+    private void WriteCache()
+    {
+        if (!_opt.Direct || _opt.DirectoryCachePath is not { Length: > 0 } path)
+        {
+            return;
+        }
+
+        try
+        {
+            var peers = _peers.Values
+                .Where(p => p.PubKey.Length == Crypto.KeyLen) // an identity we cannot authenticate a handshake against is not worth an outage entry
+                .Select(p => new CachedPeer(p.NodeIdHex, Convert.ToHexString(p.PubKey), p.OverlayIp?.ToString(), p.Hostname, p.LanCandidates.Count > 0 ? [.. p.LanCandidates.Select(c => c.ToString()!)] : null))
+                .ToArray();
+            MeshDirectoryCache.Save(path, new CachedDirectory(OverlayIp?.ToString(), OverlaySubnet?.ToString(), peers));
+        }
+        catch (Exception e)
+        {
+            _diagThrottle.Log(Diag, "lan-cache", $"lan: directory cache write failed ({e.Message}) — outage mode will start empty");
+        }
+    }
+
+    /// <summary>Seed members from the outage cache (plan lan-direct #178). Only the LOCAL node's view of the world is
+    /// restored — identity, overlay address, LAN claims — sessions are never cached (the point of the outage handshake
+    /// is to build a fresh one). Entries are placeholders the directory will re-confirm or replace.</summary>
+    internal void RestoreFromCache()
+    {
+        if (!_opt.Direct || _opt.DirectoryCachePath is not { Length: > 0 } path)
+        {
+            return;
+        }
+
+        var cached = MeshDirectoryCache.Load(path);
+        if (cached is null)
+        {
+            return;
+        }
+
+        foreach (var p in cached.Peers)
+        {
+            if (p.NodeIdHex == NodeIdHex || !p.PubKeyHex.All(c => Uri.IsHexDigit(c)) || p.PubKeyHex.Length != Crypto.KeyLen * 2)
+            {
+                continue; // a cache we wrote ourselves should not contain these — a hand-edited one is treated as junk
+            }
+
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, lanAddresses: p.LanAddresses ?? []);
+        }
+
+        Diag?.Invoke($"lan: outage cache restored — {cached.Peers.Length} member(s) from {path}");
+    }
+
     private void ApplyRegistration(Registered reg)
     {
         // Transport first: OverlayIp is the "registered" signal hosts poll for (WaitForOverlayIpAsync), so ActiveTransport
@@ -564,8 +777,10 @@ public sealed class MeshNode : IAsyncDisposable
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, p.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, p.LanSubnets, p.LanAddresses ?? []); // plan exit-node-lan-access: the directory's advertised LANs; plan lan-direct #178: and LAN endpoint claims (empty = none)
         }
+
+        WriteCache(); // the full snapshot replaces the outage cache wholesale (plan lan-direct #178)
     }
 
     /// <summary>Plan tcp-data-transport: records the registration's data-link token and derives the effective transport.</summary>
@@ -575,9 +790,13 @@ public sealed class MeshNode : IAsyncDisposable
         _activeTransport = (int)_opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null, IReadOnlyList<string>? lanAddresses = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
+        if (lanAddresses is not null)
+        {
+            ApplyLanCandidates(peer, lanAddresses); // plan lan-direct #178: the directory is authoritative — an EMPTY list (claims withdrawn on re-register) clears candidates and pin too
+        }
         // A placeholder created by a racing TUN-path lookup (empty pubkey — handshake impossible) must adopt the real
         // static key once known; otherwise that peer could never be handshaked and every packet to it would blackhole.
         if (pub.Length == Crypto.KeyLen && peer.PubKey.Length != Crypto.KeyLen)
@@ -621,6 +840,66 @@ public sealed class MeshNode : IAsyncDisposable
             _ipToNode[ip] = nodeIdHex;
         }
         RebuildSubnetRoutes(); // the advertisement set may have moved — cheap no-op when nothing changed
+        WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
+    }
+
+    /// <summary>Plan lan-direct #178: swap in a peer's announced LAN endpoints — strict parse (the server already policy-checked;
+    /// this only shields against a hand-built or older directory). A CHANGED claim resets the pin: the old endpoint may be a
+    /// stale lease and the new ones must earn it again with an authenticated frame; the local-prefix cache is invalidated too
+    /// (an interface change is exactly the moment both sides move).</summary>
+    private void ApplyLanCandidates(Peer peer, IReadOnlyList<string> claims)
+    {
+        var list = new List<IPEndPoint>(claims.Count);
+        var seen = new HashSet<string>();
+        foreach (var claim in claims)
+        {
+            if (LanEndpoints.TryParse(claim, out var p) && seen.Add(p.Endpoint))
+            {
+                list.Add(new IPEndPoint(p.Address, p.Port));
+            }
+        }
+
+        var same = list.Count == peer.LanCandidates.Count;
+        if (same)
+        {
+            for (var i = 0; i < list.Count; i++)
+            {
+                if (!list[i].Equals(peer.LanCandidates[i]))
+                {
+                    same = false;
+                    break;
+                }
+            }
+        }
+
+        if (!same)
+        {
+            peer.LanCandidates = list;
+            peer.DirectEp = null;
+            _localPrefixesAtUtc = DateTime.MinValue;
+            _opt.DirectEndpointsChanged?.Invoke(peer.NodeIdHex, ActiveDirectEndpoints(peer)); // plan lan-direct #178: the platform escape routes track the ACTIVE set (the owner is a no-op where the marked socket already escapes)
+        }
+    }
+
+    /// <summary>The peer's direct endpoints that frames can actually use right now: the pin plus every candidate on a live
+    /// local subnet (plan lan-direct #178) — what a platform without a per-socket escape must route around its tunnel.</summary>
+    private List<System.Net.IPAddress> ActiveDirectEndpoints(Peer p)
+    {
+        var set = new List<System.Net.IPAddress>();
+        if (p.DirectEp is { } pin)
+        {
+            set.Add(pin.Address);
+        }
+
+        foreach (var c in p.LanCandidates)
+        {
+            if (IsOnLink(c.Address) && !set.Contains(c.Address))
+            {
+                set.Add(c.Address);
+            }
+        }
+
+        return set;
     }
 
     /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag), plus the
@@ -628,7 +907,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// and the LAN subnets its exit node advertises reaching (plan exit-node-lan-access).</summary>
     public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(
         p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
-        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p), LanSubnets: p.LanSubnets)).ToList();
+        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p), LanSubnets: p.LanSubnets,
+        SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null)).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic)
 
     /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
     /// window. A directory entry alone is not proof of life (the server may not have noticed a dead member yet).</summary>
@@ -1207,6 +1487,22 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         await SendFrameAsync(UdpType.HsInit, peer.NodeIdHex, m1, peer, ct).ConfigureAwait(false);
+
+        // Outage mode (plan lan-direct #178, spec step 4): while the control link is down the relayed HsInit goes into
+        // the void — additionally bare-send it to the peer's on-link LAN candidates, where the other side (also in the
+        // dark) is allowed to answer frames arriving at an endpoint the directory knew. While control is alive the
+        // server stays the sole handshake carrier and this line never fires.
+        if (_opt.Direct && !ControlUp && ActiveTransport == DataTransport.Udp && peer.LanCandidates.Count > 0)
+        {
+            var m1Envelope = Wire.Encode(UdpType.HsInit, _kp.Id, Identity.FromDisplay(peer.NodeIdHex), m1);
+            foreach (var cand in peer.LanCandidates)
+            {
+                if (IsOnLink(cand.Address))
+                {
+                    await TrySendDirectAsync(m1Envelope, cand, peer, ct).ConfigureAwait(false);
+                }
+            }
+        }
     }
 
     /// <summary>Send a data-plane frame (handshake, Data, keepalive) to a peer — always through the server, which forwards
@@ -1247,8 +1543,65 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
-        await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
-        _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
+        // plan lan-direct #178: the UDP plane may additionally speak straight to a same-subnet peer, and a PINNED peer is
+        // served direct-only (the pin was earned by an authenticated frame; the relay copy stops). An unpinned peer with
+        // on-link candidates gets a DUAL COPY — the relay send plus one bare envelope per candidate until one
+        // authenticates. Handshakes never go direct while the control link is alive (task 04 gates the outage responder),
+        // and the TCP data-link transport has no LAN plane — everything else stays byte-identical to today's relay path.
+        var directData = _opt.Direct && type == UdpType.Data && peer is not null && ActiveTransport == DataTransport.Udp;
+        var pin = directData ? peer!.DirectEp : null;
+
+        if (pin is null)
+        {
+            await _udp.SendAsync(datagram, _opt.ServerUdp, ct).ConfigureAwait(false);
+            _stats.UdpFrameSent(datagram.Length); // post-seal length: the bytes that actually went out
+        }
+
+        if (directData)
+        {
+            if (pin is { } ep)
+            {
+                if (!await TrySendDirectAsync(envelope, ep, peer!, ct).ConfigureAwait(false) && SealDatagram(envelope) is { } rescue)
+                {
+                    await _udp.SendAsync(rescue, _opt.ServerUdp, ct).ConfigureAwait(false); // the pinned interface died mid-session: this packet rides the relay, the next re-dual-copies
+                    _stats.UdpFrameSent(rescue.Length);
+                }
+            }
+            else
+            {
+                foreach (var cand in peer!.LanCandidates)
+                {
+                    if (IsOnLink(cand.Address)) // the announced list is a hint, never authority: only our own subnets may be dialed
+                    {
+                        await TrySendDirectAsync(envelope, cand, peer!, ct).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>One bare <see cref="Wire"/> envelope (no outer session seal — the peer-session AEAD inside is the whole
+    /// authentication) to a peer's LAN endpoint. LAN candidates are speculative: a failure never throws (the relay copy
+    /// covers it); a failed send TO THE PIN drops the pin — the caller's fallback re-covers the packet and the next send
+    /// re-dual-copies — and reports the failure to the caller. Returns true when the datagram left.</summary>
+    private async Task<bool> TrySendDirectAsync(byte[] envelope, IPEndPoint ep, Peer peer, CancellationToken ct)
+    {
+        try
+        {
+            await _udp.SendAsync(envelope, ep, ct).ConfigureAwait(false);
+            _stats.DirectFrameSent(envelope.Length);
+            return true;
+        }
+        catch (SocketException e)
+        {
+            if (peer.DirectEp is { } pin && pin.Equals(ep))
+            {
+                peer.DirectEp = null;
+            }
+
+            _diagThrottle.Log(Diag, "lan-direct", $"lan: direct send to {peer.NodeIdHex}@{ep} failed ({e.SocketErrorCode}) — relay path continues");
+            return false;
+        }
     }
 
     /// <summary>Seal one <see cref="Wire"/> envelope under the current session's udp-c2s key (next seq, padding 0..32 so
@@ -1276,7 +1629,7 @@ public sealed class MeshNode : IAsyncDisposable
 
             try // a single malformed or foreign packet must never kill the receive loop — log and keep going
             {
-                await HandleDatagramAsync(r.Buffer).ConfigureAwait(false);
+                await HandleDatagramAsync(r.Buffer, remote: r.RemoteEndPoint as IPEndPoint).ConfigureAwait(false);
             }
             catch (CryptographicFailure) { /* forged handshake/data -> drop */ }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; } // teardown in flight — end the loop cleanly
@@ -1290,12 +1643,20 @@ public sealed class MeshNode : IAsyncDisposable
     /// same rules as UDP ones; <paramref name="link"/> (the link it was read from, null for UDP) picks the plane that opens
     /// it — the link's session link-s2c key, else the session's udp-s2c key — and the traffic counter.
     /// Throws on handler faults — the caller's loop logs and continues.</summary>
-    private async Task HandleDatagramAsync(byte[] buffer, DataLinkConn? link = null)
+    private async Task HandleDatagramAsync(byte[] buffer, DataLinkConn? link = null, IPEndPoint? remote = null)
     {
         var plane = link is null ? _udpPlane : link.Plane;
         if (plane is null || !plane.TryOpen(buffer, out var envelope) || !Wire.TryParse(envelope, out var env))
         {
-            return; // not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently
+            // Not sealed under our session (foreign traffic, stale keys after a reconnect) or a replay — dropped silently…
+            // …unless it is a LAN-direct peer frame: the bare envelope carrying its peer-session AEAD, from a non-server
+            // source. Only what authenticates survives; everything else dies without a reply (plan lan-direct #178).
+            if (_opt.Direct && link is null && remote is not null && !remote.Equals(_opt.ServerUdp))
+            {
+                await HandleDirectFrameAsync(buffer, remote).ConfigureAwait(false);
+            }
+
+            return;
         }
 
         if (link is not null)
@@ -1313,6 +1674,93 @@ public sealed class MeshNode : IAsyncDisposable
             case UdpType.HsReply: await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
             case UdpType.Data: await OnData(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); break;
         }
+    }
+
+    /// <summary>A datagram that failed the outer session open and arrived from a non-server source (plan lan-direct #178):
+    /// parse it as a bare envelope. Only <see cref="UdpType.Data"/> frames are handled, and only under the sender's
+    /// peer-session AEAD — a bad AEAD, an unknown sender or our own id draws a silent drop and zero replies. Raw
+    /// HsInit/HsReply on the direct line stay unhandled while the control link is alive: the server is the sole
+    /// rendezvous, and answering handshakes on an unauthenticated line is the outage responder's gated job (task 04).</summary>
+    private async Task HandleDirectFrameAsync(byte[] buffer, IPEndPoint from)
+    {
+        if (!Wire.TryParse(buffer, out var env) || !env.DstId.AsSpan().SequenceEqual(_kp.Id) || env.SrcId.AsSpan().SequenceEqual(_kp.Id))
+        {
+            return; // junk, not addressed to us, or our own packet reflected by a weird LAN
+        }
+
+        if (!_peers.TryGetValue(Identity.Display(env.SrcId), out var srcPeer))
+        {
+            return; // unknown source on the direct line: never handshake off it while control is up — silent
+        }
+
+        if (env.Type == UdpType.Data)
+        {
+            _stats.DirectFrameReceived(buffer.Length); // socket-level receive, counted before the AEAD decision (mirrors the relay line)
+            await OnData(env.SrcId, env.Body.ToArray(), directFrom: from).ConfigureAwait(false);
+            return;
+        }
+
+        // Outage handshake responder (plan lan-direct #178, spec step 4). While the control link is alive the server is
+        // the sole handshake carrier and this stays silent (the task-03 contract). During the outage a bare HsInit/HsReply
+        // is served ONLY when it arrives from an endpoint the directory already recorded for the member it claims to be
+        // from (the announced list is the whole allow-list) and the token bucket has room — everything else: silence.
+        if (_opt.Direct && (env.Type == UdpType.HsInit || env.Type == UdpType.HsReply) && !ControlUp
+            && srcPeer.LanCandidates.Any(c => c.Address.Equals(from.Address)) && IsOnLink(from.Address))
+        {
+            _stats.DirectFrameReceived(buffer.Length);
+            if (env.Type == UdpType.HsInit)
+            {
+                if (!_hsBudget.TryAllow(from.Address.ToString(), DateTime.UtcNow))
+                {
+                    _diagThrottle.Log(Diag, "lan-outage", $"lan: outage handshake budget spent for {from} — frame dropped");
+                    return;
+                }
+
+                await OnDirectHandshakeInit(env.SrcId, env.Body.ToArray(), from).ConfigureAwait(false);
+            }
+            else if (srcPeer.Pending is not null)
+            {
+                await OnHandshakeReply(env.SrcId, env.Body.ToArray()).ConfigureAwait(false); // completes the in-flight initiator side, flushes the queue
+            }
+        }
+    }
+
+    /// <summary>Answer an HsInit that arrived bare on the LAN line during an outage (plan lan-direct #178) — the responder
+    /// core mirrors <see cref="OnHandshakeInit"/> (including the simultaneous-open tie), but the HsReply goes straight
+    /// back to the source socket instead of riding the (gone) server.</summary>
+    private async Task OnDirectHandshakeInit(byte[] srcId, byte[] m1, IPEndPoint from)
+    {
+        Handshake done; byte[] msg2;
+        try
+        {
+            (done, msg2) = Handshake.Respond(m1, _kp.Private); // forged or stale m1 -> silent, exactly like the relay path
+        }
+        catch (CryptographicFailure)
+        {
+            return;
+        }
+
+        var peer = _peers.TryGetValue(Identity.Display(srcId), out var known) ? known : GetOrCreatePeer(srcId, done.PeerStaticPub);
+        lock (peer)
+        {
+            if (peer.Pending is not null)
+            {
+                var cmp = _kp.Public.AsSpan().SequenceCompareTo(peer.PubKey.AsSpan());
+                if (cmp > 0)
+                {
+                    return; // simultaneous open: the higher static key keeps its initiator side and lets its own HsInit complete
+                }
+
+                peer.Pending = null;
+            }
+
+            peer.Send = new CipherState(done.SendKey!);
+            peer.Recv = new CipherState(done.RecvKey!);
+            peer.LastEncryptedRxUtc = DateTime.UtcNow;
+        }
+
+        await TrySendDirectAsync(Wire.Encode(UdpType.HsReply, _kp.Id, srcId, msg2), from, peer, CancellationToken.None).ConfigureAwait(false);
+        _diagThrottle.Log(Diag, "lan-outage", $"lan: answered an outage handshake from {peer.NodeIdHex}@{from}");
     }
 
     private async Task OnHandshakeInit(byte[] srcId, byte[] m1)
@@ -1368,7 +1816,7 @@ public sealed class MeshNode : IAsyncDisposable
         await FlushQueueAsync(peer).ConfigureAwait(false); // deliver IP packets buffered during the handshake
     }
 
-    private async Task OnData(byte[] srcId, byte[] frame)
+    private async Task OnData(byte[] srcId, byte[] frame, IPEndPoint? directFrom = null)
     {
         var nodeIdHex = Identity.Display(srcId);
         if (!_peers.TryGetValue(nodeIdHex, out var peer))
@@ -1389,6 +1837,11 @@ public sealed class MeshNode : IAsyncDisposable
         }
 
         peer.LastEncryptedRxUtc = DateTime.UtcNow; // the frame authenticated: this peer's session keys are live
+
+        if (directFrom is not null)
+        {
+            peer.DirectEp = directFrom; // an AUTHENTICATED direct frame: the endpoint is proven reachable — pin it (the announced list never pins; plan lan-direct #178)
+        }
 
         if (ipPacket.Length == 0)
         {
@@ -1439,7 +1892,9 @@ public sealed class MeshNode : IAsyncDisposable
                 if (peer.SessionLooksStale(_staleSessionAfter))
                 {
                     // Drop only the dead session: the relay follows the restarted peer's fresh ObservedUdp on its own.
+                    // The direct pin goes with it — after a restart the peer may sit behind a different interface (plan lan-direct #178).
                     lock (peer) { peer.Send = null; peer.Recv = null; peer.Pending = null; }
+                    peer.DirectEp = null;
                     _stats.NoteStaleSession();
                     Diag?.Invoke($"udp: session to {peer.NodeIdHex} went stale (no authenticated reply for {(int)_staleSessionAfter.TotalSeconds}s) — torn down, re-handshaking on next packet");
                     continue; // re-handshake on the next packet before probing
@@ -1542,7 +1997,7 @@ public sealed class MeshNode : IAsyncDisposable
         // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
         // frame is sealed under the session's tcp keys. LanSubnets is an unverified claim at the same trust level as the
         // Gateway flag (plan exit-node-lan-access).
-        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! };
+        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), LanAddresses = OwnLanAddressesForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off
         Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
 
         // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
@@ -1653,7 +2108,7 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets); // plan exit-node-lan-access: the directory's advertised LANs
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets, j.Peer.LanAddresses ?? []); // plan exit-node-lan-access: the directory's advertised LANs; plan lan-direct #178: and LAN endpoint claims (empty = none)
                                 if (isNew)
                                 {
                                     PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations
@@ -1673,6 +2128,8 @@ public sealed class MeshNode : IAsyncDisposable
                                 }
 
                                 _gateways.TryRemove(left.NodeIdHex, out _);
+                                WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
+                                _opt.DirectEndpointsChanged?.Invoke(left.NodeIdHex, []); // and its escape routes go with it (plan lan-direct #178)
                                 RebuildSubnetRoutes(); // its advertised subnets leave the pick set — LOCAL-default rules for them go away on this same change (plan exit-node-lan-access)
                                 if (_gatewayNodeId == left.NodeIdHex)
                                 {
@@ -1856,7 +2313,8 @@ public sealed class MeshNode : IAsyncDisposable
         return $"stats: udp tx={_stats.UdpFramesSent} rx={_stats.UdpFramesReceived}{linkPart}, peers={_peers.Count}, control={(Volatile.Read(ref _control) is not null ? "up" : "down")}, transport={(tcp ? "tcp" : "udp")}"
             + $", drops no-peer={t.DropNoPeer} no-exit={t.DropNoExit} auth-failed={t.RxAuthFailed} spoofed={t.DropSpoofedSource} data-link={_stats.DataLinkDrops}"
             + $", reflected={_stats.ReflectedPackets}" // plan macos-app-groups: LocalEgress deliveries (always 0 unless wired)
-            + $", refused-filter={t.RefusedFilterBlocked}"; // plan internet-filter #161: refusals (always 0 unless the filter is armed)
+            + $", refused-filter={t.RefusedFilterBlocked}" // plan internet-filter #161: refusals (always 0 unless the filter is armed)
+            + (_opt.Direct ? $", direct tx={_stats.DirectFramesSent} rx={_stats.DirectFramesReceived}" : ""); // plan lan-direct #178: the LAN line (relay tx already counts a dual-copy's relay half; pinned peers move off the relay line entirely)
     }
 
     // ---- TCP data-link (plan tcp-data-transport) -----------------------------------------

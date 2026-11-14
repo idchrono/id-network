@@ -4,7 +4,7 @@ title: Wire protocol
 description: UDP data-plane envelope, TCP data-link carrier and TCP control-plane framing with all message types and fields, all carried inside the per-client Noise IK session to the server.
 tags: [protocol, wire-format, udp, tcp]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
 sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
@@ -30,11 +30,14 @@ sources:
   - id: session-cipher
     resource: src/IdNet.Core/Crypto/SessionCipher.cs
     title: session datagram / control frame seal
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # Wire protocol
 
-Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory). The data plane is relay-only: every peer-directed datagram goes node → server → node. Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
+Two planes: a **data plane** (encrypted traffic + handshake — UDP by default, optionally carried over a [TCP data-link](#tcp-data-link-optional-data-plane-carrier) to the server) and a **TCP control plane** (registration/directory). The data plane is relay-first: every peer-directed datagram goes node → server → node — except frames already handed to the [LAN-direct lane](#lan-direct-envelope-on-the-lan-wire) to a same-subnet peer. Source of truth: `src/IdNet.Core/Protocol/Wire.cs`, `Control.cs` and `DataLinkFraming.cs`.
 
 > **Identity vs. authorization:** a node's identity is a server-minted node key (web-UI "Add device"). Every
 > connection to the server starts with a Noise IK handshake that proves that key to the server (whose public key the
@@ -81,9 +84,13 @@ A periodic sweep (every `Options.KeepaliveInterval`, default **20 s**) keeps idl
 - **Stale session** — we keep sending but no frame has *authenticated* from the peer for 3× the interval: its state was reset (a restart starts counters at 0, so every frame fails AEAD silently forever). The sweep tears the session down (keys + any pending handshake), and the next packet re-handshakes through the relay — which already delivers to the restarted peer's fresh observed endpoint. Buffered traffic is queued drop-oldest (256 packets) meanwhile.
 
 ### Relay semantics
-Nodes send every peer-directed datagram (`HsInit`, `HsReply`, `Data`) to the server — never to a peer's address. The server finds the sender's session (by source endpoint, else by trial over the active sessions), opens the datagram, drops it unless the envelope's `srcId` is that session's node (anti-spoof), and treats *any* peer-directed type (everything except `WhoAmI`) uniformly: for a UDP datagram it records the sender's source as the sender's observed endpoint, then it looks up `dstId`'s member and **re-seals the same envelope under the recipient's session** (its next `seq`) — over that member's TCP data-link when one is bound (link keys), else to its observed UDP endpoint (udp keys). The end-to-end payload inside is untouched, so the server still cannot read member-to-member traffic; a replayed or foreign datagram opens under no session and is dropped without a reply. The receiver parses an identical envelope whether it arrived through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md).
+Nodes send every peer-directed datagram (`HsInit`, `HsReply`, `Data`) to the server — never to a peer's address. The server finds the sender's session (by source endpoint, else by trial over the active sessions), opens the datagram, drops it unless the envelope's `srcId` is that session's node (anti-spoof), and treats *any* peer-directed type (everything except `WhoAmI`) uniformly: for a UDP datagram it records the sender's source as the sender's observed endpoint, then it looks up `dstId`'s member and **re-seals the same envelope under the recipient's session** (its next `seq`) — over that member's TCP data-link when one is bound (link keys), else to its observed UDP endpoint (udp keys). The end-to-end payload inside is untouched, so the server still cannot read member-to-member traffic; a replayed or foreign datagram opens under no session and is dropped without a reply. The receiver parses an identical envelope whether it arrived through the UDP relay or over a data-link — routing is transparent. See [server.md](../server/server.md). A third carrier exists for same-subnet members: the [LAN-direct envelope](#lan-direct-envelope-on-the-lan-wire) below, and the receiver still cannot tell.
 
-### TCP data-link (optional data-plane carrier)
+#### LAN-direct envelope (on the LAN wire)
+
+For peers on a shared local subnet (plan #178), the same inner envelope travels **unsealed**: the bare `Wire` datagram is written straight to the peer's LAN `ip:port` candidate — no session seal; the two peers' end-to-end Noise XK session inside is the only protection, which is exactly what the relay itself never had access to. Only `HsInit`/`HsReply`/`Data` appear here (handshakes raw only while the control connection is down — outage mode; gating is normative in [PROTOCOL.md](PROTOCOL.md#lan-direct-data-plane-plan-178)), and the receiving code path is identical: routing transparency across all three carriers lives in routing, not in new message types.
+
+## TCP data-link (optional data-plane carrier)
 
 With the machine-wide **tcp** transport (plan tcp-data-transport) a node sends the very same envelopes — sealed under the session's `link-*` keys instead of `udp-*` — over a second TCP connection to the server's **control port** instead of UDP. Sequence:
 
@@ -138,7 +145,7 @@ serialized (it has no wire discriminator).
   "clientVersion": "2026.09.18.120000" }
 ```
 
-No peer addresses: the data plane is relay-only, so the directory carries none. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
+Optional `lanAddresses`: up to 8 `"ip:port"` strings (RFC1918 only, server-sanitized) — the peer's LAN-direct candidates (plan #178); absent when the peer publishes none. No public peer addresses: the relay reads only session state, so the directory carries none of those. Unknown fields (e.g. a `dns` key, or the `endpoints` list an older server still sends) are ignored by the reader.
 
 ### Admission (session handshake)
 Joining is gated by the node's **own key** and its **per-client record** — there is no shared secret. The client's m1

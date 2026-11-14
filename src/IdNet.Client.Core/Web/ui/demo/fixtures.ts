@@ -191,6 +191,8 @@ function makePeers(): PeerInfo[] {
     overlayIp: `10.77.0.${i + 2}`,
     dnsName: `${name}.mesh.idnet`,
     lanSubnets: GATEWAYS[i] ?? null,
+    sameSubnet: i === 3 || i === 7, // plan lan-direct #178: two same-LAN devices — one with the direct path live, one only reachable-direct
+    directActive: i === 3,
     online: !OFFLINE.has(i),
     lastSeenUtc: OFFLINE.has(i) ? ago(600 + i * 2377) : ago(i % 4),
     gateway: i in GATEWAYS,

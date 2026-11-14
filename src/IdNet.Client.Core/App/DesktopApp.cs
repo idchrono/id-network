@@ -25,6 +25,7 @@ public sealed class DesktopApp
 {
     private readonly object _gate = new();
     private readonly string _profilesPath;
+    private readonly string _meshCachePath; // plan lan-direct #178: mesh-cache.json next to routing.json — the outage directory cache
     private List<Profile> _profiles;
     private string? _activeId; // the last-selected connection target (profile id)
 
@@ -152,6 +153,7 @@ public sealed class DesktopApp
         _profilesPath = profilesPath ?? ProfileStore.DefaultPath;
         (_profiles, _activeId) = ProfileStore.Load(_profilesPath);
         Routing = new RoutingSettings(routingPath ?? RoutingSettings.DefaultPath);
+        _meshCachePath = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(routingPath ?? RoutingSettings.DefaultPath) ?? ".", "mesh-cache.json"); // plan lan-direct #178: the outage directory cache lives next to routing.json — the Android files-dir relocation (ConfigPaths override / routingPath seam) carries it without a second switch
         AccessRules = new AccessRuleStore(accessRulesPath);
         PortForwards = new PortForwardStore(portForwardsPath); // plan port-forwarding: file-backed + hot-reloaded; wired into the engine below
         Engine.Access = AccessRules.Policy; // one shared policy object: mid-session edits apply on the next packet
@@ -215,6 +217,10 @@ public sealed class DesktopApp
     /// <summary>The CLI's <c>--transport udp|tcp</c> override (plan tcp-data-transport); null = routing.json's machine-wide
     /// <see cref="RoutingSettings.Transport"/> decides at each connect. Set once at start-up by ClientHost.</summary>
     public DataTransport? TransportOverride { get; set; }
+
+    /// <summary>The CLI's <c>--direct off|lan</c> override (plan lan-direct #178); null = routing.json's machine-wide
+    /// <see cref="RoutingSettings.Direct"/> decides at each connect. Set once at start-up by ClientHost.</summary>
+    public bool? DirectOverride { get; set; }
 
     /// <summary>The persisted settings document behind PUT /api/logs/level (plan sqlite-storage-and-server-dashboard task 13):
     /// ClientHost opens <see cref="ClientSettings.OpenDefault"/> once at start-up and assigns it here. Null on hosts wired without one
@@ -309,7 +315,7 @@ public sealed class DesktopApp
     /// and liveness — the same projection embedded in /api/state.</summary>
     public object GetPeers() => new { peers = Engine.Peers.Select(PeerView).ToList() };
 
-    private static object PeerView(MeshPeer p) => new
+    internal static object PeerView(MeshPeer p) => new // internal for tests (plan lan-direct #178): the /api/peers and peers-SSE row shape, pinned without a live session
     {
         nodeId = p.NodeIdHex,
         name = p.Name,
@@ -320,6 +326,8 @@ public sealed class DesktopApp
         gateway = p.Gateway,
         version = p.Version,
         lanSubnets = p.LanSubnets ?? [], // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching (empty for non-gateways)
+        sameSubnet = p.SameSubnet, // plan lan-direct #178: a peer on one of this host's subnets (LAN badge consumes it in the ui — flow-through here)
+        directActive = p.DirectActive, // and whether frames to it really bypass the server right now (the badge's tooltip)
     };
 
     public object GetProfiles()
@@ -572,7 +580,10 @@ public sealed class DesktopApp
             DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
                                                                                // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,
-            // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
+            // Plan lan-direct #178: the LAN direct policy — CLI --direct wins, else routing.json (never set → on).
+            Direct: DirectOverride ?? Routing.Direct,
+            DirectoryCachePath: _meshCachePath, // plan lan-direct #178: persist the directory for outage handshakes
+                                                // Plan full-tunnel-app-domain-rules: a per-app tunnel session (Android, direct target, tunnel apps) — read by AppHost's tunnel membership provider.
             AppsOnlyVpn: ConnectAppsOnlyVpn(),
             // Plan macos-app-groups: app mode (macOS) — TUN base, no carve-outs, direct verdicts reflected; baked at connect like AppsOnlyVpn.
             AppMode: ConnectAppMode()));

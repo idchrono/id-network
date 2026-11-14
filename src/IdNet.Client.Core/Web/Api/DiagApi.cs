@@ -170,7 +170,7 @@ internal static class DiagApi
                 var configured = app.Routing.DnsMode.ToWire();
                 return new DiagDnsEgress(configured, engine.DnsStatus?.DnsMode ?? configured, [.. app.Routing.DnsProviders]);
             },
-            PeerPathsProvider = () => [.. engine.Peers.Select(p => new DiagPeerPath(p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc))],
+            PeerPathsProvider = () => [.. engine.Peers.Select(p => new DiagPeerPath(p.NodeIdHex, p.Name, p.Online, p.LastSeenUtc, p.SameSubnet, p.DirectActive))],
             GatewayProvider = () =>
             {
                 var active = engine.ActiveGatewayNodeId; // null while idle; the "local" sentinel when this machine is its own exit

@@ -27,6 +27,7 @@ internal static class ControlClient
     public static async Task<(RawControlConn Conn, Registered? Reg, RegisterRefusal? Rej)> RawRegisterAsync(
         CoordinationServer server, KeyPair nodeKey, byte[] serverPub, string network, string hostname, CancellationToken ct,
         string? clientVersion = null, bool gateway = false, List<string>? lanSubnets = null, // plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
+        List<string>? lanAddresses = null, // plan lan-direct #178: declared LAN endpoints (server sanitizes RFC1918/cap)
         string? nodeIdHex = null, string? pubKeyHex = null)
     {
         var conn = new TcpClient();
@@ -41,6 +42,7 @@ internal static class ControlClient
             ClientVersion = clientVersion,
             Gateway = gateway,
             LanSubnets = lanSubnets,
+            LanAddresses = lanAddresses,
         };
         try
         {
@@ -232,7 +234,8 @@ internal sealed class MeshServerFixture : IAsyncDisposable
             ServerControlTcp: new IPEndPoint(IPAddress.Loopback, Server.TcpPort),
             ServerUdp: new IPEndPoint(IPAddress.Loopback, Server.UdpPort),
             NetworkId: cfg.Network,
-            Name: cfg.Name);
+            Name: cfg.Name,
+            Direct: false); // plan lan-direct #178: the fixture keeps the pre-feature RELAY-ONLY contract every existing test relies on (same-host nodes would otherwise discover each other and pin a direct line, freezing the server's relay counters); production default stays on, and the lan-direct tests opt in with Direct = true
         var opts = with?.Invoke(baseOpts) ?? baseOpts;
         return new MeshNode(kp, Convert.FromHexString(cfg.ServerPubHex), tun, opts);
     }

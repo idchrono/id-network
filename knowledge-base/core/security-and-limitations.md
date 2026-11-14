@@ -4,7 +4,7 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-11T20:15:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
 sources:
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
@@ -36,6 +36,9 @@ sources:
   - id: server-program
     resource: src/IdNet.Server/Program.cs
     title: Masked admin code in every startup log line; weak-code Warn; --web-trust-proxy parse (plan admin-public-exposure-hardening)
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # Security model & limitations
@@ -48,7 +51,7 @@ Honest assessment of what idnet currently protects and what it does **not**. Rea
 - **The server static key** (`<data>/server-key.json`, minted on first boot, 0600, never silently re-minted) is the server's identity: every client authenticates the server by it in the session handshake, so whoever holds its private half can impersonate the server to every client (see [residual risks](#residual-risks-of-the-session-layer)).
 - **Per-device identity (all clients).** Every device is bound to a **server-minted X25519 node key** (stored as `nodeIdHex`/`pubKeyHex` in `clients.json`): the session handshake proves the key, and the server admits the client only if the record for that key exists, is unrevoked, and the pubkey matches. This gives **per-device revocation** (see [server.md](../server/server.md)). A locally generated keypair cannot join.
 - **Nodes trust their long-term X25519 static key.** The NodeId is its fingerprint; peers authenticate each other via the handshake using those keys (see [crypto-and-handshake.md](crypto-and-handshake.md)).
-- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Member-to-member traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. Since the data plane is relay-only, every member-to-member frame transits the server: it always sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below).
+- **The server is trusted for coordination, and — since the always-on embedded exit node — for the network's exit traffic.** It relays member-to-member frames as opaque ciphertext and holds no peer session keys; but it runs the mesh's default internet exit, and opening full-tunnel frames is the essence of the exit role: the server decrypts the network's **exit** traffic (and sees its DNS queries) — unconditionally, not behind a toggle. Member-to-member traffic stays end-to-end; the server gains its own node identity (the exit node's keys), not anyone else's. While members are not LAN-direct, their frames transit the server, which sees *who talks to whom*, how much and when, and it controls directory data and where each member's frames are delivered (see below). LAN-direct frames (plan #178) skip the server entirely — a different observer sees them instead, on the local network ([LAN-direct paths](#lan-direct-paths-plan-178)).
 
 ## What the data plane does protect
 
@@ -96,12 +99,21 @@ The data plane is relay-only, so the server delivers every frame addressed to a 
 - **Unaudited.** Reviewed only by unit tests, not an external audit.
 
 ### Server is a single point of failure & metadata sink
-- **It is the only data path.** The data plane is relay-only (every member-to-member byte crosses the server twice — in and out), so a server outage stops all mesh traffic, not just new joins, and the server's bandwidth bounds the mesh's.
+- **It is the default data path.** Relayed traffic crosses the server twice (in and out), so a server outage stops it — but not every frame does: same-subnet members that already talk over the [LAN-direct lane](#lan-direct-paths-plan-178) (or can handshake from the outage directory cache) keep exchanging frames while the server is down. The server's bandwidth still bounds everything the relay carries, and every path not on one shared LAN.
 - The network definition (id / name / subnet only) persists in `networks.json`, the server static key in `server-key.json`, and client records (node key fingerprints, revocation) in `clients.json`; **live membership, sessions and the handshake replay table are in-memory** — a restart forces every node to re-register with a fresh handshake, but recorded clients reconnect with the same config and are admitted from the persisted record. The embedded exit node re-registers from its persisted keypair (`<data>/exit-node-key.json`) with its previous overlay IP.
 - The server (and anyone watching it) sees connection timing and which members exchange traffic — the standard metadata caveat for any relay/coordination design. It also sees the plaintext of the network's exit traffic (the embedded exit role — see the trust model) and (in the default `system` mode) the tunneled DNS queries of its exit users.
 
+### LAN-direct paths (plan #178)
+
+Same-subnet members may exchange data-plane frames without the server. What that costs:
+
+- **The LAN is a new observer.** A direct frame is the bare envelope: its `srcId`/`dstId` and the envelope header are **plaintext on the local network** (the IP payload stays end-to-end encrypted by the peer ↔ peer session — nothing the relay could read is revealed there). Anyone on-path on the shared LAN learns which two nodes talk, how much and when, and can attempt to impersonate an id only in the sense the relay could never prevent: nothing. The outage-gated raw `HsInit` acceptance trusts the **source address** matching the target's announced candidates while on-link — an attacker on the LAN can spoof source addresses; what the handshake yields for them is the same as for anyone: frames they still cannot read.
+- **The ledger goes partially blind.** Direct transfers cross neither the relay nor `relayed=` counters; the server dashboard carries the footnote ("only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here").
+- **Revocation timing.** While the server is reachable, revocation and `peer-left` propagate within seconds and drop the pin + candidates, and the directory cache is rewritten — the same seconds the relay path already had. During an **outage** the cached directory is the authority: a member revoked moments before the outage stays handshake-able by its same-subnet peers until the cache is rewritten (the cache only tracks the last successful directory view), and an already-pinned direct session keeps flowing until each side's keepalive/session teardown or a lost peer notice. The raw-handshake budget (5/min per source, 10/min global) bounds churn, not stale-trust duration.
+- **Off by request.** `direct = off` on either side removes every claim above: that side announces no candidates and honors none, byte-for-byte the relay-only behavior.
+
 ### Data-plane DoS surface
-Inbound UDP is filtered by AEAD: a datagram must open under a live session (one open for a known source endpoint, up to N opens — one per active session — for an unknown one; see [residual risks](#residual-risks-of-the-session-layer)). Nothing unauthenticated is answered or relayed, so an outsider can no longer make the server send toward recorded endpoints; a recorded client can still make it relay its own traffic (no rate limiting or proof-of-work). Handshakes have no throttling either: each m1 costs the server the IK DH operations before it can refuse. The clients' local DNS resolvers have a small per-connection buffer bound but no rate limiting, and the web API has none outside its login route (failed logins cost a uniform 1 s delay; 5 failures in 60 s lock a source out for 60 s — see [Web management UI](#web-management-ui); mitigation: don't expose it beyond localhost).
+Inbound UDP is filtered by AEAD: a datagram must open under a live session (one open for a known source endpoint, up to N opens — one per active session — for an unknown one; see [residual risks](#residual-risks-of-the-session-layer)). Nothing unauthenticated is answered or relayed, so an outsider can no longer make the server send toward recorded endpoints; a recorded client can still make it relay its own traffic (no rate limiting or proof-of-work). Server-side handshakes have no throttling: each m1 costs the server the IK DH operations before it can refuse. (The client-side LAN-direct raw handshakes **are** throttled — 5/min per source, 10/min global — but only while the server is unreachable; see [LAN-direct paths](#lan-direct-paths-plan-178).) The clients' local DNS resolvers have a small per-connection buffer bound but no rate limiting, and the web API has none outside its login route (failed logins cost a uniform 1 s delay; 5 failures in 60 s lock a source out for 60 s — see [Web management UI](#web-management-ui); mitigation: don't expose it beyond localhost).
 
 ### Scope limits
 - **IPv4 only** (`ExtractDestination` reads an IPv4 header; the overlay is `100.64.0.0/16`).

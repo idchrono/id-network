@@ -44,6 +44,11 @@ public sealed record ConnectParams(
     // Plan tcp-data-transport: the data-plane transport. Tcp carries every frame over one TCP data-link to the server
     // (relay-only); against a server without data-links the node silently runs on UDP (MeshNode.ActiveTransport).
     DataTransport Transport = DataTransport.Udp,
+    // Plan lan-direct #178: the LAN direct policy — on (default) advertises our LAN endpoints and lets same-subnet peers
+    // dual-copy / pin a direct line; off keeps the relay-only data plane byte-identical to pre-feature builds.
+    bool Direct = true,
+    // Plan lan-direct #178: where to persist the outage directory cache (mesh-cache.json, next to routing.json); null disables it.
+    string? DirectoryCachePath = null,
     // Plan full-tunnel-app-domain-rules: a per-app tunnel session — a platform without per-destination routing (Android) whose
     // unmatched target is this device and whose app list is non-empty: only the selected apps enter the tunnel, the rest goes
     // direct. Computed by DesktopApp at connect; the engine only words its log by it (the full-tunnel base stays).
@@ -123,6 +128,7 @@ public sealed class Engine
         public List<DohProviderState>? DohProviders;
         public DnsForwarder? Forwarder;     // the current resolver's DoH forwarder (owned + disposed by s.Dns) — stats + re-pin
         public DohProviderRoutes? ProviderRoutes;
+        public DirectEndpointRoutes? DirectRoutes; // plan lan-direct #178: /32 escape routes for active direct endpoints
         public bool DnsRoutingReady;        // routing is set up: the doh kind may go live (the registration seed fires earlier)
 
         /// <summary>The per-destination local-exit router (plan local-exit-node): owns this session's bypass/into-tunnel routes. Disposed before TeardownFullTunnel.</summary>
@@ -276,6 +282,9 @@ public sealed class Engine
 
     /// <summary>Where the DoH provider routes are mirrored for <c>cleanup-routing</c>. Null = the client state directory.</summary>
     internal string? DohProviderRoutesStatePath { get; set; }
+
+    /// <summary>Test seam for the LAN direct route owner's crash-recovery file (plan lan-direct #178); null = the config dir.</summary>
+    internal string? DirectRoutesStatePath { get; set; }
 
     /// <summary>Where the local-exit router mirrors its routes (plan local-exit-node). Null = the client state directory; tests isolate it.</summary>
     internal string? LocalExitStatePath { get; set; }
@@ -892,6 +901,10 @@ public sealed class Engine
                 : null;
             // No DnsServers: the session's local resolver handles mesh names + foreign lookups per the chosen mode
             // (plan dns-two-mode-unification).
+            // Plan lan-direct #178: the /32 escape routes for ACTIVE direct endpoints — the platforms without a per-socket
+            // escape (macOS, Windows) must route them around the full tunnel; everywhere else the adds fail with the
+            // platform's own reason and only diag. Created before the node: the callback is baked into its options.
+            var directRoutes = p.Direct ? new DirectEndpointRoutes(_platform, DirectRoutesStatePath ?? ConfigPaths.File(DirectEndpointRoutes.StateFileName), m => AppLog.Debug($"lan: {m}")) : null;
             var node = new MeshNode(kp, p.ServerPub, tun, new MeshNode.Options(
                 tcpEp, udpEp,
                 AdvertiseGateway: p.ExitNode, // the exit role still advertises the gateway capability — only its DNS serving is gone (plan dns-two-mode-unification)
@@ -906,6 +919,9 @@ public sealed class Engine
                 GatewayCandidatesFor: candidatesFor, // per-domain exit routing; null = no opinion
                 RuleGatewaysFor: ruleGatewaysFor, // matched rules beat the selection; null = plain selection pick order
                 Transport: p.Transport, // plan tcp-data-transport: udp | tcp (falls back to udp when the server has no data-link)
+                Direct: p.Direct, // plan lan-direct #178: same-subnet direct path on|off for this session
+                DirectoryCachePath: p.DirectoryCachePath, // plan lan-direct #178: the outage directory cache file
+                DirectEndpointsChanged: directRoutes is { } routes ? (peer, ips) => routes.SetEndpoints(peer, ips) : null, // plan lan-direct #178: active direct endpoints -> platform escape routes
                 FlowGatewayFor: flowGatewayFor, // the flow's app gateway beats the rules; null = no app identity on this host / not a rule-applying session
                 FilterVerdictFor: filterVerdict, // plan internet-filter #161: after the app step, before the rules; null = filter off for this session
                 FilterRefuse: filterRefuse)); // active refusal (TCP RST / ICMP admin-prohibited) injected into this TUN
@@ -932,12 +948,13 @@ public sealed class Engine
                 }
                 else
                 {
-                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders };
+                    session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, SubnetRoutesHandler = subnetRoutesHandler, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
                 }
             }
             if (session is null)
             {
+                directRoutes?.Dispose(); // plan lan-direct #178: the loser of a connect race installs nothing
                 cts.Cancel();
                 try { node.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch { }
                 tun.Dispose();
@@ -1690,6 +1707,7 @@ public sealed class Engine
 
                     try { s.LocalExit?.Apply(); } catch (Exception e) { AppLog.Warn($"local-exit: initial apply failed: {e.Message} — the next observation change retries"); } // idempotent; a failure here must not kill an otherwise-good connect
                     s.ProviderRoutes?.Apply(); // never throws — a failed add is logged and retried on the next re-pin / base switch
+                    s.DirectRoutes?.Apply(); // plan lan-direct #178: the tunnel route exists now — retry adds that were refused before setup (never throws)
                 }
                 catch (Exception ex)
                 {
@@ -2044,6 +2062,7 @@ public sealed class Engine
                     s.DnsBindAddress = null;
                     s.DnsBindReuse = false;
                 }
+                if (s.DirectRoutes is { } dr2) { s.DirectRoutes = null; try { dr2.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan lan-direct #178: direct escape routes go with the session
                 if (s.ProviderRoutes is { } pr) { s.ProviderRoutes = null; try { pr.Dispose(); } catch { /* best effort — cleanup-routing reads its state file */ } } // plan client-dns-modes: provider routes go with the resolver, before the global routing flush
             }
             if (s.AppMode && _platform is IAppLocalEgress appEgress)
