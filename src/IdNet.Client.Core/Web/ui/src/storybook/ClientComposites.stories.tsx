@@ -70,13 +70,13 @@ function rolePatch(role: Role): Partial<StateFrame> {
     : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
 }
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off"): ClientStore {
+function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off", stPatch: Partial<StateFrame> = {}): ClientStore {
   return createStore(reducer, {
     ...initStore(),
     page,
     profiles: PROFILES,
     activeId: "p1",
-    st: { ...STATE, ...rolePatch(role) } as never,
+    st: { ...STATE, ...rolePatch(role), ...stPatch } as never,
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
     systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
@@ -89,8 +89,8 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
   });
 }
 
-function Providers({ page, update = OFFER, role = "off", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; children: ReactNode }) {
-  const store = makeStore(page, role);
+function Providers({ page, update = OFFER, role = "off", st: stPatch = {}, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; st?: Partial<StateFrame>; children: ReactNode }) {
+  const store = makeStore(page, role, stPatch);
   const api = async (path: string) => {
     const key = path.split("?")[0];
     if (key === "/api/update") return update === PENDING ? new Promise<UpdateResponse>(() => {}) : update;
@@ -136,6 +136,9 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const ConnectionHero: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
+// plan #196: the Connecting frame — the hero's toggle is an active "Disconnect" aborting the attempt, never a dead "Connecting…".
+const CONNECTING: Partial<StateFrame> = { state: "connecting", status: "connecting to mesh-control.example-company-infrastructure.net (control :443, data udp :51820)…", overlayIp: null };
+export const ConnectionConnecting: Story = { name: "Connection — connecting (active Disconnect)", render: () => <Providers page="connection" st={CONNECTING}><ConnectionPage hidden={false} /></Providers> };
 export const UpdatePanelOffer: Story = { name: "UpdatePanel — offer", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
 export const UpdatePanelUpToDate: Story = { name: "UpdatePanel — up to date", render: () => <Providers page="connection" update={UP_TO_DATE}><UpdatePanel /></Providers> };
 export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: () => <Providers page="connection" update={ERRORED}><UpdatePanel /></Providers> };

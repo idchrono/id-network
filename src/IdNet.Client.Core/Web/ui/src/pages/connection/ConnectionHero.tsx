@@ -6,7 +6,7 @@ import { Badge, Button, CopyButton, fmtBytes, fmtRate, Sparkline } from "@idnet/
 import { useClient } from "../../client";
 import { decodeConnectError } from "../../connectErrors";
 import { shallowEqual, useStore } from "../../store";
-import { connStateKind, rateSparkProps } from "../../utils";
+import { connStateKind, primaryToggle, rateSparkProps } from "../../utils";
 import { MetricGrid } from "./MetricGrid";
 import { RouteChain, type RouteNode } from "./RouteChain";
 
@@ -148,7 +148,10 @@ export default function ConnectionHero() {
   const none = s.profiles.length === 0;
   const sel = s.profiles.find((p) => p.id === s.activeId) || s.profiles[0];
   const liveName = up ? s.st.profile : null;
-  const switchTo = up && !!liveName && !!sel && sel.name !== liveName;
+  const switchName = up && !!liveName && !!sel && sel.name !== liveName ? sel.name : null;
+  // plan #196: the ONE toggle contract (utils.primaryToggle) — while Connecting this is a live
+  // "Disconnect" aborting the attempt, "Disconnecting…" (disabled) while that abort executes, never a dead "Connecting…".
+  const t = primaryToggle(s.st, { busy, none, switchName, error: err });
   const fix = s.connectError ? decodeConnectError(s.connectError) : null;
   const transport = (s.st.transport || "udp").toUpperCase();
   const title = up ? "Connected" : connecting ? "Connecting…" : err ? "Connection lost" : "Not connected";
@@ -167,10 +170,10 @@ export default function ConnectionHero() {
       : err ? (s.connectError || s.st.status || "the last connect was refused") : "";
 
   const act = async () => {
-    if (busy || connecting) return;
+    if (busy) return;
     setBusy(true);
     try {
-      if (up && !switchTo) await api("/api/disconnect", { method: "POST" });
+      if (t.action === "disconnect") await api("/api/disconnect", { method: "POST" });
       else await doConnect();
     } catch (e) {
       toast((e as Error).message, true);
@@ -201,11 +204,11 @@ export default function ConnectionHero() {
           <div className="hero2-action-row">
             <Button
               id="toggle"
-              className={"btn-power " + (up ? "disconnect" : err ? "retry" : "connect")}
-              disabled={!up && (busy || connecting || none)}
+              className={"btn-power " + (up || connecting ? "disconnect" : err ? "retry" : "connect")}
+              disabled={t.disabled}
               onClick={() => void act()}
             >
-              {switchTo ? `Connect with ${sel!.name}` : up ? "Disconnect" : connecting ? "Connecting…" : err ? "Retry now" : "Connect"}
+              {t.label}
             </Button>
             {err && <Button className="btn-ghost" onClick={() => void api("/api/disconnect", { method: "POST" }).catch((e) => toast((e as Error).message, true))}>Disconnect &amp; restore internet</Button>}
           </div>
