@@ -18,7 +18,7 @@ public static class PortForward
     public static bool IsPortValid(int port) => port is >= 1 and <= 65535;
 
     /// <summary>Non-throwing target check for filtering loaders: the canonical dotted IPv4 target, or null when the
-    /// value is not a valid forward target (any reason — parse failure, loopback, unspecified, multicast, broadcast).
+    /// value is not a valid forward target (any reason — parse failure, unspecified, multicast, broadcast).
     /// The same acceptance rules and canonicalization as <see cref="ValidateTargetIp"/>.</summary>
     public static string? TryCanonicalTargetIp(string targetIp)
     {
@@ -37,7 +37,9 @@ public static class PortForward
     }
 
     /// <summary>Parses the target as IPv4 and rejects addresses a forward must never target, returning the canonical
-    /// dotted string (so zero-padded spellings collapse onto the same value before storing/dedup).</summary>
+    /// dotted string (so zero-padded spellings collapse onto the same value before storing/dedup). Loopback is a valid
+    /// target — it exposes a service that listens only on this host (e.g. the client web UI on 127.0.0.1:8788) to mesh
+    /// peers; unspecified, multicast and broadcast are still refused.</summary>
     public static string ValidateTargetIp(string targetIp)
     {
         if (string.IsNullOrWhiteSpace(targetIp) || !IPAddress.TryParse(targetIp.Trim(), out var ip) || ip.AddressFamily != AddressFamily.InterNetwork)
@@ -46,9 +48,9 @@ public static class PortForward
         }
 
         var first = ip.GetAddressBytes()[0];
-        if (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || (first & 0xF0) == 0xE0 || ip.Equals(IPAddress.Broadcast))
+        if (ip.Equals(IPAddress.Any) || (first & 0xF0) == 0xE0 || ip.Equals(IPAddress.Broadcast))
         {
-            throw new ArgumentException("target IP must not be loopback, unspecified, multicast or broadcast");
+            throw new ArgumentException("target IP must not be unspecified, multicast or broadcast");
         }
 
         return ip.ToString();

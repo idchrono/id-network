@@ -68,7 +68,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: port forwarding (`features/port-forwarding/`)
 
-* [Port forwards (Firewall page — mesh → LAN relay)](features/port-forwarding/port-forwarding.md) *(draft)* — A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
+* [Port forwards (Firewall page — mesh → LAN / loopback relay)](features/port-forwarding/port-forwarding.md) *(draft)* — A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, or to a local-only loopback service such as the client web UI; mesh peers reach LAN devices and local-only services through a connected member without OS NAT.
 
 ## Guides — deployment & usage (`guides/`)
 
