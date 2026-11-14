@@ -36,6 +36,12 @@ public sealed class HandshakeRejectedException(Exception? inner = null) : Except
 /// last sample was taken. The whole snapshot is null until the first sample.</summary>
 public sealed record ControlRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc);
 
+/// <summary>Round-trip to the effective exit node measured by active ICMP probes (plan #190). Same ring semantics as
+/// <see cref="ControlRttSample"/> — <see cref="LastMs"/> most recent, <see cref="AvgMs"/>/<see cref="JitterMs"/> over the
+/// last 12 samples (null until ≥2 exist), <see cref="AtUtc"/> when the last sample landed — plus
+/// <see cref="NodeIdHex"/>, the exit node the ring belongs to; the ring retargets (and the snapshot goes null) on a change.
+public sealed record ExitRttSample(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc, string? NodeIdHex);
+
 /// <summary>The mesh agent. Wires a TUN device to an encrypted UDP data plane, discovering peers through the
 /// coordination server and relaying every data-plane frame through it.</summary>
 public sealed class MeshNode : IAsyncDisposable
@@ -102,6 +108,8 @@ public sealed class MeshNode : IAsyncDisposable
     /// made the dial itself unreachable — FM2, the tunnel swallowing its own control traffic, forever). Exceptions are
     /// reported via <see cref="Diag"/> and never abort the attempt; cancellation still abandons it. Never called before the
     /// FIRST dial (routes do not exist yet there). Null = nothing to repair (every non-desktop host).</param>
+    /// <param name="ExitPingInterval">Optional shrink of the exit-peer RTT probe cadence (plan #190) for tests that force
+    /// probes quickly — production keeps the 5 s default; the probe itself and the RTT ring are unaffected either way.</param>
     public sealed record Options(IPEndPoint ServerControlTcp, IPEndPoint ServerUdp,
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
@@ -111,7 +119,7 @@ public sealed class MeshNode : IAsyncDisposable
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
         Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null,
         bool Direct = true, Func<IReadOnlyList<string>>? LocalSubnetsProvider = null, string? DirectoryCachePath = null, int DirectHsPerSourcePerMinute = 5, int DirectHsGlobalPerMinute = 10, Action<string, IReadOnlyList<System.Net.IPAddress>>? DirectEndpointsChanged = null,
-        Func<CancellationToken, Task>? OnBeforeControlReconnect = null);
+        Func<CancellationToken, Task>? OnBeforeControlReconnect = null, TimeSpan? ExitPingInterval = null);
 
     /// <summary>The "this device" gateway sentinel as the hooks hand it over — the same value as the client's
     /// <c>IdNet.Client.Tunnel.Gateway.Local</c> (plan local-exit-node). Never an advertised node id: without
@@ -334,6 +342,7 @@ public sealed class MeshNode : IAsyncDisposable
     private void NoteLinkLost(string reason, string detail)
     {
         Volatile.Write(ref _pingSentTicks, 0); // an outstanding stamp belongs to the dying link — it must never attribute to (or outlive) a reconnect
+        Volatile.Write(ref _exitProbeSentTicks, 0); // …same for an outstanding exit probe: its replies died with the link (plan #190)
         var now = DateTime.UtcNow;
         _linkLostAtUtc = now;
         LinkLost?.Invoke(new ControlLinkLost(now, reason, detail, now - _linkUpAtUtc, _reconnects + 1));
@@ -419,6 +428,98 @@ public sealed class MeshNode : IAsyncDisposable
             }
 
             _rttLastAtUtc = now;
+        }
+    }
+
+    // ---- Exit-peer RTT probing (plan #190): the ACTIVE twin of the heartbeat ring above — one ICMP echo per
+    // _exitPingInterval to the effective exit peer, sent through the ordinary peer-send path so it rides the same live
+    // carrier as user data (relay, LAN-direct lane, TCP data-link) and answered by the remote host's kernel. Purely
+    // additive observation: zero wire change, sessions and liveness untouched; the reply is recognized at ingress and
+    // swallowed, never handed to the stack. Nothing is probed from an exit-role/forwarding node (it IS an exit), from a
+    // node without a full tunnel (no gateway target), or while no gateway advertises — those stay silent and null.
+    private static readonly TimeSpan ExitPingInterval = TimeSpan.FromSeconds(5);
+    private TimeSpan _exitPingInterval = ExitPingInterval; // Options.ExitPingInterval (test knob) may shrink it
+    private readonly object _exitRttGate = new();          // protects the exit sample ring below
+    private readonly List<double> _exitRttSamples = [];    // last 12 exit RTTs in ms, oldest first
+    private DateTime? _exitRttLastAtUtc;
+    private string? _exitRttNodeId;                        // the exit node the ring belongs to (null = nothing measured)
+    private long _exitProbeSentTicks;                      // UtcNow ticks of the one outstanding probe; 0 = none
+    private volatile string? _exitProbeTarget;             // the node id the outstanding stamp belongs to
+
+    /// <summary>Snapshot of the RTT to the effective exit node measured by the active ICMP probes — null while nothing is
+    /// measurable (idle, exit role, no advertising gateway, no full tunnel) or before the first reply. Shape mirrors
+    /// <see cref="ControlRtt"/> plus <see cref="ExitRttSample.NodeIdHex"/> naming the measured node; a target change
+    /// clears the ring, so a snapshot never mixes samples from two exits.</summary>
+    public ExitRttSample? ExitRtt
+    {
+        get
+        {
+            lock (_exitRttGate)
+            {
+                if (_exitRttSamples.Count == 0)
+                {
+                    return null;
+                }
+
+                var mean = _exitRttSamples.Average();
+                int n = _exitRttSamples.Count;
+                return new(
+                    LastMs: _exitRttSamples[^1],
+                    AvgMs: n >= 2 ? mean : null,
+                    JitterMs: n >= 2 ? _exitRttSamples.Sum(s => Math.Abs(s - mean)) / n : null,
+                    AtUtc: _exitRttLastAtUtc,
+                    NodeIdHex: _exitRttNodeId);
+            }
+        }
+    }
+
+    /// <summary>Folds one exit-probe round trip into the ring, attributed to the one outstanding stamp only: AEAD proved
+    /// which peer answered and <see cref="IcmpProbe.IsPeerEchoReplyFrom"/> that the echo came from the probed address —
+    /// a late reply (its stamp already re-armed, cleared by a link loss or retarget) is swallowed with the packet, and a
+    /// backward clock or a sample that outlived ten intervals (the probe sat in the pre-handshake queue) never poisons
+    /// the ring. Called on the receive path of the probed peer.</summary>
+    private void RecordExitRtt(string nodeIdHex, IPAddress? peerIp, ReadOnlySpan<byte> ipPacket)
+    {
+        var sentTicks = Interlocked.Exchange(ref _exitProbeSentTicks, 0); // one probe, one answer: consume the stamp either way
+        if (sentTicks == 0 || _exitProbeTarget != nodeIdHex || peerIp is null || !IcmpProbe.IsPeerEchoReplyFrom(ipPacket, peerIp))
+        {
+            return;
+        }
+
+        var ms = (DateTime.UtcNow.Ticks - sentTicks) / 10_000.0;
+        if (ms < 0 || ms > _exitPingInterval.TotalMilliseconds * 10)
+        {
+            return;
+        }
+
+        lock (_exitRttGate)
+        {
+            _exitRttSamples.Add(ms);
+            if (_exitRttSamples.Count > 12)
+            {
+                _exitRttSamples.RemoveAt(0); // drop-oldest, same as the heartbeat ring
+            }
+
+            _exitRttLastAtUtc = DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>Drops the exit ring and the outstanding stamp — the node simply is not measurable right now (no effective
+    /// exit peer, exit role, no tunnel), and a snapshot must never outlive the path it measured.</summary>
+    private void ClearExitRtt()
+    {
+        Volatile.Write(ref _exitProbeSentTicks, 0);
+        _exitProbeTarget = null;
+        lock (_exitRttGate)
+        {
+            if (_exitRttSamples.Count == 0 && _exitRttNodeId is null)
+            {
+                return; // already nothing — keep the lock-free steady state for unmeasurable nodes quiet
+            }
+
+            _exitRttSamples.Clear();
+            _exitRttLastAtUtc = null;
+            _exitRttNodeId = null;
         }
     }
 
@@ -535,6 +636,7 @@ public sealed class MeshNode : IAsyncDisposable
         _localEgress = opt.LocalEgress;
         if (opt.KeepaliveInterval is { } ka) { _keepaliveInterval = ka; _staleSessionAfter = TimeSpan.FromTicks(ka.Ticks * 3); } // tests shrink both together; production keeps the calm default
         if (opt.PingInterval is { } pi) { _pingInterval = pi; } // test knob (same pattern as KeepaliveInterval) — tests force heartbeats quickly; production keeps the 15 s default
+        if (opt.ExitPingInterval is { } xp) { _exitPingInterval = xp; } // test knob (plan #190) — tests force exit probes quickly; production keeps the 5 s cadence
         _rekeyInterval = opt.RekeyInterval ?? _rekeyInterval; // test knobs — production keeps 5 min / 30 s / 10 s
         _rekeyTimeout = opt.RekeyTimeout ?? _rekeyTimeout;
         _rekeyGrace = opt.RekeyGrace ?? _rekeyGrace;
@@ -625,6 +727,7 @@ public sealed class MeshNode : IAsyncDisposable
         _ = Task.Run(() => UdpReceiveLoopAsync(ct), CancellationToken.None);
         _ = Task.Run(() => WhoAmILoopAsync(ct), CancellationToken.None);                  // keep our observed addr fresh on server
         _ = Task.Run(() => KeepaliveSweepAsync(ct), CancellationToken.None);              // idle-peer probes + stale-session teardown
+        _ = Task.Run(() => ExitPingLoopAsync(ct), CancellationToken.None);                // active exit-peer RTT probes (plan #190) — self-gating, silent when nothing is measurable
 
         // Tcp transport: bring the data-link up before the TUN pump starts, so the first packets don't hit a down link.
         // Bounded — a slow/unreachable link keeps retrying in the background and StartAsync still returns.
@@ -1760,6 +1863,14 @@ public sealed class MeshNode : IAsyncDisposable
             return;
         }
 
+        // The answer to our exit RTT probe (plan #190): an RTT sample for the ring, never traffic — it is swallowed here,
+        // before the anti-spoof verdict and the TUN write, so the host's stack never sees an echo it did not send.
+        if (IcmpProbe.IsPeerEchoReply(ipPacket))
+        {
+            RecordExitRtt(nodeIdHex, peer.OverlayIp, ipPacket);
+            return;
+        }
+
         // Anti-spoofing (plan server-socks5-proxy): AEAD proved which peer sent this, not that the inner source is theirs.
         var verdict = InboundSourcePolicy.Evaluate(ipPacket, peer.OverlayIp, peer.IsGateway);
         if (verdict != InboundSourceVerdict.Allow)
@@ -1778,6 +1889,62 @@ public sealed class MeshNode : IAsyncDisposable
 
         _stats.TunPacketReceived(ipPacket.Length);
         _tun.Write(ipPacket);
+    }
+
+    /// <summary>One exit-probe round: resolve the effective exit peer (the same walk <see cref="ActiveGatewayNodeId"/>
+    /// reports), re-target the ring when the node changed (samples of two exits never mix), then echo the probe through
+    /// <see cref="SendIpPacketAsync"/> — queued while the peer's handshake is still in flight, exactly like any packet.
+    /// Nothing measurable → nothing sent, ring cleared.</summary>
+    private async Task ProbeExitPeerAsync(CancellationToken ct)
+    {
+        // An exit-role/forwarding node has no exit to measure (it IS one) and a non-tunnel session has no gateway target.
+        if (OverlayIp is not { } ourIp || _opt.AdvertiseGateway || !_opt.FullTunnel || PickExitPeer() is not { } peer || peer.OverlayIp is not { } peerIp)
+        {
+            ClearExitRtt();
+            return;
+        }
+
+        var target = peer.NodeIdHex;
+        var retargeted = false;
+        lock (_exitRttGate)
+        {
+            if (_exitRttNodeId != target)
+            {
+                _exitRttSamples.Clear();
+                _exitRttLastAtUtc = null;
+                _exitRttNodeId = target;
+                retargeted = true;
+            }
+        }
+
+        _exitProbeTarget = target;
+        if (retargeted)
+        {
+            Volatile.Write(ref _exitProbeSentTicks, 0); // a stamp of the old path must not attribute to the new one
+        }
+
+        await SendIpPacketAsync(peer, IcmpProbe.BuildPeerEchoRequest(ourIp, peerIp), ct).ConfigureAwait(false);
+        Volatile.Write(ref _exitProbeSentTicks, DateTime.UtcNow.Ticks); // the clock starts only on a delivered send — a failed one never begins it
+    }
+
+    /// <summary>The exit probe's metronome: unlike the control heartbeat, this ping must buy its own packet, so it asks
+    /// once per interval and stays silent (and clears its ring) whenever there is nothing to measure. A failing round is
+    /// counted nowhere and only ever diagnosed throttled — the measurement simply tries again next tick.</summary>
+    private async Task ExitPingLoopAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try { await Task.Delay(_exitPingInterval, ct).ConfigureAwait(false); } catch (OperationCanceledException) { return; }
+            try
+            {
+                await ProbeExitPeerAsync(ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception e)
+            {
+                _diagThrottle.Log(Diag, "exit-probe", $"exit-probe: round failed ({e.GetType().Name}: {e.Message}) — next tick carries on");
+            }
+        }
     }
 
     /// <summary>Periodic data-plane sweep: tear down sessions that stopped answering with authenticated frames (the peer

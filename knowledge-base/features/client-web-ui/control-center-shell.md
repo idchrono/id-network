@@ -4,8 +4,11 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, an always-visible inline Updates panel (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:06:30+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T22:00:00+05:00 }
 sources:
+  - id: issue-190
+    resource: https://github.com/idchrono/id-network/issues/190
+    title: 'Live exit-node ping: ICMP RTT probe in MeshNode + a second hero tile next to the server ping'
   - id: issue-181
     resource: https://github.com/idchrono/id-network/issues/181
     title: 'Linux exit-node role, honest UI: exitRole helper + demo switch, whole-page disabled gates on Traffic/DNS with the role banner, hidden exit-target picker, EXIT NODE hero chip in every state, DnsSummary forced-system; role-gate dim in style.css; Storybook exit-role composites'
@@ -110,7 +113,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 The approved mock is implemented as a client stylesheet, `src/IdNet.Client.Core/Web/ui/src/control-center.css`, imported after `style.css`. It carries the mock's `page-head`, `hero2`, `metrics`, `route`, `card2`/`mini-card`, `segmented`, `policy-strip`, `devices-layout` and diagnostics classes, sourced from the mock's `mock.css`/`app.css` rather than layered ad-hoc rules.
 
-Connection is composed from `ConnectionHero` (state/profile/action, four metric tiles, chart + legend, route chain, diagnostics utility), `ConnectionSettings` (Transport, Exit node control, apply semantics, machine-wide footer), `ProfileSelect`, `DnsSummary` and `UpdatePanel`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition is no longer rendered. Profiles/DNS use the mock page/card/chain geometry; Traffic has the page head, policy strip, sub-tabs and Local subnets; Devices keeps the paired page-head CTAs and two-column peer/rules layout.
+Connection is composed from `ConnectionHero` (state/profile/action, the metric-tile row — Download, Upload, Ping, Overlay IP plus the Exit-ping tile `#hero-exit-ping`, which appears only while an exit RTT is measurable and hides entirely without a sample, plan [exit-node-ping #190](https://github.com/idchrono/id-network/issues/190); the kit `.metrics` grid is `auto-fit` so four or five tiles both stay balanced — chart + legend, route chain, diagnostics utility), `ConnectionSettings` (Transport, Exit node control, apply semantics, machine-wide footer), `ProfileSelect`, `DnsSummary` and `UpdatePanel`. The old `StatusHero`/`ConnectBar`/`ConnectionCard` composition is no longer rendered. Profiles/DNS use the mock page/card/chain geometry; Traffic has the page head, policy strip, sub-tabs and Local subnets; Devices keeps the paired page-head CTAs and two-column peer/rules layout.
 
 Visual evidence is regenerated with `node scripts/ui-visual-check.mjs` against the demo into `.tmp/docs/design/146-control-center/` (six views at 1440×1000 and 390×844) — task scratch under the ignored `.tmp/`, never committed. Known deviations: the app header/change token is out of scope, Traffic rule groups keep the existing table editors under the new shell, Devices keeps its table markup, and Diagnostics is captured empty.
 

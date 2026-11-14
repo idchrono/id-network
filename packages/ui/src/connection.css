@@ -148,7 +148,9 @@ header { position: sticky; top: 0; z-index: 20; }
 /* ---- metrics --------------------------------------------------------------- */
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* auto-fit: the hero row balances with four OR five tiles — the Exit-ping tile (plan exit-node-ping #190) only
+     exists while an exit RTT is measurable, and the metrics must never strand a lone tile in a fixed 4-column grid. */
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }

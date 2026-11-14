@@ -616,6 +616,34 @@ public sealed class Engine
         }
     }
 
+    /// <summary>Round-trip to the effective exit node measured by the node's active ICMP probes (plan #190) — the exit
+    /// twin of <see cref="ControlRttStatus"/>: last/average/jitter in ms, when the last sample landed, and which node
+    /// the ring belongs to. Every field nullable so the wire shape only ever grows.</summary>
+    public sealed record ExitRttStatus(double? LastMs, double? AvgMs, double? JitterMs, DateTime? AtUtc, string? NodeId);
+
+    /// <summary>The live exit-node RTT (plan #190) — null when idle or torn down, while the effective exit is
+    /// <b>this device</b> (there is no peer to echo), and before the first probe answer lands. Feeds the 1 Hz stats
+    /// frame so the UI can show the round trip to the exit node next to the round trip to the server.</summary>
+    public ExitRttStatus? ExitRtt
+    {
+        get
+        {
+            Session? s;
+            lock (_gate)
+            {
+                s = _session;
+            }
+
+            if (s is null || s.TornDown || s.LocalExit?.IsLocalDefault == true)
+            {
+                return null; // an idle client, a "local" target and a session without answers all have nothing to show
+            }
+
+            var r = s.Node.ExitRtt;
+            return r is null ? null : new ExitRttStatus(r.LastMs, r.AvgMs, r.JitterMs, r.AtUtc, r.NodeIdHex);
+        }
+    }
+
     /// <summary>The active session's full captured-domain registry, most-recently-seen first (plan exit-node-domain-capture):
     /// what GET /api/domains serves. Empty when idle or nothing has resolved yet.</summary>
     public IReadOnlyList<IpDomainMap.CapturedDomain> CapturedDomains
