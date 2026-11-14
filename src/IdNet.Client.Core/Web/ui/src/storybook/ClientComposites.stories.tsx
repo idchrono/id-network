@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { ConfirmProvider } from "@idnet/ui";
 import { createStore, initStore, reducer, StoreContext, type ClientStore } from "../store";
 import { ClientContext, type ClientCtx } from "../client";
-import type { Profile, StateFrame } from "../types";
+import type { Profile, StateFrame, UpdateResponse } from "../types";
 import ConnectionPage from "../pages/ConnectionPage";
 import DnsPage from "../pages/DnsPage";
 import FirewallPage from "../pages/FirewallPage";
@@ -43,7 +43,12 @@ const ROUTING = {
   // plan internet-filter #161 — the composite renders the Internet filter card with a populated blacklist
   internetFilter: { mode: "blacklist", domains: ["(?:^|\\.)example\\.com$", "ads\\.tracker\\.net"], cidrs: ["203.0.113.0/24"] },
 } as const;
-const OFFER = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d" };
+const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", autoUpdate: false };
+// The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
+const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false };
+const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false };
+/** The `update` fixture value meaning "the GET never answers" — the panel sits in its quiet waiting row (plan #183). */
+const PENDING = "pending" as const;
 const REPORT = {
   runId: "r1",
   startedUtc: "2026-01-01T00:00:00Z",
@@ -73,11 +78,11 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
   });
 }
 
-function Providers({ page, children }: { page: Parameters<typeof makeStore>[0]; children: ReactNode }) {
+function Providers({ page, update = OFFER, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; children: ReactNode }) {
   const store = makeStore(page);
   const api = async (path: string) => {
     const key = path.split("?")[0];
-    if (key === "/api/update") return OFFER;
+    if (key === "/api/update") return update === PENDING ? new Promise<UpdateResponse>(() => {}) : update;
     if (key === "/api/routing") return ROUTING;
     if (key === "/api/profiles") return { profiles: PROFILES, activeId: "p1" };
     if (key === "/api/diag/last") return REPORT;
@@ -120,7 +125,10 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const ConnectionHero: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
-export const UpdatePanelStory: Story = { name: "UpdatePanel", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
+export const UpdatePanelOffer: Story = { name: "UpdatePanel — offer", render: () => <Providers page="connection"><UpdatePanel /></Providers> };
+export const UpdatePanelUpToDate: Story = { name: "UpdatePanel — up to date", render: () => <Providers page="connection" update={UP_TO_DATE}><UpdatePanel /></Providers> };
+export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: () => <Providers page="connection" update={ERRORED}><UpdatePanel /></Providers> };
+export const UpdatePanelChecking: Story = { name: "UpdatePanel — checking (no snapshot yet)", render: () => <Providers page="connection" update={PENDING}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const RuleGroupList: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const InternetFilter: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };

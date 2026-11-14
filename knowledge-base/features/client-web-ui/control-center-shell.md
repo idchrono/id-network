@@ -1,14 +1,17 @@
 ---
 type: Feature
 title: Client web UI control-center shell
-description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, conditional inline updates, and the @idnet/ui primitives behind them.'
+description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, an always-visible inline Updates panel (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-13T15:55:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T15:45:00+05:00 }
 sources:
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
+  - id: plan-183
+    resource: https://github.com/idchrono/id-network/issues/183
+    title: 'Client web UI: Updates panel always visible — "Up to date" + check when there is no offer'
   - id: plan-146
     resource: https://github.com/idchrono/id-network/issues/146
     title: 'Client web UI: visually rebuild the six views from the mockup, Connection first'
@@ -29,7 +32,10 @@ sources:
     title: DNS page — mode, ordered forwarder chain, discard/save
   - id: update-panel
     resource: src/IdNet.Client.Core/Web/ui/src/pages/updates/UpdatePanel.tsx
-    title: Conditional inline update offer — Install only while available
+    title: Always-visible Updates panel (plan #183) — state line + check in every state, Install only while an offer stands
+  - id: demo
+    resource: src/IdNet.Client.Core/Web/ui/demo/plugin.ts
+    title: dev-only fixture backend — /api/* routes and the IDNET_UI_DEMO_* state switches (IDNET_UI_DEMO_UPDATES since plan #183)
   - id: kit
     resource: packages/ui/src/index.ts
     title: '@idnet/ui — Switch, SegmentedControl, PageHeader, InlineNotice, OrderedListEditor, ResultRow, hero StatTile'
@@ -45,7 +51,7 @@ The client SPA is one React app shared by Linux, macOS, Windows and the Android 
 
 | Nav label | `PageName` | Hash | Notes |
 |---|---|---|---|
-| Connection | `connection` | `#/connection` | status hero + primary action, profile dropdown, DNS summary, conditional updates |
+| Connection | `connection` | `#/connection` | status hero + primary action, profile dropdown, DNS summary, always-visible Updates panel |
 | Profiles | `profiles` | `#/profiles` | import/rename/delete only; selection stays on Connection |
 | DNS | `dns` | `#/dns` | mode, detected System DNS row + add (`system`, plan [#167](https://github.com/idchrono/id-network/issues/167)), ordered forwarder chain, discard/save |
 | Traffic | `routing` | `#/routing` | Traffic rules + DNS observation; the legacy `#/routing/capture` falls back to rules |
@@ -59,7 +65,7 @@ The Traffic and Devices ids stay `routing` / `firewall` so old deep links keep w
 - The status hero carries the primary Connect/Disconnect action and the exit target; `Run diagnostics` is a quiet utility next to the traffic route.
 - Below the hero, two equal-width columns (stack below 900 px):
   - left: **Connection settings** (routing mode, transport, exit-target configuration);
-  - right: **Profile** (one `<select id="profile-select">` plus `Manage profiles →`), **DNS** summary (`Manage DNS →`), **Updates** (only while an offer exists).
+  - right: **Profile** (one `<select id="profile-select">` plus `Manage profiles →`), **DNS** summary (`Manage DNS →`), **Updates** (always visible since plan [#183](https://github.com/idchrono/id-network/issues/183) — a single state line + one `check` button (`#check-update` → `POST /api/update/check`); `Install` only while an offer stands).
 - The four panels all share the same width and do not stretch to the full page. There is no fixed bottom dock.
 
 ## Removed UI entry points
@@ -69,7 +75,7 @@ Plan #144 intentionally removed these from the SPA; the APIs/data/CLI remain:
 - **Capture** sub-tab (`#/routing/capture` now opens Traffic rules); `/api/domains` and `exit-rules add-from-capture` remain.
 - **Advertised LANs** card — fully removed by [#180](https://github.com/idchrono/id-network/issues/180) together with the feature itself (wire field, API key, routing rules).
 - **Top peers by traffic** table on Statistics (the production tree already had none).
-- The Connection nav `new` chip; update availability is represented by the conditional inline panel.
+- The Connection nav `new` chip; update availability is represented by the inline Updates panel (always visible since plan [#183](https://github.com/idchrono/id-network/issues/183), its state line naming the state).
 
 The header `change token` button is deliberately kept; a later pass will redesign it.
 
@@ -88,7 +94,7 @@ New in `packages/ui/src/components/` with stories: `Switch`, `SegmentedControl`,
 
 - Open `#/profiles`, import a config, rename it, return to Connection and choose it in `#profile-select`.
 - Open `#/dns`, reorder the forwarder chain, discard, then save; the Connection DNS summary reflects the stored mode.
-- With an update offer, Connection shows `Update available — v…` and one `Install`; with no offer the panel is absent.
+- With an update offer, Connection shows `Update available — v…` with `check` + one `Install`; with no offer the always-visible panel says `Up to date` and offers `check` (plan [#183](https://github.com/idchrono/id-network/issues/183)); on an error state the panel shows the server wording verbatim + `check`; the demo switches states with `IDNET_UI_DEMO_UPDATES=available|up-to-date|error`.
 - Traffic shows only `Traffic rules` and `DNS observation`; the Local subnets card remains below.
 
 # Verification

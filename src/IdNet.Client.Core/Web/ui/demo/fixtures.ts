@@ -101,6 +101,18 @@ const demoFilter = (): DemoFilterState => {
   return k === "off" || k === "all" || k === "whitelist" || k === "blacklist" || k === "inert" ? k : "whitelist";
 };
 
+// The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo`, default `available` — the
+// committed #146 captures stay comparable; plan #183): the three shapes UpdateService projects — live offer, up-to-date, and an
+// Error row that keeps the offer's version/url (they survive an Error so the card still names what was being applied).
+const demoUpdate = (): UpdateResponse => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_UPDATES : undefined;
+  const url = "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
+  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", autoUpdate: false };
+  if (k === "error")
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "error", version: "2026.10.26-9f8e7d", url, error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false };
+  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "update-available", version: "2026.10.26-9f8e7d", url, autoUpdate: false };
+};
+
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
 // (bundle ids) — long labels on purpose.
 const LINUX_APPS: AppEntry[] = [
@@ -333,14 +345,7 @@ export function createDemoState(platformKey = "linux"): DemoState {
       { id: "f4", listenPort: 32400, targetIp: "192.168.1.50", targetPort: 32400 },
     ],
     domains: makeCaptured(),
-    update: {
-      currentVersion: "2026.10.20-1a2b3c",
-      latestVersion: "2026.10.26-9f8e7d",
-      state: "update-available",
-      version: "2026.10.26-9f8e7d",
-      url: "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip",
-      autoUpdate: false,
-    },
+    update: demoUpdate(),
     logs: makeLogs(peers),
     filterDemo: filterKey,
   };
