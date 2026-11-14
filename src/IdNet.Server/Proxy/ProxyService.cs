@@ -275,6 +275,44 @@ public sealed class ProxyService : IAsyncDisposable
         }
     }
 
+    /// <summary>Join-link re-issue support (#197): moves a device's <c>selected</c>-mode allow-list entry from its old node
+    /// id to the rotated one, persisting only when the old id was actually listed (a no-op never rewrites the file).
+    /// Called from the host's identity-rotation wiring; live listeners need no restart — the gate reads the list per
+    /// connection. Returns true when the file was rewritten.</summary>
+    public bool ReplaceAllowedDeviceNodeId(string oldNodeIdHex, string newNodeIdHex)
+    {
+        if (string.IsNullOrWhiteSpace(oldNodeIdHex) || string.IsNullOrWhiteSpace(newNodeIdHex))
+        {
+            return false;
+        }
+
+        var oldId = oldNodeIdHex.Trim().ToLowerInvariant();
+        var newId = newNodeIdHex.Trim().ToLowerInvariant();
+        lock (_gate)
+        {
+            if (!_file.AllowedDevices.Contains(oldId, StringComparer.Ordinal))
+            {
+                return false;
+            }
+
+            var next = new StoredFile
+            {
+                Enabled = _file.Enabled,
+                Port = _file.Port,
+                HttpEnabled = _file.HttpEnabled,
+                HttpPort = _file.HttpPort,
+                Username = _file.Username,
+                Password = _file.Password,
+                AllowMode = _file.AllowMode,
+                AllowedDevices = NormalizeDevices(_file.AllowedDevices.Select(d => d == oldId ? newId : d)),
+            };
+            Persist(next);
+            _file = next;
+            Log(LogLevel.Info, $"[proxy] allow-list entry moved from node {oldId[..Math.Min(8, oldId.Length)]} to {newId[..Math.Min(8, newId.Length)]} (join link re-issued)");
+            return true;
+        }
+    }
+
     // ---- lifecycle -------------------------------------------------------------------------
 
     /// <summary>Production wiring: follow the embedded exit node (see the seam overload).</summary>

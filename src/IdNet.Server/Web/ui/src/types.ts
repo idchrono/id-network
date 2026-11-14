@@ -10,6 +10,7 @@ export interface ClientRow {
     clientId: string;
     name: string;
     nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and the proxy allow-list key on it
+    everConnected?: boolean; // #197: the record's identity has been used (a registration persisted its overlay IP) — the destructive row gate
     online?: boolean | null;
     overlayIp?: string | null;
     lastSeenUtc?: string | null;

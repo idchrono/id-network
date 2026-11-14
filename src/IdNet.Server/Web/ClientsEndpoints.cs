@@ -7,12 +7,25 @@ namespace IdNet.Server.Web;
 
 /// <summary>The client (device) lifecycle area: configured clients merged with live presence, "Add device"
 /// (plan SPLIT T6), the one-time join links (plan join-links — PUBLIC endpoints, the URL token IS the credential),
-/// and revoke. A join link follows the origin the admin used (behind a trusted proxy: the public https origin),
-/// while the client config still dials the detected WAN address. Wire shapes: knowledge-base/server/web-api-contract.md.</summary>
+/// re-issue/replace (#81, #197) and revoke. A join link follows the origin the admin used (behind a trusted proxy: the
+/// public https origin), while the client config still dials the detected WAN address. Wire shapes:
+/// knowledge-base/server/web-api-contract.md.</summary>
 internal static class ClientsEndpoints
 {
     // No ServerHost field (plan auto-server-address): the address comes from the server's own detection, not the UI.
     private sealed record ClientBody(string? Name);
+
+    // The re-issue endpoint's optional destructive intent (#197): a joined device's config is replaced only when the
+    // caller says so. A missing or malformed body means false — the safe direction.
+    private sealed record JoinLinkBody(bool? Replace);
+
+    /// <summary>The embedded exit node is a client record too, but rotating it would orphan the server's own mesh identity
+    /// (its keypair lives in exit-node-key.json, not in the rotated record) — never a device to regenerate. The name
+    /// prefix catches it before the embedded identity has loaded; the node id is the real guard once it has (#197).</summary>
+    private static bool IsEmbeddedExitNode(WebOptions o, ClientRecord record) =>
+        record.Name.Equals("exit-node", StringComparison.OrdinalIgnoreCase)
+        || record.Name.StartsWith("exit-node-", StringComparison.OrdinalIgnoreCase)
+        || (o.ExitNodeId?.Invoke() is { } id && string.Equals(record.NodeIdHex, id, StringComparison.OrdinalIgnoreCase));
 
     public static void Map(WebApplication app, WebOptions o, EmbeddedUi ui)
     {
@@ -88,7 +101,8 @@ internal static class ClientsEndpoints
                     Gateway: d?.Gateway ?? false,
                     ExitTraffic: exitTraffic.Count > 0 ? exitTraffic : null,
                     Transport: d is { Online: true } ? d.Transport : null, // offline rows carry no transport (null-omitted)
-                    NodeIdHex: r.NodeIdHex); // always present — the proxy tab's device checklist keys on it
+                    NodeIdHex: r.NodeIdHex, // always present — the proxy tab's device checklist keys on it
+                    EverConnected: r.EverConnected || d is not null); // #197: a persisted overlay IP is the durable joined proof
             }).ToArray();
             return ApiResults.Ok(ctx, new { clients });
         });
@@ -131,12 +145,15 @@ internal static class ClientsEndpoints
             return Results.NoContent();
         });
 
-        // Re-issue (plan #81 item 4): a fresh working link for a client that has NEVER connected — its spent, lost or
-        // expired link was the only copy and the device never joined. A live pending link for the client is burned and
-        // replaced in place (same config); otherwise its never-used node keypair is rotated and a link minted for the
-        // new config. A client with any registry presence (live OR previously connected) or a revoked one is refused:
-        // its identity is in use and must not be silently rotated. Same 201 shape as POST /api/clients (AddClientResponse).
-        app.MapPost("/api/clients/{clientId}/join-link", (HttpContext ctx, string clientId) =>
+        // Re-issue (#81 item 4; #197 adds the already-connected case): mints a fresh join link for a client. A client
+        // whose identity has never been used gets the old treatment — its live pending link is burned and re-minted for
+        // the same config, or its never-used node keypair is rotated. A client that HAS connected keeps its clientId,
+        // name, created date and overlay IP and gets a FRESH keypair only when the caller sends {"replace":true}: the
+        // old config stops working immediately (its next handshake is refused as an unknown key) and the host's rotation
+        // wiring evicts the live session and moves the proxy allow-list. Without that explicit intent a joined device is
+        // refused before anything is burned, so the expired-link card's regenerate button can never kill a live device.
+        // Same 201 shape as POST /api/clients (AddClientResponse).
+        app.MapPost("/api/clients/{clientId}/join-link", async (HttpContext ctx, string clientId) =>
         {
             if (!ApiResults.Authorized(ctx, o.Token))
             {
@@ -159,32 +176,59 @@ internal static class ClientsEndpoints
                 return ApiResults.Err(ctx, "the device was revoked — its identity is in use and cannot be rotated; add a new device instead", StatusCodes.Status409Conflict);
             }
 
-            // "Has connected" = the server has ever seen this node id in the registry (it keeps offline members),
-            // checked live-or-ever before burning anything so a refusal leaves existing links untouched.
-            if (o.Registry.GetDevices().Any(d => d.NodeIdHex == record.NodeIdHex))
+            if (IsEmbeddedExitNode(o, record))
             {
-                return ApiResults.Err(ctx, "the device has already connected — its identity is in use and cannot be rotated; add a new device instead", StatusCodes.Status409Conflict);
+                return ApiResults.Err(ctx, "the server's embedded exit node is not a device — its identity cannot be rotated", StatusCodes.Status409Conflict);
             }
 
-            // A pending link still in the store: burn + re-mint for the same config, atomically (nothing to rotate).
-            var reissued = o.JoinLinks.ReissueFor(clientId, o.JoinLinkTtl);
-            if (reissued is { } reused)
+            // The destructive intent is explicit; a malformed or missing body means "no replacement" (the safe direction).
+            JoinLinkBody? body;
+            try { body = await ctx.Request.ReadFromJsonAsync<JoinLinkBody>(ApiResults.Json); }
+            catch (Exception e) when (e is JsonException or InvalidOperationException) { body = null; } // missing Content-Type or malformed JSON → no replacement
+            var replace = body?.Replace == true;
+
+            // "Has connected" = a registration persisted an overlay IP (durable across restarts) or the registry still
+            // holds the node id. Checked live-or-ever BEFORE anything is burned, so a refusal changes nothing.
+            var joined = record.EverConnected || o.Registry.GetDevices().Any(d => d.NodeIdHex == record.NodeIdHex);
+            if (joined && !replace)
             {
-                return CreatedLink(ctx, record.ClientId, record.Name, reused);
+                return ApiResults.Err(ctx, "the device has already connected — its current config is in use; regenerate its join link from the device row, where the replacement is confirmed", StatusCodes.Status409Conflict);
             }
 
-            // No pending link (expired / used / lost): mint a fresh identity for the never-connected client. The
-            // store re-checks the durable signals (revoked, assigned IP — survives restarts the registry forgets).
             var serverHost = o.ServerAddress?.Current ?? ctx.Request.Host.Host;
-            ClientConfig cfg;
-            try { cfg = o.Clients.RotateClientIdentity(clientId, serverHost); }
+            if (!joined)
+            {
+                // A pending link still in the store: burn + re-mint for the same config, atomically (nothing to rotate).
+                var reissued = o.JoinLinks.ReissueFor(clientId, o.JoinLinkTtl);
+                if (reissued is { } reused)
+                {
+                    return CreatedLink(ctx, record.ClientId, record.Name, reused);
+                }
+
+                // No pending link (expired / used / lost): mint a fresh identity for the never-connected client. The
+                // store re-checks the durable signals (revoked — survives the registry the restart forgets).
+                ClientConfig fresh;
+                try { fresh = o.Clients.RotateClientIdentity(clientId, serverHost); }
+                catch (KeyNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); }
+                catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+                catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
+                (string Token, DateTime ExpiresAtUtc) link;
+                try { link = o.JoinLinks.Create(fresh, o.JoinLinkTtl); }
+                catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
+                return CreatedLink(ctx, record.ClientId, record.Name, link);
+            }
+
+            // Joined + confirmed: replace the identity. The rotation persists and raises the host's eviction +
+            // allow-list migration synchronously, then every old token is burned and the new config's token is minted.
+            ClientConfig rotated;
+            try { rotated = o.Clients.RotateClientIdentity(clientId, serverHost); }
             catch (KeyNotFoundException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status404NotFound); }
-            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); }
+            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status409Conflict); } // revoked between the classify and the rotation
             catch (ArgumentException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status400BadRequest); }
-            (string Token, DateTime ExpiresAtUtc) link;
-            try { link = o.JoinLinks.Create(cfg, o.JoinLinkTtl); }
-            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); }
-            return CreatedLink(ctx, record.ClientId, record.Name, link);
+            (string Token, DateTime ExpiresAtUtc) replaced;
+            try { replaced = o.JoinLinks.ReplaceFor(clientId, rotated, o.JoinLinkTtl); }
+            catch (InvalidOperationException e) { return ApiResults.Err(ctx, e.Message, StatusCodes.Status503ServiceUnavailable); } // pending cap
+            return CreatedLink(ctx, record.ClientId, record.Name, replaced);
         });
 
         // ---- one-time join links (plan join-links; PUBLIC — the URL token IS the credential, Bearer not accepted) ----

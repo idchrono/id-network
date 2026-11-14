@@ -50,7 +50,7 @@ sources:
     title: "Server UX 1/4: eliminate silent-state traps (token dead-end, join-link burn, stale data, follow filters, form wipes)"
   - id: clients-table
     resource: src/IdNet.Server/Web/ui/src/components/ClientsTable.tsx
-    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on lastSeenUtc==null rows + plan #82 "waiting to join" badge on never-seen rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
+    title: clients table — SSE-down 30 s fallback poll (visible tab, one in flight, rows exist) + per-status "stale" marker on store.clientsAt age + "regenerate join link" on every non-revoked row (never-connected: silent re-mint; joined: a confirmed replacement — #197) + plan #82 "waiting to join" badge on never-seen (everConnected==false) rows and the "+ add device" button in the zero-device empty state + plan #83 toolbar (search, online-first sort), CopyButton on the overlay IP, full-timestamp title, "traffic" cross-link, "rename" modal, collapsed #clients-revoked details + plan #84 re-cut: six columns name/status/overlay ip/last seen/version/actions, exit traffic + created live in a per-row expandable detail ("details"/"hide details", collapsed by default), revoke toast past tense + #106 client-side page size (first page 20, #clients-page "showing 20 of N" + show more, slice after filter+sort) with a fixed 3-column compact action grid
   - id: app-shell
     resource: src/IdNet.Server/Web/ui/src/App.tsx
     title: gate subtitle names the token homes (flag/env or the <data> web-token file); auth-status probe keeps UNKNOWN on failure and the token-probe 401 re-probes before claiming rejection (plan #81); the whole auth-status answer lands in the store (plan #83) — header #ver from version, SSE-down indicator reads "live data paused — retrying"; gate + 401 copy composed from ADMIN_TOKEN_TERM (glossary.ts, plan #84)
@@ -285,12 +285,18 @@ dir). Destructive/losing actions warn first: the Access page's 2FA section says 
 this one, and closing the "device added" card before the device joined asks — the link is the device's only copy.
 Inputs survive refreshes: the Backups form re-seeds only while pristine (a dirty form keeps edits until save or an
 explicit **discard**), publishing unlocks the upload section again on success, deleting a release disables its
-button in flight, and a never-joined device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
-[contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-a-join-link-plan-81-iclientadminrotateclientidentity)).
+button in flight, and every non-revoked device row offers **regenerate join link** (`POST /api/clients/{id}/join-link`,
+[contract](web-api-contract.md#post-apiclientsclientidjoin-link--re-issue-or-replace-a-join-link-81-197-iclientadminrotateclientidentity)):
+a never-connected row re-mints silently, a row whose identity was already used (plan
+[#197](https://github.com/idchrono/id-network/issues/197)) asks first — the kit `danger` confirm says the current config
+stops working immediately, the session drops and the device stays offline until it imports the new link (name and
+overlay IP unchanged) — and only the confirmed request carries `{"replace":true}`; the link card that follows repeats the
+replacement in a warn line. The server's embedded `exit-node` row offers no such action at all.
 
 **From state to action (plan [#82](https://github.com/idchrono/id-network/issues/82)).** Where #81 made the SPA say
-what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`lastSeenUtc == null`,
-offline, not revoked) reads **waiting to join** — a Badge beside the dot instead of the misleading "offline"; the
+what is wrong, #82 puts the next action beside it. A device row the server has **never** seen (`everConnected == false`
+since plan #197 — the record never had a registration persist an overlay IP; offline, not revoked) reads **waiting to
+join** — a Badge beside the dot instead of the misleading "offline"; the
 wording stays honest and never claims the one-time join link still works. The zero-device clients empty state carries
 the **+ add device** button itself (the same `AddDeviceCard` modal as the head button — and since plan
 [#103](https://github.com/idchrono/id-network/issues/103) the tab's only one, the head button hiding while the empty state

@@ -4,11 +4,14 @@ title: Security model & limitations
 description: Trust model, what the client ↔ server session layer and the data plane protect, residual risks, known limitations, and roadmap.
 tags: [security, limitations, trust-model]
 status: stable
-generated: { by: agent/deepseek-flash, at: 2026-11-14T21:20:12+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-14T23:05:00+05:00 }
 sources:
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
+  - id: spec-197-join-link-replacement
+    resource: https://github.com/idchrono/id-network/issues/197
+    title: "Server web UI: regenerate the join link of an already-connected device — replace its identity, warn that the previous config stops working"
   - id: plan-server-ux-silent-state-traps
     resource: https://github.com/idchrono/id-network/issues/81
     title: "Server UX 1/4: eliminate silent-state traps — <data>/web-token (0600) for the generated admin code; non-consuming /join/{token}/status; join-link re-issue burns the old token"
@@ -145,7 +148,11 @@ Inbound UDP is filtered by AEAD: a datagram must open under a live session (one 
   speak plainly; it never burns anything, and its (narrow) cost is stated here: whoever holds a token can ask whether
   it is still redeemable — including for a since-revoked device (the revocation check stays at redemption only) —
   which is exactly what holding the credential already implies. Re-issuing a never-connected device's link
-  (`POST /api/clients/{id}/join-link`) atomically invalidates the old token rather than accumulating copies.
+  (`POST /api/clients/{id}/join-link`) atomically invalidates the old token rather than accumulating copies. Since plan
+  [#197](https://github.com/idchrono/id-network/issues/197) the same endpoint can also **replace an already-connected
+  device's identity** (only with the explicit `{"replace":true}` body, after the admin confirms it in the Devices row):
+  the old node keypair stops working at its next handshake, every pending link of the device is burned and its live
+  session is evicted — a lost or leaked config is retired instead of remaining a second usable credential.
 - **Transport caveat (the big one)**: like the admin UI, the join endpoints are **plain HTTP by default**. On an
   exposed server the key hand-over is readable by an on-path attacker unless the web UI sits behind TLS (a reverse
   proxy). The admin UI no longer displaying the key does **not** change the in-flight exposure of
