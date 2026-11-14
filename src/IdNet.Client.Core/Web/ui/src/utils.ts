@@ -3,7 +3,7 @@ import { fmtRate, type ConnStateKind, type SparklineSeries } from "@idnet/ui";
 import type { AccessRule, AppAssignment, CapturedDomain, ExitRule, PeerInfo, PlatformInfo, StateFrame, WireAppAssignment, WireExitRule } from "./types";
 import type { ReconnectReason, Store } from "./store";
 
-export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not an advertised node
+export const LOCAL_EXIT = "local"; // plan local-exit-node: client-side sentinel for "this machine's own internet", not a mesh node
 
 // ---- formatting ---------------------------------------------------------------------------
 // fmtBytes / fmtRate moved verbatim to @idnet/ui's format module (plan #66 P1) — call sites import them from the kit.
@@ -97,7 +97,7 @@ export function gatewayLabel(nodeId: string, gateways: { nodeId: string; name?: 
 
 // ---- static per-exit-node sections (plan static-exit-node-groups) ------------------------------------------
 // The groups are gone: a rule and an app assignment each name their gateway directly, and the gateway IS the section.
-// Sections render in a FIXED order: the advertised gateways (state.gateways order) → "this device" (local) → the
+// Sections render in a FIXED order: the gateway peers (state.gateways order) → "this device" (local) → the
 // follow-the-target bucket (apps only, and only where the host cannot pick a node per app) → the gateways a stored rule /
 // assignment / off-list still names but that no advertisement carries (offline tail, sorted by id, rendered dimmed).
 
@@ -120,7 +120,7 @@ function staticSectionIds(gateways: { nodeId: string }[] | null | undefined, nam
   return [...ids, ...tail];
 }
 
-// The Domain rules sections: advertised gateways + local + the offline tail named by stored rules or the domainOff list. Rules never
+// The Domain rules sections: gateway peers + local + the offline tail named by stored rules or the domainOff list. Rules never
 // follow the target, so a rule naming "" (a hand edit) lands in the sorted tail too.
 export function domainSectionIds(gateways: { nodeId: string }[] | null | undefined, rules: readonly { gateway: string }[], domainOff: readonly string[] = []): string[] {
   return staticSectionIds(gateways, [...rules.map((r) => r.gateway), ...domainOff], false);
@@ -357,15 +357,15 @@ export function isAppsPartDirty(s: Pick<Store, "apps" | "appOff" | "exitSaved" |
   return appsEdited(s) || appOffEdited(s) || s.appRulesEnabled !== (s.exitSaved.appRulesEnabled !== false);
 }
 
-// The honest unsaved guard (plan #74): the Traffic rules working set OR any of the three card-local text drafts the
-// cards track in store.draftDirty (Local subnets / Advertised LANs / DNS) differs from the stored truth. A reload
-// silently loses all four — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
+// The honest unsaved guard (plan #74): the Traffic rules working set OR any of the two card-local text drafts the
+// cards track in store.draftDirty (Local subnets / DNS) differs from the stored truth. A reload
+// silently loses all three — the nav dots and the one beforeunload registration (UnsavedDot) key off this.
 export function isAnyRoutingDraftDirty(s: TrafficDirtyInput & Pick<Store, "draftDirty">): boolean {
-  const { localSubnets, advertisedLans, dns } = s.draftDirty;
-  return isTrafficDirty(s) || localSubnets || advertisedLans || dns;
+  const { localSubnets, dns } = s.draftDirty;
+  return isTrafficDirty(s) || localSubnets || dns;
 }
 
-// Is a CIDR text draft (Local subnets / Advertised LANs) a change from the stored list? Parsed exactly as the card's
+// Is a CIDR text draft (the Local subnets card) a change from the stored list? Parsed exactly as the card's
 // save parses it — same values in any spacing/order of commas is the same save body, so it is not dirty.
 export function cidrDraftDirty(draft: string, stored: readonly string[]): boolean {
   return draft.split(",").map((x) => x.trim()).filter(Boolean).join(",") !== stored.join(",");
@@ -550,50 +550,15 @@ export function sortPeers(peers: PeerInfo[], onlineFirst: boolean): PeerInfo[] {
   return [...peers].sort((a, b) => Number(!!b.online) - Number(!!a.online) || peerSortName(a).localeCompare(peerSortName(b)));
 }
 
-// ---- advertised-LAN overlap warning (plan exit-node-lan-access) ------------------------------
-// Parse an advertised CIDR the way the server's LanCidr does (/8..32, host bits masked).
-export function parseAdvertised(s: string | null | undefined): { ip: number; p: number } | null {
-  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(String(s || "").trim());
-  if (!m) return null;
-  const o = [+m[1], +m[2], +m[3], +m[4]];
-  if (o.some((x) => x > 255)) return null;
-  const p = +m[5];
-  if (p < 8 || p > 32) return null; // same policy as the server: /0../7 and bare IPs are not acceptable advertisements
-  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
-  const mask = p >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
-  return { ip: (ip & mask) >>> 0, p };
-}
-
-// Two CIDRs overlap iff their network addresses agree at the SHORTER prefix.
-export function cidrsOverlap(a: { ip: number; p: number }, b: { ip: number; p: number }): boolean {
-  const m = Math.min(a.p, b.p);
-  const mk = m >= 32 ? 0xFFFFFFFF : (0xFFFFFFFF << (32 - m)) >>> 0;
-  return ((a.ip & mk) >>> 0) === ((b.ip & mk) >>> 0);
-}
-
-// Two gateways claiming overlapping prefixes — longest prefix wins, exact ties fall to directory order. Surface the collision instead of letting it silently pick one. Returns null when there is none.
-export function lanCollisionWarning(peers: PeerInfo[] | null | undefined): string | null {
-  const gws = (peers || [])
-    .filter((p) => p.gateway && (p.lanSubnets || []).length > 0)
-    .map((p) => ({ name: p.name || String(p.nodeId).slice(0, 8), subs: (p.lanSubnets || []).map(parseAdvertised).filter((x): x is { ip: number; p: number } => x != null) }));
-  const hits: string[] = [];
-  for (let i = 0; i < gws.length; i++)
-    for (let j = i + 1; j < gws.length; j++) {
-      let hit = false;
-      for (const a of gws[i].subs) for (const b of gws[j].subs) if (cidrsOverlap(a, b)) { hit = true; break; } // one colliding pair per duo is enough to point at it
-      if (hit) hits.push(`${gws[i].name} and ${gws[j].name}`);
-    }
-  return hits.length ? `overlapping advertised LANs: ${hits.join("; ")} — longest prefix wins, exact ties fall to directory order` : null;
-}
-
 // ---- inline CIDR / DoH draft validation (plan 72-state-to-action task 07) --------------
-// Client mirrors of the server's acceptance and its EXACT refusal wordings — RoutingSettings.SetAdvertisedSubnets
-// (LanCidr.TryParse + ValidatePolicy) and SetDns (DohProviders) — so a bad draft is flagged under the field with the
-// same text its 400 carried, and a save the server would refuse is never sent. Empty segments are skipped, like the
-// server skips them: clearing a field stays legal.
+// Client mirrors of the server's acceptance and its EXACT refusal wordings — the shared IPv4 CIDR grammar
+// (Ipv4Cidr.TryParse, quoted verbatim by the internet-filter's 400s) and SetDns (DohProviders) — so a bad draft is
+// flagged under the field with the same text its 400 carried, and a save the server would refuse is never sent.
+// Empty segments are skipped, like the server skips them: clearing a field stays legal.
 
-// One comma-separated segment through LanCidr's two gates: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 (parse),
-// then the /8 floor and the CGNAT overlay floor (policy, quoting the canonical masked CIDR like the server does).
+// One comma-separated segment through the parse gate: strict 'a.b.c.d/prefix' IPv4 with prefix ≤ 32 — the same
+// refusal wording the server's CIDR entries carry. No policy floors: local subnets and filter CIDRs accept any
+// well-formed IPv4 CIDR.
 function checkCidrSegment(raw: string): string | null {
   const bad = () => `'${raw}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'`;
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(raw);
@@ -601,19 +566,11 @@ function checkCidrSegment(raw: string): string | null {
   const o = [+m[1], +m[2], +m[3], +m[4]];
   if (o.some((x) => x > 255)) return bad();
   const p = +m[5];
-  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side, not a policy refusal
-  const ip = ((o[0] << 24) | (o[1] << 16) | (o[2] << 8) | o[3]) >>> 0;
-  const mask = p >= 32 ? 0xffffffff : (0xffffffff << (32 - p)) >>> 0; // JS shifts mod 32 — /32 needs the explicit branch
-  const net = (ip & mask) >>> 0; // the canonical network address (host bits masked), quoted by the policy refusals
-  if (p < 8) return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': prefix /${p} is too broad — advertised subnets must be at least /8`;
-  const overlayNet = 0x64400000; // 100.64.0.0 — the mesh overlay block 100.64.0.0/10…
-  const overlaySize = 1 << 22; // …and its size; interval overlap like LanCidr.OverlapsOverlay (doubles: 2^32 is exact)
-  if (net < overlayNet + overlaySize && overlayNet < net + 2 ** (32 - p))
-    return `'${net >>> 24}.${(net >>> 16) & 255}.${(net >>> 8) & 255}.${net & 255}/${p}': overlaps the mesh overlay space 100.64.0.0/10 — that range carries peer-to-peer traffic and cannot be advertised as a LAN`;
+  if (p > 32) return bad(); // a prefix over 32 is a parse failure server-side
   return null;
 }
 
-// A comma-separated CIDR draft (both routing cards): null when every typed segment parses and passes the policy.
+// A comma-separated CIDR draft (the Local subnets card): null when every typed segment parses.
 export function validateCidrList(draft: string): string | null {
   for (const seg of draft.split(",")) {
     const raw = seg.trim();

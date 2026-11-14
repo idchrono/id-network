@@ -179,10 +179,8 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 
@@ -217,10 +215,8 @@ public sealed class ServiceStartRoutingDrainTests : IDisposable
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) => throw new PlatformNotSupportedException();
         public void AddTunnelRoute(IPAddress destination) => throw new PlatformNotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new PlatformNotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new PlatformNotSupportedException();
     }
 }

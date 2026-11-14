@@ -36,13 +36,6 @@ internal interface ILinuxRoutingOps
     /// <summary>The "this device" apps' rule at <see cref="Rt.PrioDirect"/> (plan traffic-rules-app-groups), after draining any a killed
     /// run left — installed for the whole app session, whatever the routes say right now (a group may turn to "this device" live).</summary>
     void InstallAppLocalRule();
-
-    /// <summary>Keep one advertised LAN in the tunnel for the "this device" apps (their rule at <see cref="Rt.PrioAppTunnel"/>).
-    /// Idempotent; throws on failure.</summary>
-    void AddAppLocalSubnet(string cidr);
-
-    /// <summary>Remove one of those (best effort, never throws).</summary>
-    void RemoveAppLocalSubnet(string cidr);
 }
 
 /// <summary>Production <see cref="ILinuxRoutingOps"/>: forwards to <see cref="NetConfig"/> exactly as <see cref="LinuxPlatform"/> did before the seam.</summary>
@@ -71,6 +64,4 @@ internal sealed class NetConfigRoutingOps : ILinuxRoutingOps
     public void RemoveAppTunnelDefault() => NetConfig.RemoveAppTunnelDefault();
 
     public void InstallAppLocalRule() => NetConfig.InstallAppLocalRule();
-    public void AddAppLocalSubnet(string cidr) => NetConfig.AddAppLocalSubnet(cidr);
-    public void RemoveAppLocalSubnet(string cidr) => NetConfig.RemoveAppLocalSubnet(cidr);
 }

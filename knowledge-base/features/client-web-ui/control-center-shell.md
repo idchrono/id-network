@@ -6,6 +6,9 @@ tags: [client, web-ui, react, storybook, design-system]
 status: stable
 generated: { by: agent/deepseek-flash, at: 2026-11-13T15:55:00+05:00}
 sources:
+  - id: issue-180
+    resource: https://github.com/idchrono/id-network/issues/180
+    title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
   - id: plan-146
     resource: https://github.com/idchrono/id-network/issues/146
     title: 'Client web UI: visually rebuild the six views from the mockup, Connection first'
@@ -64,7 +67,7 @@ The Traffic and Devices ids stay `routing` / `firewall` so old deep links keep w
 Plan #144 intentionally removed these from the SPA; the APIs/data/CLI remain:
 
 - **Capture** sub-tab (`#/routing/capture` now opens Traffic rules); `/api/domains` and `exit-rules add-from-capture` remain.
-- **Advertised LANs** card; `routing.json` `advertisedSubnets` and the API remain.
+- **Advertised LANs** card — fully removed by [#180](https://github.com/idchrono/id-network/issues/180) together with the feature itself (wire field, API key, routing rules).
 - **Top peers by traffic** table on Statistics (the production tree already had none).
 - The Connection nav `new` chip; update availability is represented by the conditional inline panel.
 

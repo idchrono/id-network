@@ -1083,10 +1083,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -1329,14 +1327,13 @@ public class DesktopWebApiTests : IAsyncLifetime
     [Fact]
     public async Task Routing_App_On_This_Device_Is_Refused_When_The_Host_Cannot_And_Nothing_Is_Written()
     {
-        // Plan macos-app-groups + static-exit-node-groups: the refusal runs before the first slot is written — the advertised subnets and domain rules of the
+        // Plan macos-app-groups + static-exit-node-groups: the refusal runs before the first slot is written — the domain rules of the
         // same body are not saved either.
         await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
-        var res = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw"}],"apps":[{"app":"com.example.work","gateway":"node-a"},{"app":" com.example.steam ","gateway":" local "}]}}""");
+        var res = await mac.PutRoutingAsync("""{"exitNodes":{"rules":[{"pattern":"x[.]","gateway":"gw"}],"apps":[{"app":"com.example.work","gateway":"node-a"},{"app":" com.example.steam ","gateway":" local "}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         Assert.Equal($"“this device” is not available on app-nodes for app rules — {MacLocalReason}", await ErrorAsync(res));
         Assert.Empty(mac.App.Routing.AppGroups);
-        Assert.Empty(mac.App.Routing.AdvertisedSubnets);
         Assert.Empty(mac.App.Routing.ExitRules);
 
         // A node or "follow the target" is fine there.
@@ -1356,11 +1353,10 @@ public class DesktopWebApiTests : IAsyncLifetime
         await using var linux = new PlatformWeb(new AppNodesPlatform(null));
         Assert.Equal(HttpStatusCode.OK, (await linux.PutRoutingAsync(KeptApps)).StatusCode);
 
-        var res = await linux.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":" /usr/bin/curl ","gateway":"node-a"}]}}""");
+        var res = await linux.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"firefox","gateway":"node-a"},{"app":" /usr/bin/curl ","gateway":"node-a"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
         Assert.Equal("app “/usr/bin/curl”: paths are not supported on this platform", await ErrorAsync(res));
         Assert.Equal("com.kept@local", AppsText(await linux.GetJsonAsync("/api/routing"))); // the stored assignments stay
-        Assert.Empty(linux.App.Routing.AdvertisedSubnets);
 
         // A host with path ids takes it.
         await using var mac = new PlatformWeb(new AppNodesPlatform(null, MacLocalReason, appPaths: true));
@@ -1388,11 +1384,10 @@ public class DesktopWebApiTests : IAsyncLifetime
             Assert.Equal(["/opt/tool/bin/tool", "com.example.work"], Assert.Single(reloaded.AppGroups).Apps); // and on disk
         }
 
-        var missing = await mac.PutRoutingAsync("""{"advertisedSubnets":["192.168.50.0/24"],"exitNodes":{"apps":[{"app":"/missing","gateway":"node-b"}]}}""");
+        var missing = await mac.PutRoutingAsync("""{"exitNodes":{"apps":[{"app":"/missing","gateway":"node-b"}]}}""");
         Assert.Equal(HttpStatusCode.BadRequest, missing.StatusCode);
         Assert.Equal("app “/missing” does not exist", await ErrorAsync(missing));
         Assert.Equal("/opt/tool/bin/tool@node-a | com.example.work@node-a", AppsText(await mac.GetJsonAsync("/api/routing"))); // nothing written
-        Assert.Empty(mac.App.Routing.AdvertisedSubnets);
 
         // The link and its target are one app: assigning it to two gateways is a duplicate.
         var twice = await mac.PutRoutingAsync(
@@ -1540,10 +1535,8 @@ public class DesktopWebApiTests : IAsyncLifetime
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress destination) => throw new NotSupportedException();
         public void AddTunnelRoute(IPAddress destination) => throw new NotSupportedException();
-        public void AddTunnelSubnet(string cidr) => throw new NotSupportedException();
         public void RemoveDirectRoute(IPAddress destination) { }
         public void RemoveTunnelRoute(IPAddress destination) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => throw new NotSupportedException();
     }
@@ -1862,7 +1855,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
 
         // …absent keeps…
-        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"advertisedSubnets":["10.8.0.0/24"]}""");
+        var keep = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"localSubnets":["10.8.0.0/16"]}""");
         Assert.Equal(HttpStatusCode.OK, keep.StatusCode);
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
@@ -1870,7 +1863,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         }
 
         // …an unknown value or a wrong type is a 400 that saves NOTHING — not even the body's other valid slots
-        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"advertisedSubnets":["10.9.0.0/16"],"transport":"quic"}""");
+        var bad = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"localSubnets":["10.9.0.0/16"],"transport":"quic"}""");
         Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
         Assert.Contains("unknown transport", await bad.Content.ReadAsStringAsync());
         var wrongType = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"transport":1}""");
@@ -1878,7 +1871,7 @@ public class DesktopWebApiTests : IAsyncLifetime
         using (var doc = JsonDocument.Parse(await (await SendAsync(HttpMethod.Get, "/api/routing")).Content.ReadAsStringAsync()))
         {
             Assert.Equal("tcp", doc.RootElement.GetProperty("transport").GetString());
-            Assert.Equal(["10.8.0.0/24"], doc.RootElement.GetProperty("advertisedSubnets").EnumerateArray().Select(e => e.GetString()).ToArray()); // the 400 saved nothing, not even the body's other slots
+            Assert.Equal(["10.8.0.0/16"], doc.RootElement.GetProperty("localSubnets").EnumerateArray().Select(e => e.GetString()).ToArray()); // the 400 saved nothing, not even the body's other slots
         }
 
         // …and switching back to udp lands as udp
@@ -1888,6 +1881,23 @@ public class DesktopWebApiTests : IAsyncLifetime
         {
             Assert.Equal("udp", doc.RootElement.GetProperty("transport").GetString());
         }
+    }
+
+    // ---- /api/routing: the retired advertisedSubnets key (#180) ----------------------------------
+
+    [Fact]
+    public async Task Routing_AdvertisedSubnets_Is_An_Unknown_Key_Put_Ignores_It_And_Other_Slots_Merge()
+    {
+        // Issue #180 AC3: no compat shim — the key is an ordinary unknown key. The PUT answers 200, saves the OTHER slots,
+        // writes nothing of the advertised list, and the GET no longer carries the key at all.
+        var res = await SendAsync(HttpMethod.Put, "/api/routing", rawBody: """{"advertisedSubnets":["192.168.50.0/24"],"localSubnets":["10.9.0.0/16"]}""");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var doc = await GetJsonAsync("/api/routing");
+        Assert.False(doc.TryGetProperty("advertisedSubnets", out _)); // gone from the contract
+        Assert.Equal(["10.9.0.0/16"], doc.GetProperty("localSubnets").EnumerateArray().Select(e => e.GetString()).ToArray()); // the other slot merged
+
+        Assert.DoesNotContain("AdvertisedSubnets", File.ReadAllText(_routingPath)); // and nothing of it reached disk
     }
 
     // ---- static UI ---------------------------------------------------------------------------

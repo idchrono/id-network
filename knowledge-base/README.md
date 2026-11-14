@@ -32,7 +32,7 @@ src/IdNet.Core/                  # shared library: protocol, crypto, mesh engine
                  Socks5Server.cs Socks5DestinationFilter.cs HttpProxyServer.cs   # mesh-IP proxies hosted by the server (server/socks-proxy.md)
                  PortForward.cs PortForwarder.cs   # mesh → LAN port-forward relay (features/port-forwarding/)
                  LinuxProbe.cs MacProbe.cs WinProbe.cs   # read-only OS probes behind IClientDiagnostics (doctor)
-  Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs LanCidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
+  Protocol/      Wire.cs Control.cs ControlSession.cs DataLinkFraming.cs IpPacket.cs Ipv4Cidr.cs   # ControlSession: Noise IK handshake + sealed control stream + rekey
   Tun/           Tun.cs MacTun.cs WinTun.cs TunSelfTest.cs
   Updates/       UpdateManifest.cs   # shared downloads-manifest wire model + UpdateOffers.SelectOffer / AnnouncedHashConflict — server catalog AND client update-source checks (features/client-updates/, plans #28, #38)
   Logging/       LogLevel.cs LogEntry.cs IdNetLogging.cs StoreLog.cs CanonicalLogFormatter.cs DiagThrottle.cs ILogStore.cs LogPageQuery.cs   # Serilog engine + storage seam

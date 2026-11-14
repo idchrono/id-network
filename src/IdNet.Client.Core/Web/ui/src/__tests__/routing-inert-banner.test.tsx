@@ -2,7 +2,7 @@
 // the page-level #routing-inert banner — while every gated control keeps disabling itself locally. Pinned here: a host without
 // per-destination routing has exactly one inert line across all three (always-mounted) routingSub panels, with zero
 // #app-groups-inert / #exit-rules-inert / #capture-inert / #dns-obs-inert copies, and a capable host shows none of them; the sub-tab
-// Section renders ABOVE the collapsed Local subnets / Advertised LANs cards.
+// Section renders ABOVE the collapsed Local subnets card.
 import { act, cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
@@ -64,7 +64,7 @@ describe("Routing page: one inert banner (plan #74)", () => {
     const page = c.querySelector("#page-routing")!;
     const subtabs = c.querySelector("#subtab-rules")!.closest("section")!;
     const cards = [...page.querySelectorAll("details")].filter((d) => d.querySelector("#save-local-subnets"));
-    expect(cards).toHaveLength(1); // Local subnets (Advertised LANs left the UI in #144)
+    expect(cards).toHaveLength(1); // Local subnets is the only CIDR card
     for (const card of cards) expect(subtabs.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

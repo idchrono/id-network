@@ -1,5 +1,5 @@
 // The exit-rules editor in jsdom against the real App wiring (plan exit-rules-mandatory-groups-collapse; the named groups
-// are GONE since plan static-exit-node-groups): the table renders one STATIC header row per exit node — the advertised
+// are GONE since plan static-exit-node-groups): the table renders one STATIC header row per exit node — the gateway
 // gateways in advertisement order, then "this device (direct)", then the offline tail any stored rule or the domainOff list
 // still names (sorted by id, dimmed, badged "offline"). Sections are FOLDED by default — member rows appear only while
 // their header's chevron says open — and the fold state is keyed on the GATEWAY id, so a save (re-fetch, fresh uids) never
@@ -14,7 +14,7 @@ import { act, cleanup, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderAuthed, settle, stubServer } from "./fakeServer";
 
-// Two advertised gateways (st.gateways fixes the section order) plus a rule naming "zz9", a node not advertised right
+// Two gateways (st.gateways fixes the section order) plus a rule naming "zz9", a node not online right
 // now — its section is the offline tail: after "local", dimmed, badged, but kept fully editable.
 const STATE = {
   state: "connected",
@@ -100,15 +100,15 @@ describe("exit-rules editor", () => {
     else expect(banner).toBeNull();
   });
 
-  // plan static-exit-node-groups: the section list is DERIVED — advertised gateways in st.gateways order, then "this device",
+  // plan static-exit-node-groups: the section list is DERIVED — gateway peers in st.gateways order, then "this device",
   // then the offline tail (sorted, dimmed, badged). Sections are folded by default; the empty hint appears only with NO rules at all.
-  it("renders one static section per exit node — advertised order, then local, then the dim offline tail — all folded", async () => {
+  it("renders one static section per exit node — directory order, then local, then the dim offline tail — all folded", async () => {
     const { c, patterns, section, toggle, headers } = await openRouting();
     expect(headers().map((h) => h.getAttribute("data-section"))).toEqual(["gw-a", "gw-b", "local", "zz9"]);
     expect(headers().map((h) => h.querySelector(".er-gname")!.textContent)).toEqual(["exit-a", "exit-b", "this device (direct)", "zz9…"]);
     expect(section("zz9").classList.contains("dim")).toBe(true); // an offline node's header dims…
     expect(section("zz9").textContent).toContain("offline"); // …and says so
-    expect(section("gw-a").classList.contains("dim")).toBe(false); // an advertised one doesn't
+    expect(section("gw-a").classList.contains("dim")).toBe(false); // an online one doesn't
     expect(section("gw-a").textContent).toContain("3 rules"); // the member count the header carries
     expect(section("gw-b").textContent).toContain("0 rules"); // an empty section still exists — it is the exit node itself
 

@@ -26,7 +26,7 @@ internal static class ControlClient
     /// server closed silently — <c>Reg</c> is null and <c>Rej</c> says so.</summary>
     public static async Task<(RawControlConn Conn, Registered? Reg, RegisterRefusal? Rej)> RawRegisterAsync(
         CoordinationServer server, KeyPair nodeKey, byte[] serverPub, string network, string hostname, CancellationToken ct,
-        string? clientVersion = null, bool gateway = false, List<string>? lanSubnets = null, // plan exit-node-lan-access: advertised LANs (server sanitizes per its authority rules)
+        string? clientVersion = null, bool gateway = false,
         List<string>? lanAddresses = null, // plan lan-direct #178: declared LAN endpoints (server sanitizes RFC1918/cap)
         string? nodeIdHex = null, string? pubKeyHex = null)
     {
@@ -41,7 +41,6 @@ internal static class ControlClient
             Network = network,
             ClientVersion = clientVersion,
             Gateway = gateway,
-            LanSubnets = lanSubnets,
             LanAddresses = lanAddresses,
         };
         try

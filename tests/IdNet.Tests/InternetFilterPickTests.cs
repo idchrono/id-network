@@ -11,7 +11,7 @@ namespace IdNet.Tests;
 
 /// <summary>Plan internet-filter #161, the pick half: <see cref="MeshNode.Options.FilterVerdictFor"/> is consulted AFTER the
 /// app-assignment step and BEFORE the rule gateways — an app's gateway bypasses the block, the filter beats a matched rule —
-/// and never for a DNS packet, an overlay-space destination or an address a live advertised LAN subnet claims. A blocked
+/// and never for a DNS packet or an overlay-space destination. A blocked
 /// packet never reaches a peer: it goes to <see cref="MeshNode.Options.FilterRefuse"/> and counts as
 /// <see cref="TrafficStats.RefusedFilterBlocked"/>. End to end at the mesh level (the AppFlowGatewayPickTests style), run
 /// once with the hooks wired and once without — the second run pins the pick byte-identical to the pre-filter order.</summary>
@@ -22,7 +22,6 @@ public sealed class InternetFilterPickTests
 
     private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");     // observed as example.ru → the rule's gateway — the filter must beat the rule
     private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");    // no rule → the selection
-    private static readonly IPAddress LanHost = IPAddress.Parse("192.168.50.7");    // inside the rule gateway's advertised LAN
     private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");        // in Options.DnsServers → a DNS packet
     private static readonly IPAddress PingTarget = IPAddress.Parse("203.0.113.10"); // ICMP — no ports, no flow
     private static readonly IPAddress OverlayMiss = IPAddress.Parse("100.99.99.99"); // overlay space with no known peer — the filter never speaks for mesh space
@@ -38,7 +37,6 @@ public sealed class InternetFilterPickTests
         new("f-icmp", 1, 0, PingTarget, 0, Outcome.Refused, Outcome.Selection),               // …and the no-ports path too
         new("f-rule", 6, OtherPort, RuDst, 443, Outcome.Refused, Outcome.RuleAndLan),         // the filter speaks BEFORE the rule gateway
         new("f-app", 6, AppPort, Unmapped, 443, Outcome.App, Outcome.App),                    // the app's gateway bypasses the block
-        new("f-lan", 6, OtherPort, LanHost, 445, Outcome.RuleAndLan, Outcome.RuleAndLan),     // an advertised LAN stays with its advertiser
         new("f-dns", 17, OtherPort, Resolver, 53, Outcome.Selection, Outcome.Selection),      // DNS never reaches the filter
         new("f-overlay", 6, OtherPort, OverlayMiss, 443, Outcome.Selection, Outcome.Selection), // overlay space is never the filter's word — it leaves exactly as today
     ];
@@ -52,9 +50,9 @@ public sealed class InternetFilterPickTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = new Dictionary<Outcome, EgressCollector> { [Outcome.Selection] = new(), [Outcome.RuleAndLan] = new(), [Outcome.App] = new() };
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Outcome.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, ["192.168.50.0/24"], collectors[Outcome.RuleAndLan], cts.Token);
-        await using var gwApp = await StartGatewayAsync(fx, [], collectors[Outcome.App], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Outcome.Selection], cts.Token);
+        await using var gwRule = await StartGatewayAsync(fx, collectors[Outcome.RuleAndLan], cts.Token);
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Outcome.App], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("example.ru", [RuDst], 60);
@@ -73,13 +71,12 @@ public sealed class InternetFilterPickTests
             GatewayCandidatesFor = ip => policy.Candidates(ip is null ? null : domains.DomainsFor(ip)), // the Engine's closure shapes
             RuleGatewaysFor = ip => ip is null ? [] : policy.MatchingRuleGateways(domains.DomainsFor(ip)),
             FlowGatewayFor = AppHook,
-            FilterVerdictFor = withFilter ? ip => { asked.Enqueue(LanCidr.ToUInt32(ip)); return true; }
+            FilterVerdictFor = withFilter ? ip => { asked.Enqueue(Ipv4Cidr.ToUInt32(ip)); return true; }
             : null, // "mode all": every internet destination blocks
             FilterRefuse = withFilter ? pkt => refusedPackets.Enqueue(pkt.ToArray()) : null,
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3
-            && (client.GetPeers().First(p => p.NodeIdHex == gwRule.NodeIdHex).LanSubnets ?? []).Contains("192.168.50.0/24"), 10_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
 
         foreach (var s in Scenarios)
         {
@@ -114,13 +111,12 @@ public sealed class InternetFilterPickTests
             return;
         }
 
-        // The hook judged the internet-bound destinations only — never DNS, never an advertised-LAN address, never overlay space.
-        Assert.Contains(LanCidr.ToUInt32(Unmapped), asked);
-        Assert.Contains(LanCidr.ToUInt32(RuDst), asked);
-        Assert.Contains(LanCidr.ToUInt32(PingTarget), asked);
-        Assert.DoesNotContain(LanCidr.ToUInt32(LanHost), asked);
-        Assert.DoesNotContain(LanCidr.ToUInt32(Resolver), asked);
-        Assert.DoesNotContain(LanCidr.ToUInt32(OverlayMiss), asked);
+        // The hook judged the internet-bound destinations only — never DNS, never overlay space.
+        Assert.Contains(Ipv4Cidr.ToUInt32(Unmapped), asked);
+        Assert.Contains(Ipv4Cidr.ToUInt32(RuDst), asked);
+        Assert.Contains(Ipv4Cidr.ToUInt32(PingTarget), asked);
+        Assert.DoesNotContain(Ipv4Cidr.ToUInt32(Resolver), asked);
+        Assert.DoesNotContain(Ipv4Cidr.ToUInt32(OverlayMiss), asked);
     }
 
     [Fact]
@@ -130,7 +126,7 @@ public sealed class InternetFilterPickTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = new Dictionary<string, EgressCollector> { ["sel"] = new() };
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors["sel"], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors["sel"], cts.Token);
 
         var reflected = new ConcurrentQueue<byte[]>(); // the macOS-style app-mode sink: "local" verdicts land here
         var refusedPackets = new ConcurrentQueue<byte[]>();
@@ -160,11 +156,11 @@ public sealed class InternetFilterPickTests
 
     // ---- helpers (the AppFlowGatewayPickTests harness) --------------------------------------------------------------------
 
-    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, IReadOnlyList<string> lans, EgressCollector col, CancellationToken ct)
+    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = lans });
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await node.StartAsync(ct);
         return node;
     }

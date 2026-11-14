@@ -197,7 +197,7 @@ public sealed class ApiContractGoldenTests
     [Fact]
     public async Task Routing_Put_Full_Golden()
         => await CaptureAsync("routing-put-full", HttpMethod.Put, "/api/routing", fx => fx.SendRawAsync(HttpMethod.Put, "/api/routing",
-            """{"localSubnets":[" 192.168.0.0/24 ",""],"advertisedSubnets":[],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
+            """{"localSubnets":[" 192.168.0.0/24 ",""],"appRulesEnabled":true,"domainRulesEnabled":false,"observeDns":true,"transport":"tcp","dnsMode":"dns-forwarding","dohProvider":"cloudflare","exitNodes":{"default":"","rules":[{"pattern":"*.ok.example","gateway":""}],"domainOff":["gw-off"],"apps":[{"app":"firefox","gateway":"node-a"}],"appOff":["node-a"]}}"""));
 
     [Fact]
     public async Task Routing_Switches_Golden() // plan traffic-rules-switches + static-exit-node-groups: the section booleans + the per-gateway off-lists of both kinds
@@ -651,10 +651,8 @@ public sealed class ApiContractGoldenTests
         public void RemoveGlobalTunnelDefault() { }
         public void AddDirectRoute(IPAddress d) { }
         public void AddTunnelRoute(IPAddress d) { }
-        public void AddTunnelSubnet(string cidr) { }
         public void RemoveDirectRoute(IPAddress d) { }
         public void RemoveTunnelRoute(IPAddress d) { }
-        public void RemoveTunnelSubnet(string cidr) { }
         public void CleanupRouting() { }
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null); // present for the interface — this harness never installs anything
     }

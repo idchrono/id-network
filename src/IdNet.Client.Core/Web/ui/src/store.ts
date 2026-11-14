@@ -29,11 +29,11 @@ export type Transport = "udp" | "tcp";
 export type ReconnectReason = "dns" | "subnets" | "transport";
 
 // Plan #74 (honest unsaved guard): the card-local text drafts a reload would silently lose — the Routing page's Local
-// subnets / Advertised LANs inputs and the DNS card's mode/provider form. Each card compares its draft against the
+// subnets input and the DNS card's mode/provider form. Each card compares its draft against the
 // stored truth and dispatches "draft-dirty" with the outcome; the registry is pure UI state (never sent, never persisted),
-// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns: localSubnets/advertisedLans
-// live on Traffic (the routing id), dns on Connection — where the DNS card sits since plan #124 collapsed the tabs.
-export type DraftDirtyKey = "localSubnets" | "advertisedLans" | "dns";
+// the drafts themselves stay card-local. The keys pick the nav tab whose dot the flag owns: localSubnets
+// lives on Traffic (the routing id), dns on Connection — where the DNS card sits since plan #124 collapsed the tabs.
+export type DraftDirtyKey = "localSubnets" | "dns";
 
 export const TOKEN_KEY = "idnet.client.token"; // localStorage key
 
@@ -56,11 +56,10 @@ export interface Store {
 
   // routing settings (routing.json, machine-wide) — these double as the working set of the Routing page's editor:
   localSubnets: string[];
-  advertisedSubnets: string[]; // plan exit-node-lan-access
   observeDns: boolean; // capture flag (plan exit-node-domain-capture)
   dnsMode: string; // machine-wide DNS egress (plan dns-two-mode-unification)
   dnsProviders: string[]; // plan dns-doh-failover-cache: ordered DoH provider chain (preset names / custom https URLs) — tried in order
-  systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (like advertisedSubnets: server truth), never a working set, never PUT
+  systemDns: SystemDnsServer[]; // plan system-dns #167: this machine's detected DNS servers — a read-only display of the DNS page (server truth), never a working set, never PUT
   transport: Transport; // the Connection page's UDP | TCP selector (plan tcp-data-transport) — a pre-feature file reads as udp
   exitDefault: string; // persisted default exit-node (the Routing page's readonly mirror follows the live pick first)
   exitRules: ExitRule[]; // {uid,id,pattern,gateway} — canonical layout (plan static-exit-node-groups): each gateway's static section block in section order
@@ -77,7 +76,7 @@ export interface Store {
   // for the mode-"all" status line — the APPLIED truth, never an unsaved draft.
   internetFilter: InternetFilterBlock;
   routingRev: number; // bumped when the routing fields were re-fetched from the server (refresh / profile ops, exactly the
-  // moments app.js called renderLocalSubnets+renderDnsSettings+renderAdvertisedSubnets) — page drafts re-sync on it
+  // moments app.js re-rendered the routing / DNS / LAN cards) — page drafts re-sync on it
   // Plan #74: the three card-local drafts' "differs from the stored truth" flags (see DraftDirtyKey). The unsaved guard
   // (UnsavedDot: nav dot + the one beforeunload registration) reads them together with isTrafficDirty; the cards keep
   // them exact on every edit / re-sync / save, so nothing here can go stale on its own.
@@ -225,7 +224,6 @@ export function initStore(): Store {
     rateHistory: [],
     connectError: null,
     localSubnets: [],
-    advertisedSubnets: [],
     observeDns: false,
     dnsMode: "system",
     dnsProviders: ["cloudflare", "google", "adguard"], // the never-configured chain, mirrored from the server default
@@ -240,7 +238,7 @@ export function initStore(): Store {
     domainRulesEnabled: true,
     internetFilter: { mode: "off", domains: [], cidrs: [] }, // plan internet-filter #161: no block reads as off
     routingRev: 0,
-    draftDirty: { localSubnets: false, advertisedLans: false, dns: false },
+    draftDirty: { localSubnets: false, dns: false },
     exitSaved: { rules: [], apps: [], domainOff: [], appOff: [], appRulesEnabled: true, domainRulesEnabled: true },
     pendingReconnect: [],
     capturedDomains: [],
@@ -260,7 +258,7 @@ export function initStore(): Store {
 
 // The routing working set a fresh GET /api/routing maps into — the payload of "routing-settings" (and read by the
 // capture add-only merge to refresh the snapshot from server truth).
-export type RoutingSettings = Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled"> & {
+export type RoutingSettings = Pick<Store, "localSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "exitRules" | "apps" | "domainOff" | "appOff" | "appRulesEnabled" | "domainRulesEnabled"> & {
   // plan internet-filter #161: App's routingSettingsFrom ALWAYS carries the normalized block (an absent wire key reads
   // as off with empty lists); optional here only so snapshots built by hand (the store tests) may leave it out — an
   // absent key keeps the stored block, the exitSaved switches' convention.
@@ -289,7 +287,7 @@ export type Action =
   | { type: "active-id"; id: string | null }
   // routing settings — the working set GET /api/routing re-reads, as the "routing-settings" action carries it
   | { type: "routing-settings"; settings: RoutingSettings }
-  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "advertisedSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "internetFilter">> }
+  | { type: "routing-patch"; patch: Partial<Pick<Store, "localSubnets" | "observeDns" | "dnsMode" | "dnsProviders" | "transport" | "exitDefault" | "internetFilter">> }
   // exit-rules editor (working set — nothing persists until save; plan static-exit-node-groups: sections are static, a rule IS its gateway)
   | { type: "add-rule"; gateway: string; pattern: string } // "+ add rule" opened from a section: the row inherits its gateway and lands at the end of that block
   | { type: "update-exit-rule"; uid: string; patch: Partial<Pick<ExitRule, "pattern" | "gateway">> } // rows are addressed by their client uid, never by position

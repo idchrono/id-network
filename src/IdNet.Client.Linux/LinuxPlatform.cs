@@ -23,7 +23,7 @@ namespace IdNet.Client.Linux;
 /// route any app add app mode to either base (plan full-tunnel-app-domain-rules; app groups by plan traffic-rules-app-groups): a
 /// tunnel app's cgroup-marked traffic enters the tunnel by the app rule at prio 97, ahead of the direct domain carve-outs (98),
 /// SNATed into its group node's port slot — which the engine reads back per flow (<see cref="IAppFlowGateways"/>); a "this device"
-/// app's leaves physically by the local rule at 98 (its advertised LANs stay in the tunnel at 97); the base (TUN catch-all at 100,
+/// app's leaves physically by the local rule at 98; the base (TUN catch-all at 100,
 /// or the LOCAL base) decides for everything else — no routed app keeps every step as before. The provider answers non-empty in
 /// every full-tunnel session. And the read-only doctor probes (<see cref="IClientDiagnostics"/>, plan diagnostics-doctor-page).</summary>
 public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGateways, IClientDiagnostics, ILeakGuard
@@ -114,10 +114,8 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     public void RemoveGlobalTunnelDefault() => Routing.RemoveGlobalTunnelDefault(_appMode ? null : _localSubnets);
     public void AddDirectRoute(IPAddress ip) => NetConfig.AddDirectRoute(ip);
     public void AddTunnelRoute(IPAddress ip) => Routing.AddTunnelRoute(ip);
-    public void AddTunnelSubnet(string cidr) => NetConfig.AddTunnelSubnet(cidr); // plan exit-node-lan-access: own priority slot, see Rt.PrioTunnelSubnet
     public void RemoveDirectRoute(IPAddress ip) => NetConfig.RemoveDirectRoute(ip);
     public void RemoveTunnelRoute(IPAddress ip) => NetConfig.RemoveTunnelRoute(ip);
-    public void RemoveTunnelSubnet(string cidr) => NetConfig.RemoveTunnelSubnet(cidr); // best effort by contract — destination-matched delete needs no stored state
 
     // ---- per-app tunnel selection (plan linux-per-app-split-tunnel) ----------------------------------------------
 
@@ -157,8 +155,6 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
     private volatile bool _appMode;
     private LinuxAppScopeWatcher? _appWatcher;
     private volatile AppFlowSource? _appFlow;                // what the flow hook reads (null outside app mode = no opinion)
-    private Func<IReadOnlyList<string>>? _advertisedSubnets; // this session's live advertised LANs (TunnelRouting) — under _appGate
-    private readonly HashSet<string> _appLocalSubnets = new(StringComparer.Ordinal); // "this device" advertised-LAN rules installed — under _appGate
 
     /// <summary>What <see cref="GatewayFor"/> needs of an app session: its port slots and the SNAT source they ride on — the session's
     /// overlay IP as the <see cref="FlowKey"/> big-endian <see cref="uint"/>.</summary>
@@ -267,23 +263,21 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         lock (_appGate)
         {
             _appMode = true;
-            _advertisedSubnets = r.AdvertisedSubnets;
-            _appFlow = new AppFlowSource(new AppGatewaySlots(), LanCidr.ToUInt32(r.OverlayIp)); // empty slots: no opinion until the watcher's first tick assigns them
+            _appFlow = new AppFlowSource(new AppGatewaySlots(), Ipv4Cidr.ToUInt32(r.OverlayIp)); // empty slots: no opinion until the watcher's first tick assigns them
         }
 
         AppLog.Info(AppModeOnMessage(appRoutes));
         return true;
     }
 
-    /// <summary>App mode on top of the base just installed: the marking chains and SNAT slots, the LAN bypass + tunnel-app rule, the
-    /// "this device" rule and its advertised-LAN rules — all before any scope is marked, so no marked connection ever meets a missing
+    /// <summary>App mode on top of the base just installed: the marking chains and SNAT slots, the LAN bypass + tunnel-app rule and
+    /// the "this device" rule — all before any scope is marked, so no marked connection ever meets a missing
     /// rule — then the scope watcher.</summary>
     private void StartAppMode(TunnelRouting r)
     {
         Routing.SetupAppMode(r.Interface, r.OverlayIp!); // BeginAppSession refused a null overlay IP
         Routing.InstallAppTunnelDefault(r.LocalSubnets);
         Routing.InstallAppLocalRule(); // whatever the routes say right now: a group may turn to "this device" mid-session
-        SyncAppLocalSubnets();
         StartAppScopeWatcher();
     }
 
@@ -295,49 +289,6 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         var watcher = AppScopeWatcherFactory(SafeAppRoutes, _appFlow!.Slots); // BeginAppSession set it
         lock (_appGate) { _appWatcher = watcher; }
         watcher.Start();
-    }
-
-    /// <summary>Plan traffic-rules-app-groups: the directory's advertised LANs moved — follow them with the "this device" apps'
-    /// advertised-LAN rules (either base). No-op outside app mode; never throws.</summary>
-    public void AdvertisedSubnetsChanged() => SyncAppLocalSubnets();
-
-    /// <summary>Converge the "this device" apps' advertised-LAN rules (<see cref="NetConfig.AppLocalSubnetCommand"/>) on the session's
-    /// live advertised LANs: one rule per CIDR while app mode is on, in BOTH bases — without it their LAN traffic would match the
-    /// local rule and leave physically. Serialized with the session's start and end under the app gate; a failed add stays out of the
-    /// applied set and is retried on the next change; an unreadable list changes nothing.</summary>
-    private void SyncAppLocalSubnets()
-    {
-        lock (_appGate)
-        {
-            if (!_appMode)
-            {
-                return;
-            }
-
-            IReadOnlyList<string> live;
-            try { live = _advertisedSubnets?.Invoke() ?? []; }
-            catch (Exception ex) { AppLog.Warn($"app groups: advertised LANs unreadable ({ex.Message}) — \"this device\" rules unchanged"); return; }
-
-            var want = new HashSet<string>(live.Select(c => c.Trim()).Where(c => c.Length > 0), StringComparer.Ordinal);
-            foreach (var cidr in _appLocalSubnets.Except(want).Order(StringComparer.Ordinal).ToList())
-            {
-                Routing.RemoveAppLocalSubnet(cidr); // best effort by contract
-                _appLocalSubnets.Remove(cidr);
-            }
-
-            foreach (var cidr in want.Except(_appLocalSubnets).Order(StringComparer.Ordinal).ToList())
-            {
-                try
-                {
-                    Routing.AddAppLocalSubnet(cidr);
-                    _appLocalSubnets.Add(cidr);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Warn($"app groups: could not keep the advertised LAN {cidr} reachable for \"this device\" apps: {ex.Message} — retried on the next directory change");
-                }
-            }
-        }
     }
 
     /// <inheritdoc />
@@ -373,8 +324,6 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
             wasAppMode = _appMode;
             _appMode = false;
             _appFlow = null;
-            _advertisedSubnets = null;
-            _appLocalSubnets.Clear(); // the teardown below drains them by their fwmark selector
         }
 
         if (!wasAppMode)

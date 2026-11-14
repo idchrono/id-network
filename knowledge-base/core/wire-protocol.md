@@ -117,7 +117,7 @@ Node ↔ server only. The connection opens with the [session handshake](PROTOCOL
 
 | `"t"` | Record | Direction | Fields |
 |---|---|---|---|
-| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `LanSubnets?` (CIDRs of the physical LAN behind this gateway, advertised for subnet-aware exit selection + into-tunnel rules — plan lan-subnet-access; absent = none; server strips it from non-gateways and drops malformed entries), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
+| `register` | `Register` | node → server | `NodeIdHex`, `PubKeyHex`, `Hostname`, `Gateway?` (this node offers internet exit), `ClientVersion?` (app build stamp for server-side diagnostics), `Network` (network id — a required property; anything but the hosted `default` is refused). Sent as the m1 payload; `NodeIdHex` / `PubKeyHex` must name the key the handshake proves (a mismatch is a silent refusal). Unknown fields are ignored |
 | `registered` | `Registered` | server → node | `AssignedIp`, `Peers[]` (`PeerEntry`), `ServerVersion?`, `Subnet` (the joined network's overlay CIDR; always sent), `Update?` (`UpdateAnnouncement` `{Version, BaseUrl, Artifacts:{platform→sha256}}`, PascalCase on the wire as declared) — announces client artifacts published on the server's public downloads endpoint for self-update (plan client-auto-update); a FIELD not a message type, omitted when nothing is published or `--dl` is off; runtime changes are pushed to live members as an [`update-notify`](#messages) frame. `BaseUrl` is the server's public update source (pin > admin-UI value > the mesh root `http://{overlayIp}:{web}/downloads/` while the web host's mesh listener is bound, issue #40). Since plan #38 current clients do not take offers from this field: they store `BaseUrl` as their ONE update source (#53), check its `manifest.json` at once, and use the authenticated per-platform SHA-256 map only to cross-check a manifest read from that same root (older clients still land it as an offer and download from `BaseUrl`) — see [client self-update](../features/client-updates/client-self-update.md) and [PROTOCOL.md](PROTOCOL.md) for the normative shape; `DataToken` (required; lowercase hex of 32 random bytes, fresh per registration) — the credential that opens a [TCP data-link](#tcp-data-link-optional-data-plane-carrier). Unknown fields are ignored |
 | `peer-joined` | `PeerJoined` | server → nodes | `Peer` (`PeerEntry`) — sent to the other members when a node (re-)registers |
 | `peer-left` | `PeerLeft` | server → nodes | `NodeIdHex` |
@@ -141,7 +141,6 @@ serialized (it has no wire discriminator).
 ```jsonc
 { "nodeIdHex": "...", "pubKeyHex": "...", "overlayIp": "100.64.x.y", "hostname": "office-pc",
   "gateway": true,        // peer advertises internet exit (an exit node in the mesh)
-  "lanSubnets": ["192.168.50.0/24"],   // physical LANs behind this gateway — subnet-aware pick + into-tunnel rules; absent = none (plan lan-subnet-access); server strips it from non-gateways, drops malformed entries
   "clientVersion": "2026.09.18.120000" }
 ```
 

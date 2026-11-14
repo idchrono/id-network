@@ -325,7 +325,6 @@ public sealed class DesktopApp
         lastSeenUtc = p.LastSeenUtc,
         gateway = p.Gateway,
         version = p.Version,
-        lanSubnets = p.LanSubnets ?? [], // plan exit-node-lan-access: the LAN CIDRs this peer's exit node advertises reaching (empty for non-gateways)
         sameSubnet = p.SameSubnet, // plan lan-direct #178: a peer on one of this host's subnets (LAN badge consumes it in the ui — flow-through here)
         directActive = p.DirectActive, // and whether frames to it really bypass the server right now (the badge's tooltip)
     };
@@ -575,8 +574,8 @@ public sealed class DesktopApp
             p.Name, p.Host.Trim(), p.TcpPort, p.UdpPort, serverPub,
             p.NodeKeyHex, p.Network,
             string.IsNullOrEmpty(p.DeviceName) ? null : p.DeviceName,
-            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets, AdvertisedLanSubnets: Routing.AdvertisedSubnets, // plan exit-node-lan-access: advertised only while the exit role is active (the node gates it).
-                                                                                                                     // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
+            ExitNode: ExitNode, LocalSubnets: Routing.LocalSubnets,
+            // Plan dns-two-mode-unification: this machine's DNS egress (Routing → DNS) — one choice for every profile.
             DnsMode: Routing.DnsMode, DohProviders: [.. Routing.DnsProviders], // plan dns-doh-failover-cache: the ordered settings chain
                                                                                // Plan tcp-data-transport: the data-plane transport — CLI --transport wins, else routing.json (never set → udp).
             Transport: TransportOverride ?? Routing.Transport,

@@ -63,7 +63,7 @@ function ServerChip() {
 }
 
 // The data-plane chip: the old #hero-transport badge merged with its summary-string sibling. While connected it shows the LIVE
-// plane, not what was asked for — a session may have silently fallen back to UDP when its server advertised no TCP data-link
+// plane, not what was asked for — a session may have silently fallen back to UDP when its server offered no TCP data-link
 // (plan tcp-data-transport), and that fallback keeps its warn colouring and title. Without a live transport it falls back to the
 // configured `udp <port>` wording of the old summary line. Selects only st/profiles slices — never stats.
 function TransportChip() {

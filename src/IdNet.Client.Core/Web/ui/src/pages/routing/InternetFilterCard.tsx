@@ -67,7 +67,7 @@ function classify(mode: InternetFilterMode, rows: FilterRow[]): { block: Interne
 // The select's plain-language hints (spec Approach 7): what each methodology does to internet destinations.
 const MODE_HELP: Record<InternetFilterMode, string> = {
   off: "Off — the filter judges nothing; every internet destination stays reachable as before.",
-  all: "All — refuse every internet destination. The physical LAN, mesh peers and advertised LANs stay reachable.",
+  all: "All — refuse every internet destination. The physical LAN and mesh peers stay reachable.",
   whitelist: "WhiteList — allow only the destinations the list covers; every other internet destination is refused.",
   blacklist: "BlackList — refuse the destinations the list covers; every other internet destination passes.",
 };
@@ -191,7 +191,7 @@ export default function InternetFilterCard() {
     <Panel
       id="internet-filter"
       title="Internet filter" // no ApplyBadge: the whole-app apply-badge inventory is pinned by apply-semantics.test.tsx — the save button's dirty state carries the semantics here
-      subtitle="While connected, internet destinations are allowed or refused by the methodology below — the physical LAN, mesh peers and advertised LANs always stay reachable."
+      subtitle="While connected, internet destinations are allowed or refused by the methodology below — the physical LAN and mesh peers always stay reachable."
       actions={
         <>
           <Badge id="filter-refused" mono title="internet destinations the filter actively refused (TCP RST / ICMP admin-prohibited) since the counters began">
@@ -287,7 +287,7 @@ export default function InternetFilterCard() {
 
       <Disclosure title="How it works" meta="machine-local · reaches the live session">
         Stored in <code>~/.config/idnet/routing.json</code>; a save reaches the live session without reconnect. Only
-        internet-bound traffic is judged — mesh peers, the physical LAN and advertised LANs always stay reachable, and
+        internet-bound traffic is judged — mesh peers and the physical LAN always stay reachable, and
         app assignments keep routing per their rules. Refused flows are answered actively (TCP RST / ICMP
         admin-prohibited), never silently dropped — the head counter counts those refusals. Domain entries need the DNS
         observation the Domain rules use: while it does not run, they are inert and this card quotes the reason. The

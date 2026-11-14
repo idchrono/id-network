@@ -47,7 +47,6 @@ internal static class RoutingApi
         new("GET", "/api/routing", (_, app) => Task.FromResult(ApiResponse.Ok(new
         {
             localSubnets = app.Routing.LocalSubnets,
-            advertisedSubnets = app.Routing.AdvertisedSubnets, // plan exit-node-lan-access: the LAN CIDRs this device advertises through its exit node (advertised only while the exit role is active)
             appRulesEnabled = app.Routing.AppRulesEnabled,       // plan traffic-rules-switches: the App rules section switch — a keyless file reads as true
             domainRulesEnabled = app.Routing.DomainRulesEnabled, // plan traffic-rules-switches: the Domain rules section switch — a keyless file reads as true
             observeDns = app.Routing.ObserveDns, // capture flag; a pre-feature file reads as false (observation follows rule presence)
@@ -207,7 +206,7 @@ internal static class RoutingApi
                     {
                         for (var i = 0; i < filterCidrs.Count; i++)
                         {
-                            if (!LanCidr.TryParse(filterCidrs[i], out _))
+                            if (!Ipv4Cidr.TryParse(filterCidrs[i], out _))
                             {
                                 return ApiResponse.Err($"cidr #{i + 1}: '{filterCidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'", ApiStatus.BadRequest);
                             }
@@ -224,15 +223,6 @@ internal static class RoutingApi
                     if (HostApps(appDtos, app.Engine.Platform, out appGroups) is { } hostErr)
                     {
                         return ApiResponse.Err(hostErr, ApiStatus.BadRequest);
-                    }
-                }
-
-                // Advertised LAN subnets (plan exit-node-lan-access): a present array replaces ([] clears), absent/null keeps. It can FAIL validation like the exit block below, so it lands first — a 400 must never leave a partial save.
-                if (body.TryGetPropertyValue("advertisedSubnets", out var asn) && asn is not null)
-                {
-                    if (app.Routing.SetAdvertisedSubnets(asn.Deserialize<List<string>>(ApiJson.Options)) is { } aerr)
-                    {
-                        return ApiResponse.Err(aerr, ApiStatus.BadRequest);
                     }
                 }
 
@@ -387,7 +377,7 @@ internal static class RoutingApi
 
                 for (var i = 0; i < fCidrs.Count && usable; i++)
                 {
-                    if (!LanCidr.TryParse(fCidrs[i], out _))
+                    if (!Ipv4Cidr.TryParse(fCidrs[i], out _))
                     {
                         usable = false;
                         filterErrors.Add(new { field = "cidrs", index = i, message = $"cidr #{i + 1}: '{fCidrs[i]}' is not a valid IPv4 CIDR — expected form 'a.b.c.d/prefix'" });

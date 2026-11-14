@@ -1,6 +1,6 @@
 // The per-domain exit-node rule editor (plan exit-node-rule-groups, static sections since plan static-exit-node-groups): the
 // section head with its switch and the rules table with one STATIC header row per exit node. The groups are gone: the section list is
-// derived (domainSectionIds — the advertised gateways in advertisement order, then "this device", then any gateway stored rules or the
+// derived (domainSectionIds — the gateway peers in directory order, then "this device", then any gateway stored rules or the
 // off-list still name, dimmed), every rule row lives in the block of the gateway it names, and "+ add rule" on a header writes a row
 // with that gateway. Section order and the rows within it ARE the match priority a save writes back. A gateway's own switch (its header
 // checkbox, domainSectionIds order) moves the gateway between domainOff / the on set — its rules stay stored, visible and editable, just
@@ -66,14 +66,14 @@ export default function ExitRulesEditor() {
   const offSet = useMemo(() => new Set(domainOff), [domainOff]);
   const ruleRows = useMemo(() => {
     const sections = domainSectionIds(gateways, exitRules, domainOff);
-    const advertised = new Set((gateways || []).map((g) => g.nodeId));
+    const gatewayIds = new Set((gateways || []).map((g) => g.nodeId));
     const rows: ReactNode[] = [];
     for (const id of sections) {
       const members = exitRules.filter((r) => r.gateway === id);
       const off = offSet.has(id);
       const label = gatewayLabel(id, gateways);
       const collapsed = !expanded.has(id);
-      const offline = id !== LOCAL_EXIT && !advertised.has(id);
+      const offline = id !== LOCAL_EXIT && !gatewayIds.has(id);
       rows.push(
         <RuleGroup
           key={id}

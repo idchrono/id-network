@@ -7,7 +7,7 @@ namespace IdNet.Core.Protocol;
 /// same subnet can reach it without the server hop. One implementation is shared by BOTH ends — the server sanitizes
 /// what a member registers, the node can reuse the parser on what the directory hands back — so "what counts as a
 /// believable LAN claim" cannot drift between them. Claims are self-declared (the same trust level as
-/// <see cref="Register.LanSubnets"/>), which is safe because a bogus claim can never attract an unauthenticated answer:
+/// the <c>Gateway</c> flag), which is safe because a bogus claim can never attract an unauthenticated answer:
 /// on the direct line only peer-session-sealed frames are ever accepted, and the handshake stays relay-gated.</summary>
 public static class LanEndpoints
 {
@@ -69,7 +69,7 @@ public static class LanEndpoints
     }
 
     /// <summary>The policy gate (the server's sanitizer; malformed entries are dropped, never fatal to registration —
-    /// the same non-fatal policy as <see cref="LanCidr"/>): keep only RFC1918 endpoints — a public claim would turn the
+    /// the same non-fatal policy as <see cref="Ipv4Cidr"/>): keep only RFC1918 endpoints — a public claim would turn the
     /// directory into a public-address distributor (the relay is what holds those), and CGNAT 100.64.0.0/10 (the mesh
     /// overlay space), loopback, link-local, multicast and "unspecified" are all outside the private ranges and go with
     /// them. Normalizes, dedupes, caps at <see cref="MaxClaims"/> preserving order. Returns null when nothing survives,

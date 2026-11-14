@@ -98,7 +98,6 @@ function routingSettingsFrom(data: RoutingResponse, gateways?: { nodeId: string 
   const apps: AppAssignment[] = ((data.exitNodes && data.exitNodes.apps) || []).map((a) => ({ app: a.app, gateway: a.gateway || "", uid: nextUid() }));
   return {
     localSubnets: data.localSubnets || [],
-    advertisedSubnets: data.advertisedSubnets || [], // plan exit-node-lan-access
     observeDns: data.observeDns === true,
     dnsMode: data.dnsMode || "system",
     dnsProviders: Array.isArray(data.dnsProviders) ? data.dnsProviders.filter((x): x is string => typeof x === "string").map((x) => x.trim()).filter((x) => x !== "") : ["cloudflare", "google", "adguard"], // plan dns-doh-failover-cache: the ordered chain; a missing/garbage key reads as the defaults, like routing.json itself

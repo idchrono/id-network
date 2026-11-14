@@ -184,38 +184,6 @@ public sealed class FullTunnelEngineTests
         finally { engine.Shutdown(); }
     }
 
-    [Theory]
-    [InlineData(null)]                              // Linux: the local-exit router runs too
-    [InlineData("no per-destination routing here")] // no router at all: the platform still hears about the change
-    public async Task Advertised_Subnet_Changes_Reach_The_Platform_Of_A_Full_Tunnel_Session_With_A_Live_Reader(string? localExitReason)
-    {
-        // Plan traffic-rules-app-groups: the "this device" apps' advertised-LAN rules (Linux app mode) live in EITHER base, so the
-        // directory's moves must reach the platform even on the TUN base, where the local-exit router installs no subnet rule.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        await using var fx = MeshServerFixture.Create();
-        var platform = new RecordingPlatform { LocalExitReason = localExitReason };
-        var engine = NewEngine(platform, TempFile());
-        engine.ExitRouting = new ExitRoutingPolicy(null, []); // auto target: the TUN base
-        try
-        {
-            Assert.Null(Connect(engine, fx, ClientDnsMode.System));
-            await WaitUntilAsync(() => engine.State == TunnelState.Connected, cts.Token, 15_000);
-            Assert.Equal(1, platform.Count("setup-full-tunnel"));
-            var advertised = platform.LastRouting!.AdvertisedSubnets!; // the routing the platform installed carries a live reader
-            Assert.Empty(advertised());
-
-            var (tunGw, _) = LoopbackTun.CreatePair();
-            await using var gw = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = ["10.20.0.0/16"] });
-            await gw.StartAsync(cts.Token);
-
-            await WaitUntilAsync(() => platform.Count("advertised-subnets-changed") > 0 && advertised().Contains("10.20.0.0/16"), cts.Token, 15_000);
-            Assert.Equal(0, platform.Count("add-subnet")); // the TUN base's router (when there is one) still installs none itself
-
-            await engine.DisconnectAsync();
-        }
-        finally { engine.Shutdown(); }
-    }
-
     [Fact]
     public async Task Without_Local_Exit_This_Device_With_Apps_Runs_A_Per_App_Vpn_Without_The_Fallback_Warning()
     {
@@ -457,7 +425,6 @@ public sealed class FullTunnelEngineTests
             await Task.Delay(300, cts.Token); // the router applies on the map's Changed event — give a wrong add the chance to happen
             Assert.Equal(0, platform.Count("add-direct"));
             Assert.Equal(0, platform.Count("add-tunnel"));
-            Assert.Equal(0, platform.Count("add-subnet"));
 
             // A live target flip only changes the default verdict: no global-default toggling, no routes.
             if (target is null)
@@ -820,11 +787,8 @@ public sealed class FullTunnelEngineTests
         public void RemoveGlobalTunnelDefault() => Log("remove-global");
         public void AddDirectRoute(IPAddress d) => Log($"add-direct {d}");
         public void AddTunnelRoute(IPAddress d) => Log($"add-tunnel {d}");
-        public void AddTunnelSubnet(string cidr) => Log($"add-subnet {cidr}");
         public void RemoveDirectRoute(IPAddress d) => Log($"remove-direct {d}");
         public void RemoveTunnelRoute(IPAddress d) => Log($"remove-tunnel {d}");
-        public void RemoveTunnelSubnet(string cidr) => Log($"remove-subnet {cidr}");
-        public void AdvertisedSubnetsChanged() => Log("advertised-subnets-changed"); // plan traffic-rules-app-groups
         public void CleanupRouting() => Log("cleanup-routing");
         public Task<string?> InstallSelfUpdateAsync(string stagedFile, CancellationToken ct) => Task.FromResult<string?>(null);
 

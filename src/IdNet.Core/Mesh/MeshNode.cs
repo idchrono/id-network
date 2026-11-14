@@ -58,9 +58,6 @@ public sealed class MeshNode : IAsyncDisposable
     /// gateways of rules matching the destination's observed domains, file order, never the default. Consulted FIRST in
     /// the pick — above the runtime preference — so a matched domain follows its rule whatever node is selected; empty
     /// (unmapped / no match) or a null delegate leaves the default order untouched.</param>
-    /// <param name="LanSubnets">Optional LAN CIDRs this device can reach on its physical interfaces (plan exit-node-lan-access):
-    /// sent in Register — sanitized, and only while <see cref="AdvertiseGateway"/> is active — so peers route per-subnet to us.
-    /// Null/empty = advertise nothing; the pick path of OTHER nodes consumes what we send through their directory.</param>
     /// <param name="Transport">Data-plane transport (plan tcp-data-transport). <see cref="DataTransport.Tcp"/> carries every
     /// frame over a TCP data-link to the server (relay-only, no UDP datagrams), opened with the registration's
     /// <c>Registered.DataToken</c>. See <see cref="ActiveTransport"/>.</param>
@@ -75,13 +72,13 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="FlowGatewayFor">Optional per-flow app gateway (plan traffic-rules-app-groups): the host's answer to "which exit
     /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
     /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
-    /// offline / unknown id, or a destination inside a live advertised LAN subnet, leaves the unchanged order in charge. Runs on
+    /// offline / unknown id leaves the unchanged order in charge. Runs on
     /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, hosts without app
     /// identity) = one null check per packet, nothing parsed.</param>
     /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
     /// app mode, where a direct verdict goes to the local relay: TCP is written back into the utun for pf to <c>route-to</c> over
     /// <c>lo0</c> to the relay's listener, UDP and ICMP echo leave on the relay's own sockets — all out the physical interface). When wired,
-    /// a non-DNS packet that is not addressed to a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a
+    /// a non-DNS packet that is not addressed to a mesh member and not in the overlay space gets a
     /// <see cref="LocalGatewayId"/> verdict from the flow's app (<see cref="FlowGatewayFor"/>), else from its first live matching rule,
     /// else from the effective default (the runtime preference, else the policy default) — and is handed here instead of to a peer
     /// (counted as <c>reflected</c> in the minute <c>stats:</c> line, never as a drop). An <see cref="Action{T}"/> over the packet span
@@ -91,7 +88,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// <param name="FilterVerdictFor">Optional internet-filter verdict (plan internet-filter #161): the host answers
     /// "block this internet-bound destination?" for a full-tunnel, non-DNS packet's destination IP (true = refuse it).
     /// Consulted AFTER the app-assignment step — an app's gateway BYPASSES the filter — and before the rule gateways, and
-    /// never for a mesh member, an overlay-space destination or an address inside a live advertised LAN subnet (those are
+    /// never for a mesh member or an overlay-space destination (those are
     /// the mesh path's own decisions; the filter only speaks for the internet-bound pick). Null = filter off: one null
     /// check per packet, the pick byte-identical to before this feature.</param>
     /// <param name="FilterRefuse">Sink for a destination <see cref="FilterVerdictFor"/> blocked (plan internet-filter #161):
@@ -109,7 +106,7 @@ public sealed class MeshNode : IAsyncDisposable
         bool AdvertiseGateway = false, bool FullTunnel = false, Func<Socket, bool>? ProtectSocket = null,
         Action<string>? Diag = null, IReadOnlyList<IPAddress>? DnsServers = null, string? NetworkId = null, string? Name = null, TimeSpan? KeepaliveInterval = null,
         string? PreferredGatewayNodeId = null, PeerAccessPolicy? Access = null, Func<IPAddress?, IReadOnlyList<string>?>? GatewayCandidatesFor = null,
-        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, IReadOnlyList<string>? LanSubnets = null, DataTransport Transport = DataTransport.Udp,
+        Func<IPAddress?, IReadOnlyList<string>>? RuleGatewaysFor = null, DataTransport Transport = DataTransport.Udp,
         TimeSpan? PingInterval = null, Func<FlowKey, string?>? FlowGatewayFor = null, Action<ReadOnlySpan<byte>>? LocalEgress = null,
         TimeSpan? RekeyInterval = null, TimeSpan? RekeyTimeout = null, TimeSpan? RekeyGrace = null,
         Func<IPAddress, bool>? FilterVerdictFor = null, Action<ReadOnlySpan<byte>>? FilterRefuse = null,
@@ -168,7 +165,7 @@ public sealed class MeshNode : IAsyncDisposable
                 {
                     if (ua.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && ua.PrefixLength is >= 0 and <= 32)
                     {
-                        list.Add((LanCidr.ToUInt32(ua.Address), ua.PrefixLength));
+                        list.Add((Ipv4Cidr.ToUInt32(ua.Address), ua.PrefixLength));
                     }
                 }
             }
@@ -188,7 +185,7 @@ public sealed class MeshNode : IAsyncDisposable
         var list = new List<(uint, int)>(cidrs.Count);
         foreach (var cidr in cidrs)
         {
-            if (LanCidr.TryParse(cidr, out var p))
+            if (Ipv4Cidr.TryParse(cidr, out var p))
             {
                 list.Add((p.Network, p.PrefixLen));
             }
@@ -207,7 +204,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// must pass before a frame is ever aimed at it (the announced list alone never authorizes a send).</summary>
     private bool IsOnLink(IPAddress ip)
     {
-        var u = LanCidr.ToUInt32(ip);
+        var u = Ipv4Cidr.ToUInt32(ip);
         return LocalPrefixes().Any(p => IpInPrefix(u, p.Net, p.Len));
     }
 
@@ -502,69 +499,6 @@ public sealed class MeshNode : IAsyncDisposable
     private readonly ConcurrentDictionary<string, Peer> _gateways = new();       // nodeIdHex -> peer for every peer currently advertising exit
     private volatile string? _preferredGatewayNodeId; // user-selected preferred gateway (null = auto-pick)
 
-    /// <summary>Advertised LAN subnet routes (plan exit-node-lan-access): every live gateway's CIDRs as (parsed CIDR, advertiser),
-    /// sorted by prefix length DESCENDING so the first match in <see cref="PickExitPeer"/> is the longest one; exact ties break on node id for determinism. Rebuilt on directory changes and swapped atomically behind a volatile reference — readers never lock.</summary>
-    private volatile IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> _subnetRoutes = [];
-
-    /// <summary>Raised from the control thread when the set of advertised LAN subnets actually CHANGED (a gateway joined/left/was demoted or its list moved). Re-registrations that leave the list as it was are silent. Subscribers must marshal — the client layer uses it to re-apply LOCAL-default into-tunnel rules.</summary>
-    public event Action? AdvertisedSubnetRoutesChanged;
-
-    /// <summary>The currently advertised LAN subnet routes: (CIDR, advertising node id) in longest-prefix order — for UI/CLI display and the local-exit router. A snapshot copy, safe to iterate off-thread.</summary>
-    public IReadOnlyList<(string Cidr, string NodeIdHex)> AdvertisedSubnetRoutes => _subnetRoutes.Select(r => (r.Cidr.Cidr, r.NodeIdHex)).ToList();
-
-    /// <summary>Recomputes the advertised-subnet snapshot from the directory and swaps it in atomically; fires
-    /// <see cref="AdvertisedSubnetRoutesChanged"/> only when the content actually changed. Control thread.</summary>
-    private void RebuildSubnetRoutes()
-    {
-        var list = new List<(LanCidr.Parsed Cidr, string NodeIdHex)>();
-        foreach (var p in _peers.Values)
-        {
-            if (!p.IsGateway)
-            {
-                continue; // only CURRENTLY advertised gateways can reach a LAN — demoted/left peers fall out here and at pick time alike
-            }
-            else
-            {
-                foreach (var cidr in p.LanSubnets)
-                {
-                    // Defense in depth: the server already sanitizes, but a hand-crafted frame must not pollute routing.
-                    if (LanCidr.TryParse(cidr, out var parsed) && LanCidr.ValidatePolicy(parsed) is null)
-                    {
-                        list.Add((parsed, p.NodeIdHex));
-                    }
-                }
-            }
-        }
-
-        // Longest prefix first — the pick walks this order and returns the first live hit; exact ties by node id for determinism.
-        list.Sort(static (a, b) => a.Cidr.PrefixLen != b.Cidr.PrefixLen ? b.Cidr.PrefixLen.CompareTo(a.Cidr.PrefixLen) : string.CompareOrdinal(a.NodeIdHex, b.NodeIdHex));
-
-        var next = list.ToArray();
-        if (!SameSubnetRoutes(_subnetRoutes, next))
-        {
-            _subnetRoutes = next; // volatile swap: readers see either the old or the new snapshot whole
-            AdvertisedSubnetRoutesChanged?.Invoke();
-        }
-    }
-
-    private static bool SameSubnetRoutes(IReadOnlyList<(LanCidr.Parsed Cidr, string NodeIdHex)> a, (LanCidr.Parsed Cidr, string NodeIdHex)[] b)
-    {
-        if (a.Count != b.Length)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < a.Count; i++)
-        {
-            if (a[i] != b[i])
-            {
-                return false; // ValueTuple equality — the CIDR record and node id compare by value
-            }
-        }
-
-        return true;
-    }
-
     /// <summary>Raised when the set of available gateways changes or the active gateway switches. Carries the current
     /// list of gateway peers and the node id of the one currently selected for routing (null when none available).</summary>
     public event Action<IReadOnlyList<MeshPeer>, string?>? GatewaySelectionChanged;
@@ -634,12 +568,7 @@ public sealed class MeshNode : IAsyncDisposable
         public string? ClientVersion;                     // peer's app build stamp from the directory (diagnostics only)
         public DateTime LastSpoofDiagUtc;                 // last inbound source-policy drop logged for this peer (Diag throttle)
 
-        // LAN subnets this gateway advertises reaching (plan exit-node-lan-access): copy-on-write behind a volatile reference —
-        // written whole on a directory update, read off-thread by GetPeers and the subnet-route rebuild. Empty for non-gateways.
-        private volatile IReadOnlyList<string> _lanSubnets = [];
-        public IReadOnlyList<string> LanSubnets { get => _lanSubnets; set => _lanSubnets = value ?? []; } // whole-snapshot swap — readers never see a torn list
-
-        // LAN-direct plane (plan lan-direct #178): the peer's announced endpoints (whole-snapshot swap like LanSubnets —
+        // LAN-direct plane (plan lan-direct #178): the peer's announced endpoints (whole-snapshot swap —
         // endpoints the on-link gate lets through are aimed at on the dual-copy path), and the one endpoint an
         // AUTHENTICATED direct frame came from — the pin. The announced list alone never pins, never replies.
         private volatile IReadOnlyList<IPEndPoint> _lanCandidates = [];
@@ -784,7 +713,7 @@ public sealed class MeshNode : IAsyncDisposable
         SetUpdate(reg.Update); // plan client-auto-update: seed the artifact announcement (a downloads-off server omits it -> null)
         foreach (var p in reg.Peers)
         {
-            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, p.LanSubnets, p.LanAddresses ?? []); // plan exit-node-lan-access: the directory's advertised LANs; plan lan-direct #178: and LAN endpoint claims (empty = none)
+            UpsertPeer(p.NodeIdHex, Convert.FromHexString(p.PubKeyHex), p.OverlayIp, p.Hostname, p.Gateway, p.ClientVersion, lanAddresses: p.LanAddresses ?? []); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none)
         }
 
         WriteCache(); // the full snapshot replaces the outage cache wholesale (plan lan-direct #178)
@@ -797,7 +726,7 @@ public sealed class MeshNode : IAsyncDisposable
         _activeTransport = (int)_opt.Transport;
     }
 
-    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanSubnets = null, IReadOnlyList<string>? lanAddresses = null)
+    private void UpsertPeer(string nodeIdHex, byte[] pub, string? overlayIpStr, string? hostname, bool gateway = false, string? clientVersion = null, IReadOnlyList<string>? lanAddresses = null)
     {
         var peer = _peers.GetOrAdd(nodeIdHex, id => new Peer(pub) { NodeIdHex = id });
         if (lanAddresses is not null)
@@ -835,7 +764,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.IsGateway = false;
             _gateways.TryRemove(nodeIdHex, out _);
         }
-        peer.LanSubnets = gateway && lanSubnets is not null ? [.. lanSubnets] : []; // plan exit-node-lan-access: same authority as IsGateway — a demoted peer advertises nothing from this moment on
         if (!string.IsNullOrEmpty(clientVersion))
         {
             peer.ClientVersion = clientVersion;
@@ -846,7 +774,6 @@ public sealed class MeshNode : IAsyncDisposable
             peer.OverlayIp = ip;
             _ipToNode[ip] = nodeIdHex;
         }
-        RebuildSubnetRoutes(); // the advertisement set may have moved — cheap no-op when nothing changed
         WriteCache(); // join / address / LAN-claim change: keep the outage cache current (plan lan-direct #178)
     }
 
@@ -910,11 +837,10 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>Snapshot of currently-known peers for display: device name + overlay IP (+ gateway flag), plus the
-    /// peer-panel extras (plan mesh-inter-device-access): last-seen time, liveness, and the DNS name it answers under —
-    /// and the LAN subnets its exit node advertises reaching (plan exit-node-lan-access).</summary>
+    /// peer-panel extras (plan mesh-inter-device-access): last-seen time, liveness, and the DNS name it answers under.</summary>
     public IReadOnlyList<MeshPeer> GetPeers() => _peers.Values.Select(p => new MeshPeer(
         p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), p.IsGateway, p.ClientVersion ?? "",
-        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p), LanSubnets: p.LanSubnets,
+        LastSeenUtc: p.LastEncryptedRxUtc, Online: PeerOnline(p), DnsName: DnsNameFor(p),
         SameSubnet: p.DirectEp is not null || p.LanCandidates.Any(c => IsOnLink(c.Address)), DirectActive: p.DirectEp is not null)).ToList(); // plan lan-direct #178: pinned OR at least one announced endpoint on a live local subnet — a display hint, computed even with direct=off (the pin itself reports direct traffic)
 
     /// <summary>Display liveness for the peer panels: a live session, or authenticated traffic within the stale-session
@@ -1062,12 +988,11 @@ public sealed class MeshNode : IAsyncDisposable
     private Peer? PickExitPeer(IPAddress? destinationIp = null, FlowKey? flow = null) => PickExitPeer(destinationIp, flow, false, out _);
 
     /// <summary>Pick the exit peer for internet-bound traffic: the exit node the flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>,
-    /// plan traffic-rules-app-groups — only with a <paramref name="flow"/>, only while that node advertises, and never for a
-    /// destination inside a live advertised LAN subnet) → <b>the internet filter's verdict (plan internet-filter #161 — after the
+    /// plan traffic-rules-app-groups — only with a <paramref name="flow"/> and only while that node advertises) →
+    /// <b>the internet filter's verdict (plan internet-filter #161 — after the
     /// app step, before any rule: a block answers with <paramref name="refused"/> = true and no peer)</b> → first advertised gateway
     /// among the destination's matching rules (<see cref="Options.RuleGatewaysFor"/>, plan rules-override-gateway-pick — explicit user
-    /// intent outranks the selection) → the advertiser of a LAN subnet containing the destination (plan exit-node-lan-access, longest
-    /// prefix wins — it is the only gateway that can reach that address) → preferred gateway (if set and still advertising) → first
+    /// intent outranks the selection) → preferred gateway (if set and still advertising) → first
     /// policy candidate that is currently an advertised exit node (<see cref="Options.GatewayCandidatesFor"/>, plan
     /// exit-node-domain-rules — null when no destination IP is known, e.g. the "which gateway is active" state read) →
     /// anchored gateway → first available → null. The preferred gateway is set via <see cref="SetPreferredGateway"/> or
@@ -1092,7 +1017,7 @@ public sealed class MeshNode : IAsyncDisposable
             return null;
         }
 
-        // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the subnet check below.
+        // A matched rule beats the selection; its dead (or "local" sentinel) gateway falls through to the next rule, then to the preference below.
         if (destinationIp is not null && _opt.RuleGatewaysFor is { } ruleGateways)
         {
             foreach (var id in ruleGateways(destinationIp))
@@ -1100,18 +1025,6 @@ public sealed class MeshNode : IAsyncDisposable
                 if (TryGetAdvertisedGateway(id, out var r))
                 {
                     return r;
-                }
-            }
-        }
-
-        // An advertised LAN subnet beats the selection (plan exit-node-lan-access): only its advertiser can reach that address. The snapshot is longest-prefix-first — a dead/demoted advertiser falls through to the next match, then to today's order below. Overlay space never matches: no advertisement may claim it (LanCidr policy).
-        if (destinationIp is not null && !IpV4.IsOverlaySpace(destinationIp))
-        {
-            foreach (var route in _subnetRoutes)
-            {
-                if (LanCidr.Contains(route.Cidr, LanCidr.ToUInt32(destinationIp)) && TryGetAdvertisedGateway(route.NodeIdHex, out var s))
-                {
-                    return s;
                 }
             }
         }
@@ -1148,11 +1061,10 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>The first step of <see cref="PickExitPeer"/> on its own (plan traffic-rules-app-groups): the advertised exit node the
-    /// flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>), or null for no opinion. A destination a live advertised LAN subnet
-    /// claims stays with the unchanged order (only its advertiser can reach it — the host is not even asked); an offline / unknown /
+    /// flow's app is pinned to (<see cref="Options.FlowGatewayFor"/>), or null for no opinion. An offline / unknown /
     /// non-node ("local") answer is no opinion too.</summary>
     private Peer? AppFlowPeer(FlowKey f) =>
-        _opt.FlowGatewayFor is { } flowGateway && !InAdvertisedSubnet(f.DstIp) && flowGateway(f) is { } id && TryGetAdvertisedGateway(id, out var app)
+        _opt.FlowGatewayFor is { } flowGateway && flowGateway(f) is { } id && TryGetAdvertisedGateway(id, out var app)
             ? app
             : null;
 
@@ -1194,7 +1106,7 @@ public sealed class MeshNode : IAsyncDisposable
 
     /// <summary>The pick for a full tunnel's non-DNS packet while <see cref="Options.LocalEgress"/> is wired (plan macos-app-groups):
     /// a peer, or <paramref name="local"/> = true (the packet leaves through this device; the result is then null). A destination in the
-    /// overlay space or inside a live advertised LAN subnet is never local — it takes exactly today's pick. Otherwise: the flow's app
+    /// overlay space is never local — it takes exactly today's pick. Otherwise: the flow's app
     /// answer (<see cref="Options.FlowGatewayFor"/>) — a live node, or <see cref="LocalGatewayId"/> → local, so a local app beats a node
     /// rule and a node app beats a local rule — then <see cref="RuleOrDefaultEgress"/>. A first fragment's local verdict, and its
     /// app's node, are remembered in <see cref="FragmentAffinity"/> (local as <see cref="LocalGatewayId"/>) so the later fragments of
@@ -1203,9 +1115,9 @@ public sealed class MeshNode : IAsyncDisposable
     {
         local = false;
         refused = false;
-        if (IpV4.IsOverlaySpace(ip) || InAdvertisedSubnet(LanCidr.ToUInt32(ip)))
+        if (IpV4.IsOverlaySpace(ip))
         {
-            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip, out refused) : PickExitPeer(ip, null, false, out refused); // mesh space / an advertised LAN: never reflected — and the filter never speaks for these (its own guard) either
+            return _opt.FlowGatewayFor is not null ? PickFlowExitPeer(pkt, ip, out refused) : PickExitPeer(ip, null, false, out refused); // mesh space: never reflected — and the filter never speaks for it (its own guard) either
         }
 
         if (!IpV4.TryFlow(pkt, out var flow))
@@ -1258,8 +1170,7 @@ public sealed class MeshNode : IAsyncDisposable
     }
 
     /// <summary>The rule / selection / default part of <see cref="PickExitPeer"/> with local verdicts (plan macos-app-groups), for a
-    /// destination outside the overlay space and every live advertised LAN subnet (so <see cref="PickExitPeer"/>'s subnet step cannot
-    /// match and is skipped): the first matching rule that is live or <see cref="LocalGatewayId"/> (a dead rule node falls through to the
+    /// destination outside the overlay space: the first matching rule that is live or <see cref="LocalGatewayId"/> (a dead rule node falls through to the
     /// next, as today) → the preferred gateway (<see cref="LocalGatewayId"/> → local; a live node → it) → the policy candidates, whose
     /// <see cref="LocalGatewayId"/> is the policy default and counts only while no runtime preference is set (a real pick replaces the
     /// default, exactly as <c>LocalExitRouter</c> reads the effective default) → anchored gateway → first available → null.</summary>
@@ -1331,32 +1242,13 @@ public sealed class MeshNode : IAsyncDisposable
         return null;
     }
 
-    /// <summary>True when a CURRENTLY advertised gateway's LAN subnet contains the destination — exactly when the advertised-subnet
-    /// step of <see cref="PickExitPeer"/> answers, so an app gateway must not pre-empt it (plan traffic-rules-app-groups). Takes the
-    /// flow's raw big-endian address (<see cref="FlowKey"/>, the form <see cref="LanCidr.Contains"/> matches) and walks one snapshot
-    /// with an index loop: no allocation on the packet path.</summary>
-    private bool InAdvertisedSubnet(uint destination)
-    {
-        var routes = _subnetRoutes; // one volatile read — the walk sees a single snapshot
-        for (var i = 0; i < routes.Count; i++)
-        {
-            if (LanCidr.Contains(routes[i].Cidr, destination) && TryGetAdvertisedGateway(routes[i].NodeIdHex, out _))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     /// <summary>The internet-filter consultation (plan internet-filter #161): no hook wired — no opinion, one null check,
-    /// the pick byte-identical to before this feature. The two guards keep the filter honest about its own turf: an
-    /// overlay-space destination belongs to the mesh path (a dead peer IP is a <c>no-peer</c> drop, not a refusal), and a
-    /// destination a live advertised LAN subnet claims reaches only through its advertiser — the same guard the app step
-    /// uses. Everything internet-bound then takes the host's verdict for the destination.</summary>
+    /// the pick byte-identical to before this feature. Its guard keeps the filter honest about its own turf: an
+    /// overlay-space destination belongs to the mesh path (a dead peer IP is a <c>no-peer</c> drop, not a refusal).
+    /// Everything internet-bound then takes the host's verdict for the destination.</summary>
     private bool FilterBlocks(IPAddress? destinationIp) =>
         _opt.FilterVerdictFor is { } verdict && destinationIp is not null
-        && !IpV4.IsOverlaySpace(destinationIp) && !InAdvertisedSubnet(LanCidr.ToUInt32(destinationIp))
+        && !IpV4.IsOverlaySpace(destinationIp)
         && verdict(destinationIp);
 
     /// <summary>A destination the internet filter blocked (plan internet-filter #161): counted, then handed to the host's
@@ -1424,9 +1316,9 @@ public sealed class MeshNode : IAsyncDisposable
         });
     }
 
-    /// <summary>Snapshot of currently-known gateways for UI consumption — including the LAN subnets each advertises reaching (plan exit-node-lan-access).</summary>
+    /// <summary>Snapshot of currently-known gateways for UI consumption.</summary>
     public IReadOnlyList<MeshPeer> GetAvailableGateways() =>
-        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "", LanSubnets: p.LanSubnets)).ToList();
+        _gateways.Values.Select(p => new MeshPeer(p.NodeIdHex, p.Hostname ?? "", p.OverlayIp?.ToString(), true, p.ClientVersion ?? "")).ToList();
 
     /// <summary>The node id of the currently selected gateway — preferred if set and still advertising, then the policy's
     /// default (plan exit-node-domain-rules), else anchored/first available — or null when none. No destination IP is known
@@ -1959,26 +1851,6 @@ public sealed class MeshNode : IAsyncDisposable
 
     // ---- control plane (heartbeat, directory updates, auto-reconnect) -----------------
 
-    /// <summary>Plan exit-node-lan-access: what this node advertises in Register — the configured LAN CIDRs sanitized to their canonical form and policy-checked (<see cref="LanCidr"/>), sent ONLY while the exit role is active. Null when there is nothing to advertise (non-exit nodes never do, even with a saved list).</summary>
-    private List<string>? OwnLanSubnetsForRegistration()
-    {
-        if (!_opt.AdvertiseGateway || _opt.LanSubnets is not { Count: > 0 } list)
-        {
-            return null;
-        }
-
-        var clean = new List<string>(list.Count);
-        foreach (var raw in list.Select(s => s.Trim()).Where(s => s.Length > 0))
-        {
-            if (LanCidr.TryParse(raw, out var parsed) && LanCidr.ValidatePolicy(parsed) is null && !clean.Contains(parsed.Cidr))
-            {
-                clean.Add(parsed.Cidr); // canonical: host bits masked off — "192.168.50.7/24" and ".0/24" are one subnet
-            }
-        }
-
-        return clean.Count > 0 ? clean : null;
-    }
-
     /// <summary>What a silently refused handshake surfaces as (the server closed right after m1 — it never says why): the text of
     /// every <see cref="HandshakeRejectedException"/>, carried verbatim into the client's status line and connect-failure event.</summary>
     public const string HandshakeRefusedMessage = "the server did not accept the connection — the device may be revoked, or the config is outdated / the server key changed; import a new config";
@@ -2002,9 +1874,8 @@ public sealed class MeshNode : IAsyncDisposable
 
         // Plan per-client-keys: a Noise IK handshake against the server's static key. The Register rides inside m1 (the
         // handshake proves our node key, so it carries no MAC) and the Registered comes back inside m2; every later control
-        // frame is sealed under the session's tcp keys. LanSubnets is an unverified claim at the same trust level as the
-        // Gateway flag (plan exit-node-lan-access).
-        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanSubnets = OwnLanSubnetsForRegistration(), LanAddresses = OwnLanAddressesForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off
+        // frame is sealed under the session's tcp keys.
+        var register = new Register { NodeIdHex = NodeIdHex, PubKeyHex = _kp.Public.ToHex(), Hostname = RegisteredName, Gateway = _opt.AdvertiseGateway, LanAddresses = OwnLanAddressesForRegistration(), ClientVersion = AppVersion.Current, Network = _opt.NetworkId! }; // plan lan-direct #178: RFC1918 interfaces × our UDP port, sanitized — absent when direct=off
         Diag?.Invoke("tcp: session handshake (m1 carries the register), waiting for m2…");
 
         // A silent server (one that never answers m1, or a middlebox eating the reply) must not hang us.
@@ -2115,7 +1986,7 @@ public sealed class MeshNode : IAsyncDisposable
                         {
                             case PeerJoined j:
                                 bool isNew = !_peers.ContainsKey(j.Peer.NodeIdHex);
-                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, j.Peer.LanSubnets, j.Peer.LanAddresses ?? []); // plan exit-node-lan-access: the directory's advertised LANs; plan lan-direct #178: and LAN endpoint claims (empty = none)
+                                UpsertPeer(j.Peer.NodeIdHex, Convert.FromHexString(j.Peer.PubKeyHex), j.Peer.OverlayIp, j.Peer.Hostname, j.Peer.Gateway, j.Peer.ClientVersion, lanAddresses: j.Peer.LanAddresses ?? []); // plan lan-direct #178: the directory's LAN endpoint claims (empty = none)
                                 if (isNew)
                                 {
                                     PeerPresenceChanged?.Invoke(new MeshPresence(j.Peer.NodeIdHex, j.Peer.Hostname ?? "", j.Peer.OverlayIp, true, j.Peer.ClientVersion ?? "")); // first sight = join; later ones are re-registrations
@@ -2137,7 +2008,6 @@ public sealed class MeshNode : IAsyncDisposable
                                 _gateways.TryRemove(left.NodeIdHex, out _);
                                 WriteCache(); // the outage cache must not resurrect a departed member for a direct handshake (plan lan-direct #178)
                                 _opt.DirectEndpointsChanged?.Invoke(left.NodeIdHex, []); // and its escape routes go with it (plan lan-direct #178)
-                                RebuildSubnetRoutes(); // its advertised subnets leave the pick set — LOCAL-default rules for them go away on this same change (plan exit-node-lan-access)
                                 if (_gatewayNodeId == left.NodeIdHex)
                                 {
                                     _gatewayNodeId = null;

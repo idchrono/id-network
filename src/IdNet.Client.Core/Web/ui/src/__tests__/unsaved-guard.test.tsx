@@ -1,8 +1,8 @@
-// Plan #74 (honest unsaved guard): the Local subnets / Advertised LANs / DNS cards keep CARD-LOCAL text drafts a reload
+// Plan #74 (honest unsaved guard): the Local subnets / DNS cards keep CARD-LOCAL text drafts a reload
 // silently loses — so their "draft differs from the stored truth" comparison rides in the store (draftDirty) and drives
 // the same unsaved-changes dot and the ONE beforeunload registration (UnsavedDot). Driven through the real App wiring,
 // the real cards and a stateful /api/routing (persistRoutingPuts): typing in a card raises the dot on the tab owning it
-// (Traffic for the subnets/LANs inputs, Connection for the DNS form — plan #124 folded the DNS card onto Connection), a cancelable beforeunload is prevented while any
+// (Traffic for the subnets input, Connection for the DNS form — plan #124 folded the DNS card onto Connection), a cancelable beforeunload is prevented while any
 // draft stands, and both a save (the store lands the typed value) and a re-sync (routingRev bump — the shell re-entry
 // refetches profiles) clear it. The traffic-rules drafts keep their existing behaviour, exact aria-label included.
 import { act, cleanup, fireEvent } from "@testing-library/react";
@@ -17,13 +17,12 @@ afterEach(() => {
 
 const ROUTING = {
   localSubnets: ["192.168.1.0/24"],
-  advertisedSubnets: ["10.10.0.0/16"],
   dnsMode: "system",
   dnsProviders: ["cloudflare"],
 
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
-const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true }; // an exit-node device — the Advertised LANs card's normal home
+const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true }; // a connected session
 
 const routingDot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="dns"] .dirty-dot'); // plan #144: the DNS form is its own page

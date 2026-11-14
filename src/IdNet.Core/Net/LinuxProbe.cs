@@ -56,34 +56,30 @@ public static class LinuxProbe
     /// (plan full-tunnel-app-domain-rules). Flags carry their own story because half-state matters: fwmark present but catch-all
     /// absent is the LOCAL base ("this device" target) working as designed, while table 200 wired and fwmark MISSING is the FM2
     /// self-DoS signature (everything including idnet's own control traffic enters table 200 → tunnel → gone).
-    /// <see cref="AppRuleAtPrio97"/> is the tunnel apps' rule; <see cref="TunnelSubnetAtPrio101"/> an advertised-LAN rule.
-    /// Plan traffic-rules-app-groups: <see cref="LocalAppRuleAtPrio98"/> is the "this device" apps' rule (<c>fwmark 0x4946/0xffff lookup main</c>),
-    /// <see cref="LocalAppSubnetAtPrio97"/> one of their advertised-LAN rules (<c>to &lt;cidr&gt; fwmark 0x4946/0xffff lookup 200</c>).</summary>
-    public sealed record RuleVerdict(bool FwmarkEscapeToMain, bool TunnelRuleAtPrio100, bool AppRuleAtPrio97 = false, bool TunnelSubnetAtPrio101 = false,
-        bool LocalAppRuleAtPrio98 = false, bool LocalAppSubnetAtPrio97 = false)
+    /// <see cref="AppRuleAtPrio97"/> is the tunnel apps' rule.
+    /// Plan traffic-rules-app-groups: <see cref="LocalAppRuleAtPrio98"/> is the "this device" apps' rule (<c>fwmark 0x4946/0xffff lookup main</c>).</summary>
+    public sealed record RuleVerdict(bool FwmarkEscapeToMain, bool TunnelRuleAtPrio100, bool AppRuleAtPrio97 = false,
+        bool LocalAppRuleAtPrio98 = false)
     {
         /// <summary>Both halves of the TUN-base rule pair are in place.</summary>
         public bool Complete => FwmarkEscapeToMain && TunnelRuleAtPrio100;
 
         /// <summary>Any rule sends something into table 200.</summary>
-        public bool TableWired => TunnelRuleAtPrio100 || AppRuleAtPrio97 || TunnelSubnetAtPrio101 || LocalAppSubnetAtPrio97;
+        public bool TableWired => TunnelRuleAtPrio100 || AppRuleAtPrio97;
     }
 
     /// <summary>Parses <c>ip rule show</c> output for the idnet rules: a line at priority <see cref="Rt.PrioMarked"/> that
     /// selects on <c>fwmark</c> AND looks up <c>main</c>; one at <see cref="Rt.PrioTunnel"/> looking up table <see cref="Rt.Table"/>
     /// with any selector (the catch-all and the per-destination into-tunnel rules of <see cref="NetConfig.TunnelRouteCommand"/>
-    /// share that slot, and both are evidence the tunnel table is wired in); at <see cref="Rt.PrioAppTunnel"/> the tunnel apps' rule
-    /// apart from the "this device" apps' advertised-LAN rules (<c>fwmark 0x4946</c>); at <see cref="Rt.PrioDirect"/> the "this
-    /// device" apps' rule (its direct /32 carve-outs carry no fwmark); and at <see cref="Rt.PrioTunnelSubnet"/> the advertised-subnet rules.
+    /// share that slot, and both are evidence the tunnel table is wired in); at <see cref="Rt.PrioAppTunnel"/> the tunnel apps' rule;
+    /// at <see cref="Rt.PrioDirect"/> the "this device" apps' rule (its direct /32 carve-outs carry no fwmark).
     /// Unparseable lines (kernel-version noise) simply match nothing.</summary>
     public static RuleVerdict ParseRules(string ipRuleOutput)
     {
         var fwmark = false;
         var tunnel = false;
         var appRule = false;
-        var subnet = false;
         var localRule = false;
-        var localSubnet = false;
         foreach (var raw in ipRuleOutput.Split('\n'))
         {
             var colon = raw.IndexOf(':'); // "99:\tfrom all fwmark 0x4944/0xffffffff lookup main" — everything before it is the priority
@@ -105,26 +101,18 @@ public static class LinuxProbe
             }
             else if (prio == Rt.PrioAppTunnel && toTable)
             {
-                if (FwmarkOf(rest) == Rt.AppLocalMark)
+                if (FwmarkOf(rest) != Rt.AppLocalMark)
                 {
-                    localSubnet = true; // a "this device" app's advertised LAN, kept in the tunnel
-                }
-                else
-                {
-                    appRule = true;
+                    appRule = true; // a stale pre-#180 advertised rule (fwmark 0x4946 in this slot, drains on the next app session) matches nothing here
                 }
             }
             else if (prio == Rt.PrioDirect && FwmarkOf(rest) == Rt.AppLocalMark && rest.Contains("lookup main", StringComparison.Ordinal))
             {
                 localRule = true;
             }
-            else if (prio == Rt.PrioTunnelSubnet && toTable)
-            {
-                subnet = true;
-            }
         }
 
-        return new RuleVerdict(fwmark, tunnel, appRule, subnet, localRule, localSubnet);
+        return new RuleVerdict(fwmark, tunnel, appRule, localRule);
     }
 
     /// <summary>The value of a rule line's <c>fwmark</c> selector (<c>fwmark 0x4946/0xffff</c> → 0x4946), or null without one.</summary>
@@ -147,8 +135,7 @@ public static class LinuxProbe
     /// full-tunnel-app-domain-rules): the fwmark escape at prio <see cref="Rt.PrioMarked"/> is mandatory on either base; the
     /// prio-100 rules (catch-all on the TUN base, per-domain /32s on the LOCAL base — the "this device" target, where they may
     /// legitimately be zero yet), the app rules (tunnel apps at <see cref="Rt.PrioAppTunnel"/>, "this device" apps at
-    /// <see cref="Rt.PrioDirect"/> and their advertised LANs at <see cref="Rt.PrioAppTunnel"/>, plan traffic-rules-app-groups) and the
-    /// advertised-subnet rules are reported, not required, since the probe cannot see the picked target or the app groups.
+    /// <see cref="Rt.PrioDirect"/>, plan traffic-rules-app-groups) are reported, not required, since the probe cannot see the picked target or the app groups.
     /// FM2 posture (table wired without the fwmark escape) fails.</summary>
     public static (bool Ok, string Detail) Assess(RuleVerdict r)
     {
@@ -185,11 +172,6 @@ public static class LinuxProbe
             parts.Add($"this-device app rule at prio {Rt.PrioDirect}");
         }
 
-        if (r.LocalAppSubnetAtPrio97)
-        {
-            parts.Add($"this-device advertised-LAN rules at prio {Rt.PrioAppTunnel}");
-        }
-
         return $"policy routing in place: {string.Join(", ", parts)}";
     }
 
@@ -202,7 +184,7 @@ public static class LinuxProbe
     /// the install-dialect fragments miss on EVERY host-IP entry, forever. This drops <c>-m &lt;match&gt;</c> pairs and
     /// strips <c>/32</c> from dotted-quad IPv4 after <c>-d</c>/<c>-s</c>; every other token and every other prefix length
     /// (<c>/8</c>, <c>/4</c>, a LAN's <c>/24</c>) survives verbatim. Comparison fragments run through the same function,
-    /// so a LanCidr spelled as an explicit <c>/32</c> still matches its saved form. Audit (issue #175): the guard's OUTPUT
+    /// so a CIDR spelled as an explicit <c>/32</c> still matches its saved form. Audit (issue #175): the guard's OUTPUT
     /// attach is a bare jump and the loopback ACCEPT of <c>GuardAllows</c> round-trips verbatim, so neither depended on
     /// this; <see cref="ParseRules"/>/<see cref="ParseAddresses"/> read iproute2 output, not iptables, and stay untouched.</summary>
     internal static string NormalizeSavedRule(string line)

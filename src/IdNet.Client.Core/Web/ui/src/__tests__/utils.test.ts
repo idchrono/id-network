@@ -54,7 +54,7 @@ const cd = (domain: string, domainGroup: string): CapturedDomain => ({
 describe("domainSectionIds / appSectionIds", () => {
   const gws = [{ nodeId: "gw-b" }, { nodeId: "gw-a" }]; // advertisement order is the section order — NOT sorted
 
-  it("advertised gateways first (in advertisement order), then this device", () => {
+  it("gateway peers first (in directory order), then this device", () => {
     expect(domainSectionIds(gws, [], [])).toEqual(["gw-b", "gw-a", "local"]);
     expect(appSectionIds(gws, [], [], true)).toEqual(["gw-b", "gw-a", "local", FOLLOW_TARGET]);
   });
@@ -67,7 +67,7 @@ describe("domainSectionIds / appSectionIds", () => {
 
   it("a stored member naming an offline gateway keeps its section — dimmed tail, sorted by id", () => {
     expect(domainSectionIds(gws, [rule("x", "gw-off"), rule("y", "gw-old")], [])).toEqual(["gw-b", "gw-a", "local", "gw-off", "gw-old"]);
-    expect(domainSectionIds(gws, [rule("x", "local")], ["gw-b"])).toEqual(["gw-b", "gw-a", "local"]); // an off-listed advertised gateway is no extra entry
+    expect(domainSectionIds(gws, [rule("x", "local")], ["gw-b"])).toEqual(["gw-b", "gw-a", "local"]); // an off-listed gateway is no extra entry
     expect(appSectionIds(gws, [asg("a", "zz"), asg("b", "ab")], ["cd"], true)).toEqual(["gw-b", "gw-a", "local", FOLLOW_TARGET, "ab", "cd", "zz"]);
   });
 

@@ -24,7 +24,7 @@ const SEED = {
     state: "connected",
     status: "connected",
     appVersion: "1.0",
-    peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true, lanSubnets: ["192.168.1.0/24"] }],
+    peers: [{ nodeId: "aa11", name: "peer-a", overlayIp: "10.0.0.2", dnsName: "peer-a.mesh", online: true }],
     platform: { name: "Linux", apps: true, localExit: true, appExitNodes: true }, // the App rules table renders only with an app list
   },
   "/api/apps": { apps: [{ label: "Firefox", package: "firefox.desktop" }] },

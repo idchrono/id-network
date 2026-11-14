@@ -10,12 +10,12 @@ using Xunit;
 namespace IdNet.Tests;
 
 /// <summary>Plan macos-app-groups, phase 2 core: <see cref="MeshNode.Options.LocalEgress"/>. With the sink wired, a full tunnel's non-DNS
-/// packet that is not for a mesh member, not in the overlay space and not inside a live advertised LAN subnet gets a "local" verdict from
+/// packet that is not for a mesh member and not in the overlay space gets a "local" verdict from
 /// the flow's app (the hook answers <see cref="Gateway.Local"/>), else from its first live matching rule, else from the effective default
 /// (runtime preference, else the policy default) — and is handed to the sink instead of a peer, counted as <c>reflected</c>. The app
 /// comes first: a local app beats a node rule, a node app beats a local rule. Fragments follow a local first fragment. Without the sink
 /// the very same packets follow today's order — a "local" answer falls through. End to end at the mesh level, the
-/// <see cref="AppFlowGatewayPickTests"/> harness: advertised gateways with TUN collectors, a full-tunnel client, a hook by source port.</summary>
+/// <see cref="AppFlowGatewayPickTests"/> harness: gateway nodes with TUN collectors, a full-tunnel client, a hook by source port.</summary>
 public sealed class MeshNodeLocalEgressTests
 {
 
@@ -26,7 +26,6 @@ public sealed class MeshNodeLocalEgressTests
     private static readonly IPAddress RuDst = IPAddress.Parse("93.184.216.34");      // example.ru → a node rule (gwRule)
     private static readonly IPAddress DirectDst = IPAddress.Parse("198.51.100.20");  // direct.test → a "local" rule
     private static readonly IPAddress Unmapped = IPAddress.Parse("203.0.113.9");     // no rule → the selection / the default
-    private static readonly IPAddress LanHost = IPAddress.Parse("192.168.50.7");     // inside gwRule's advertised LAN
     private static readonly IPAddress Resolver = IPAddress.Parse("9.9.9.9");         // in Options.DnsServers → a DNS packet
     private static readonly IPAddress StrayOverlay = IPAddress.Parse("100.64.99.99"); // overlay space, no such member
     private const string DeadId = "0000000000000000deadbeef00000000";                // a rule node that never registers
@@ -46,7 +45,6 @@ public sealed class MeshNodeLocalEgressTests
         new("local-rule-icmp", 1, 0, DirectDst, Via.Local, Via.Selection),                          // …and for a packet without ports
         new("plain-node-rule", 6, OtherPort, RuDst, Via.RuleAndLan, Via.RuleAndLan),                // node rules / the selection: as today
         new("plain-unmapped", 17, OtherPort, Unmapped, Via.Selection, Via.Selection),
-        new("local-app-to-lan", 6, LocalAppPort, LanHost, Via.RuleAndLan, Via.RuleAndLan),          // an advertised LAN is never reflected
         new("local-app-dns", 17, LocalAppPort, Resolver, Via.Selection, Via.Selection),             // DNS is never reflected
         new("local-app-to-mesh", 6, LocalAppPort, null, Via.Selection, Via.Selection),              // a mesh member is never reflected
         new("local-app-overlay", 6, LocalAppPort, StrayOverlay, Via.Selection, Via.Selection),      // nor is the overlay space
@@ -61,9 +59,9 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
-        await using var gwRule = await StartGatewayAsync(fx, ["192.168.50.0/24"], collectors[Via.RuleAndLan], cts.Token);
-        await using var gwApp = await StartGatewayAsync(fx, [], collectors[Via.App], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
+        await using var gwRule = await StartGatewayAsync(fx, collectors[Via.RuleAndLan], cts.Token);
+        await using var gwApp = await StartGatewayAsync(fx, collectors[Via.App], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("example.ru", [RuDst], 60);
@@ -86,8 +84,7 @@ public sealed class MeshNodeLocalEgressTests
             LocalEgress = withEgress ? collectors[Via.Local].Record : null,
         });
         await client.StartAsync(cts.Token);
-        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3
-            && (client.GetPeers().First(p => p.NodeIdHex == gwRule.NodeIdHex).LanSubnets ?? []).Contains("192.168.50.0/24"), 10_000);
+        await WaitUntilAsync(() => client.GetPeers().Count(p => p.Gateway) == 3, 10_000);
 
         foreach (var s in Scenarios)
         {
@@ -114,7 +111,7 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("dead.test", [RuDst], 60);
@@ -170,7 +167,7 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
         using var domains = new IpDomainMap();
         domains.Record("direct.test", [DirectDst], 60);
@@ -226,7 +223,7 @@ public sealed class MeshNodeLocalEgressTests
         await using var fx = MeshServerFixture.Create();
 
         var collectors = NewCollectors();
-        await using var gwSel = await StartGatewayAsync(fx, [], collectors[Via.Selection], cts.Token);
+        await using var gwSel = await StartGatewayAsync(fx, collectors[Via.Selection], cts.Token);
 
         var policy = new ExitRoutingPolicy(Gateway.Local, []);
         var (tunC, obsC) = LoopbackTun.CreatePair();
@@ -283,11 +280,11 @@ public sealed class MeshNodeLocalEgressTests
         }
     }
 
-    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, IReadOnlyList<string> lans, EgressCollector col, CancellationToken ct)
+    private static async Task<MeshNode> StartGatewayAsync(MeshServerFixture fx, EgressCollector col, CancellationToken ct)
     {
         var (tunGw, obsGw) = LoopbackTun.CreatePair();
         _ = obsGw.RunAsync((pkt, len, _) => { col.Record(pkt.AsSpan(0, len)); return ValueTask.CompletedTask; }, ct);
-        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true, LanSubnets = lans });
+        var node = fx.Node(tunGw, with: o => o with { AdvertiseGateway = true });
         await node.StartAsync(ct);
         return node;
     }
