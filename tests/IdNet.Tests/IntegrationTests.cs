@@ -177,7 +177,7 @@ public class IntegrationTests
         finally { await joiner.DisposeAsync(); } // idempotent; guarantees the socket is closed if an assert threw early
     }
 
-    /// <summary>A node that registers with AdvertiseGateway=true (e.g. the server's embedded exit node) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
+    /// <summary>A node that registers with AdvertiseGateway=true (e.g. an external `--exit-node` host) is advertised through the server so other members can see it as an exit (full-tunnel target).</summary>
     [Fact]
     public async Task Gateway_Advertisement_Propagates_Through_Server()
     {
@@ -852,10 +852,10 @@ public class IntegrationTests
         Assert.Equal("egress-via-exit", System.Text.Encoding.UTF8.GetString(arrived[20..]));
     }
 
-    // ---- the embedded exit node (plan server-embedded-exit-node step 2.3) -------------------------------------
+    // ---- the embedded server node (plan server-embedded-exit-node step 2.3; exit role stripped — #189) ----------
 
-    /// <summary>The data dir + stores + server fixture the embedded exit node runs against — production shape (a real
-    /// clients.json inside the dir, so the exit's identity + IP lease persist), everything on ephemeral loopback ports.
+    /// <summary>The data dir + stores + server fixture the embedded server node runs against — production shape (a real
+    /// clients.json inside the dir, so the node's identity + IP lease persist), everything on ephemeral loopback ports.
     /// The caller deletes the dir in its finally.</summary>
     private static (MeshServerFixture Fx, NetworkStore Networks, ClientStore Clients, string DataDir) StartExitFixture()
     {

@@ -9,6 +9,9 @@ sources:
   - id: spec-189
     resource: https://github.com/idchrono/id-network/issues/189
     title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
+  - id: issue-191
+    resource: https://github.com/idchrono/id-network/issues/191
+    title: 'Port forwards: allow loopback targets (expose the client web UI on 127.0.0.1:8788 to mesh peers)'
   - id: spec-186
     resource: https://github.com/idchrono/id-network/issues/186
     title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
@@ -39,7 +42,11 @@ the single hosted network is `default`. From any connected member you can theref
 run RDP to a peer's overlay IP, or talk arbitrary TCP/UDP — every frame rides the server relay underneath (see
 [node-agent.md](../core/node-agent.md)). No port forwarding, no firewall holes: the encrypted mesh session carries it.
 This reaches mesh members only — to reach a physical LAN device *behind* a connected member, use that member's
-[port forwards](../features/port-forwarding/port-forwarding.md), which relay a listen port to a LAN target.
+[port forwards](../features/port-forwarding/port-forwarding.md), which relay a listen port to a LAN target. The same
+mechanism reaches a service that listens only on the member itself: a forward targeting loopback (e.g.
+`8788 → 127.0.0.1:8788`) exposes the member's own web UI, and any connected peer can open
+`http://<name>.default.idnet:8788/?token=<web-token>`. The UI token is the only guard — access rules are
+outbound-only, so they can neither admit nor deny this.
 Receivers can trust the overlay source: the **inbound source-IP anti-spoofing** policy ensures every decrypted
 packet carries only the source its sender is entitled to ([security-and-limitations.md](../core/security-and-limitations.md)),
 so services keyed on the overlay IP (port forwards, the server's [SOCKS5 proxy](../server/socks-proxy.md))

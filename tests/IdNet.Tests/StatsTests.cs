@@ -405,4 +405,30 @@ public class StatsTests : IDisposable
     {
         Assert.Null(new Engine(NoClientPlatform.Instance).ControlRtt); // no session: nothing to measure, nothing to show
     }
+
+    [Fact]
+    public void Snapshot_Carries_The_Exit_Ping_From_Its_Source()
+    {
+        using var store = new StatsStore(PathIn(_dir, "s.json"), tickInterval: TimeSpan.Zero);
+        Assert.Null(store.Snapshot().ExitPing); // no source wired — nothing to show
+
+        Engine.ExitRttStatus? status = null;
+        store.SetExitPingSource(() => status);
+        Assert.Null(store.Snapshot().ExitPing); // an idle engine reports nothing: no session, no gateway, no probe answer
+
+        status = new(18, 16, 2, new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), "aabbccddeeff00112233445566778899");
+        var snap = store.Snapshot(); // the exit ping rides every snapshot (the SSE frame pushes them at 1 Hz)
+        Assert.NotNull(snap.ExitPing);
+        Assert.Equal(18, snap.ExitPing!.LastMs);
+        Assert.Equal(16, snap.ExitPing.AvgMs);
+        Assert.Equal(2, snap.ExitPing.JitterMs);
+        Assert.Equal(new DateTime(2026, 10, 16, 12, 0, 0, DateTimeKind.Utc), snap.ExitPing.AtUtc);
+        Assert.Equal("aabbccddeeff00112233445566778899", snap.ExitPing.NodeId); // the UI names the measured node from it
+    }
+
+    [Fact]
+    public void Engine_ExitRtt_Is_Null_While_Idle()
+    {
+        Assert.Null(new Engine(NoClientPlatform.Instance).ExitRtt); // no session: nothing to measure, nothing to show
+    }
 }

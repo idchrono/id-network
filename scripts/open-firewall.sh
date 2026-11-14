@@ -23,8 +23,9 @@ UDP_PORT=""
 WEB_PORT=8787                           # admin web UI port (reached by the trusted proxies)
 SSH_PORT=""                             # empty = server port of the current ssh connection, fallback 22
 TRUST_PROXY=""                          # space-separated --trust-proxy values (IP|CIDR; validated below)
+WEB_ALLOW=""                            # space-separated --web-allow values (IP|CIDR; validated below)
 SYSFS_NET="${IDNET_SYSFS_NET:-/sys/class/net}"   # env override is a test seam
-TUN_DEFAULT="idnetE0"                   # the embedded exit node's first TUN (pattern idnetE%d)
+TUN_DEFAULT="idnetE0"                   # the embedded server node's first TUN (pattern idnetE%d)
 DRY_RUN=false
 SUDO=""
 
@@ -40,6 +41,8 @@ Options:
   --web-port PORT       admin web UI port the trusted proxies reach (default 8787)
   --trust-proxy IP|CIDR allow this reverse proxy to the web port (repeatable), e.g. a dockerized
                         Nginx Proxy Manager subnet whose traffic is DNATed to the loopback admin
+  --web-allow IP|CIDR   allow this network to reach the admin web port directly (repeatable) — for a
+                        non-loopback --web-host bind; unlike --trust-proxy it grants no header trust
   --ssh-port PORT       SSH port to keep open (default: the server port of the current ssh
                         connection from \$SSH_CONNECTION, else 22)
   -n, --dry-run         print the commands; run nothing
@@ -70,6 +73,11 @@ while [ $# -gt 0 ]; do
                      ''|*[!0-9A-Fa-f.:/]*) die_usage "--trust-proxy: not an IP or CIDR: '$2'" ;;
                    esac
                    TRUST_PROXY="$TRUST_PROXY $2"; shift 2 ;;
+    --web-allow)   [ $# -ge 2 ] || die_usage "--web-allow needs an IP or CIDR value"
+                   case "$2" in
+                     ''|*[!0-9A-Fa-f.:/]*) die_usage "--web-allow: not an IP or CIDR: '$2'" ;;
+                   esac
+                   WEB_ALLOW="$WEB_ALLOW $2"; shift 2 ;;
     -n|--dry-run)  DRY_RUN=true; shift ;;
     -h|--help)     usage; exit 0 ;;
     *)             die_usage "unknown option: $1" ;;
@@ -115,6 +123,7 @@ if command -v ufw >/dev/null 2>&1; then
   as_root ufw allow "${UDP_PORT}/udp"
   for tun in $TUNS; do as_root ufw allow in on "$tun"; done
   for cidr in $TRUST_PROXY; do as_root ufw allow proto tcp from "$cidr" to any port "$WEB_PORT"; done
+  for cidr in $WEB_ALLOW; do as_root ufw allow proto tcp from "$cidr" to any port "$WEB_PORT"; done
   as_root ufw default deny incoming
   as_root ufw default allow outgoing
   as_root ufw --force enable            # LAST: everything above is already in place
@@ -126,7 +135,7 @@ if command -v firewall-cmd >/dev/null 2>&1; then
   echo "-- firewalld: permanent rules for ssh ${SSH_PORT}/tcp, ${TCP_PORT}/tcp, ${UDP_PORT}/udp, the mesh TUN(s)"
   as_root firewall-cmd --permanent --add-port="${SSH_PORT}/tcp" --add-port="${TCP_PORT}/tcp" --add-port="${UDP_PORT}/udp"
   for tun in $TUNS; do as_root firewall-cmd --permanent --zone=trusted --add-interface="$tun"; done
-  for cidr in $TRUST_PROXY; do
+  for cidr in $TRUST_PROXY $WEB_ALLOW; do
     case "$cidr" in *:*) family=ipv6 ;; *) family=ipv4 ;; esac
     as_root firewall-cmd --permanent \
       --add-rich-rule="rule family=\"$family\" source address=\"$cidr\" port port=\"$WEB_PORT\" protocol=\"tcp\" accept"
@@ -141,5 +150,6 @@ fi
   echo "  ${SSH_PORT}/tcp (ssh), ${TCP_PORT}/tcp, ${UDP_PORT}/udp"
   echo "  all incoming on the mesh TUN interface(s): ${TUNS# }"
   for cidr in $TRUST_PROXY; do echo "  ${WEB_PORT}/tcp from $cidr (trusted reverse proxy)"; done
+  for cidr in $WEB_ALLOW; do echo "  ${WEB_PORT}/tcp from $cidr (web allow)"; done
 } >&2
 exit 0

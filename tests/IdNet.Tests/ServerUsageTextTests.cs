@@ -29,6 +29,7 @@ public sealed class ServerUsageTextTests
 
         // ASCII substrings only (LogLevelConfigTests' precedent: the console code page may mangle the em dash).
         Assert.Contains("--web [PORT]", stdout); // the block under test shipped
+        Assert.Contains("--web-host HOST", stdout); // the admin bind opt-in is documented next to --web
         Assert.DoesNotContain("BEFORE any logging consumer exists", stdout); // the unreachable advice is gone…
         Assert.DoesNotContain("process environment", stdout); // …together with its "read it from startup" premise
         Assert.Contains("<data>/web-token", stdout); // …replaced by the persisted generated code an operator can actually read

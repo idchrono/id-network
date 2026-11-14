@@ -22,6 +22,7 @@ TCP_PORT=7443
 UDP_PORT=7443
 WEB_TOKEN=""
 TRUST_PROXY=()                          # repeatable --trust-proxy IP|CIDR (trusted reverse proxies); non-secret, forwarded to the installer as-is
+WEB_ALLOW=()                            # repeatable --web-allow IP|CIDR (firewall-only: reach the web port; forwarded to open-firewall.sh)
 REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
@@ -30,6 +31,7 @@ RESTORE_FILE=""
 UNIT="idnet-server"                 # systemd unit name on the target
 DATA_DIR="/var/lib/idnet"           # server state dir on the target (networks.json, clients.json)
 WEB_PORT=8787                       # installer default (web UI on by default, loopback-only)
+WEB_HOST=""                         # target admin UI bind address (--web-host; empty = the server default 127.0.0.1)
 DL_DIR="/var/lib/idnet-downloads"   # target-side dir holding published client artifacts + manifest.json (--dl-dir DIR); outside $DATA_DIR so backups stay small
 CLIENT_RIDS="${CLIENT_RIDS:-linux-x64 linux-arm64 osx-arm64 win-x64}"   # env override: narrow the staged RID set on a constrained host (missing runtime packs / no network); android rides on the x64 pass when its toolchain is present
 PUBLISH_CLIENTS_DIR=""              # local-only maintenance mode: publish the staged release into this LOCAL dir instead of over ssh (CI / offline verification; no server sync)
@@ -66,10 +68,16 @@ Options:
   --web-token CODE  admin code for the web UI. Without it the token already stored in /etc/idnet/web.env on
                     the target is kept; if there is none the server generates one on first start and logs it
                     MASKED only. Sent over ssh stdin — never in argv, process lists or logs.
+  --web-host HOST   target admin UI bind address (default 127.0.0.1; an IP literal, e.g. 192.168.1.10 or
+                    0.0.0.0). Forwarded to the installer's --web-host. Plain HTTP — front it with TLS and keep
+                    2FA on. A default-deny firewall (--firewall) still keeps the port closed unless you open it.
   --trust-proxy IP|CIDR
                     trusted reverse-proxy address whose X-Forwarded-* headers the web UI may trust, e.g. the
                     proxy's mesh/loopback/source IP or CIDR. Repeatable. Only meaningful with a reverse proxy
                     in front of the web UI — see knowledge-base/guides/web-admin-public-exposure.md.
+  --web-allow IP|CIDR
+                    with --firewall: also open the web port to this network (repeatable), for a non-loopback
+                    --web-host bind. Firewall-only — unlike --trust-proxy it grants no forwarded-header trust.
   --remote-dir DIR  remote staging dir for the binary/installer (default /opt/idnet)
   --dl              client downloads on the target (default: on), served by the web UI under /downloads/ —
                     no own port (a PORT after --dl is an old option: accepted and ignored with a note).
@@ -114,8 +122,12 @@ while [[ $# -gt 0 ]]; do
     --tcp)        TCP_PORT="$2"; shift 2 ;;
     --udp)        UDP_PORT="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
+    --web-host)   [[ -n "${2:-}" ]] || { echo "error: --web-host needs a HOST value" >&2; exit 2; }
+                  WEB_HOST="$2"; shift 2 ;;
     --trust-proxy) [[ -n "${2:-}" ]] || { echo "error: --trust-proxy needs an IP or CIDR value" >&2; exit 2; }
                    TRUST_PROXY+=("$2"); shift 2 ;;
+    --web-allow)  [[ -n "${2:-}" ]] || { echo "error: --web-allow needs an IP or CIDR value" >&2; exit 2; }
+                  WEB_ALLOW+=("$2"); shift 2 ;;
     --remote-dir) REMOTE_DIR="$2"; shift 2 ;;
     --dl)         if [[ "${2:-}" =~ ^[0-9]+$ ]]; then
                     echo "note: --dl $2: the port is ignored — downloads are served on the web UI port under /downloads/." >&2
@@ -145,6 +157,9 @@ fi
 if [[ -n "$RESTORE_FILE" ]]; then
   $REMOVE && { echo "error: --restore combines with neither --remove." >&2; exit 2; }
   [[ -s "$RESTORE_FILE" ]] || { echo "error: --restore '$RESTORE_FILE' is missing or empty." >&2; exit 2; }
+  # A restore reuses the installed unit and never re-runs the installer/firewall, so these would be silently ignored.
+  [[ -z "$WEB_HOST" ]] || { echo "error: --web-host applies to a deploy, not --restore — re-run without --restore, or edit the target's unit and restart." >&2; exit 2; }
+  [[ ${#WEB_ALLOW[@]} -eq 0 ]] || { echo "error: --web-allow applies with --firewall on a deploy, not --restore." >&2; exit 2; }
 fi
 
 # Client publishing on a remote deploy: ON by default — the same one command stages all desktop
@@ -530,6 +545,8 @@ deploy() {
                     --tcp "$TCP_PORT" --udp "$UDP_PORT")
   # Downloads: always forwarded (default-on, served on the web port); the unit gets IDNET_DL=1 + dir.
   remote_cmd+=(--dl --dl-dir "$DL_DIR")
+  # The admin bind address is plain config (--web-host), forwarded verbatim to the installer.
+  [[ -n "$WEB_HOST" ]] && remote_cmd+=(--web-host "$WEB_HOST")
   # Trusted reverse proxies (repeatable): plain network config, not secret — fine in argv/ssh command.
   if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote_cmd+=(--trust-proxy "$v"); done; fi
   # The --web-token value is injected on the target from stdin (the remote shell reads it into $t),
@@ -551,9 +568,11 @@ deploy() {
 # Wait for the deployed server: a TCP probe on the web port (bash /dev/tcp — no curl dependency),
 # journal tail on failure. The installer already started the unit; this is the end-to-end check.
 wait_healthy() {
-  if $DRY_RUN; then echo "+ (remote) wait for tcp :$WEB_PORT on the target (~60 s budget)"; return 0; fi
-  echo "-- waiting for idnet-server to be healthy (web tcp :${WEB_PORT}, up to ~60 s)…"
-  rsh "ok=false; for i in \$(seq 1 30); do bash -c 'exec 3<>/dev/tcp/127.0.0.1/${WEB_PORT}' 2>/dev/null && { ok=true; break; }; sleep 2; done; \$ok || { echo 'error: idnet-server did not come up (web port ${WEB_PORT} unreachable)' >&2; journalctl -u $UNIT --no-pager -n 30 >&2 || true; exit 1; }"
+  local probe_host="${WEB_HOST:-127.0.0.1}"   # a LAN bind has no loopback listener; a wildcard does, so probe loopback there
+  [[ "$probe_host" == "0.0.0.0" || "$probe_host" == "::" ]] && probe_host="127.0.0.1"
+  if $DRY_RUN; then echo "+ (remote) wait for tcp ${probe_host}:$WEB_PORT on the target (~60 s budget)"; return 0; fi
+  echo "-- waiting for idnet-server to be healthy (web tcp ${probe_host}:${WEB_PORT}, up to ~60 s)…"
+  rsh "ok=false; for i in \$(seq 1 30); do bash -c 'exec 3<>/dev/tcp/${probe_host}/${WEB_PORT}' 2>/dev/null && { ok=true; break; }; sleep 2; done; \$ok || { echo 'error: idnet-server did not come up (web port ${WEB_PORT} unreachable)' >&2; journalctl -u $UNIT --no-pager -n 30 >&2 || true; exit 1; }"
   rsh "$SUDO systemctl is-active $UNIT.service | sed 's/^/  status : /'"
 }
 
@@ -564,6 +583,7 @@ open_firewall() {
   local script="$REPO_ROOT/scripts/open-firewall.sh"
   local remote="$SUDO sh -s -- --tcp $TCP_PORT --udp $UDP_PORT --web-port $WEB_PORT"
   if [[ ${#TRUST_PROXY[@]} -gt 0 ]]; then local v; for v in "${TRUST_PROXY[@]}"; do remote+=" --trust-proxy $v"; done; fi
+  if [[ ${#WEB_ALLOW[@]} -gt 0 ]]; then local w; for w in "${WEB_ALLOW[@]}"; do remote+=" --web-allow $w"; done; fi
   remote+=" --ssh-port \"\${SSH_CONNECTION##* }\""   # escaped: expanded by the TARGET shell, not here
   echo "-- enabling the default-deny host firewall on the target (scripts/open-firewall.sh over ssh stdin)"
   if $DRY_RUN; then echo "+ ssh $TARGET '$remote' < $script"; return 0; fi
@@ -661,6 +681,20 @@ fi
 
 ADMIN_NOTE="the generated admin code is logged masked only — set/pin one via --web-token or manage /etc/idnet/web.env on the target"
 [[ -n "$WEB_TOKEN" ]] && ADMIN_NOTE="admin code is the pinned token (passed with --web-token) — it now lives in /etc/idnet/web.env on the target"
+WEB_BIND_NOTE="web UI is loopback-only, never opened to the internet"
+ADMIN_ACCESS="tunnel in with
+            ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET"
+if [[ -n "$WEB_HOST" ]]; then
+  if [[ "$WEB_HOST" == "0.0.0.0" || "$WEB_HOST" == "::" ]]; then
+    WEB_BIND_NOTE="web UI is bound to all interfaces (${WEB_HOST}) over plain HTTP — front it with TLS and keep 2FA on"
+    ADMIN_ACCESS="open http://<this-host>:${WEB_PORT}/ (all interfaces; plain HTTP) or tunnel in with
+            ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET"
+  else
+    WEB_BIND_NOTE="web UI is bound to ${WEB_HOST} over plain HTTP — front it with TLS and keep 2FA on"
+    ADMIN_ACCESS="open http://${WEB_HOST}:${WEB_PORT}/ (that address; plain HTTP) or tunnel in with
+            ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET"
+  fi
+fi
 if $PUBLISH_REMOTE; then
   CLIENTS_NOTE="desktop clients v$VERSION published to $DL_DIR on the target (one latest artifact retained per platform) — clients download from the web port's /downloads/ (http://<mesh-ip>:${WEB_PORT}/downloads/ over the mesh, or the public update source behind a reverse proxy); skip with --no-clients"
 else
@@ -674,9 +708,11 @@ cat <<EOF
   update : re-run this script — binary and unit are replaced in place (data + server key + token survive)
   remove : scripts/deploy-server.sh $TARGET --remove$([[ "$PURGE_DATA" == true ]] && echo ' --purge-data')
   exit   : not built in — this server is NOT an internet exit (its 'server' device only carries the web ui + proxies on the mesh); add an exit with 'idnet-client-linux --exit-node' on another host
-  clients: add them in the web UI on the target's loopback — tunnel in with
-            ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   ($ADMIN_NOTE)
-  ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); the web UI is loopback-only, never opened to the internet.
+  clients: add them in the web UI — ${ADMIN_ACCESS}   ($ADMIN_NOTE)
+  ports  : $(if [[ "$FIREWALL" == true ]]; then echo "host firewall is default-deny (--firewall): only ssh, ${TCP_PORT}/tcp + ${UDP_PORT}/udp, the mesh TUN$([[ ${#TRUST_PROXY[@]} -gt 0 ]] && echo " and the trusted proxies -> :${WEB_PORT}") are allowed in — open the idnet ports in your CLOUD provider's firewall too"; else echo "open ${TCP_PORT}/tcp + ${UDP_PORT}/udp in your firewall — and in your CLOUD provider's firewall too"; fi); ${WEB_BIND_NOTE}.
   clients: $CLIENTS_NOTE
 EOF
 echo "  key    : the server mints its static key into $DATA_DIR/server-key.json on first start (public key in the startup log); clients join with configs from the web UI."
+if $FIREWALL && [[ -n "$WEB_HOST" && "$WEB_HOST" != 127.* && "$WEB_HOST" != "::1" && ${#TRUST_PROXY[@]} -eq 0 && ${#WEB_ALLOW[@]} -eq 0 ]]; then
+  echo "  bind   : the default-deny firewall does NOT open ${WEB_PORT} for ${WEB_HOST} — re-run with --web-allow <lan-cidr> (or front it with --trust-proxy)"
+fi

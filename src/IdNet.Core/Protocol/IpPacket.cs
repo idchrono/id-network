@@ -301,6 +301,11 @@ public static class IcmpProbe
     public const ushort MagicId = 0xC0DE;
     public const ushort MagicSeq = 0xA1CE;
 
+    /// <summary>The second magic pair marking <b>exit-peer RTT probes</b> (plan #190): a distinct pair so a self-test probe
+    /// and an exit probe can never be confused — each matcher only ever answers to its own pair.</summary>
+    public const ushort PeerMagicId = 0xEC10;
+    public const ushort PeerMagicSeq = 0x9E37;
+
     /// <summary>A non-local source address for the probe — any overlay-space address that is not ours will do: only its
     /// routing (out via our tunnel route) matters, not who "sent" it.</summary>
     public static readonly IPAddress ProbeSource = new(new byte[] { 100, 64, 255, 254 });
@@ -311,12 +316,21 @@ public static class IcmpProbe
 
     /// <summary>An IPv4/ICMP echo request (type 8) addressed to <paramref name="localIp"/> carrying the magic id/seq.
     /// Injected into our own tunnel, it is answered by the local stack and the reply comes back out of the same interface.</summary>
-    public static byte[] BuildEchoRequest(IPAddress localIp) => Build(type: 8, src: ProbeSource, dst: localIp);
+    public static byte[] BuildEchoRequest(IPAddress localIp) => Build(type: 8, src: ProbeSource, dst: localIp, MagicId, MagicSeq);
 
     /// <summary>The kernel's answer to our probe (type 0), for tests that emulate the local stack on a loopback pair.</summary>
-    internal static byte[] BuildKernelReply(IPAddress localIp) => Build(type: 0, src: localIp, dst: ProbeSource);
+    internal static byte[] BuildKernelReply(IPAddress localIp) => Build(type: 0, src: localIp, dst: ProbeSource, MagicId, MagicSeq);
 
-    private static byte[] Build(int type, IPAddress src, IPAddress dst)
+    /// <summary>An exit-peer RTT probe (plan #190): an ICMP echo (type 8) from <b>our own overlay IP</b> to <paramref name="peerIp"/>,
+    /// carrying the peer magic. Unlike the self-test it is not injected into our own TUN but sent straight to the peer over the
+    /// data plane, so the remote host's kernel answers it and the reply rides back as ordinary peer traffic.</summary>
+    public static byte[] BuildPeerEchoRequest(IPAddress src, IPAddress dst) => Build(type: 8, src: src, dst: dst, PeerMagicId, PeerMagicSeq);
+
+    /// <summary>The remote kernel's answer to <see cref="BuildPeerEchoRequest"/> (type 0, peer magic, addresses swapped) —
+    /// for tests emulating the exit host's stack on a loopback pair.</summary>
+    public static byte[] BuildPeerKernelReply(IPAddress localIp, IPAddress probeSrc) => Build(type: 0, src: localIp, dst: probeSrc, PeerMagicId, PeerMagicSeq);
+
+    private static byte[] Build(int type, IPAddress src, IPAddress dst, ushort id, ushort seq)
     {
         var pkt = new byte[PacketSize];
         pkt[0] = 0x45; // version=4, IHL=5 — same header shape as UdpOverIpv4.Build
@@ -331,8 +345,8 @@ public static class IcmpProbe
         var icmp = pkt.AsSpan(UdpOverIpv4.IpHeaderLen);
         icmp[0] = (byte)type; // 8=request, 0=reply
         icmp[1] = 0x00;       // code
-        WriteU16(icmp.Slice(4), MagicId);
-        WriteU16(icmp.Slice(6), MagicSeq);
+        WriteU16(icmp.Slice(4), id);
+        WriteU16(icmp.Slice(6), seq);
 
         var cksum = Checksum(icmp); // one's-complement sum over the ICMP portion, checksum field zeroed
         pkt[UdpOverIpv4.IpHeaderLen + 2] = (byte)(cksum >> 8);
@@ -361,6 +375,18 @@ public static class IcmpProbe
 
     /// <summary>True when this packet is one of our injected echo requests (for tests emulating the local stack).</summary>
     public static bool IsEchoRequest(ReadOnlySpan<byte> pkt) => TryIcmp(pkt, out var t, out _, out var id, out var seq) && t == 8 && id == MagicId && seq == MagicSeq;
+
+    /// <summary>True when this packet is the kernel's echo reply to an exit-peer probe (type 0 + peer magic) — such packets
+    /// are RTT samples, never user traffic: the node swallows them before the TUN write (plan #190).</summary>
+    public static bool IsPeerEchoReply(ReadOnlySpan<byte> pkt) => TryIcmp(pkt, out var t, out _, out var id, out var seq) && t == 0 && id == PeerMagicId && seq == PeerMagicSeq;
+
+    /// <summary>True when this packet is the kernel's echo reply to an exit-peer probe <b>from <paramref name="fromAddr"/></b>
+    /// (the peer we probed) — the guard the node applies so a foreign peer cannot fake a sample.</summary>
+    public static bool IsPeerEchoReplyFrom(ReadOnlySpan<byte> pkt, IPAddress fromAddr) =>
+        IsPeerEchoReply(pkt) && new IPAddress(pkt.Slice(12, 4)).Equals(fromAddr);
+
+    /// <summary>True when this packet is one of our exit-peer probes (for tests emulating the exit host's stack).</summary>
+    public static bool IsPeerEchoRequest(ReadOnlySpan<byte> pkt) => TryIcmp(pkt, out var t, out _, out var id, out var seq) && t == 8 && id == PeerMagicId && seq == PeerMagicSeq;
 
     private static bool TryIcmp(ReadOnlySpan<byte> pkt, out byte icmpType, out int code, out ushort id, out ushort seq)
     {

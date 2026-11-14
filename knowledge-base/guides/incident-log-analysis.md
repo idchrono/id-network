@@ -4,7 +4,7 @@ title: Incident log analysis (client ↔ server)
 description: 'Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.'
 tags: [logging, operations, diagnostics, guide]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-13T18:40:00+05:00 }
+generated: { by: agent/deepseek-flash, at: 2026-11-14T21:20:12+05:00 }
 sources:
   - id: issue-171-report
     resource: https://github.com/idchrono/id-network/issues/171
@@ -25,6 +25,9 @@ sources:
   - id: store
     resource: src/IdNet.Storage/SqliteLogStore.cs
     title: SQLite log store — logs(id, ts_utc ms, day yyyyMMdd, level, message); 7-day prune at open + day rollover; Prune powers POST /api/logs/clean
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
 ---
 
 # Incident log analysis (client ↔ server)
@@ -94,5 +97,5 @@ sqlite3 -readonly ~/.config/idnet/idnet.db \
 ## Caveats worth knowing
 
 - A `[warn] log writer: dropped N line(s)…` row means the async writer overflowed or hit store failure — treat it as "the gap is real, check disk", not an application event. (The old `daily size cap … reached` marker is gone together with the day files.)
-- The server's stored lines include its startup banner: the `server key :` line carries only the server's **public** key (not secret; plan #17 replaced the old network-secret banner line), and the admin-code line is masked since plan admin-public-exposure-hardening task 01 (only the first 4 chars + `…` ever reach storage; builds before that fix wrote the full code into their day files, so pre-fix day files are secret material) (accepted trade-off: loopback-only admin host; post-mortems see exactly what was printed live). `<data>`/`<config>` are already operator-owned; remember a backup archive deliberately carries **no** `idnet.db*`, so restoring starts logs/metrics empty.
+- The server's stored lines include its startup banner: the `server key :` line carries only the server's **public** key (not secret; plan #17 replaced the old network-secret banner line), and the admin-code line is masked since plan admin-public-exposure-hardening task 01 (only the first 4 chars + `…` ever reach storage; builds before that fix wrote the full code into their day files, so pre-fix day files are secret material) (accepted trade-off: the admin host is loopback by default; post-mortems see exactly what was printed live). `<data>`/`<config>` are already operator-owned; remember a backup archive deliberately carries **no** `idnet.db*`, so restoring starts logs/metrics empty.
 - The client stderr / server stdout mirrors carry info+ only. Android writes nothing to disk: its in-app log panel marks each line `D`/`I`/`W`/`E`, and logcat carries the same lines with priorities `d/i/w/e` under tag `idnet` (`adb logcat -s idnet`; `adb logcat idnet:I *:S` hides debug). Its `/api/logs*` routes answer from the ring alone.

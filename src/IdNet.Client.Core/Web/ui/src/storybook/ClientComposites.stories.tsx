@@ -47,6 +47,9 @@ const OFFER: UpdateResponse = { state: "update-available", version: "2026.10.26-
 // The UpdatePanel states (plan #183): every variant renders the same composite with a different /api/update fixture.
 const UP_TO_DATE: UpdateResponse = { state: "up-to-date", version: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", autoUpdate: false };
 const ERRORED: UpdateResponse = { state: "error", version: "2026.10.26-9f8e7d", latestVersion: "2026.10.26-9f8e7d", error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false };
+// Issue #183: the auto-update switch variants — off (the default, pressable), on, and a deploy pin (read-only, effective value shows).
+const AUTO_UPDATE_ON: UpdateResponse = { ...OFFER, autoUpdate: true };
+const AUTO_UPDATE_PINNED: UpdateResponse = { ...OFFER, autoUpdate: true, autoUpdatePinned: true };
 /** The `update` fixture value meaning "the GET never answers" — the panel sits in its quiet waiting row (plan #183). */
 const PENDING = "pending" as const;
 const REPORT = {
@@ -140,6 +143,10 @@ export const UpdatePanelOffer: Story = { name: "UpdatePanel — offer", render: 
 export const UpdatePanelUpToDate: Story = { name: "UpdatePanel — up to date", render: () => <Providers page="connection" update={UP_TO_DATE}><UpdatePanel /></Providers> };
 export const UpdatePanelError: Story = { name: "UpdatePanel — error", render: () => <Providers page="connection" update={ERRORED}><UpdatePanel /></Providers> };
 export const UpdatePanelChecking: Story = { name: "UpdatePanel — checking (no snapshot yet)", render: () => <Providers page="connection" update={PENDING}><UpdatePanel /></Providers> };
+// Issue #183: the auto-update switch states — default OFF, ON, and the deploy-pinned row (disabled, effective value, pin hint).
+export const UpdatePanelAutoUpdateOff: Story = { name: "UpdatePanel — auto-update off", render: () => <Providers page="connection" update={OFFER}><UpdatePanel /></Providers> };
+export const UpdatePanelAutoUpdateOn: Story = { name: "UpdatePanel — auto-update on", render: () => <Providers page="connection" update={AUTO_UPDATE_ON}><UpdatePanel /></Providers> };
+export const UpdatePanelAutoUpdatePinned: Story = { name: "UpdatePanel — auto-update pinned (deploy override)", render: () => <Providers page="connection" update={AUTO_UPDATE_PINNED}><UpdatePanel /></Providers> };
 export const PolicyStrip: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const RuleGroupList: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };
 export const InternetFilter: Story = { render: () => <Providers page="routing"><RoutingPage hidden={false} /></Providers> };

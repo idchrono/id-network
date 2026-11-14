@@ -44,7 +44,8 @@ public sealed record StatsSnapshot(
     IReadOnlyList<StatsDrop> Drops,
     IReadOnlyList<StatsSessionRecord> Sessions,
     Engine.DnsObservationStatus? Dns = null, // live DNS-observation status (plan exit-node-domain-rules) — verification indicators at 1 Hz
-    Engine.ControlRttStatus? Ping = null); // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
+    Engine.ControlRttStatus? Ping = null, // the control-link RTT from the heartbeat pongs (plan client-web-ui-server-ping) — null while idle or before the first pong
+    Engine.ExitRttStatus? ExitPing = null); // the exit-node RTT from the active ICMP probes (plan #190) — null while idle, on a "local" target, with no gateway, or before the first probe answer
 
 /// <summary>The desktop client's traffic/drop statistics: samples the active session's counters once per second,
 /// keeps a 6-second sliding window for the current speed, accumulates the lifetime totals, records control-link
@@ -77,6 +78,7 @@ public sealed class StatsStore : IDisposable
     private Func<TrafficStats?>? _counters; // the active session's node (null when idle) — set via SetCounterSource
     private Func<Engine.DnsObservationStatus?>? _dns; // the live DNS-observation status (null when idle) — set via SetDnsSource
     private Func<Engine.ControlRttStatus?>? _ping; // the control-link heartbeat RTT (null when idle) — set via SetPingSource
+    private Func<Engine.ExitRttStatus?>? _exitPing; // the exit-node RTT (plan #190; null when idle/nothing measurable) — set via SetExitPingSource
 
     // The speed window: a ring of (txBytes, rxBytes, clockMs) — one sample per tick.
     private readonly long[] _winTx = new long[WindowSamples];
@@ -154,6 +156,15 @@ public sealed class StatsStore : IDisposable
         lock (_gate)
         {
             _ping = ping;
+        }
+    }
+
+    /// <summary>The exit-node RTT (plan #190) — null while idle, on a "local" target or before the first probe answer. Called on the sampler thread.</summary>
+    public void SetExitPingSource(Func<Engine.ExitRttStatus?>? exitPing)
+    {
+        lock (_gate)
+        {
+            _exitPing = exitPing;
         }
     }
 
@@ -335,7 +346,8 @@ public sealed class StatsStore : IDisposable
             }
             var dns = _dns?.Invoke(); // the active session's DNS-observation status (null when idle) — verification indicators at 1 Hz
             var ping = _ping?.Invoke(); // the control-link heartbeat RTT (plan client-web-ui-server-ping; null while idle/before the first pong)
-            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, ping);
+            var exitPing = _exitPing?.Invoke(); // the exit-node RTT (plan #190; null while idle/nothing measurable)
+            return new StatsSnapshot(txBps, rxBps, live, CumulativeLocked(), _drops.ToList(), _sessions.ToList(), dns, ping, exitPing);
         }
     }
 

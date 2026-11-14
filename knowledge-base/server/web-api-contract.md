@@ -99,6 +99,9 @@ sources:
   - id: backup-service
     resource: src/IdNet.Server/Backup/BackupService.cs
     title: data-dir tar.gz minus root-level security.json (task 02); ClientsEndpoints/BackupsEndpoints/ProxyEndpoints body → defined 400s (task 03)
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
 ---
 
 # Web management API — contract (T0)
@@ -114,9 +117,12 @@ DTOs — endpoints serialize them directly, no extra wrapper types.
 
 ## Auth & transport
 
-- Plain HTTP (no TLS), bound to **127.0.0.1** — and, once the embedded server node is registered, also to the
-  **node's overlay IP** (reachable by mesh members over the overlay). It is never bound to a public interface
-  (the bind address is not configurable); the token still guards it.
+
+- Plain HTTP (no TLS), bound to **127.0.0.1** by default — `--web-host HOST` / `IDNET_WEB_HOST` moves the primary
+  bind to an explicit IP or `0.0.0.0` (an operator opt-in; one startup Warn, since the traffic stays plain HTTP) —
+  and, once the embedded server node is registered, also to the **node's overlay IP** (reachable by mesh members
+  over the overlay; a wildcard primary bind covers that endpoint instead of opening a second listener). The token — and
+  2FA, when enabled — still guards every `/api/*` route.
 - **Behind a reverse proxy** (`--web-trust-proxy <IP|CIDR>`, repeatable; env `IDNET_WEB_TRUST_PROXY` comma-separated,
   flags win; plan admin-public-exposure-hardening task 04): `X-Forwarded-For` / `X-Forwarded-Proto` are honored ONLY
   from TCP peers on that list — ASP.NET's implicit known-proxy defaults are cleared, so entries outside it have their

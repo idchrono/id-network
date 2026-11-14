@@ -171,6 +171,9 @@ sources:
   - id: plan-125-layout-grid
     resource: https://github.com/idchrono/id-network/issues/125
     title: 'Web UIs: layout-grid alignment of the admin SPA — mesh URL + proxy-once rows as .rows-grid, #clients-page as a centered GridToolbar, tables on the shared td.row-actions track, every modal footer via kit ModalFooter (primary last, error first), raw-px rhythm sweep with an empty allow-list + rule pins'
+  - id: issue-192-server-web-host
+    resource: https://github.com/idchrono/id-network/issues/192
+    title: 'Server web UI: opt-in bind address (`--web-host` / `IDNET_WEB_HOST`) with deploy and firewall support'
 ---
 
 # Coordination server (`CoordinationServer`)
@@ -207,7 +210,8 @@ beyond that single field: no per-client routing happens here (the server never s
 - **TCP** (control + [data-links](#tcp-data-links)): `AcceptLoopAsync` accepts a connection per node and hands it to a fire-and-forget `HandleControlAsync`; a connection whose first frame is a `data-link` hello becomes that node's data-link instead of a control session (same port, no extra listener).
 - **UDP** (data/relay + whoami): one `UdpLoopAsync`.
 Both default to port `7443` in `idnet-server`; open both protocols in the firewall.
-- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the loopback host `127.0.0.1:<web>` (and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **`--dl`** / `IDNET_DL=1`, off unless enabled for manual runs, and it **needs the web host** — `--dl` without `--web` exits 2 with `error: --dl needs --web …`; env-only `IDNET_DL=1` with the web ui off logs one warning and starts with downloads off (an installed unit must not restart-loop). A port value from older units — `--dl PORT` or `IDNET_DL_PORT` — is accepted and ignored with one warning (`--dl PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more. They serve client artifacts published from the admin UI through the `/api/downloads` write routes. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
+- **Web admin** (optional, `--web [PORT]`): Kestrel on `--web-host` / `IDNET_WEB_HOST` (default `127.0.0.1`; IP literals only — a missing or unparsable value exits 2; the address must exist at startup, so `0.0.0.0` is the choice for DHCP/VPN hosts) serving the SPA, REST + SSE and the token/2FA gate; the exit node's overlay IP is the second listener, and a wildcard primary bind covers it (no second socket — `WebServer.MainCovers`). Leaving loopback logs one startup Warn: the UI is plain HTTP, so put TLS in front (`--web-trust-proxy`).
+- **Public downloads** (optional, no port of its own since [#40](https://github.com/idchrono/id-network/issues/40)): `/downloads/` (index), `/downloads/manifest.json` and `/downloads/{version}/{file}` are routes of the **web host** (`PublicDownloadsEndpoints`, mapped by `WebServer.MapRoutes`), so they answer on the primary host (`127.0.0.1:<web>` by default, or the `--web-host` address — and through a reverse proxy in front of it) and on the mesh listener `http://<overlayIp>:<web>/downloads/`. They are the server's ONE unauthenticated HTTP surface: no token, and the 2FA session gate covers only `/api/*`. Switch: **`--dl`** / `IDNET_DL=1`, off unless enabled for manual runs, and it **needs the web host** — `--dl` without `--web` exits 2 with `error: --dl needs --web …`; env-only `IDNET_DL=1` with the web ui off logs one warning and starts with downloads off (an installed unit must not restart-loop). A port value from older units — `--dl PORT` or `IDNET_DL_PORT` — is accepted and ignored with one warning (`--dl PORT is ignored: /downloads is served on the web port`); nothing binds a separate port any more. They serve client artifacts published from the admin UI through the `/api/downloads` write routes. The same catalog also feeds each `Registered.Update` self-update announcement (re-read from the mutable `DownloadsState` holder — a publish switches what clients hear without a restart), and every live member is pushed an `update-notify` control frame when it moves: on `DownloadsState.Changed` (publish / delete-latest fallback) and on `PublicDownloadsSource.Changed` (the [public update source](#public-update-source) saved or cleared, or the mesh listener bound / rebound / stopped) via `PushUpdate` in `Program.cs`, so connected clients learn new offers without waiting for their next re-registration; the public address no longer feeds the announcement. The Downloads card in the admin UI reads the catalog and IS the publish/rollback surface. Startup line: `downloads : http://127.0.0.1:<web>/downloads/   dir: …`. Details: [downloads endpoint](../features/client-updates/downloads-endpoint.md).
 
 ### Public update source
 
@@ -353,8 +357,8 @@ artifact row matching the visitor's platform with a "your device" chip (client-s
 it cannot pin down shows **no** chip — no mark beats a wrong mark) plus an install-note line under the
 tables (`#downloads-install-note`), and the live join page offers **`/downloads/` as the not-installed fallback** —
 "Don't have the idnet app on this device yet? Download it". Host-side, the startup banner gained the tunnel line
-`(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line
-(`<host>` is a literal the operator replaces — the loopback-only bind makes the tunnel the only way in), and
+`(remote access: ssh -L <port>:127.0.0.1:<port> <host>  then open http://127.0.0.1:<port>)` under the `web ui` line while the bind is loopback
+(`<host>` is a literal the operator replaces); with a non-loopback `--web-host` the banner prints the exposure Warn instead, and
 `Web/static/favicon.ico` ends the per-page-load silent 404.
 
 **Texts, columns and hierarchy (plan [#84](https://github.com/idchrono/id-network/issues/84)).** The last Server-UX pass
@@ -568,7 +572,8 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
   our own server, which relays them like every other member's; no UDP presence on loopback. No new ports: tunneled DNS
   is just ordinary traffic (client-side [DNS modes](../features/system-dns/client-dns-modes.md)). TUN name pattern `idnetE%d` (distinct from a same-host client's `idnet%d`).
 - **Mesh listener.** Once registered, a second Kestrel host binds the SAME admin surface to the node's overlay
-  IP (`WebServer.StartMeshListener`; the loopback host keeps its own bind) — any peer can open the admin UI at
+  IP (`WebServer.StartMeshListener`; the primary host keeps its own bind, and a wildcard primary bind covers this
+  endpoint instead of opening a second socket) — any peer can open the admin UI at
   **`http://<server-ip>:8787`** ([mesh-access](../guides/mesh-access.md)) — and, with downloads on, the public
   `/downloads/*` routes whose root `http://<server-ip>:8787/downloads/` is the default announced update source
   ([public update source](#public-update-source)); every bind / rebind / stop raises `WebServer.MeshListenerChanged`,
@@ -588,7 +593,7 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
 - **IP reassignment.** The node watches `MeshNode.OverlayIp` (the client Engine's discipline): a (re)registration
   that assigns a new address re-applies the host shape and re-registers, so the directory stays truthful, and
   raises `OverlayIpChanged` so the web mesh listener rebinds to the new address too
-  (best-effort — a failed rebind logs and the loopback UI is unaffected). Restart re-registration gets the previous
+  (best-effort — a failed rebind logs and the primary admin UI is unaffected). Restart re-registration gets the previous
   overlay IP back (lease persistence seeds the allocator).
 - **Status.** Read-only via [`GET /api/server/mesh`](web-api-contract.md#get-apiservermesh--the-embedded-nodes-status-admin)
   — the merged single-node view (`state`: up/starting/disabled, `overlayIp` while up, `port` while the mesh listener
@@ -598,7 +603,7 @@ mesh and drops its non-mesh traffic per its leak guard; the mesh's internet exit
 - **Revocation consequence.** Revoking the `server` device record evicts the live session and the mesh loses mesh
   admin from inside the network — the UI's mesh listener has no overlay IP to
   bind — until the record is re-added (recovery re-uses the persisted keypair — same node id and IP). The server's
-  own loopback admin keeps working throughout.
+  own admin UI keeps working throughout.
 - **Trust.** As a plain member the server opens nothing: relayed traffic between members stays end-to-end and the
   embedded node holds only its own session keys. Exit trust now lives solely where the exit role runs — external
   `--exit-node` hosts. [security-and-limitations.md](../core/security-and-limitations.md).

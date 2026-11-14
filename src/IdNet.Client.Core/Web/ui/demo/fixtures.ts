@@ -120,13 +120,18 @@ const demoExitNat = (): { ok: boolean; reason?: string } | undefined => {
 // The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo`, default `available` — the
 // committed #146 captures stay comparable; plan #183): the three shapes UpdateService projects — live offer, up-to-date, and an
 // Error row that keeps the offer's version/url (they survive an Error so the card still names what was being applied).
+// Issue #183 adds the auto-update switch state: `IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned` (default `off`), `pinned` raising
+// autoUpdatePinned so the disabled read-only state is reviewable too.
 const demoUpdate = (): UpdateResponse => {
-  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_UPDATES : undefined;
+  const env = typeof process !== "undefined" && process.env ? process.env : undefined;
+  const k = env?.IDNET_UI_DEMO_UPDATES;
+  const auto = env?.IDNET_UI_DEMO_AUTOUPDATE;
+  const autoFields = { autoUpdate: auto === "on" || auto === "pinned", ...(auto === "pinned" ? { autoUpdatePinned: true } : {}) };
   const url = "https://mesh-control.example-company-infrastructure.net/downloads/2026.10.26-9f8e7d/idnet-client-windows-x64.zip";
-  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", autoUpdate: false };
+  if (k === "up-to-date") return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.20-1a2b3c", state: "up-to-date", ...autoFields };
   if (k === "error")
-    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "error", version: "2026.10.26-9f8e7d", url, error: "download failed: sha256 mismatch — the artifact was not applied", autoUpdate: false };
-  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "update-available", version: "2026.10.26-9f8e7d", url, autoUpdate: false };
+    return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "error", version: "2026.10.26-9f8e7d", url, error: "download failed: sha256 mismatch — the artifact was not applied", ...autoFields };
+  return { currentVersion: "2026.10.20-1a2b3c", latestVersion: "2026.10.26-9f8e7d", state: "update-available", version: "2026.10.26-9f8e7d", url, ...autoFields };
 };
 
 // The app inventory per kind of host: Linux application-menu entries (.desktop ids), Android launchable packages or macOS .app bundles
@@ -426,5 +431,7 @@ export function statsFrame(s: DemoState, t = Math.floor((Date.now() - T0) / 1000
       filterInertReason: filterInert ? FILTER_INERT_REASON : undefined,
     },
     ping: live ? { lastMs: 38 + (t % 9), avgMs: 41, jitterMs: 3.2, atUtc: new Date().toISOString() } : null,
+    // The exit-node RTT (plan exit-node-ping #190): an exit-role PROCESS has no exit to measure — no frame, no tile.
+    exitPing: live && s.st.exitNode !== true ? { lastMs: 12 + ((t * 7) % 9), avgMs: 15, jitterMs: 1.8, atUtc: new Date().toISOString(), nodeId: s.st.activeGateway ?? null } : null,
   };
 }

@@ -30,7 +30,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: client web UI (`features/client-web-ui/`)
 
-* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
+* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel with the desktop auto-update switch (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
 
 ## Feature: server web UI (`features/server-web-ui/`)
 
@@ -68,7 +68,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: port forwarding (`features/port-forwarding/`)
 
-* [Port forwards (Firewall page — mesh → LAN relay)](features/port-forwarding/port-forwarding.md) *(draft)* — A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, so mesh peers reach LAN devices through a connected member without OS NAT.
+* [Port forwards (Firewall page — mesh → LAN / loopback relay)](features/port-forwarding/port-forwarding.md) *(draft)* — A third Firewall-page rule type on the desktop client — one listen port relayed by a userspace component to one targetIp:port on the host's local network, or to a local-only loopback service such as the client web UI; mesh peers reach LAN devices and local-only services through a connected member without OS NAT.
 
 ## Guides — deployment & usage (`guides/`)
 
@@ -76,5 +76,5 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 * [Accessing mesh peers (SSH/RDP) and per-peer access rules](guides/mesh-access.md) — How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 * [Android test device — emulator or real phone](guides/android-test-device.md) — Set up an Android emulator (AVD) or connect a real phone over USB / wireless adb, build and install the idnet APK, join it to a test mesh without a camera, and verify/diagnose the tunnel from the command line.
 * [Incident log analysis (client ↔ server)](guides/incident-log-analysis.md) — Operator post-mortem workflow: find a warn/error in the client Logs console, note its UTC time window, search the same window on the server admin Logs page; the shared search console and where logs are stored.
-* [Exposing the web admin publicly (Nginx Proxy Manager)](guides/web-admin-public-exposure.md) — Put the loopback-only server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, the generated admin token file `<data>/web-token` (0600) and its backup/rotation consequences, hardening and a go-live checklist.
+* [Exposing the web admin publicly (Nginx Proxy Manager)](guides/web-admin-public-exposure.md) — Put the loopback-by-default server web admin behind TLS with Nginx Proxy Manager (host-network or Docker bridge + hostloop DNAT), SSE settings, trusted-proxy headers, the generated admin token file `<data>/web-token` (0600) and its backup/rotation consequences, hardening and a go-live checklist.
 * [Change risk assessment](guides/change-risk.md) — Classify a change before editing or committing it: risk area from the component map, blast radius by ripgrep, test protection, git churn; the pre-edit / pre-commit rituals replacing the removed GitNexus graph analysis.

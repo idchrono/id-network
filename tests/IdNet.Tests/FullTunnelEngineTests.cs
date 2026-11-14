@@ -119,6 +119,7 @@ public sealed class FullTunnelEngineTests
             Assert.Equal(1, platform.Count("setup-local-exit-base")); // unmatched traffic goes direct…
             Assert.Equal(0, platform.Count("setup-full-tunnel"));
             Assert.Equal(Gateway.Local, engine.ActiveGatewayNodeId);    // …the router runs LOCAL-default…
+            Assert.Null(engine.ExitRtt); // …and with "this device" as the exit there is no peer to echo — the exit-ping source stays null (plan exit-node-ping #190)
             Assert.Equal(0, platform.Count("install-global"));          // …and its first apply did not flip back to TUN-default
             Assert.True(engine.DnsStatus!.ObservationActive);
 

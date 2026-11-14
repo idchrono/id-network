@@ -143,6 +143,44 @@ describe("render isolation", () => {
     expect(view.container.querySelector("#hero-ping")?.textContent).toBe("—");
   });
 
+  it("the exit-ping tile follows its slice: last alone, aggregates, honest absence — and no hero re-render", async () => {
+    const { view, es } = await renderAuthed();
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways: [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }] }));
+    await settle();
+    const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session }));
+    expect(view.container.querySelector("#hero-exit-ping")).toBeNull(); // no exitPing frame → the tile is absent, not a dash (settled in #190)
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, exitPing: { lastMs: 18, atUtc: new Date().toISOString(), nodeId: "gw1" } }));
+    expect(view.container.querySelector("#hero-exit-ping")?.textContent).toBe("18 ms"); // one sample: last alone…
+    expect(view.container.querySelector("#hero-exit-ping")?.closest(".metric")?.textContent).toContain("awaiting more samples");
+    expect(view.container.querySelector("#hero-exit-ping")?.closest(".metric")?.getAttribute("title")).toContain("frankfurt"); // the tooltip names the measured node
+    reset();
+    act(() => es.emit("stats", { rxBps: 1, txBps: 1, session, exitPing: { lastMs: 18, avgMs: 16, jitterMs: 2, atUtc: new Date().toISOString(), nodeId: "gw1" } }));
+    expect(view.container.querySelector("#hero-exit-ping")?.closest(".metric")?.textContent).toContain("avg 16 ms · ±2 ms"); // …aggregates once they exist
+    expect(count("hero")).toBe(0);
+    act(() => es.emit("stats", { rxBps: 1, txBps: 1, session })); // the probe goes silent → the tile disappears
+    expect(view.container.querySelector("#hero-exit-ping")).toBeNull();
+  });
+
+  it("the exit-ping tile is hidden for the exit role and a local target even when a frame carries a value", async () => {
+    const { view, es } = await renderAuthed();
+    const gateways = [{ nodeId: "gw1", name: "frankfurt", overlayIp: "10.0.0.11" }];
+    const session = { uptimeSec: 1, rxBytes: 0, txBytes: 0, rxPackets: 0, txPackets: 0 };
+    const exitPing = { lastMs: 18, avgMs: 16, jitterMs: 2, nodeId: "gw1" };
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways }));
+    await settle();
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, exitPing }));
+    expect(view.container.querySelector("#hero-exit-ping")?.textContent).toBe("18 ms"); // sanity: with a gateway target it shows
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways, exitNode: true })); // this process IS the exit node
+    await settle();
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, exitPing }));
+    expect(view.container.querySelector("#hero-exit-ping")).toBeNull();
+    act(() => es.emit("state", { state: "connected", status: "connected", peers: [], appVersion: "1.0", gateways, activeGateway: "local" })); // "this device" has nothing to echo
+    await settle();
+    act(() => es.emit("stats", { rxBps: 0, txBps: 0, session, exitPing }));
+    expect(view.container.querySelector("#hero-exit-ping")).toBeNull();
+  });
+
   it("a stats frame that changes the Connection card's DNS line does not re-render the exit-node picker inside it", async () => {
     const { view, es } = await renderAuthed();
     expect(view.container.querySelector("#settings-card #gateway-select")).not.toBeNull(); // sanity: the picker is mounted in settings
