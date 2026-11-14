@@ -625,12 +625,15 @@ The consumer role has a one-SSH deploy script, [`scripts/deploy-client-node.sh`]
 (build here → rsync → `install-service-linux.sh` on the target, no .NET needed there): it
 installs a **consumer full-tunnel node** — all of its traffic routes through the mesh's exit-nodes, with runtime
 exit-node selection available in its web UI (`GET /api/gateways`, `POST /api/gateway/select`). It takes `<user@host>`
-and supports `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]`.
-`--config FILE` (the server-web-UI device config) is optional: when supplied it travels over ssh stdin and lands at
+and supports `--firewall`, `--web-port/--web-token`, `-n/--dry-run`, `--remove [--purge-data]` and — since plan
+[#181](https://github.com/idchrono/id-network/issues/181) — `--exit-node`: with the flag the script deploys an **exit-role
+host** (the remote unit runs `idnet-client-linux --exit-node` — the process-wide role: advertised to every member, NAT
+install at connect, honest Web UI), and its epilogue names the role ("exit node") plus the matching doctor hint; without
+it the installed node is exactly the consumer full-tunnel member it always was. `--config FILE` (the server-web-UI device config) is optional: when supplied it travels over ssh stdin and lands at
 `/etc/idnet/client.json`; without it the client installs unenrolled — enroll later through its own web UI (open it via
 the `ssh -L` tunnel the summary prints) by pasting the config JSON or a one-time join link minted by the server's web
-UI. The exit-node role (the code block above) is deployed by running
-`install-service-linux.sh desktop --exit-node` on the target itself.
+UI. The role can still be set by hand on the target with `install-service-linux.sh desktop --exit-node` (the code block
+above).
 
 `--exit-node` writes `/etc/sysctl.d/90-idnet.conf` (`ip_forward=1`) so forwarding survives reboots; the node itself
 installs idempotent MASQUERADE/FORWARD rules for the overlay space at startup. The exit node sees tunneled plaintext

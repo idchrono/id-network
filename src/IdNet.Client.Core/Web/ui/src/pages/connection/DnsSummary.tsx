@@ -8,7 +8,10 @@ import { dnsModeLineView } from "../../utils";
 export default function DnsSummary() {
   const { d } = useClient();
   const s = useStore((x) => ({ mode: x.dnsMode, providers: x.dnsProviders, dns: x.stats?.dns }), shallowEqual);
-  const forwarding = s.mode === "dns-forwarding";
+  // Plan exit-node-role honesty (#181): while the exit role stands the session FORCES system DNS at connect (Engine) —
+  // the summary reports that truth, not the stored routing.json mode, so the card never claims a chain that cannot run.
+  const exitRole = useStore((x) => x.st.exitNode === true);
+  const forwarding = !exitRole && s.mode === "dns-forwarding";
   const line = dnsModeLineView(s.dns);
   return (
     <Panel id="dns-summary" title="DNS" actions={
@@ -25,7 +28,7 @@ export default function DnsSummary() {
           ))}
         </div>
       ) : (
-        <p className="mini-line dim">Forwarder chain is stored but not used in this mode.</p>
+        <p className="mini-line dim">{exitRole ? "the exit role forces system DNS — the stored chain waits for a consumer restart" : "Forwarder chain is stored but not used in this mode."}</p>
       )}
       {line && <InlineNotice tone="warn" className="mini-warn">{line.text}</InlineNotice>}
     </Panel>

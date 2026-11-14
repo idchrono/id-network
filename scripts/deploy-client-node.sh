@@ -14,6 +14,11 @@
 #
 # This script deploys a CONSUMER node: it routes all traffic through
 # the mesh's exit-node (full-tunnel) and supports runtime exit-node selection via the web UI.
+# Pass --exit-node to deploy the EXIT-NODE role instead: the systemd unit starts the client with
+# --exit-node — the host is advertised to the whole mesh as the gateway and forwards + NATs mesh
+# traffic (persistent ip_forward + IDNET/IDFWD chains, both installed by
+# install-service-linux.sh desktop --exit-node). Under the role the client's own Traffic and DNS
+# web pages are informational-only — the role is fixed at launch, there is no runtime toggle.
 
 set -euo pipefail
 
@@ -24,6 +29,7 @@ REMOTE_DIR="/opt/idnet"
 SSH_PORT=""
 SSH_OPTS=()
 FIREWALL=false
+EXIT_NODE=false
 WEB_PORT=8788
 WEB_TOKEN=""
 DRY_RUN=false
@@ -40,7 +46,8 @@ The standalone binary is built here, rsynced to the target and installed as
 a systemd service via scripts/install-service-linux.sh (no .NET needed on the target; systemd required).
 The client joins the mesh in full-tunnel mode — all internet traffic routes through the mesh's
 exit-node. Exit-node selection is available at runtime via the web UI (GET /api/gateways,
-POST /api/gateway/select).
+POST /api/gateway/select). With --exit-node this host IS the exit node instead: it advertises
+itself to every member and NATs their traffic — there is no runtime exit-node selection in that role.
 
 Options:
   --config FILE     optional: local client config from the server's web UI (device key + server public key).
@@ -50,6 +57,11 @@ Options:
   --port N          SSH port (default: from ssh config)
   --ssh-opt OPT     extra ssh option, repeatable (e.g. -i ~/.ssh/vps_key)
   --firewall        also open the web UI port on the target (ufw or firewalld, if present)
+  --exit-node       deploy the EXIT-NODE role: pass --exit-node to install-service-linux.sh desktop —
+                    the unit starts the client as the advertised gateway with exit NAT (ip_forward
+                    persisted + IDNET/IDFWD chains at connect), and the client's Traffic/DNS web
+                    pages honestly report they are inert under the role. Enrolling works exactly as
+                    for a consumer deploy (--config optional).
   --web-port PORT   local web UI port for the client (default 8788)
   --web-token CODE  admin code for the client web UI (default: generated on the target, printed to
                     the journal once). Sent over ssh stdin — never in argv, process lists or logs.
@@ -63,6 +75,7 @@ Examples:
   scripts/deploy-client-node.sh root@2.3.4.5 --config ./office.json --firewall
   scripts/deploy-client-node.sh office-pc --config ./office.json --web-token SECRET
   scripts/deploy-client-node.sh office-pc            # no config — enroll later via the client web UI
+  scripts/deploy-client-node.sh exit-vps --config ./exit.json --exit-node --firewall   # the mesh's exit host
   scripts/deploy-client-node.sh office-pc --remove --purge-data
 USAGE
 }
@@ -75,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --port)       SSH_PORT="$2"; shift 2 ;;
     --ssh-opt)    SSH_OPTS+=("$2"); shift 2 ;;
     --firewall)   FIREWALL=true; shift ;;
+    --exit-node)  EXIT_NODE=true; shift ;;
     --web-port)   WEB_PORT="$2"; shift 2 ;;
     --web-token)  WEB_TOKEN="$2"; shift 2 ;;
     -n|--dry-run) DRY_RUN=true; shift ;;
@@ -190,8 +204,11 @@ deploy() {
                     --bin "$REMOTE_DIR/idnet-client-linux")
   if [[ -n "$CONFIG_FILE" ]]; then remote_cmd+=(--config "$REMOTE_CONFIG"); fi
   remote_cmd+=(--web "$WEB_PORT")
+  [[ "$EXIT_NODE" == true ]] && remote_cmd+=(--exit-node)   # the installer stamps ExecStart --exit-node + the persistent ip_forward sysctl
   [[ -n "$WEB_TOKEN" ]] && remote_cmd+=(--web-token '"$t"')
-  echo "-- installing systemd unit on the target (role=desktop, full tunnel by default$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
+  local role_note="full tunnel by default"
+  [[ "$EXIT_NODE" == true ]] && role_note="EXIT NODE role — advertised gateway + NAT, Traffic/DNS pages informational-only"
+  echo "-- installing systemd unit on the target (role=desktop, ${role_note}$([[ -n "$WEB_TOKEN" ]] && echo ' + web token'))"
   if $DRY_RUN; then
     if [[ -n "$WEB_TOKEN" ]]; then echo "+ ssh $TARGET 'read -r t; ${remote_cmd[*]}'   (web token via stdin)"
     else echo "+ ssh $TARGET $SUDO ${remote_cmd[*]}"; fi
@@ -231,9 +248,20 @@ probe_target
 deploy
 $FIREWALL && open_firewall
 
+ROLE_TAG="full-tunnel"
+CONFIG_ROLE="full-tunnel member"
+EXIT_HINT="  exit   : select exit-node at runtime via the web UI (dropdown or POST /api/gateway/select)."
+if [[ "$EXIT_NODE" == true ]]; then
+  ROLE_TAG="exit node"
+  CONFIG_ROLE="exit-node role"
+  EXIT_HINT="  exit   : this host IS the mesh exit node — advertised gateway; members ride its NAT (idnet doctor
+           check 'exit-nat' reads ip_forward + IDNET/IDFWD; role deploys should pass --firewall).
+           Its web UI Traffic/DNS pages are informational-only under the role — leaving the role =
+           re-run this script WITHOUT --exit-node (the flag lives in the systemd unit)."
+fi
 cat <<EOF
 
-== idnet desktop client (full-tunnel) deployed to $TARGET (systemd) ==
+== idnet desktop client (${ROLE_TAG}) deployed to $TARGET (systemd) ==
   status : ssh $TARGET '$SUDO systemctl status idnet-client-linux'
   logs   : ssh $TARGET '$SUDO journalctl -u idnet-client-linux -f'
   update : re-run this script — binary and unit are replaced in place
@@ -242,11 +270,11 @@ cat <<EOF
            ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET   (admin code is printed to the logs$([[ -n "$WEB_TOKEN" ]] && echo ' or passed via --web-token'))
 EOF
 if [[ -n "$CONFIG_FILE" ]]; then
-  echo "  config : installed at $REMOTE_CONFIG on the target (full-tunnel member)."
+  echo "  config : installed at $REMOTE_CONFIG on the target (${CONFIG_ROLE})."
 else
   echo "  enroll : no config uploaded — open the client web UI through the tunnel above"
   echo "           (ssh -L ${WEB_PORT}:127.0.0.1:${WEB_PORT} $TARGET) and paste the config JSON"
   echo "           or a one-time join link from the server's web UI."
 fi
-echo "  exit   : select exit-node at runtime via the web UI (dropdown or POST /api/gateway/select)."
+printf '%s\n' "$EXIT_HINT"
 echo "  ports  : open ${WEB_PORT}/tcp in your firewall$([[ "$FIREWALL" == true ]] && echo ' (done via --firewall)')."

@@ -59,13 +59,24 @@ const REPORT = {
   ],
 };
 
-function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics"): ClientStore {
+type Role = "off" | "exit" | "exit-degraded";
+
+// Plan exit-node-role honesty (#181): the exit ROLE patch for the same fixtures — st.exitNode is the process role (true in
+// every state), exitNat carries the last setup outcome the banners fold in.
+function rolePatch(role: Role): Partial<StateFrame> {
+  if (role === "off") return {};
+  return role === "exit"
+    ? { exitNode: true, exitNat: { ok: true } }
+    : { exitNode: true, exitNat: { ok: false, reason: "iptables -t nat -A IDNET failed: Permission denied — the exit role needs root" } };
+}
+
+function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewall" | "diagnostics", role: Role = "off"): ClientStore {
   return createStore(reducer, {
     ...initStore(),
     page,
     profiles: PROFILES,
     activeId: "p1",
-    st: STATE as never,
+    st: { ...STATE, ...rolePatch(role) } as never,
     dnsMode: "dns-forwarding",
     dnsProviders: ["cloudflare", "google"],
     systemDns: [{ address: "192.168.1.1", source: "Wi-Fi" }], // plan system-dns #167 — the Dns page story shows the detected row
@@ -78,8 +89,8 @@ function makeStore(page: "connection" | "profiles" | "dns" | "routing" | "firewa
   });
 }
 
-function Providers({ page, update = OFFER, children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; children: ReactNode }) {
-  const store = makeStore(page);
+function Providers({ page, update = OFFER, role = "off", children }: { page: Parameters<typeof makeStore>[0]; update?: UpdateResponse | typeof PENDING; role?: Role; children: ReactNode }) {
+  const store = makeStore(page, role);
   const api = async (path: string) => {
     const key = path.split("?")[0];
     if (key === "/api/update") return update === PENDING ? new Promise<UpdateResponse>(() => {}) : update;
@@ -137,3 +148,9 @@ export const DiagnosticLayer: Story = { render: () => <Providers page="diagnosti
 export const DnsSummary: Story = { render: () => <Providers page="connection"><ConnectionPage hidden={false} /></Providers> };
 export const ProfilesManagement: Story = { render: () => <Providers page="profiles"><ProfilesPage hidden={false} /></Providers> };
 export const DnsSettings: Story = { render: () => <Providers page="dns"><DnsPage hidden={false} /></Providers> };
+
+// Plan #181: the same three surfaces under the exit ROLE — Traffic/DNS whole-page-disabled with banners, Connection with
+// no exit-target picker, forced-system DnsSummary and the accent EXIT NODE hero chip (Traffic in the degraded-NAT shape).
+export const ExitRoleConnection: Story = { name: "Exit role — Connection", render: () => <Providers page="connection" role="exit"><ConnectionPage hidden={false} /></Providers> };
+export const ExitRoleTraffic: Story = { name: "Exit role — Traffic (NAT degraded)", render: () => <Providers page="routing" role="exit-degraded"><RoutingPage hidden={false} /></Providers> };
+export const ExitRoleDns: Story = { name: "Exit role — DNS", render: () => <Providers page="dns" role="exit"><DnsPage hidden={false} /></Providers> };

@@ -371,6 +371,27 @@ public static class LinuxProbe
         }
     }
 
+    /// <summary>Exit-NAT reality for the exit role (plan exit-node-role honesty #181, the doctor's <c>exit-nat</c>): the pure
+    /// reading of <c>cat /proc/sys/net/ipv4/ip_forward</c> (null = unreadable), <c>iptables -t nat -S IDNET</c> and
+    /// <c>iptables -S IDFWD</c> — chain dumps, null when the command failed (absent chain, no permission), each failure
+    /// paired with the failing command's reason so the doctor's Warn can quote it verbatim. Names mirror the literals
+    /// <see cref="ExitNode.SetupNat"/> writes (kept here rather than on ExitNode so the probe stays the only reader).</summary>
+    public const string ExitNatChain = "IDNET";
+    public const string ExitFwdChain = "IDFWD";
+
+    public static (bool IpForwardOn, bool NatChainPresent, bool FilterChainPresent, string Detail) AssessExitNat(
+        string? ipForwardValue, string? natChainDump, string? natFailReason, string? filterChainDump, string? filterFailReason)
+    {
+        var forwardOn = ipForwardValue?.Trim() == "1";
+        var natPresent = natChainDump is { Length: > 0 };
+        var fwdPresent = filterChainDump is { Length: > 0 };
+
+        var forward = ipForwardValue is null ? "ip_forward unreadable" : $"ip_forward={(ipForwardValue.Trim().Length == 0 ? "?" : ipForwardValue.Trim())}";
+        var nat = natPresent ? $"nat chain {ExitNatChain} present" : $"nat chain {ExitNatChain} absent ({natFailReason ?? "no reason captured"})";
+        var fwd = fwdPresent ? $"filter chain {ExitFwdChain} present" : $"filter chain {ExitFwdChain} absent ({filterFailReason ?? "no reason captured"})";
+        return (forwardOn, natPresent, fwdPresent, $"{forward}; {nat}; {fwd}");
+    }
+
     /// <summary>Does <c>ip route show default</c> output carry at least one default route (plan #177's uplink fact:
     /// dead network vs FM2 self-DoS)? A host without one prints nothing — trim-empty, no way around it.</summary>
     public static bool HasDefaultRoute(string ipRouteShowDefault) => ipRouteShowDefault.Trim().Length > 0;

@@ -4,8 +4,11 @@ title: Full tunnel (the only connection shape)
 description: Every desktop connection is a full tunnel (or an exit-node-role session) — the rule order (app assignments, then the internet filter, then domain rules, then the unmatched-traffic target), with the per-platform mechanics that carry an app's gateway.
 tags: [client, tunnel, routing, gateway, linux, android, macos, windows]
 status: stable
-generated: { by: agent/128-qwen3.8-flash-next, at: 2026-11-14T15:20:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:06:00+05:00 }
 sources:
+  - id: issue-181
+    resource: https://github.com/idchrono/id-network/issues/181
+    title: 'Linux exit-node role: the role is a process-wide flag (--exit-node / IDNET_EXIT_NODE → DesktopApp.ExitNode), /api/state gains exitNat, desire-restore reconnects in both role directions, port-forwards ride exit sessions, the SPA gates Traffic/DNS + hides the picker off the role, doctor exit-nat, deploy --exit-node'
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
@@ -349,6 +352,24 @@ live flag (false while idle). On such a host a `local` target with no tunnel app
 it: the engine keeps the full-tunnel base and warns `local exit node not supported on <platform>: <reason> — falling back
 to full tunnel`; an `AppsOnlyVpn` session logs `local exit: unmatched traffic of non-selected apps goes direct (per-app
 tunnel)` (Info) instead.
+
+## The exit-node role is a process fact (#181)
+
+The role is decided once, at process start — `--exit-node` or `IDNET_EXIT_NODE` set `DesktopApp.ExitNode`, and **no toggle
+exists** (UI or API) to flip it mid-run; leaving the role means restarting the client without the flag. What that pins:
+
+- `/api/state.exitNode` reports the ROLE, not a session fact — `true` in every state, idle included — and the new
+  `/api/state.exitNat` (`{ok, reason?}`) carries the outcome of the session's `SetupExitNodeNat()` attempt (null while no
+  exit session has run; cleared when a session is created). Recorded as `Engine.ExitNat`.
+- Desire-restore honors the role both ways: a stored desire reconnects **as an exit node** while the role stands (the
+  restore's `ConnectParams.ExitNode` is true → `Engine` calls `platform.SetupExitNodeNat()` after the port-forward relay
+  applies) and as a plain full tunnel without it.
+- On Linux the role install is `ip_forward=1` + the `IDNET` nat MASQUERADE chain + the `IDFWD` filter chain; the doctor's
+  [`exit-nat` check](../observability/diagnostics-doctor.md) observes exactly those three, and `deploy-client-node.sh
+  --exit-node` passes the flag to the deployed unit.
+- The SPA keys its honesty off the process flag (role, not OS): Traffic and DNS pages render disabled under a one-line
+  banner, the exit-target picker disappears, the hero chip reads `EXIT NODE`, and the DNS summary reports the forced
+  `system` mode — see [control-center shell](../client-web-ui/control-center-shell.md).
 
 # Engine gating
 

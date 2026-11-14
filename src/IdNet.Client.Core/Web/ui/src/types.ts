@@ -63,7 +63,8 @@ export interface StateFrame {
   peers?: PeerInfo[] | null;
   appVersion?: string | null;
   serverVersion?: string | null;
-  exitNode?: boolean; // this device currently runs as an exit node
+  exitNode?: boolean; // plan exit-node-role honesty #181: this PROCESS is the exit node — the role stamped by --exit-node/IDNET_EXIT_NODE, true in EVERY state (idle included), NOT a per-session setting
+  exitNat?: { ok: boolean; reason?: string } | null; // plan #181: the last exit-role session's platform NAT outcome ({ ok, reason? }); null/absent = no exit session has run yet (omitted on the wire)
   leakGuard?: boolean | null; // plan leak-guard-desktop: the OS block on plain internet is armed (lifecycle truth of the desktop guard) — true BEFORE the first packet of the first session and after every drop, false/absent on guard-less hosts (Android) and after Disconnect; the hero says LAN-only while it stands off a live session
   transport?: "udp" | "tcp" | null; // plan tcp-data-transport: the data plane IN USE by the live session ("tcp" only when the server offered a data-link); null while idle
   requestedTransport?: "udp" | "tcp" | null; // what this LIVE session asked for — with transport !== it means TCP fell back to UDP (server lacks data-link)
