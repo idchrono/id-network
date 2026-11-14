@@ -10,6 +10,7 @@ export interface ClientRow {
     clientId: string;
     name: string;
     nodeIdHex?: string | null; // the record's node key fingerprint — exit-traffic labels and the proxy allow-list key on it
+    everConnected?: boolean; // #197: the record's identity has been used (a registration persisted its overlay IP) — the destructive row gate
     online?: boolean | null;
     overlayIp?: string | null;
     lastSeenUtc?: string | null;
@@ -44,7 +45,7 @@ export interface ServerAddress {
 }
 
 // GET /api/server/mesh (plan single-server-mesh-identity task 01) — the server's ONE embedded mesh node (device
-// exit-node): both the admin UI's overlay host and the internet exit, so one object describes both roles.
+// `server`): the admin UI's overlay host and the proxies' bind address — not an internet exit (#189).
 // overlayIp is absent (null-omission) unless state is "up"; port only while the mesh listener is bound; reason
 // only while disabled.
 export interface MeshStatus {

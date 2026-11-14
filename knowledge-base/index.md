@@ -17,9 +17,9 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Server (`server/`)
 
+* [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded mesh node (plain member, not an exit — #189), SQLite logging/metrics and data-dir backups.
 * [Coordination server (CoordinationServer)](server/server.md) — VPS coordination server: registry, IP allocation, registration, UDP + TCP data-link relay, web admin UI (React on the shared `@idnet/ui` primitives) with Dashboard, the embedded exit node, SQLite logging/metrics and data-dir backups.
-* [Web management API contract](server/web-api-contract.md) — REST/SSE JSON shapes of the server web UI: client CRUD + join-link re-issue and the non-consuming liveness probe, backups, release downloads + the public update source + the public /downloads/* routes, log queries, the dashboard feed, embedded exit-node status, auth/TOTP sessions, and the SSE-down polling fallback / stale markers.
-* [Proxy on the mesh IP (SOCKS5 + HTTP)](server/socks-proxy.md) — Server-side SOCKS5 and HTTP forward proxies bound to the embedded exit node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
+* [Proxy on the mesh IP (SOCKS5 + HTTP)](server/socks-proxy.md) — Server-side SOCKS5 and HTTP forward proxies bound to the embedded server node's overlay IP, letting mesh peers route internet traffic through the server with per-device access control and shared password authentication.
 
 ## Clients (`clients/`)
 
@@ -30,7 +30,7 @@ Technical documentation for **idnet**, a self-hosted **Home Lab Network** writte
 
 ## Feature: client web UI (`features/client-web-ui/`)
 
-* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
+* [Client web UI control-center shell](features/client-web-ui/control-center-shell.md) — Six-view shared SPA after #144: two-column Connection, Profiles/DNS pages, an always-visible inline Updates panel with the desktop auto-update switch (#183), Traffic without Capture/Advertised LANs, and the @idnet/ui primitives/stories behind it.
 
 ## Feature: server web UI (`features/server-web-ui/`)
 

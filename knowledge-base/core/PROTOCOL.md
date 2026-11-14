@@ -6,6 +6,9 @@ tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T16:56:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: spec-186
     resource: https://github.com/idchrono/id-network/issues/186
     title: "UI: LAN badge grey for tcp-transport peers — direct needs UDP on both sides"
@@ -71,7 +74,7 @@ Two layers, nested:
 
 ## Session layer (client ↔ server)
 
-Normative for plan [#17](https://github.com/idchrono/id-network/issues/17). Initiator = the client (every node, the server's embedded exit node included — it dials over loopback with its own record); responder = the server.
+Normative for plan [#17](https://github.com/idchrono/id-network/issues/17). Initiator = the client (every node, the server's embedded mesh node included — it dials over loopback with its own record); responder = the server.
 
 ### Handshake (control TCP, first two frames)
 

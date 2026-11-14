@@ -7,6 +7,7 @@
 //   IDNET_UI_DEMO_FILTER=off|all|whitelist|blacklist|inert npm run dev:demo (the Internet filter seed — fixtures.ts, plan internet-filter #161; default whitelist)
 //   IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo (the Updates snapshot state — fixtures.ts demoUpdate, plan #183; default available)
 //   IDNET_UI_DEMO_CONNECTING=1 npm run dev:demo (boot mid-CONNECT-ATTEMPT — plan #196: the hero toggle is a live "Disconnect"; Disconnect answers like the host and lands on idle through the engine's "disconnecting…")
+//   IDNET_UI_DEMO_AUTOUPDATE=on|off|pinned npm run dev:demo (the auto-update switch — fixtures.ts demoUpdate, issue #183; default off)
 //
 // demo/dev.mjs sets IDNET_UI_DEMO=1 and starts vite; vite.config.ts imports this file ONLY then, so `npm run build` and
 // `npm test` never load it (the bundle stays byte-identical, tsc's include does not reach demo/). The middleware answers
@@ -333,7 +334,7 @@ function route(s: DemoState, method: string, path: string, url: URL, b: Body, br
     case "POST /api/update/:id":
       if (id === "settings") {
         s.update = { ...s.update, autoUpdate: b.autoUpdate === true };
-        return [200, {}];
+        return [200, { autoUpdate: s.update.autoUpdate }]; // the real endpoint answers the stored FILE value (issue #183)
       }
       if (id === "check") return [200, s.update]; // the panel's "check" (plan #183): like the real endpoint, a demo check fetches nothing and answers the fresh snapshot
       return [409, { error: "demo mode — updates are not downloaded or installed" }]; // /api/update/run

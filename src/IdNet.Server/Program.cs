@@ -34,7 +34,7 @@ const string Usage = """
                                  address or 0.0.0.0 makes the UI reachable from that network — it still speaks plain
                                  HTTP, so put TLS in front (--web-trust-proxy) and keep 2FA + a strong admin code on.
                                  The address must exist at startup (a wildcard covers later addresses), so 0.0.0.0 is
-                                 the choice for DHCP / VPN-assigned hosts. The exit node's overlay listener keeps
+                                 the choice for DHCP / VPN-assigned hosts. The server node's overlay listener keeps
                                  serving mesh members either way.
         --web-trust-proxy IP|CIDR  run behind a reverse proxy (e.g. Nginx Proxy Manager)? Trust its X-Forwarded-For / X-Forwarded-Proto ONLY when the
                                   request's TCP peer matches this list (repeatable flag; env IDNET_WEB_TRUST_PROXY takes comma-separated entries).
@@ -66,10 +66,10 @@ const string Usage = """
          IDNET_WEB_TOKEN, IDNET_WEB_TRUST_PROXY (comma-separated IP/CIDR list), IDNET_DL (0/1; needs the web ui), IDNET_DL_DIR,
          IDNET_PUBLIC_DOWNLOADS_URL, IDNET_PUBLIC_IP, IDNET_LOG_LEVEL. IDNET_DL_PORT is ignored (downloads use the web port).
 
-         Internet exit is BUILT IN: the server always joins its own mesh as the `exit-node` device — a full mesh node
-       with its own TUN that advertises the gateway role and NATs members' traffic out this host. No flag turns it
-       off; an external `idnet-client-linux --exit-node` on another host keeps working alongside it as just another
-       gateway.
+         The server always joins its own mesh as its own node (device `server`) — a full mesh node with its own
+       TUN, the overlay host of the web ui and the proxies. It is NOT an internet exit: the gateway role and NAT are
+       never enabled here; the mesh's internet exits are external `idnet-client-linux --exit-node` hosts.
+       No flag changes this.
     """;
 
 // This is the SERVER binary: with no arguments it just serves (service installs may be env-driven instead). The bare flags
@@ -270,7 +270,7 @@ int Serve(string[] a)
     if (dlEnabled) // /downloads lives on the web port now (issue #40) — dlEnabled implies the web host
     {
         dlState = new IdNet.Server.Web.DownloadsState(dlDir);
-        // Mesh root (issue #40): http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound (the embedded exit node is
+        // Mesh root (issue #40): http://{overlayIp}:{web}/downloads/ while the web host's mesh listener is bound (the embedded server node is
         // up), null otherwise → no announcement. Read per call through `web`, assigned further down; WebServer.MeshListenerChanged re-announces it.
         dlSource = new IdNet.Server.Web.PublicDownloadsSource(publicDownloadsPin, settings, () => web?.MeshUrl is { } meshUrl ? $"{meshUrl}/downloads/" : null);
     }
@@ -282,7 +282,7 @@ int Serve(string[] a)
     // Update announcements over the authenticated control channel (plan client-auto-update): stamped into every
     // Registered reply so clients can self-update — only when downloads are enabled (the holder stands otherwise). The
     // provider is evaluated per registration, not once at startup: the announced root (pin > stored web-ui value > the
-    // mesh root on the exit node's overlay IP, plan #38 / issue #40) and the catalog (emptiness + latest from state.Current, task 03) are
+    // mesh root on the server node's overlay IP, plan #38 / issue #40) and the catalog (emptiness + latest from state.Current, task 03) are
     // re-read every time, so a publish or a changed source hot-swaps what the next registration hears. With neither a pin,
     // a stored value nor a bound mesh listener the field is omitted rather than emit an unreachable URL.
     Func<UpdateAnnouncement?>? updateAnnouncement = null;
@@ -294,8 +294,8 @@ int Serve(string[] a)
     // Per-client identity (plan SPLIT T2, revised): the server admits web-UI clients by their record — not revoked,
     // pubkey matches the static key the session handshake proved; each client gets its own session keys. Revoking one
     // evicts its live session (R7); its next handshake is dropped silently.
-    IdNet.Server.EmbeddedExitNode? exitNode = null; // assigned by the launch below
-    IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the exit node launches; disposed before it
+    IdNet.Server.EmbeddedServerNode? serverNode = null; // assigned by the launch below
+    IdNet.Server.Proxy.ProxyService? proxy = null;  // constructed after the server node launches; disposed before it
 
     // Traffic rollup (plan sqlite-storage-and-server-dashboard task 07): a per-node byte ledger tapped from both relay
     // paths, flushed monthly by TrafficPersister into <data>/idnet.db — the SAME file ServerLog opened (own store
@@ -378,16 +378,17 @@ int Serve(string[] a)
         ServerLog.Info($"data dir   : {Path.GetFullPath(dataDir)}  (networks.json, clients.json — both are managed in the web ui)");
         ServerLog.Info($"server key : {Convert.ToHexString(serverKey.Public).ToLowerInvariant()}   ({(serverKeyMinted ? "minted now" : "loaded")} — {ServerKeyStore.FileName}; public half of the session handshake's server static key)");
         ServerLog.Info($"server ip  : {(publicAddress.Current ?? "(not detected — new configs fall back to the request host; pin with --public-ip)")}   (source: {publicAddress.Source})");
-        ServerLog.Info("exit node  : embedded, always on — joins this mesh as the gateway (natted egress out this host)");
-        ServerLog.Info("sessions   : every client, the embedded exit node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
+        ServerLog.Info("server node : embedded, always on — this server joins as 'server' (mesh address of the web ui + proxies; not an internet exit)");
+        ServerLog.Info("sessions   : every client, its own embedded node included, runs a Noise IK handshake; control, UDP and data-link are sealed under its own session keys");
 
-        // Embedded exit node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate — the server
-        // itself is the mesh's internet exit, and (plan single-server-mesh-identity) its only embedded member: the SAME
-        // node's overlay IP hosts the web UI's mesh listener. Lifecycle lines always visible ([exit-node] bootstrap +
+        // The server's own embedded mesh node (plan server-embedded-exit-node step 2.2): ALWAYS on, no flag or env gate —
+        // (plan single-server-mesh-identity) its overlay IP hosts the web UI's mesh listener, and it is NOT the mesh's
+        // internet exit: no gateway role, no NAT here (external --exit-node members are the exits).
+        // Lifecycle lines always visible ([server-node] bootstrap +
         // up/unavailable), MeshNode's diag at the debug level. NEVER fatal: a failed launch logs its disabled state and
         // coordination keeps running (graceful-degradation AC).
-        exitNode = IdNet.Server.EmbeddedExitNode.Launch(clients, dataDir, serverKey.Public, server.TcpPort, server.UdpPort,
-            log: ServerLog.Log, // leveled lifecycle lines ([exit-node] up/nat Info, degradations Warn, NAT failure Error; identity bootstrap at Debug)
+        serverNode = IdNet.Server.EmbeddedServerNode.Launch(clients, dataDir, serverKey.Public, server.TcpPort, server.UdpPort,
+            log: ServerLog.Log, // leveled lifecycle lines ([server-node] up/on IP Info, degradations Warn; identity bootstrap at Debug)
             nodeDiag: ServerLog.Debug); // MeshNode's own event diag — debug, like every other diag sink
 
         // Backups (plan container-deploy): start the schedule loop under the main CTS and echo the persisted
@@ -439,7 +440,7 @@ int Serve(string[] a)
         }
 
         // SOCKS5 proxy on the mesh IP (plan server-socks5-proxy): constructed whether or not --web is on — proxy.json alone
-        // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded exit node's
+        // decides whether it listens, so a configured proxy comes back at boot. It binds ONLY the embedded server node's
         // overlay IP: once Startup settles (Up + enabled), and again on every OverlayIpChanged. Never fatal — a failed
         // bind is logged and shown in its status; coordination is untouched.
         proxy = new IdNet.Server.Proxy.ProxyService(dataDir, server.SnapshotMembers, clients, publicAddress,
@@ -454,7 +455,12 @@ int Serve(string[] a)
                     default: ServerLog.Error(message); break;
                 }
             });
-        _ = proxy.AttachExitNode(exitNode, cts.Token);
+        _ = proxy.AttachServerNode(serverNode, cts.Token);
+
+        // A join-link replacement (#197) rotates a connected device's identity: evict the old session and move the proxy
+        // allow-list entry onto the new node id. Same synchronous, outside-the-lock event contract as ClientRevoked; the
+        // subscription sits after the construction because the event only fires on an admin action.
+        IdNet.Server.ClientIdentityRotation.Wire(clients, id => server.EvictMember(id), proxy, ServerLog.Warn);
         var pcfg = proxy.Config;
         var proxyParts = new List<string>();
         if (pcfg.Enabled)
@@ -468,7 +474,7 @@ int Serve(string[] a)
         }
 
         ServerLog.Info(proxyParts.Count > 0
-            ? $"proxy      : {string.Join(" + ", proxyParts)} on the mesh ip — binds once the exit node is up  (managed in the web ui)"
+            ? $"proxy      : {string.Join(" + ", proxyParts)} on the mesh ip — binds once the server node is up  (managed in the web ui)"
             : "proxy      : off   (managed in the web ui)");
 
         // Public download endpoint (plan client-auto-update): /downloads/* is served by the web host below (issue #40 — loopback + mesh
@@ -478,7 +484,7 @@ int Serve(string[] a)
 
         // Web control plane: static UI + REST + SSE over the registry contracts. The bind address defaults to
         // 127.0.0.1 (safe: admin access from outside normally goes through ssh -L) and only --web-host / IDNET_WEB_HOST
-        // moves it — an explicit operator choice that earns a startup Warn. The exit node's overlay listener is separate.
+        // moves it — an explicit operator choice that earns a startup Warn. The server node's overlay listener is separate.
         // The server itself is the live INetworkRegistry; the admin side is the data-dir clients.json store — clients
         // are added and revoked ONLY here (plan SPLIT).
         // --web [PORT] / IDNET_WEB were resolved at the top of Serve (the proxy wiring's port check refuses the web port).
@@ -515,7 +521,9 @@ int Serve(string[] a)
                 web = new IdNet.Server.Web.WebServer(new IdNet.Server.Web.WebOptions(wp, token, server, clients, joinLinks, ServerAddress: publicAddress, Backups: backups, DownloadsEnabled: dlEnabled, DownloadsDir: dlDir, DownloadsPublisher: dlPublisher, DownloadsState: dlState,
                     // The status surface (plan single-server-mesh-identity, merging server-mesh-web-ui task 03 + server-embedded-exit-node step 2.3): the ONE
                     // embedded node's state holder, read per request.
-                    Exit: exitNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
+                    ServerNode: serverNode?.State, Proxy: proxy, Security: security, TrustProxy: proxyTrust, Settings: settings,
+                    // The embedded node's id (loaded asynchronously) — the clients area never rotates that identity (#197).
+                    ServerNodeId: () => serverNode?.NodeIdHex,
                     // Dashboard feed sources (plan sqlite-storage-and-server-dashboard task 09): the SAME store instances the persister loops
                     // own; each degrades independently to null when its open failed above — the endpoint then omits that half.
                     Dashboard: new IdNet.Server.Web.DashboardSources(metrics, hostSamples, dataDir),
@@ -553,14 +561,14 @@ int Serve(string[] a)
                         " --web-token / IDNET_WEB_TOKEN overrides the file and is never written to disk");
                 }
 
-                // Mesh listener (plan single-server-mesh-identity): once the embedded exit node registers and holds its overlay IP, bind the SAME
-                // admin surface there too. Waits on EmbeddedExitNode.Startup in background — registration may finish before OR after this point;
+                // Mesh listener (plan single-server-mesh-identity): once the embedded server node registers and holds its overlay IP, bind the SAME
+                // admin surface there too. Waits on EmbeddedServerNode.Startup in background — registration may finish before OR after this point;
                 // a disabled/failed node never binds anything, and a failed bind is logged without touching loopback. An overlay-IP reassignment (a
                 // server restart resets the allocator) rebinds through the node's OverlayIpChanged event below — best-effort: a failed rebind logs and
                 // the primary UI is unaffected, the previous bind is replaced by WebServer's stop-then-start.
                 var meshWeb = web;
-                var exit = exitNode!; // assigned above, before this block — the lambda's flow analysis cannot see it
-                exit.OverlayIpChanged += ip =>
+                var node = serverNode!; // assigned above, before this block — the lambda's flow analysis cannot see it
+                node.OverlayIpChanged += ip =>
                 {
                     try
                     {
@@ -574,15 +582,15 @@ int Serve(string[] a)
                 };
                 _ = Task.Run(async () =>
                 {
-                    try { await exit.Startup.ConfigureAwait(false); } catch { /* EmbeddedExitNode never faults — belt against future changes */ }
+                    try { await node.Startup.ConfigureAwait(false); } catch { /* EmbeddedServerNode never faults — belt against future changes */ }
 
                     if (cts.IsCancellationRequested)
                     {
                         return; // shutting down: don't bind a listener nobody will close cleanly
                     }
 
-                    var st = exit.State.Current;
-                    if (st.Status != IdNet.Server.ExitNodeStatus.Up || st.OverlayIp is not { } overlayIp)
+                    var st = node.State.Current;
+                    if (st.Status != IdNet.Server.ServerNodeStatus.Up || st.OverlayIp is not { } overlayIp)
                     {
                         return; // disabled/starting — no mesh URL to offer
                     }
@@ -619,7 +627,7 @@ int Serve(string[] a)
             }
             else if (dlSource!.EffectiveBaseUrl is not { } root0)
             {
-                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the exit node is up  (from its mesh address; set the public update source, or pin with {IdNet.Server.Web.PublicDownloadsSource.Flag}, to announce immediately)");
+                ServerLog.Info($"updates    : v{dlNow.Latest!.Version} ready, announced once the server node is up  (from its mesh address; set the public update source, or pin with {IdNet.Server.Web.PublicDownloadsSource.Flag}, to announce immediately)");
             }
             else
             {
@@ -633,8 +641,8 @@ int Serve(string[] a)
     }
     finally
     {
-        proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the exit node's overlay IP — close it (and its relays) before the node goes
-        exitNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the exit leaves the mesh first (server still up → clean PeerLeft), then the rest
+        proxy?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // its listener sits on the server node's overlay IP — close it (and its relays) before the node goes
+        serverNode?.DisposeAsync().AsTask().GetAwaiter().GetResult(); // the node leaves the mesh first (server still up → clean PeerLeft), then the rest
         web?.DisposeAsync().AsTask().GetAwaiter().GetResult();
         security.Dispose(); // stops the session sweeper timer (no HTTP can be in flight any more once the web hosts are down)
         server.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -672,7 +680,7 @@ static int? GetPortFlag(string[] a, string flag, int def = 8787)
 static bool HasFlag(string[] a, string f) { foreach (var x in a) { if (x == f) { return true; } } return false; }
 
 // Persist the GENERATED admin code to <data>/web-token (plan server-ux-silent-state-traps task 01): atomic tmp + File.Move(overwrite),
-// mode 0600 set before the move publishes it (guarded — Unix modes do not exist on Windows; same convention as EmbeddedExitNode.Save /
+// mode 0600 set before the move publishes it (guarded — Unix modes do not exist on Windows; same convention as EmbeddedServerNode.Save /
 // SecurityService.WriteStoredFile). Called only for a generated code — an operator-supplied one never touches disk. Returns the full
 // path so the startup Warn can name it; the code itself never reaches a log line.
 static string WriteWebTokenFile(string dataDir, string token)

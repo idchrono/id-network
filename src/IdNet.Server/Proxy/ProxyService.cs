@@ -11,20 +11,20 @@ using IdNet.Server.Net;
 
 namespace IdNet.Server.Proxy;
 
-/// <summary>The slice of <see cref="EmbeddedExitNode"/> the proxy depends on — its startup barrier, state, node id and
+/// <summary>The slice of <see cref="EmbeddedServerNode"/> the proxy depends on — its startup barrier, state, node id and
 /// overlay-IP reassignment event. A seam so tests drive the lifecycle without a TUN.</summary>
-public sealed record ProxyExitSource(Task Startup, Func<ExitNodeState.View> State, Func<string?> NodeIdHex, Action<Action<IPAddress>> SubscribeOverlayIpChanged)
+public sealed record ProxyNodeSource(Task Startup, Func<ServerNodeState.View> State, Func<string?> NodeIdHex, Action<Action<IPAddress>> SubscribeOverlayIpChanged)
 {
-    public static ProxyExitSource From(EmbeddedExitNode exit) =>
-        new(exit.Startup, () => exit.State.Current, () => exit.NodeIdHex, h => exit.OverlayIpChanged += h);
+    public static ProxyNodeSource From(EmbeddedServerNode node) =>
+        new(node.Startup, () => node.State.Current, () => node.NodeIdHex, h => node.OverlayIpChanged += h);
 }
 
 /// <summary>The server's proxies on its mesh IP (plan server-socks5-proxy + server-http-proxy): owns proxy.json
 /// (persisted like <see cref="Backup.BackupService"/> — atomic tmp+move, 0600), the PBKDF2 password and its
 /// verified-credential cache, the device gate (source overlay IP → registry device, evaluated per connection) and the
 /// live listeners — a SOCKS5 server (<c>Enabled</c>) and an HTTP forward proxy (<c>HttpEnabled</c>), independent toggles
-/// on their own ports. The listeners bind ONLY <c>&lt;exit-node overlay ip&gt;:&lt;port&gt;</c>: each starts once the
-/// embedded exit node is Up and its protocol is enabled, follows <c>OverlayIpChanged</c>, and every config change is
+/// on their own ports. The listeners bind ONLY <c>&lt;server node overlay ip&gt;:&lt;port&gt;</c>: each starts once the
+/// embedded server node is Up and its protocol is enabled, follows <c>OverlayIpChanged</c>, and every config change is
 /// applied live (start / stop / rebind per listener; a password or allow-list change only affects new connections).
 /// Never fatal — bind failures land in <see cref="Status"/> and the log.</summary>
 public sealed class ProxyService : IAsyncDisposable
@@ -36,7 +36,7 @@ public sealed class ProxyService : IAsyncDisposable
     private const int MaxCredentialBytes = 255; // RFC 1929: one length byte each for username and password
     private const string FileName = "proxy.json";
     private const string TmpSuffix = ".tmp";
-    private const string ExitNodeName = "exit-node"; // EmbeddedExitNode's device name (suffixed "exit-node-xxxx" on a collision)
+    private const string ServerNodeName = "server"; // EmbeddedServerNode's device name (collision self-name: "server-<8 hex>")
     private static readonly TimeSpan OwnAddressTtl = TimeSpan.FromSeconds(30);
 
     private static readonly JsonSerializerOptions Json = new()
@@ -77,7 +77,7 @@ public sealed class ProxyService : IAsyncDisposable
     private byte[]? _cachedDigest;   // SHA-256 of the last accepted password; cleared on a password change
     private int _credentialGeneration;
     private int _pbkdf2Derivations;
-    private ProxyExitSource? _exit;
+    private ProxyNodeSource? _serverNode;
     private Socks5Server? _server;     // the SOCKS5 listener (config.Enabled) — null when not bound
     private HttpProxyServer? _httpServer; // the HTTP forward proxy (config.HttpEnabled) — null when not bound
     private string? _unavailableReason; // why NO enabled protocol is listening ("waiting…" / bind failures, joined)
@@ -161,7 +161,7 @@ public sealed class ProxyService : IAsyncDisposable
                 return listeners.Count > 0
                     ? new(ProxyStatus.Listening, null, listeners)
                     : _file.Enabled || _file.HttpEnabled
-                        ? new(ProxyStatus.Unavailable, _unavailableReason ?? "waiting for the embedded exit node", [])
+                        ? new(ProxyStatus.Unavailable, _unavailableReason ?? "waiting for the embedded server node", [])
                         : new(ProxyStatus.Stopped, null, []);
             }
         }
@@ -275,22 +275,60 @@ public sealed class ProxyService : IAsyncDisposable
         }
     }
 
+    /// <summary>Join-link re-issue support (#197): moves a device's <c>selected</c>-mode allow-list entry from its old node
+    /// id to the rotated one, persisting only when the old id was actually listed (a no-op never rewrites the file).
+    /// Called from the host's identity-rotation wiring; live listeners need no restart — the gate reads the list per
+    /// connection. Returns true when the file was rewritten.</summary>
+    public bool ReplaceAllowedDeviceNodeId(string oldNodeIdHex, string newNodeIdHex)
+    {
+        if (string.IsNullOrWhiteSpace(oldNodeIdHex) || string.IsNullOrWhiteSpace(newNodeIdHex))
+        {
+            return false;
+        }
+
+        var oldId = oldNodeIdHex.Trim().ToLowerInvariant();
+        var newId = newNodeIdHex.Trim().ToLowerInvariant();
+        lock (_gate)
+        {
+            if (!_file.AllowedDevices.Contains(oldId, StringComparer.Ordinal))
+            {
+                return false;
+            }
+
+            var next = new StoredFile
+            {
+                Enabled = _file.Enabled,
+                Port = _file.Port,
+                HttpEnabled = _file.HttpEnabled,
+                HttpPort = _file.HttpPort,
+                Username = _file.Username,
+                Password = _file.Password,
+                AllowMode = _file.AllowMode,
+                AllowedDevices = NormalizeDevices(_file.AllowedDevices.Select(d => d == oldId ? newId : d)),
+            };
+            Persist(next);
+            _file = next;
+            Log(LogLevel.Info, $"[proxy] allow-list entry moved from node {oldId[..Math.Min(8, oldId.Length)]} to {newId[..Math.Min(8, newId.Length)]} (join link re-issued)");
+            return true;
+        }
+    }
+
     // ---- lifecycle -------------------------------------------------------------------------
 
-    /// <summary>Production wiring: follow the embedded exit node (see the seam overload).</summary>
-    public Task AttachExitNode(EmbeddedExitNode exit, CancellationToken ct = default) => AttachExitNode(ProxyExitSource.From(exit), ct);
+    /// <summary>Production wiring: follow the embedded server node (see the seam overload).</summary>
+    public Task AttachServerNode(EmbeddedServerNode node, CancellationToken ct = default) => AttachServerNode(ProxyNodeSource.From(node), ct);
 
-    /// <summary>Waits (in background) for the exit node's startup to settle, then applies the config — binding when the
+    /// <summary>Waits (in background) for the server node's startup to settle, then applies the config — binding when the
     /// node is Up and the proxy enabled — and rebinds on every overlay-IP reassignment. The returned task completes after
     /// that first apply (tests await it; Program fire-and-forgets it). Cancelled ⇒ nothing is bound.</summary>
-    public Task AttachExitNode(ProxyExitSource exit, CancellationToken ct = default)
+    public Task AttachServerNode(ProxyNodeSource node, CancellationToken ct = default)
     {
         lock (_gate)
         {
-            _exit = exit;
+            _serverNode = node;
         }
 
-        exit.SubscribeOverlayIpChanged(_ =>
+        node.SubscribeOverlayIpChanged(_ =>
         {
             if (!ct.IsCancellationRequested)
             {
@@ -299,7 +337,7 @@ public sealed class ProxyService : IAsyncDisposable
         });
         return Task.Run(async () =>
         {
-            try { await exit.Startup.ConfigureAwait(false); } catch { /* EmbeddedExitNode never faults — belt against future changes */ }
+            try { await node.Startup.ConfigureAwait(false); } catch { /* EmbeddedServerNode never faults — belt against future changes */ }
 
             if (ct.IsCancellationRequested)
             {
@@ -310,7 +348,7 @@ public sealed class ProxyService : IAsyncDisposable
         }, ct);
     }
 
-    /// <summary>Brings both listeners in line with the config and the exit node: each protocol starts, stops or rebinds
+    /// <summary>Brings both listeners in line with the config and the server node: each protocol starts, stops or rebinds
     /// (ip or port moved) independently; a listener already on its desired endpoint keeps running — live relays survive
     /// credential and allow-list edits. Serialized; never throws.</summary>
     public void Apply()
@@ -322,14 +360,14 @@ public sealed class ProxyService : IAsyncDisposable
                 return;
             }
 
-            ProxyExitSource? exit;
+            ProxyNodeSource? node;
             bool enabled, httpEnabled;
             int port, httpPort;
             Socks5Server? socksCurrent;
             HttpProxyServer? httpCurrent;
             lock (_gate)
             {
-                exit = _exit;
+                node = _serverNode;
                 enabled = _file.Enabled;
                 httpEnabled = _file.HttpEnabled;
                 port = _file.Port;
@@ -342,23 +380,23 @@ public sealed class ProxyService : IAsyncDisposable
             var reasons = new List<string>();
             if (enabled || httpEnabled)
             {
-                if (exit is null)
+                if (node is null)
                 {
-                    reasons.Add("waiting for the embedded exit node");
+                    reasons.Add("waiting for the embedded server node");
                 }
                 else
                 {
-                    var view = exit.State();
-                    if (view.Status == ExitNodeStatus.Up && view.OverlayIp is { } ip)
+                    var view = node.State();
+                    if (view.Status == ServerNodeStatus.Up && view.OverlayIp is { } ip)
                     {
                         desiredSocks = new IPEndPoint(ip, port);
                         desiredHttp = new IPEndPoint(ip, httpPort);
                     }
                     else
                     {
-                        reasons.Add(view.Status == ExitNodeStatus.Starting
-                            ? "the embedded exit node is starting"
-                            : $"the embedded exit node is unavailable{(view.Reason is { } r ? $": {r}" : "")}");
+                        reasons.Add(view.Status == ServerNodeStatus.Starting
+                            ? "the embedded server node is starting"
+                            : $"the embedded server node is unavailable{(view.Reason is { } r ? $": {r}" : "")}");
                     }
                 }
             }
@@ -474,7 +512,7 @@ public sealed class ProxyService : IAsyncDisposable
     // ---- gates -----------------------------------------------------------------------------
 
     /// <summary>The device gate (per connection, before any auth): the source overlay IP must belong to a live
-    /// member (or a persisted assignment), whose record exists and is not revoked, that is not the embedded exit
+    /// member (or a persisted assignment), whose record exists and is not revoked, that is not the embedded node
     /// node itself, and — in Selected mode — that is on the allow-list. null = reject.</summary>
     internal Socks5Peer? AuthorizeSource(IPAddress source)
     {
@@ -486,17 +524,17 @@ public sealed class ProxyService : IAsyncDisposable
             return null; // unknown or revoked
         }
 
-        ProxyExitSource? exit;
+        ProxyNodeSource? node;
         ProxyAllowMode mode;
         List<string> allowed;
         lock (_gate)
         {
-            exit = _exit;
+            node = _serverNode;
             mode = _file.AllowMode;
             allowed = _file.AllowedDevices;
         }
 
-        if (IsExitNode(record, exit))
+        if (IsServerNode(record, node))
         {
             return null;
         }
@@ -509,10 +547,15 @@ public sealed class ProxyService : IAsyncDisposable
         return new Socks5Peer(nodeId, record.Name);
     }
 
-    private static bool IsExitNode(ClientEntry record, ProxyExitSource? exit) =>
-        string.Equals(record.NodeIdHex, exit?.NodeIdHex(), StringComparison.OrdinalIgnoreCase)
-        || string.Equals(record.Name, ExitNodeName, StringComparison.OrdinalIgnoreCase)
-        || record.Name.StartsWith(ExitNodeName + "-", StringComparison.OrdinalIgnoreCase);
+    private static readonly System.Text.RegularExpressions.Regex SuffixForm = new(@"^server-[0-9a-f]{8}$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>The server node's own connections must never proxy themselves: node id match (the authoritative wire
+    /// identity), or the base name exactly, or the suffixed self-name form <c>server-&lt;8 hex&gt;</c>. A broad
+    /// <c>server-</c> prefix match would swallow a user device like <c>server-room</c> — the suffix form is deliberate.</summary>
+    private static bool IsServerNode(ClientEntry record, ProxyNodeSource? node) =>
+        string.Equals(record.NodeIdHex, node?.NodeIdHex(), StringComparison.OrdinalIgnoreCase)
+        || string.Equals(record.Name, ServerNodeName, StringComparison.OrdinalIgnoreCase)
+        || SuffixForm.IsMatch(record.Name);
 
     /// <summary>RFC 1929 credential check. The username is compared in constant time (over SHA-256 digests, so the
     /// length does not leak either); the password first against the cached SHA-256 of the last accepted one

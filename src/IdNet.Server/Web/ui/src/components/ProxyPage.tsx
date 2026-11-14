@@ -21,7 +21,9 @@ import { getProxy, putProxy } from "../api";
 import type { MeshStatus, ProxyListener, ProxySettings, ProxyUpdate } from "../types";
 import { useAdmin } from "../store";
 
-const EXIT_NODE = "exit-node"; // the server's own embedded member — never a proxy user (the server rejects it anyway)
+const SERVER_NODE = "server"; // the server's own embedded member — never a proxy user (the server rejects it anyway)
+const SERVER_NODE_SUFFIX = /^server-[0-9a-f]{8}$/; // the collision self-name form; a mere "server-" prefix (server-room) is a user device
+const isServerNode = (name: string) => name.toLowerCase() === SERVER_NODE || SERVER_NODE_SUFFIX.test(name);
 const PW_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"; // 64 symbols: `& 63` is unbiased, all URL-safe
 const PW_LENGTH = 20;
 
@@ -148,7 +150,7 @@ export default function ProxyPage({ onStatus }: { onStatus?: (p: ProxySettings |
         // the shared reason belongs only to an ENABLED-but-unbound protocol — a disabled one is simply stopped
         return enabled && st.state === "unavailable" ? `${label}: unavailable — ${st.reason || "unknown reason"}` : `${label}: stopped`;
     };
-    const devices = store.clients.filter((c) => !c.revoked && c.name !== EXIT_NODE && c.nodeIdHex);
+    const devices = store.clients.filter((c) => !c.revoked && !isServerNode(c.name) && c.nodeIdHex);
     const toggleDevice = (id: string, on: boolean) =>
         setForm({ ...form, allowed: on ? [...form.allowed, id] : form.allowed.filter((x) => x !== id) });
     // Plan #82: the server rejects enabling a protocol without username+password (ProxyService), but only after save.

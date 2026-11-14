@@ -6,6 +6,9 @@ tags: [process, quality, guide]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-03T11:59:31Z }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: agents-md
     resource: AGENTS.md
     title: repo rules — Testing, code style, work tracking
@@ -34,7 +37,7 @@ What the change touches decides the starting level; the later factors only move 
 |---|---|---|
 | HIGH | Wire protocol, crypto, key handling — `IdNet.Core` (`Wire`, `Crypto`, handshake, Noise IK), anything [PROTOCOL.md](../core/PROTOCOL.md) describes | Pinned by golden vectors in `tests/IdNet.Tests/Vectors`; a byte-level break silently kills every old build (no compat shims by policy) |
 | HIGH | Control plane / presence state machine — `MeshNode` control loop, `CoordinationServer` registry/reaper, reconnect paths | FM3/FM6-class incidents lived here: a silently dead loop or a reaped-but-not-disposed member costs a process restart in the field |
-| HIGH | Platform integration — TUN setup, route/rule install, DNS redirection, NAT, service install (per-OS code in `Client.*`, embedded exit node in `IdNet.Server`) | Failures are host-state changes; self-DoS and inert-rules incidents (FM2, FM9) came from here |
+| HIGH | Platform integration — TUN setup, route/rule install, DNS redirection, NAT, service install (per-OS code in `Client.*`, embedded mesh node in `IdNet.Server`) | Failures are host-state changes; self-DoS and inert-rules incidents (FM2, FM9) came from here |
 | HIGH | Auth & secret surface — registration/join links, tokens, 2FA, stored keys/PSKs | A break either locks everyone out or lets strangers in |
 | HIGH | Persisted and wire shapes — config keys, `routing.json`, `idnet.db` schema, key-file format, web API JSON a shipped UI reads | Old data meets new code on every live node the moment it updates |
 | MEDIUM | Shared cross-project APIs — public surface of `IdNet.Core`, `IdNet.Client.Core`, or the `@idnet/ui` kit (`packages/ui` — its primitives, `themes.css`/`ui.css`/`responsive.css` and the shared class hooks are consumed by BOTH web SPAs and Storybook) | One edit fans out to all clients/server, or to every screen of both web UIs |

@@ -87,6 +87,7 @@ export interface UpdateResponse {
   url?: string | null; // where POST /api/update/run fetches it from
   error?: string | null; // actionable message while in Error state
   autoUpdate: boolean; // effective switch (CLI/env override > update-settings.json); the toggle writes ONLY the file via POST /api/update/settings
+  autoUpdatePinned?: boolean; // plan #183: a deploy-time --auto-update / IDNET_AUTO_UPDATE pin overrides the file — rides only while it stands, so the panel disables the switch (desktop-only; Android's host omits it)
   source?: string | null; // the ONE downloads root this client checks (plan #53) — the address announced by the server it last connected to; absent until the first connect announces one
   sourceInsecure?: boolean; // true only while that root is http:// — the card's "not protected by TLS" badge; only rides with a source
 }

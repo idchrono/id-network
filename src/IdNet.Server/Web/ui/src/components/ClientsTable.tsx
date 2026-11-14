@@ -19,6 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import { Badge, Button, CopyButton, Dot, EmptyState, Field, fmtBytes, GridToolbar, Input, Modal, ModalFooter, relTime, Table, TableWrap, Td, Tr, useConfirm } from "@idnet/ui"; // plan #66 P1: the formatters are the kit `format` module; P3: the status cells on Badge/Dot; P4: the table on kit Table/Td in a Card page strip (decision 3); P5: the revoke confirm is kit useConfirm (ActionCard folded in); plan #83 item 4: the rename card reuses the AddDeviceFlow kit idiom (Modal/Field/Input/ModalFooter)
 import type { AddClientResponse, ClientRow, ExitTrafficStats } from "../types";
 import { useAdmin } from "../store";
+import { isEmbeddedServerNode } from "../utils";
 import { AddDeviceCard, DeviceAddedCard } from "./AddDeviceFlow";
 
 const POLL_MS = 30_000; // the relative-time tick's period — the SSE-down fallback polls at exactly this, never faster
@@ -161,19 +162,39 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
         }
     };
     // plan #81 item 4: a device that never joined lost its one-time link with no way back (re-adding hits 409).
-    // POST /api/clients/{id}/join-link (task 02) mints a fresh one and burns the old; its response is the
-    // AddClientResponse shape, so the same DeviceAddedCard from the add flow shows the link.
+    // POST /api/clients/{id}/join-link mints a fresh one and burns the old; its response is the AddClientResponse shape,
+    // so the same DeviceAddedCard from the add flow shows the link.
+    // #197: for a device that HAS connected the same action REPLACES its identity — the old config stops working and the
+    // session drops, so it asks first and the request carries the explicit intent {"replace":true} (the server refuses a
+    // joined device without it; a never-connected row keeps the quiet bodyless path, where nothing is in use).
     const regenerate = async () => {
+        if (joined) {
+            const ok = await ask({
+                title: "regenerate the join link for " + c.name,
+                message: "This replaces the device's current config: it stops working immediately, its session is dropped, and the device stays offline until it imports the new link. Its name and overlay IP stay the same.",
+                confirmLabel: "regenerate",
+                danger: true,
+            });
+            if (!ok) return; // cancel / Escape / backdrop — nothing is sent
+        }
+
         try {
-            const data = await api<AddClientResponse>(`/api/clients/${encodeURIComponent(c.clientId)}/join-link`, { method: "POST" });
-            openModal("device-added", <DeviceAddedCard resp={data} />);
+            const data = await api<AddClientResponse>(
+                `/api/clients/${encodeURIComponent(c.clientId)}/join-link`,
+                joined ? { method: "POST", body: JSON.stringify({ replace: true }) } : { method: "POST" },
+            );
+            openModal("device-added", <DeviceAddedCard resp={data} replaced={joined} />);
         } catch (e) {
             toast((e as Error).message, true); // 404/409 carry the server's own explanation — the same sticky error toast revoke uses
         }
     };
+    // #197: a device whose identity was ever used (a registration persisted its overlay IP, or it is live now) is the
+    // destructive case. The fallback keeps a not-yet-updated server (no everConnected) working from presence.
+    const joined = c.everConnected ?? (c.lastSeenUtc != null || c.online === true || c.overlayIp != null);
     // plan #82 item 1: the data for the distinction lives in every row (types.ts) — never seen AND not online is a
-    // device that was added but never came up, not one that is merely switched off.
-    const waiting = c.lastSeenUtc == null && !c.online && !c.revoked;
+    // device that was added but never came up, not one that is merely switched off. #197: a rotated row keeps
+    // everConnected true, so it reads "offline" instead of the never-connected badge.
+    const waiting = !joined && !c.revoked;
     // plan #84 task 01: exit traffic + created left the column set — they read in a detail line under the row,
     // collapsed by default. Per-row local state; nothing to persist, nothing to fetch.
     const [detailOpen, setDetailOpen] = useState(false);
@@ -257,12 +278,17 @@ function ClientRowView({ c, stale }: { c: ClientRow; stale: boolean }) {
                             traffic
                         </Button>
                     )}
-                    {!c.revoked && c.lastSeenUtc == null && (
-                        // plan #81 item 4: not-yet-joined device — its one-time link had exactly one copy; re-issue instead of
-                        // re-adding (which 409s on the taken name). Same ghost idiom as revoke, next to it.
+                    {!c.revoked && !isEmbeddedServerNode(c.name) && (
+                        // plan #81 item 4: a device's one-time link had exactly one copy; re-issue instead of re-adding (which
+                        // 409s on the taken name). #197: a joined device's re-issue is a confirmed replacement; never for the
+                        // server's own embedded server node (it is a client record, not a device).
                         <Button
                             variant="ghost"
-                            title="regenerate this device's join link — the old link stops working"
+                            title={
+                                joined
+                                    ? "regenerate this device's join link — the current config stops working and the device goes offline until it imports the new one"
+                                    : "regenerate this device's join link — the old link stops working"
+                            }
                             onClick={() => void regenerate()}
                         >
                             regenerate join link

@@ -87,7 +87,8 @@ public sealed record ClientRecord(
     string Name,            // DNS-safe label, unique among ACTIVE clients — the <c><name>.<networkId>.idnet</c> label
     string NodeIdHex,       // 16-byte fingerprint of the client's (server-generated) pubkey; joins presence lookups
     DateTime CreatedAtUtc,
-    bool Revoked)           // revoked clients can no longer connect but stay in the list (audit trail)
+    bool Revoked,           // revoked clients can no longer connect but stay in the list (audit trail)
+    bool EverConnected = false) // the identity has been used at least once (a registration persisted an overlay IP) — #197
 { }
 
 /// <summary>A configured client merged with its live presence — the web UI's clients-table row (GET /clients).
@@ -105,7 +106,8 @@ public sealed record ClientStatus(
     bool Gateway = false,     // the live session advertises internet exit (an exit node in the mesh)
     IReadOnlyDictionary<string, ExitTrafficStats>? ExitTraffic = null, // per-exit-node traffic: key=exitNodeIdHex
     string? Transport = null, // data-plane path of the live session: "udp" | "tcp"; null while offline (plan tcp-data-transport)
-    string? NodeIdHex = null) // the record's node key fingerprint — the id the proxy allow-list keys on (plan server-socks5-proxy)
+    string? NodeIdHex = null, // the record's node key fingerprint — the id the proxy allow-list keys on (plan server-socks5-proxy)
+    bool EverConnected = false) // the record's identity has been used at least once (joined before) — #197's destructive row gate
 { }
 
 public sealed record ExitTrafficStats(long TxBytes, long RxBytes);
@@ -143,12 +145,14 @@ public interface IClientAdmin
     void RenameClient(string clientId, string name) =>
         throw new NotSupportedException("this client store cannot rename a client");
 
-    /// <summary>Re-issue support (plan server-ux-silent-state-traps #81): mints a FRESH node keypair for a client that
-    /// has NEVER connected — its identity was never used by anyone (no registration, no session, no assigned IP) — and
-    /// returns the ready <see cref="ClientConfig"/> under the SAME clientId/name, so a lost or spent join link can be
-    /// replaced with a working one. Credential material with the same one-time rule as <see cref="CreateClient"/>.
-    /// Throws <see cref="KeyNotFoundException"/> for an unknown clientId and <see cref="InvalidOperationException"/>
-    /// when the client was revoked or has ever connected — its identity is in use and must not be silently rotated.
+    /// <summary>Re-issue support (plan server-ux-silent-state-traps #81; extended by #197 to a device that has already
+    /// connected): mints a FRESH node keypair in place and returns the ready <see cref="ClientConfig"/> under the SAME
+    /// clientId, name, created date and persisted overlay IP, so a lost, spent or replaced config can be regenerated.
+    /// Rotating a joined identity is destructive — the previous config stops working and the host evicts its live session
+    /// on <see cref="ClientStore.ClientIdentityRotated"/> — so the caller is responsible for the confirmed-replacement
+    /// gate; the store cannot distinguish a never-connected record from a joined one. Credential material with the same
+    /// one-time rule as <see cref="CreateClient"/>. Throws <see cref="KeyNotFoundException"/> for an unknown clientId and
+    /// <see cref="InvalidOperationException"/> when the client was revoked.
     /// Implementations without a persisted store simply keep the default: it throws.</summary>
     ClientConfig RotateClientIdentity(string clientId, string serverHost) =>
         throw new NotSupportedException("this client store cannot rotate a client identity for join-link re-issue");

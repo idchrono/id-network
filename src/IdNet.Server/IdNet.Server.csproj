@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + exit node. The Linux client is
+    <!-- Server role only (plan SPLIT T4): coordination + relay + web UI + DNS + server node. The Linux client is
           src/IdNet.Client.Linux (a separate `idnet-client-linux` binary); this one is `idnet-server`. -->
     <AssemblyName>idnet-server</AssemblyName>
     <RootNamespace>IdNet.Server</RootNamespace>
@@ -11,7 +11,7 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
   <ItemGroup>
-    <!-- Test access to the web/mesh internals (ExitNodeState transitions drive /api/server/mesh) — same convention as every sibling project. -->
+    <!-- Test access to the web/mesh internals (ServerNodeState transitions drive /api/server/mesh) — same convention as every sibling project. -->
     <InternalsVisibleTo Include="IdNet.Tests" />
   </ItemGroup>
   <ItemGroup>

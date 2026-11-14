@@ -1,9 +1,9 @@
 // Compact "Mesh access" dashboard card (plan single-server-mesh-identity task 02): where this admin panel answers
-// inside the mesh and what the same node serves — one embedded mesh node (device exit-node) is both the admin UI's
-// overlay host and the internet exit. Reads GET /api/server/mesh ({ state, overlayIp?, port?, reason? } —
+// inside the mesh. One embedded mesh node (device `server`) is the admin UI's overlay host and the proxies' bind
+// address — not an internet exit (#189). Reads GET /api/server/mesh ({ state, overlayIp?, port?, reason? } —
 // null-omitted) on mount and every 30 s, ClientsTable's refresh cadence; no SSE event exists for node state, so
 // polling is the sibling pattern. Since plan #84 task 07 it renders on the Dashboard tab (moved off Devices); the
-// dashboard's exit-node tile keeps only the state word so the address is stated once — here, in the admin URL.
+// dashboard's mesh tile keeps only the state word so the address is stated once — here, in the admin URL.
 import { useEffect, useState } from "react";
 import { CopyButton, Panel, Text } from "@idnet/ui"; // plan #66 P1: the shared copy button + text tones; plan #155: the card is a kit Panel
 import type { MeshStatus } from "../types";
@@ -32,10 +32,10 @@ export function MeshStatusView({ status, reason }: { status: MeshStatus | null; 
                         <CopyButton id="mesh-copy" text={url} />
                     </div>
                 </div>
-                {/* task 04's reminder, verbatim: full admin — same token as loopback — joined with the internet-exit
-                    role (plan server-embedded-exit-node step 2.3): plan #84 AC3 states the overlay address exactly
-                    once, in the URL above; this one line keeps both meanings without repeating it. */}
-                <p className="dim">full admin on the mesh — sign in with the same token as loopback; the same address is the internet exit — natted egress from this server.</p>
+                {/* task 04's reminder, trimmed by #189: full admin — same token as loopback; the old
+                    "and this address is the internet exit" half is gone with the exit role. plan #84 AC3 states
+                    the overlay address exactly once, in the URL above. */}
+                <p className="dim">full admin on the mesh — sign in with the same token as loopback.</p>
             </>
         );
     }

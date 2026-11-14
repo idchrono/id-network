@@ -28,7 +28,9 @@ const clients: ClientRow[] = [
     { clientId: "c-1", name: "laptop", nodeIdHex: "aa01" },
     { clientId: "c-2", name: "phone", nodeIdHex: "bb02" },
     { clientId: "c-3", name: "old-tablet", nodeIdHex: "cc03", revoked: true },
-    { clientId: "c-4", name: "exit-node", nodeIdHex: "ee00", gateway: true },
+    { clientId: "c-4", name: "server", nodeIdHex: "ee00" }, // the server's own embedded member — hidden from the checklist
+    { clientId: "c-5", name: "server-12345678", nodeIdHex: "ee01" }, // the suffixed self-name form — hidden too
+    { clientId: "c-6", name: "server-room", nodeIdHex: "ee02" }, // a mere "server-" prefix: a user device, served
 ];
 
 const seed = { "/api/proxy": proxy, "/api/clients": { clients } };
@@ -46,7 +48,7 @@ const puts = (fetchMock: ReturnType<typeof stubServer>): unknown[] =>
 const text = (sel: string): string => document.querySelector(sel)?.textContent ?? "";
 
 describe("proxy page", () => {
-    it("the Proxy tab renders both status lines, the connection strings and a checklist without revoked devices or exit-node", async () => {
+    it("the Proxy tab renders both status lines, the connection strings and a checklist without revoked devices or the server's own node (prefix look-alikes stay)", async () => {
         await renderAuthed(seed);
         await openTab("Access");
 
@@ -70,7 +72,7 @@ describe("proxy page", () => {
         expect(document.querySelector("#proxy-pw-set")).not.toBeNull(); // hasPassword → "password set"
 
         const rows = [...document.querySelectorAll("#proxy-devices label")];
-        expect(rows.map((r) => r.textContent!.trim())).toEqual(["laptop", "phone"]); // revoked + exit-node hidden
+        expect(rows.map((r) => r.textContent!.trim())).toEqual(["laptop", "phone", "server-room"]); // revoked + both self-name forms hidden, server-room served
         expect((rows[0].querySelector("input") as HTMLInputElement).checked).toBe(true); // aa01 is allowed
         expect((rows[1].querySelector("input") as HTMLInputElement).checked).toBe(false);
     });

@@ -79,7 +79,7 @@ public sealed class MeshNode : IAsyncDisposable
     /// node is THIS flow's app pinned to" — a node id, or null for no opinion. Consulted FIRST in the pick — above
     /// <see cref="RuleGatewaysFor"/> and the runtime preference — for non-DNS IPv4 TCP/UDP packets of a full tunnel only; an
     /// offline / unknown id leaves the unchanged order in charge. Runs on
-    /// the packet path: it must be cheap. Null (the server's embedded exit node, exit-node sessions, hosts without app
+    /// the packet path: it must be cheap. Null (an `--exit-node` host's own node, exit-node sessions, hosts without app
     /// identity) = one null check per packet, nothing parsed.</param>
     /// <param name="LocalEgress">Optional "leave through this device" sink for a full tunnel's packets (plan macos-app-groups — the macOS
     /// app mode, where a direct verdict goes to the local relay: TCP is written back into the utun for pf to <c>route-to</c> over

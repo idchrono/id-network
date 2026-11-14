@@ -6,6 +6,9 @@ tags: [android, testing, guide, adb, emulator]
 status: stable
 generated: { by: agent/qwen3.8-flash-next, at: 2026-11-06T17:52:00+05:00 }
 sources:
+  - id: spec-189
+    resource: https://github.com/idchrono/id-network/issues/189
+    title: "Strip the built-in internet exit: the server's embedded mesh node loses the gateway role (device exit-node → server)"
   - id: plan-jni-sigabrt
     resource: https://github.com/idchrono/id-network/issues/2
     title: 'Android: JNI SIGABRT in WebView request interceptor — this guide carries its regression stress recipe'
@@ -235,7 +238,7 @@ adb logcat -s idnet > .tmp/droid.log      # capture a run for incident analysis 
 adb shell ip addr show tun0               # overlay address 100.64.x.y on the tunnel interface
 adb shell dumpsys connectivity | grep -i -A3 vpn
 adb shell ping -c 3 <peer-overlay-ip>     # mesh reachability (the shell uid uses the tunnel like any app — not when an app allowlist is set)
-adb shell ping -c 3 1.1.1.1               # full tunnel: egress via the exit node
+adb shell ping -c 3 1.1.1.1               # full tunnel: egress via an exit node — only if one is advertised (#189: the server embeds none; else dropped)
 adb exec-out screencap -p > .tmp/shot.png # screenshot of the current screen
 ```
 
@@ -286,7 +289,7 @@ scripts/android-shell-soak.sh --check-log FILE    # offline re-run of the detect
 | Emulator: "x86_64 emulation currently requires hardware acceleration" | Windows Hypervisor Platform / KVM not enabled (section 2) |
 | Emulator boots to a black screen headless | add `-gpu swiftshader_indirect`; cold boot with `-no-snapshot-load` |
 | Join intent: "unable to resolve Intent" | APK not installed on *that* device (`adb -s`), or a typo in `idnet://join?url=` |
-| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui (never-connected devices), or add a new device |
+| Toast: link expired / used / 404 | the link was already redeemed (opening `/config` once burns it) or its 10 minutes ran out — since plan [#81](https://github.com/idchrono/id-network/issues/81) the join page states which; **regenerate join link** on the device's row in the server web ui — silently for a never-connected device, or (plan [#197](https://github.com/idchrono/id-network/issues/197)) after a confirm that replaces an already-connected device's config (the old one stops working and the device goes offline until it imports the new link) |
 | Toast: offline / connection refused on the join fetch | forward missing: `ssh -L` not running, `adb reverse` not set (real phone), or `10.0.2.2` used on a real phone |
 | Connected, but no traffic | UDP 7443 blocked between device and server — switch the transport selector to **TCP** on the Connection page to confirm, then fix the firewall ([deploy-run.md](deploy-run.md)) |
 | Wireless adb drops at Connect | full tunnel captured the LAN — test over USB (Local-subnet carve-outs don't work on Android yet; section 3) |

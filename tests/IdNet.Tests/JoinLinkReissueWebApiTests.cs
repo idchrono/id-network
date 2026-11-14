@@ -8,15 +8,18 @@ using Xunit;
 
 namespace IdNet.Tests;
 
-/// <summary>Join-link re-issue (plan server-ux-silent-state-traps #81 item 4) driven through the real HTTP endpoints
-/// over a REAL ClientStore (in-memory: null path) + real JoinLinkStore + the T0 presence mock: "Add device" then
+/// <summary>Join-link re-issue (#81 item 4, extended by #197) driven through the real HTTP endpoints over a REAL
+/// ClientStore (in-memory: null path) + real JoinLinkStore + the presence mock: "Add device" then
 /// POST /api/clients/{clientId}/join-link must answer the never-connected admin with a fresh WORKING link whose old
-/// token is atomically burned; a client whose identity is in use (registry presence, or an assigned overlay IP that
-/// survives a restart the registry does not) is refused with 409 while its existing links stay valid; a revoked
-/// client stays refused, and revocation after a re-issue still blocks redemption.</summary>
+/// token is atomically burned; a client that HAS connected (registry presence, or the durable assigned overlay IP) is
+/// refused with 409 until the caller sends {"replace":true}, which rotates the identity in place, burns every old link,
+/// keeps clientId/name/address and raises exactly one ClientIdentityRotated event; the embedded server node and revoked
+/// clients stay refused, and revocation after a re-issue still blocks redemption.</summary>
 public class JoinLinkReissueWebApiTests : IAsyncLifetime
 {
     private const string Token = "reissue-admin-token";
+
+    private string? _serverNodeId; // what the host's WebOptions.ServerNodeId returns (the embedded node's id once loaded)
 
     private readonly InMemoryNetworkRegistry _registry = new();
     private readonly ClientStore _clients = new(path: null, serverPub: KeyPair.Generate().Public);
@@ -26,7 +29,7 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
 
     public Task InitializeAsync()
     {
-        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks));
+        _web = new WebServer(new WebOptions(0, Token, _registry, _clients, _joinLinks, ServerNodeId: () => _serverNodeId));
         _web.Start();
         _http = new HttpClient { BaseAddress = new Uri(_web.BaseUrl), Timeout = TimeSpan.FromSeconds(5) };
         return Task.CompletedTask;
@@ -140,42 +143,140 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reissue_Refused_For_Connected_Client_And_Its_Existing_Link_Stays_Valid()
+    public async Task Reissue_With_Replace_Rotates_A_Connected_Client_And_Burns_Its_Links()
     {
-        var (liveId, liveToken) = await AddDeviceAsync("joined-phone");
-        _registry.UpsertDevice(new DeviceStatus(_clients.GetClients().Single(c => c.ClientId == liveId).NodeIdHex,
-            "joined-phone", "100.64.1.7", Online: true, LastSeenUtc: DateTime.UtcNow));
+        var (clientId, oldToken) = await AddDeviceAsync("joined-phone");
+        var oldNodeId = NodeIdOf(clientId);
+        _clients.SetAssignedIp(oldNodeId, "100.64.1.7"); // a registration persisted this — the device has joined
+        _registry.UpsertDevice(new DeviceStatus(oldNodeId, "joined-phone", "100.64.1.7", Online: true, LastSeenUtc: DateTime.UtcNow));
+        var events = new List<ClientIdentityRotatedEvent>();
+        _clients.ClientIdentityRotated += e => events.Add(e);
 
-        using (var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{liveId}/join-link"))
-        {
-            Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
-            Assert.Contains("already connected", await res.Content.ReadAsStringAsync());
-        }
+        using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link", new { replace = true });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        var newToken = ExtractToken(JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("joinLink").GetString()!);
 
-        // A refusal burns nothing — the pending link still redeems.
-        Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, $"/join/{liveToken}/config")).StatusCode);
+        // Same device, fresh identity: clientId/name/overlay IP survive, the keypair does not.
+        var record = _clients.GetClients().Single(c => c.ClientId == clientId);
+        Assert.Equal(("joined-phone", "100.64.1.7"), (record.Name, _clients.FindByNodeId(record.NodeIdHex)!.AssignedIp));
+        Assert.NotEqual(oldNodeId, record.NodeIdHex);
+        Assert.Null(_clients.FindByNodeId(oldNodeId)); // the old identity's next handshake is refused as an unknown key
+        var e = Assert.Single(events); // the host wires this to session eviction + allow-list migration
+        Assert.Equal((clientId, oldNodeId, record.NodeIdHex), (e.ClientId, e.OldNodeIdHex, e.NewNodeIdHex));
 
-        // Offline but still in the registry = the identity has been used; refused the same way.
-        var (offId, offToken) = await AddDeviceAsync("dropped-phone");
-        _registry.UpsertDevice(new DeviceStatus(_clients.GetClients().Single(c => c.ClientId == offId).NodeIdHex,
-            "dropped-phone", "100.64.1.8", Online: false, LastSeenUtc: DateTime.UtcNow.AddHours(-1)));
-        Assert.Equal(HttpStatusCode.Conflict, (await AuthAsync(HttpMethod.Post, $"/api/clients/{offId}/join-link")).StatusCode);
-        Assert.Equal("live", await StatusReasonAsync(offToken)); // untouched: still pending, just not re-issue-able
+        // Every earlier token is dead and says why; the new one delivers the new identity.
+        Assert.Equal("replaced", await StatusReasonAsync(oldToken));
+        Assert.Equal(HttpStatusCode.NotFound, (await SendAsync(HttpMethod.Get, $"/join/{oldToken}/config")).StatusCode);
+        var cfg = await RedeemConfigAsync(newToken);
+        Assert.Equal(clientId, cfg.ClientId);
+        Assert.Equal(record.NodeIdHex, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
     }
 
     [Fact]
-    public async Task Reissue_Refused_When_The_Record_Carries_An_Assigned_Ip_A_Registrar_Restart_Forgot()
+    public async Task Reissue_Without_Replace_Refuses_A_Connected_Client_And_Burns_Nothing()
     {
-        // The device joined once and the server restarted: the presence mock is empty and the link was spent before
-        // the restart — the durable proof the identity is in use is the record's persisted overlay IP, so the store
-        // refuses the identity-rotating re-issue even though the registry forgot everything.
+        // Online or offline, a joined client is refused until the replacement is confirmed — and the refusal changes
+        // nothing: the record keeps its identity and a pending link stays redeemable.
+        foreach (var online in new[] { true, false })
+        {
+            var name = online ? "joined-online" : "joined-offline";
+            var (clientId, token) = await AddDeviceAsync(name);
+            var nodeId = NodeIdOf(clientId);
+            _registry.UpsertDevice(new DeviceStatus(nodeId, name, online ? "100.64.1.7" : "100.64.1.8", Online: online, LastSeenUtc: DateTime.UtcNow));
+
+            using (var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link"))
+            {
+                Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+                var body = await res.Content.ReadAsStringAsync();
+                Assert.Contains("already connected", body);
+                Assert.Contains("replacement is confirmed", body);
+            }
+
+            Assert.Equal(nodeId, NodeIdOf(clientId)); // nothing rotated
+            Assert.Equal(HttpStatusCode.OK, (await SendAsync(HttpMethod.Get, $"/join/{token}/config")).StatusCode); // nothing burned
+        }
+    }
+
+    [Fact]
+    public async Task Reissue_With_Replace_Accepts_A_Record_Whose_Assigned_Ip_Outlived_The_Registry()
+    {
+        // The device joined once and the server restarted: the presence mock is empty and the link was spent before the
+        // restart — the durable proof the identity is in use is the record's persisted overlay IP, and the confirmed
+        // replacement is exactly what makes the rotation allowed.
         var (clientId, spentToken) = await AddDeviceAsync("restarted-phone");
         await RedeemConfigAsync(spentToken);
-        _clients.SetAssignedIp(_clients.GetClients().Single(c => c.ClientId == clientId).NodeIdHex, "100.64.9.9");
+        var oldNodeId = NodeIdOf(clientId);
+        _clients.SetAssignedIp(oldNodeId, "100.64.9.9");
 
-        using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link");
-        Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
-        Assert.Contains("already joined", await res.Content.ReadAsStringAsync());
+        using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link", new { replace = true });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        var record = _clients.GetClients().Single(c => c.ClientId == clientId);
+        Assert.NotEqual(oldNodeId, record.NodeIdHex);
+        Assert.Equal("100.64.9.9", _clients.FindByNodeId(record.NodeIdHex)!.AssignedIp); // the address stays
+    }
+
+    [Fact]
+    public async Task Reissue_With_Replace_Keeps_A_Never_Connected_Client_Non_Destructive()
+    {
+        // The flag only matters for a joined identity: a never-connected device still gets its pending link re-minted for
+        // the SAME unused config, with no rotation and no event.
+        var (clientId, oldToken) = await AddDeviceAsync("pending-replace");
+        var oldNodeId = NodeIdOf(clientId);
+        var events = new List<ClientIdentityRotatedEvent>();
+        _clients.ClientIdentityRotated += e => events.Add(e);
+
+        using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link", new { replace = true });
+        Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+        var newToken = ExtractToken(JsonDocument.Parse(await res.Content.ReadAsStringAsync()).RootElement.GetProperty("joinLink").GetString()!);
+        Assert.Empty(events);
+        Assert.Equal(oldNodeId, NodeIdOf(clientId));
+        Assert.Equal("replaced", await StatusReasonAsync(oldToken));
+        var cfg = await RedeemConfigAsync(newToken);
+        Assert.Equal(oldNodeId, Identity.Display(KeyPair.FromPrivate(Convert.FromHexString(cfg.NodeKeyHex)).Id));
+    }
+
+    [Fact]
+    public async Task Reissue_Refuses_The_Embedded_Server_Node_By_Name_And_By_Node_Id()
+    {
+        // The server's own mesh identity is a client record; rotating it would orphan server-node-key.json's keypair.
+        foreach (var name in new[] { "server", "server-abc12345" })
+        {
+            var (clientId, _) = await AddDeviceAsync(name);
+            var nodeId = NodeIdOf(clientId);
+            _clients.SetAssignedIp(nodeId, "100.64.0.1"); // joined — the guard must still win
+            _registry.UpsertDevice(new DeviceStatus(nodeId, name, "100.64.0.1", Online: true, LastSeenUtc: DateTime.UtcNow));
+
+            using var res = await AuthAsync(HttpMethod.Post, $"/api/clients/{clientId}/join-link", new { replace = true });
+            Assert.Equal(HttpStatusCode.Conflict, res.StatusCode);
+            Assert.Contains("embedded node", await res.Content.ReadAsStringAsync());
+            Assert.Equal(nodeId, NodeIdOf(clientId));
+        }
+
+        // A renamed embedded node is caught by the node id the host supplies.
+        var (routerId, _) = await AddDeviceAsync("router");
+        var routerNode = NodeIdOf(routerId);
+        _clients.SetAssignedIp(routerNode, "100.64.0.2");
+        _serverNodeId = routerNode;
+
+        using var byId = await AuthAsync(HttpMethod.Post, $"/api/clients/{routerId}/join-link", new { replace = true });
+        Assert.Equal(HttpStatusCode.Conflict, byId.StatusCode);
+        Assert.Equal(routerNode, NodeIdOf(routerId));
+    }
+
+    [Fact]
+    public async Task Clients_Rows_Carry_EverConnected()
+    {
+        // The SPA's row renders the destructive confirm from this bit — a never-connected row must not claim it.
+        var (pendingId, _) = await AddDeviceAsync("pending-row");
+        var (joinedId, _) = await AddDeviceAsync("joined-row");
+        _clients.SetAssignedIp(NodeIdOf(joinedId), "100.64.2.2");
+
+        using var res = await AuthAsync(HttpMethod.Get, "/api/clients");
+        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync());
+        var rows = doc.RootElement.GetProperty("clients").EnumerateArray()
+            .ToDictionary(r => r.GetProperty("clientId").GetString()!, r => r.GetProperty("everConnected").GetBoolean());
+        Assert.False(rows[pendingId]);
+        Assert.True(rows[joinedId]);
     }
 
     [Fact]
@@ -213,6 +314,8 @@ public class JoinLinkReissueWebApiTests : IAsyncLifetime
         var live = doc.RootElement.GetProperty("live").GetBoolean();
         return live ? "live" : doc.RootElement.GetProperty("reason").GetString()!;
     }
+
+    private string NodeIdOf(string clientId) => _clients.GetClients().Single(c => c.ClientId == clientId).NodeIdHex;
 
     private static string ExtractToken(string joinLink) => joinLink[(joinLink.Length - 22)..];
 }

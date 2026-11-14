@@ -135,6 +135,10 @@ internal static class UpdatesApi
             url = u.Update?.Url,         // where a run would fetch it from
             error = u.Error,             // actionable message while in Error state
             autoUpdate = app.IsAutoUpdateEnabled, // effective switch (CLI/env override > file): the card's toggle reads this and writes the FILE via POST /api/update/settings
+            // The deploy pin behind that effective value (issue #183): --auto-update / IDNET_AUTO_UPDATE resolved into
+            // AutoUpdateOverride. Omitted unless a pin stands (ApiJson drops nulls), so the unpinned golden is unchanged and
+            // the desktop panel can disable its switch instead of writing a file value the deploy would overrule.
+            autoUpdatePinned = app.AutoUpdateOverride is null ? (bool?)null : true,
             source,                                // the single update source (omitted with none) — the card reads it read-only, plan #53
             sourceInsecure = source?.StartsWith("http://", StringComparison.Ordinal), // nullable on purpose: only rides with a source; normalized urls carry a lower-case scheme — the card's "not protected by TLS" badge
         };
