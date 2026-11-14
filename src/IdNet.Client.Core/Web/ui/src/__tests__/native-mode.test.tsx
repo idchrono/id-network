@@ -153,4 +153,18 @@ describe("native app shell", () => {
     await settle();
     expect(calls.filter((c) => c.path === "/api/profiles").length).toBeGreaterThan(before); // the natively-imported profile lands in the list
   });
+
+  // Issue #183: the auto-update switch is a desktop control — on the phone "auto" means a pre-download plus the system
+  // install prompt (ApkUpdateHost / UpdateFlow), so the shared SPA must not render the switch inside the WebView shell.
+  it("renders no auto-update switch while the panel itself still renders", async () => {
+    setNative(true);
+    stubNativeHost();
+    const view = render(createElement(App));
+    await waitFor(() => expect(view.container.querySelector("#app")).not.toBeNull());
+    await settle();
+    const card = view.container.querySelector("#updates-card");
+    expect(card).not.toBeNull();
+    expect(card!.querySelector("#auto-update-switch")).toBeNull();
+    expect(card!.querySelector("#check-update")).not.toBeNull();
+  });
 });
