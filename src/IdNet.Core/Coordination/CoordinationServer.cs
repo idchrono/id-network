@@ -148,6 +148,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
         public List<string>? LanAddresses;      // plan lan-direct #178: this member's declared LAN endpoints ("ip:port" of its UDP data socket), sanitized at registration (LanEndpoints.Sanitize) — null when none or an old client never sent them
+        public string? Transport;               // plan tcp-badge #186: the data transport declared at registration ("tcp" only; null = udp — old members read as udp); the directory truth for a peer's direct-capability display, refreshed on every re-registration
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's sealed control stream (its ControlSession) — never write raw to ControlConn.GetStream(): every server->client frame must ride the session
@@ -658,6 +659,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.IsGateway = reg.Gateway;
             _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
             member.LanAddresses = LanEndpoints.Sanitize(reg.LanAddresses);              // plan lan-direct #178: self-declared LAN endpoints, sanitized (RFC1918 only, cap 8) but with NO gateway gate — every member may declare; absent = pre-lan-direct client
+            member.Transport = reg.Transport;                                           // plan tcp-badge #186: store the declared transport verbatim (no sanitizing — a non-"tcp" value can only ever mean "not tcp" downstream); re-registration updates it when the member switches transports
             member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
@@ -1187,6 +1189,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
         LanAddresses = m.LanAddresses is { Count: > 0 } a ? [.. a] : null,               // plan lan-direct #178: the sanitized LAN endpoint claims ride the directory; omitted when none — presence is the direct-capability marker
+        Transport = m.Transport,                                                          // plan tcp-badge #186: the declared transport echoes verbatim (WhenWritingNull keeps absent = udp for old members and udp registrants)
         ClientVersion = m.ClientVersion,
     };
 

@@ -105,6 +105,34 @@ public class LanEndpointsTests
         Assert.Null(System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(oldShape)!.LanAddresses);
     }
 
+    // Plan tcp-badge #186: the transport claim — only "tcp" travels, absent = udp, old shapes read as udp.
+    [Fact]
+    public void Register_Transport_Serializes_Only_When_Tcp()
+    {
+        var udp = new Register { NodeIdHex = "aa", PubKeyHex = "bb", Hostname = "h", Network = "default" };
+        Assert.DoesNotContain("Transport", System.Text.Json.JsonSerializer.Serialize(udp)); // the default transport says nothing: absent = udp
+
+        var tcp = System.Text.Json.JsonSerializer.Serialize(new Register
+        {
+            NodeIdHex = "aa",
+            PubKeyHex = "bb",
+            Hostname = "h",
+            Network = "default",
+            Transport = "tcp"
+        });
+        Assert.Contains("\"Transport\":\"tcp\"", tcp);
+    }
+
+    [Fact]
+    public void PeerEntry_Reads_Transport_And_Tolerates_Old_Shapes()
+    {
+        var withKey = """{"NodeIdHex":"aa","PubKeyHex":"bb","OverlayIp":"100.64.0.5","Transport":"tcp"}""";
+        Assert.Equal("tcp", System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(withKey)!.Transport);
+
+        var oldShape = """{"NodeIdHex":"aa","PubKeyHex":"bb","OverlayIp":"100.64.0.5","LanAddresses":["192.168.50.7:41000"]}"""; // a pre-#186 entry: absent reads as udp
+        Assert.Null(System.Text.Json.JsonSerializer.Deserialize<PeerEntry>(oldShape)!.Transport);
+    }
+
     [Theory]
     [InlineData("10.255.255.255", true)]
     [InlineData("172.15.0.1", false)]
