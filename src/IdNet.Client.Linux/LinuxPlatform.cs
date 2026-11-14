@@ -429,6 +429,33 @@ public sealed class LinuxPlatform : IClientPlatform, IAppSplitTunnel, IAppFlowGa
         return new DnsRedirectObserved(chainPresent, pointsAtResolver, toPort, guardAllows, detail);
     }
 
+    /// <summary>Where <see cref="ExitNatProbe"/> reads the kernel's forwarding switch (test seam, house style cf.
+    /// <see cref="CgroupControllersPath"/>): production keeps the procfs path.</summary>
+    internal string IpForwardPath { get; set; } = "/proc/sys/net/ipv4/ip_forward";
+
+    /// <inheritdoc />
+    /// <remarks>Plan #181: the three facts <see cref="ExitNode.SetupNat"/> owns are READ, never touched — <c>ip_forward</c>
+    /// straight from procfs, the chains via the same read-only <see cref="Capture"/> plumbing whose failure message quotes
+    /// the failed command + stderr, so an absent chain's reason rides the doctor's Warn verbatim. Parsing is pure
+    /// (<see cref="LinuxProbe.AssessExitNat"/>), unit-tested off-host.</remarks>
+    public ExitNatObserved? ExitNatProbe()
+    {
+        string? forward = null;
+        try { forward = File.ReadAllText(IpForwardPath); } catch { forward = null; } // unreadable = unknown, Assess phrases it
+        var (natOut, natReason) = TryProbe("iptables", $"-t nat -S {LinuxProbe.ExitNatChain}");
+        var (fwdOut, fwdReason) = TryProbe("iptables", $"-S {LinuxProbe.ExitFwdChain}");
+        var (forwardOn, natPresent, fwdPresent, detail) = LinuxProbe.AssessExitNat(forward, natOut, natReason, fwdOut, fwdReason);
+        return new ExitNatObserved(forwardOn, natPresent, fwdPresent, detail);
+    }
+
+    /// <summary>Read-only command capture keeping the FAILURE side too: (stdout, null) on success, (null, reason) where
+    /// <see cref="Capture"/> threw — its message already quotes the failed command and stderr.</summary>
+    private static (string? Out, string? Reason) TryProbe(string fileName, string arguments)
+    {
+        try { return (Capture(fileName, arguments), null); }
+        catch (Exception ex) { return (null, ex.Message); }
+    }
+
     /// <summary>Run a read-only command and hand back its stdout; throws with stderr on a nonzero exit (cf. RunTool below —
     /// same failure shape, but capturing output instead of discarding it).</summary>
     private static string Capture(string fileName, string arguments)

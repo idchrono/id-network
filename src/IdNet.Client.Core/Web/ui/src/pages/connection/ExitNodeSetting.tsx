@@ -20,6 +20,7 @@ import { EmptyState, Hint, Select } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore } from "../../store";
 import { AUTO_TARGET, LOCAL_EXIT, gatewayLabel, gatewayStatusLine, localTargetOffered, unmatchedTarget, unmatchedTargetLabel } from "../../utils";
+import { exitRoleActive } from "./exitRole";
 import { heroExitLine } from "./StatusHero";
 
 // the old visible label ("Unmatched traffic goes to") survives as the line's tooltip; the line itself reads "Exit node"
@@ -30,6 +31,13 @@ export default function ExitNodeSetting({ part }: { part: "picker" | "status" | 
   const s = useStore((x) => ({ st: x.st, exitDefault: x.exitDefault }), shallowEqual);
 
   const st = s.st;
+  // Plan exit-node-role honesty (#181): the ROLE forwards — it never picks an exit target. Every part of this setting
+  // (ConnectBar picker, settings control, status mirror) renders nothing while the role stands; the hero's EXIT NODE chip
+  // is the honest mode indicator instead. A role that cannot meaningfully differ from "nothing to configure" here.
+  if (exitRoleActive(st)) {
+    return null;
+  }
+
   const up = st.state === "connected";
   const gateways = st.gateways || [];
   const localOffered = localTargetOffered(st.platform);

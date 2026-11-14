@@ -200,6 +200,10 @@ internal static class DiagApi
                     engine.DnsStatus?.FilterInertReason,
                     app.Stats.Snapshot().Session?.Drops.RefusedFilter ?? 0);
             },
+            // plan exit-node-role honesty #181: the INTENT is the process role (the same truth /api/state.exitNode reports —
+            // idle included, an exit process that has not dialed yet still promises NAT); the REALITY is the platform probe
+            // the check pulls off the Platform slot below.
+            ExitNatProvider = () => new DiagExitNatIntent(app.ExitNode),
         };
     }
 

@@ -27,6 +27,9 @@ button.big.active:hover { background: var(--err); border-color: var(--err); colo
 /* plan #125 C1: the add-app modal's "add by path" row is a kit grid-toolbar (.gt-fill input + button) — the .add-app-path-row flex hack and the #add-app-path fill rule retire */
 .conn-setting:not(.rows-grid) { display: flex; align-items: center; gap: var(--s2); width: max-content; } /* one labelled setting line: control + text + ApplyBadge — :not(.rows-grid) since plan #125: the card's wrapper carries the class for the stacked-lines selector but keeps the kit grid's display */
 #summary { margin: var(--s1) 0; font-size: 12.5px; }
+/* Plan exit-node-role honesty (#181): a disabled exit-role gate dims the whole surface to the house off-level (.72, as
+   .policy-card.off) — entries stay readable while the page is clearly inert. */
+fieldset.role-gate:disabled { opacity: .72; }
 #dns-provider-url { margin-top: var(--s2); }
 
 /* transport chip per saved entry (plan dns-forwarding #135): DoH presets/URLs vs plain IPv4 forwarders, same pill shape,

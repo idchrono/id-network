@@ -56,6 +56,11 @@ public sealed record DiagLeakGuardWanted(bool Armed, GuardPolicy? Expected, stri
 /// call; null provider = host without the seam → the check reports Skip.</summary>
 public sealed record DiagInternetFilterState(bool Applying, InternetFilterMode Mode, int DomainCount, int CidrCount, string? DomainsInertReason, long RefusedFilter);
 
+/// <summary>The exit-role INTENT behind <c>exit-nat</c> (plan exit-node-role honesty #181): the process role flag DesktopApp
+/// carries from <c>--exit-node</c>/<c>IDNET_EXIT_NODE</c> — the machine's NAT reality (<c>ip_forward</c>, IDNET/IDFWD) is
+/// judged against exactly this truth. Null provider = host without a role seam → the check reports Skip.</summary>
+public sealed record DiagExitNatIntent(bool ExitRoleActive);
+
 /// <summary>Outcome vocabulary shared by every check and the UI color coding: green/yellow/red/grey.</summary>
 public enum DiagStatus
 {

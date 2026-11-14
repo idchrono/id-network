@@ -101,6 +101,22 @@ const demoFilter = (): DemoFilterState => {
   return k === "off" || k === "all" || k === "whitelist" || k === "blacklist" || k === "inert" ? k : "whitelist";
 };
 
+// The exit-role switch (`IDNET_UI_DEMO_EXITNODE=1 npm run dev:demo`, plan exit-node-role honesty #181): the state frame
+// reports the PROCESS as the exit node — exitNode true (in every state, idle included) plus the last session's exitNat
+// outcome; `=degraded` records a FAILED NAT so the banners show their degradation copy. Default off keeps the committed
+// captures byte-for-byte comparable.
+const demoExitNode = (): "off" | "role" | "degraded" => {
+  const k = typeof process !== "undefined" && process.env ? process.env.IDNET_UI_DEMO_EXITNODE : undefined;
+  return k === "1" ? "role" : k === "degraded" ? "degraded" : "off";
+};
+
+// The exitNat frame field per the switch — undefined when off, matching the wire convention (a null field is omitted).
+const demoExitNat = (): { ok: boolean; reason?: string } | undefined => {
+  const d = demoExitNode();
+  if (d === "degraded") return { ok: false, reason: "iptables -t nat -A POSTROUTING -g IDNET failed: Permission denied — the exit role needs root" };
+  return d === "role" ? { ok: true } : undefined;
+};
+
 // The Updates snapshot per state (`IDNET_UI_DEMO_UPDATES=available|up-to-date|error npm run dev:demo`, default `available` — the
 // committed #146 captures stay comparable; plan #183): the three shapes UpdateService projects — live offer, up-to-date, and an
 // Error row that keeps the offer's version/url (they survive an Error so the card still names what was being applied).
@@ -303,7 +319,8 @@ export function createDemoState(platformKey = "linux"): DemoState {
       peers,
       appVersion: "2026.10.20-1a2b3c",
       serverVersion: "2026.10.24-55aa01",
-      exitNode: false,
+      exitNode: demoExitNode() !== "off", // plan #181: the PROCESS role — IDNET_UI_DEMO_EXITNODE=1|degraded
+      exitNat: demoExitNat(),
       transport: "udp",
       requestedTransport: "udp",
       platform,

@@ -4,8 +4,11 @@ title: Client web UI control-center shell
 description: 'The shared client SPA shell after #144: six first-level views, the Connection control-center layout, dedicated Profiles and DNS pages, an always-visible inline Updates panel (#183), and the @idnet/ui primitives behind them.'
 tags: [client, web-ui, react, storybook, design-system]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T15:45:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T18:06:30+05:00 }
 sources:
+  - id: issue-181
+    resource: https://github.com/idchrono/id-network/issues/181
+    title: 'Linux exit-node role, honest UI: exitRole helper + demo switch, whole-page disabled gates on Traffic/DNS with the role banner, hidden exit-target picker, EXIT NODE hero chip in every state, DnsSummary forced-system; role-gate dim in style.css; Storybook exit-role composites'
   - id: issue-180
     resource: https://github.com/idchrono/id-network/issues/180
     title: 'Remove the obsolete advertised LAN subnets feature (wire, API, routing, rules)'
@@ -117,3 +120,12 @@ Visual evidence is regenerated with `node scripts/ui-visual-check.mjs` against t
 The four remaining views are composed from Storybook primitives rather than page-specific mock classes: `Panel` (card head/body/footer), `SettingRow` (label + control + explanation), `SummaryStrip`/`SummaryTile`, `Disclosure`, `Stack`/`Split`, `RuleGroup`, and a fixed-width `Table` mode. Their visual rules live in `packages/ui/src/ui.css`; pages only supply content/ids. DNS uses `PageHeader`/`Panel`/`SettingRow`/`OrderedListEditor`/`InlineNotice`/`Disclosure`/`GridToolbar`; Traffic uses `PageHeader`/`SummaryStrip`/`Panel`/`Section`; Devices uses `PageHeader`/`Split`/`Stack`/`Section`/fixed `Table`; Diagnostics uses `PageHeader`/`SummaryStrip`/`Panel`/`ResultRow`. `PagePrimitives.stories.tsx` covers the new primitives in Storybook.
 
 Traffic's App/Domain rule groups are composed from `RuleGroup`/`RuleMember` (chevron, section switch, title/meta, add, and member rows), not a table. Connection cards use `Panel`/`SettingRow`/`Split`/`Stack`; the retired page-specific `control-center.css` was replaced by a kit-owned `connection.css` for the remaining hero/metric/route visuals.
+
+
+## Exit-role honesty (plan #181)
+
+The exit-node ROLE (`--exit-node`, see [full tunnel](../exit-routing/full-tunnel.md#the-exit-node-role-is-a-process-fact-181)) is a process fact the SPA must never misrepresent — and the gate is **role-keyed, not OS-keyed**: everything hangs off `exitRoleActive(st)` = `st.exitNode === true` (`src/pages/connection/exitRole.ts`), with the banner text from `exitRoleBanner(st)` (names `--exit-node` and the restart-to-leave path, folds in `st.exitNat = {ok:false, reason}` verbatim).
+
+- **Traffic (`RoutingPage`) and DNS (`DnsPage`)** — whole-page honesty via one `<fieldset className="role-gate" disabled={exitRole}>` each (`#routing-role-gate` wraps everything below the policy strip, `#dns-role-gate` even wraps the PageHeader actions); entries stay mounted and visible, controls disable natively (sub-tab buttons included). One `InlineNotice tone="warn" title="Exit node"` above each gate, rendering null role-off. `style.css` carries the single affordance rule `fieldset.role-gate:disabled { opacity: .72; }` (the house off-level; native `:disabled` styling only dimmed some controls — save buttons stayed bright).
+- **Connection** — `ExitNodeSetting` returns null for every part (`picker`, `control`, `status`) under the role, and `ConnectionSettings` drops the whole "Exit node" `SettingRow`; the hero (`ConnectionHero`) renders `<Badge id="chip-mode" tone="accent">EXIT NODE</Badge>` in place of `Full tunnel` in EVERY state (idle included — `st.exitNode` is the process flag since #181). `DnsSummary` reports the forced system mode ("System resolver — no forwarding" + the exit-role note) regardless of the stored `dnsMode`.
+- **Demo** — `IDNET_UI_DEMO_EXITNODE=1` (clean NAT) / `=degraded` (failed NAT with a reason) switch the state frame (`exitNode` + `exitNat`); **Storybook** — `ClientComposites` gained "Exit role — Connection / Traffic (NAT degraded) / DNS" composites (`role` prop + `rolePatch`). Captures: the same six views with `UI_SHOT_SUFFIX=exitnode`. Tests: `exit-role-helper/-routing/-dns/-connection.test.tsx`.

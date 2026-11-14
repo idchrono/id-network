@@ -163,7 +163,9 @@ export default function ConnectionHero() {
             <span className={"pulse " + pulse}></span>
             <h2 id="status" className={up ? "ok" : err ? "err" : ""}>{title}</h2>
             {err && <Badge tone="err">Leak guard active</Badge>}
-            <Badge>Full tunnel</Badge>
+            {/* Plan exit-node-role honesty (#181): the chip keys on the PROCESS role — st.exitNode is true in every state,
+                idle included — so a role host never claims plain "Full tunnel" mode, not even between sessions. */}
+            {s.st.exitNode ? <Badge id="chip-mode" tone="accent">EXIT NODE</Badge> : <Badge id="chip-mode">Full tunnel</Badge>}
             <Badge>{transport}</Badge>
           </div>
           <p id={liveName && sel && liveName !== sel.name ? "chip-server" : undefined} className="hero2-profile">{profileName || "no profile yet"}</p>

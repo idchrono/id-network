@@ -89,4 +89,10 @@ public sealed class DiagContext
     /// routing.json + the live engine + the stats store each call; null provider or null result = host without a filter
     /// seam → the check reports Skip rather than guessing.</summary>
     public Func<DiagInternetFilterState?>? InternetFilterProvider { get; init; }
+
+    /// <summary>The exit-role intent for <c>exit-nat</c> (plan exit-node-role honesty #181): the PROCESS role flag
+    /// (<c>DesktopApp.ExitNode</c>, stamped by ClientHost from <c>--exit-node</c>/<c>IDNET_EXIT_NODE</c> — the same truth
+    /// <c>/api/state.exitNode</c> reports). The role OFF is a positive answer (Skip: NAT is not this machine's job);
+    /// null = wiring without the role seam → Skip.</summary>
+    public Func<DiagExitNatIntent?>? ExitNatProvider { get; init; }
 }

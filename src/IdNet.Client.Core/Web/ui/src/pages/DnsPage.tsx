@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ApplyBadge, Badge, Button, Disclosure, GridToolbar, InlineNotice, Input, OrderedListEditor, PageHeader, Panel, Select, SettingRow, Stack } from "@idnet/ui";
 import { useClient } from "../client";
+import { exitRoleBanner } from "./connection/exitRole";
 import { useRoutingPut } from "../hooks/useRoutingPut";
 import { shallowEqual, useStore } from "../store";
 import { dnsEntryTransport, dnsModeLineView, validateDnsEntry } from "../utils";
@@ -17,6 +18,9 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
   const { d } = useClient();
   const putRouting = useRoutingPut();
   const s = useStore((x) => ({ dnsMode: x.dnsMode, dnsProviders: x.dnsProviders, systemDns: x.systemDns, routingRev: x.routingRev, dns: x.stats?.dns }), shallowEqual);
+  // Plan #181: the exit role forces dnsMode=System at connect — the page stays truthful (stored values shown, nothing editable).
+  const exitRole = useStore((x) => x.st.exitNode === true);
+  const dnsRoleBanner = useStore((x) => exitRoleBanner(x.st));
   const [mode, setMode] = useState(s.dnsMode);
   const [list, setList] = useState<string[]>(() => (s.dnsProviders || []).map(norm));
   const [presetSel, setPresetSel] = useState("cloudflare");
@@ -65,12 +69,16 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
 
   return (
     <div id="page-dns" className={"single page" + (hidden ? " hidden" : "")}>
-      <PageHeader
-        title="DNS"
-        subtitle={<>DNS for foreign names while connected — one machine-wide choice for every profile (<code>*.idnet</code> always resolves from the mesh).</>}
-        actions={<><ApplyBadge kind="next-connect" />{dirty && <Button variant="ghost" onClick={reset}>discard</Button>}<Button id="save-dns" variant="primary" disabled={!!entryErr} onClick={() => void save()}>save</Button></>}
-      />
-      <Stack gap="md">
+      {/* Plan exit-node-role honesty (#181): the exit session forces dnsMode=System — this page edits nothing that can
+          apply while the role stands. One disabled fieldset over the whole page + the role banner (task 06 shape). */}
+      {dnsRoleBanner && <Stack gap="md"><InlineNotice tone="warn" title="Exit node">{dnsRoleBanner}</InlineNotice></Stack>}
+      <fieldset id="dns-role-gate" className="role-gate" disabled={exitRole} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+        <PageHeader
+          title="DNS"
+          subtitle={<>DNS for foreign names while connected — one machine-wide choice for every profile (<code>*.idnet</code> always resolves from the mesh).</>}
+          actions={<><ApplyBadge kind="next-connect" />{dirty && <Button variant="ghost" onClick={reset}>discard</Button>}<Button id="save-dns" variant="primary" disabled={!!entryErr} onClick={() => void save()}>save</Button></>}
+        />
+        <Stack gap="md">
         <Panel id="dns-card">
           <SettingRow
             label="Mode"
@@ -132,7 +140,8 @@ export default function DnsPage({ hidden }: { hidden: boolean }) {
             Machine-local (<code>~/.config/idnet/routing.json</code>) and applied at connect time — a live session keeps the mode it connected with, so reconnect after saving. Not per profile: DNS egress shapes every connection this device makes. System: idnet leaves DNS alone — the OS resolvers answer everything as plain :53 (through the tunnel as ordinary traffic), mesh peers are reachable by overlay IP only, and per-domain exit rules cannot match. Forwarding: each entry carries its own transport — DoH entries are attributed to this machine's IP at the provider (the ISP only sees TLS), plain DNS servers answer from their own (LAN names included).
           </Disclosure>
         </Panel>
-      </Stack>
+        </Stack>
+      </fieldset>
     </div>
   );
 }

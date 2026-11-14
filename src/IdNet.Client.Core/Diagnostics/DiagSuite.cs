@@ -21,8 +21,9 @@ public static class DiagSuite
         new DohReachabilityCheck(), // Dns (#5)
         new SystemDnsPathCheck(),  // Dns (#6) — end-to-end system DNS path verdict (plan #171)
         new TunRoutingCheck(),     // TunRouting · gate (#7) — iface+routing must hold before anything rides them
-        new PeerPathCheck(),       // DataPlane (#8) — peer paths/drops before betting on full-tunnel egress
-        new GatewayEgressCheck(),  // GatewayEgress (#9)
-        new DataPlaneHealthCheck(), // Health (#10)
+        new ExitNatCheck(),        // TunRouting (#8) — exit-role NAT reality (#181), never a gate: a degraded exit shrinks who can ride, it hides nothing
+        new PeerPathCheck(),       // DataPlane (#9) — peer paths/drops before betting on full-tunnel egress
+        new GatewayEgressCheck(),  // GatewayEgress (#10)
+        new DataPlaneHealthCheck(), // Health (#11)
     ];
 }

@@ -61,6 +61,10 @@ public sealed record ConnectParams(
     internal bool RulesApply => !ExitNode;
 }
 
+/// <summary>The last session's platform exit-NAT outcome (#181): success, or failure with the exact reason — the fact
+/// projected into <c>/api/state exitNat</c> so the Web UI (and a human) see the exit role's NAT truth, not only the log.</summary>
+public sealed record ExitNatOutcome(bool Ok, string? Reason);
+
 /// <summary>The desktop client's tunnel engine: the exact lifecycle the CLI's <c>up</c> runs (TUN create, register,
 /// address the interface, full-tunnel policy routing — every connection routes all traffic through the mesh's exit
 /// node — overlay-IP reassignment watch, teardown on stop), wrapped as a state machine the web UI drives.
@@ -379,6 +383,12 @@ public sealed class Engine
     }
     public string? ProfileLabel => _session?.Params.ProfileLabel;
     public bool ExitNode => _session?.Params.ExitNode ?? false;
+
+    /// <summary>The LAST session's platform exit-NAT outcome (#181): recorded around the <c>SetupExitNodeNat()</c> attempt at
+    /// session start and cleared when the next session is created — so it keeps describing the last session across a
+    /// disconnect. Null = no session has run yet, or the last one was not exit-role. Written on the pump thread, read by
+    /// web/diag threads: a single-writer scalar, the same convention as <see cref="State"/>/<see cref="Status"/>.</summary>
+    public ExitNatOutcome? ExitNat { get; private set; }
 
     /// <summary>The LIVE session's per-app tunnel flag (plan full-tunnel-app-domain-rules, <see cref="ConnectParams.AppsOnlyVpn"/>);
     /// false while idle.</summary>
@@ -946,6 +956,7 @@ public sealed class Engine
                 {
                     session = new Session { Tun = tun, Node = node, Cts = cts, Params = p, ServerIp = tcpEp.Address, StartedUtc = DateTime.UtcNow, AppMode = AppModeFor(p, _platform), RuleHooks = candidatesFor is not null || ruleGatewaysFor is not null, UpdateHandler = updateHandler, Domains = domains, Capture = captureLog, DnsMode = dnsMode, DohProviders = dohProviders, DirectRoutes = directRoutes };
                     _session = session;
+                    ExitNat = null; // #181: a new session supersedes the last one's exit-NAT outcome (a full-tunnel session carries none)
                 }
             }
             if (session is null)
@@ -1575,10 +1586,12 @@ public sealed class Engine
                 try
                 {
                     _platform.SetupExitNodeNat();
+                    ExitNat = new ExitNatOutcome(true, null); // #181: /api/state exitNat — the NAT truth beside the role, not log-only
                     AppLog.Info($"exit-node ON: this device advertises internet exit; forwarding + NAT for {IdNet.Core.Net.ExitNode.OverlaySpace} enabled");
                 }
                 catch (Exception ex)
                 {
+                    ExitNat = new ExitNatOutcome(false, ex.Message); // #181: degraded NAT stays visible (banner/doctor) while the session keeps its role
                     AppLog.Error($"exit-node: NAT/forwarding setup failed: {ex.Message} (needs root/CAP_NET_ADMIN — exit egress will not work until fixed)");
                 }
             }

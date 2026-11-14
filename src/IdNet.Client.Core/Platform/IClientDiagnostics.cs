@@ -31,6 +31,14 @@ public sealed record LeakGuardObserved(bool Installed, bool AllowListMatches, st
 /// unknown, never as healthy).</summary>
 public sealed record DnsRedirectObserved(bool ChainPresent, bool PointsAtResolver, int? ToPort, bool GuardAllowsRedirected, string Detail);
 
+/// <summary>What a desktop platform's exit-NAT probe OBSERVED (plan exit-node-role honesty #181, the doctor's <c>exit-nat</c>):
+/// while the exit ROLE stands, <see cref="IpForwardOn"/> = <c>net.ipv4.ip_forward</c> reads 1,
+/// <see cref="NatChainPresent"/> / <see cref="FilterChainPresent"/> = the <c>IDNET</c> (nat) / <c>IDFWD</c> (filter) chains
+/// <c>ExitNode.SetupNat()</c> installs exist (an absent chain answers with the failing command's reason inside
+/// <see cref="Detail"/>). Detail is the compact one-liner of all three facts. Null from the probe = this platform has no
+/// exit-NAT reality to observe (only Linux installs it; Android has no role) — unknown, never silently healthy.</summary>
+public sealed record ExitNatObserved(bool IpForwardOn, bool NatChainPresent, bool FilterChainPresent, string Detail);
+
 /// <summary>The optional read-only diagnostics seam implemented ALONGSIDE <see cref="IClientPlatform"/> by the desktop
 /// platforms (plan diagnostics-doctor-page step 2). Kept separate from the main seam on purpose: the session-critical interface
 /// must not bloat with doctor-only members, and Android (whose VpnService state the engine already owns) simply does not
@@ -75,6 +83,11 @@ public interface IClientDiagnostics
     /// (loopback:port) — the answer only means something for THAT resolver. A default no-probe answers null: the
     /// platform is unknown to the doctor, never silently healthy.</summary>
     DnsRedirectObserved? DnsRedirectProbe(string resolverAddress, int resolverPort) => null;
+
+    /// <summary>The exit-NAT reality while the process runs the exit role (plan #181): ip_forward plus the
+    /// <c>IDNET</c>/<c>IDFWD</c> chains <c>ExitNode.SetupNat()</c> owns. Read-only — the doctor only names drift,
+    /// reinstalling stays the role's own connect path. A default no-probe answers null.</summary>
+    ExitNatObserved? ExitNatProbe() => null;
 
     /// <summary>Does this machine have a default route at all — the uplink fact (plan #177): it separates a dead
     /// <c>Network is unreachable</c> (uplink down: no default route, reconnect when the network is back) from FM2's

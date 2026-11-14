@@ -95,6 +95,14 @@
             "status": "skip",
             "detail": "not connected (idle) — no TUN/routing expected",
             "durationMs": -1
+          },
+          {
+            "id": "exit-nat",
+            "layer": "tunRouting",
+            "title": "Exit-node NAT: ip_forward + IDNET/IDFWD chains stand",
+            "status": "skip",
+            "detail": "skipped — blocked by failed gate 'control-session'",
+            "durationMs": -1
           }
         ]
       },

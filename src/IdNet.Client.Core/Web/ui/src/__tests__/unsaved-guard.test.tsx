@@ -22,7 +22,7 @@ const ROUTING = {
 
   exitNodes: { default: "", rules: [{ id: "r1", pattern: "a\\.com", gateway: "gw1" }], apps: [], domainOff: [], appOff: [] },
 };
-const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: true }; // a connected session
+const STATE = { state: "connected", status: "connected", peers: [], appVersion: "1.0", exitNode: false }; // a connected session — plan #181: exitNode is the PROCESS ROLE now, and the role disables the Traffic page this test drives, so the consumer shape is asserted here
 
 const routingDot = (c: HTMLElement) => c.querySelector('[data-page="routing"] .dirty-dot');
 const dnsDot = (c: HTMLElement) => c.querySelector('[data-page="dns"] .dirty-dot'); // plan #144: the DNS form is its own page

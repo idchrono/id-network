@@ -2,11 +2,15 @@
 import { ApplyBadge, InlineNotice, Panel, SegmentedControl, SettingRow } from "@idnet/ui";
 import { useClient } from "../../client";
 import { shallowEqual, useStore, type Transport } from "../../store";
+import { exitRoleActive } from "./exitRole";
 import ExitNodeSetting from "./ExitNodeSetting";
 
 export default function ConnectionSettings() {
   const { d, api, toast } = useClient();
   const s = useStore((x) => ({ transport: x.transport }), shallowEqual);
+  // Plan #181: under the exit role the whole "Exit node" row is meaningless (the role forwards, never selects) — the row
+  // goes away, its description/status mirror with it.
+  const exitRole = useStore((x) => exitRoleActive(x.st));
 
   const setTransport = async (next: Transport) => {
     const prev = s.transport;
@@ -45,9 +49,11 @@ export default function ConnectionSettings() {
         />
         <ApplyBadge kind="next-connect" />
       </SettingRow>
-      <SettingRow label="Exit node" description={<ExitNodeSetting part="status" />}>
-        <ExitNodeSetting part="control" />
-      </SettingRow>
+      {!exitRole && (
+        <SettingRow label="Exit node" description={<ExitNodeSetting part="status" />}>
+          <ExitNodeSetting part="control" />
+        </SettingRow>
+      )}
       <InlineNotice title="Apply semantics">
         transport applies at the next connect. The exit node switches a live session immediately.
       </InlineNotice>
