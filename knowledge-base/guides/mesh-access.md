@@ -4,7 +4,7 @@ title: Accessing mesh peers (SSH/RDP) and per-peer access rules
 description: How members reach each other directly — DNS names, overlay IPs (incl. the server's own admin UI on its overlay IP), split vs full-tunnel behavior — plus the optional sender-side allow/block rule layer on desktop and Android.
 tags: [usage, ssh, dns, access-control]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T18:05:00+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
 sources:
   - id: spec-156
     resource: https://github.com/idchrono/id-network/issues/156
@@ -18,6 +18,9 @@ sources:
   - id: plan-remove-compat
     resource: https://github.com/idchrono/id-network/issues/5
     title: Remove all backward-compatibility and migration code
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # Accessing mesh peers & per-peer access rules (plan `mesh-inter-device-access`)
@@ -69,7 +72,8 @@ directly) ([client DNS modes](../features/system-dns/client-dns-modes.md)).
 ## Finding peers' addresses
 
 - **Desktop web UI** → *Devices*: name, overlay IP, DNS name, online/offline (a peer counts as online while its session
-  is live or has had authenticated traffic within the stale-session window), plus copy buttons for the overlay IP, the
+  is live or has had authenticated traffic within the stale-session window), a **LAN** badge on same-local-network peers
+  (tooltip adds "direct path active" while traffic really bypasses the server — plan #178), plus copy buttons for the overlay IP, the
   SSH command (`ssh user@<dns>` — replace `user`), and a per-peer **block/unblock** toggle reflecting the *effective* state
   (a peer covered only by an all-nodes block reads as blocked; toggling it creates a per-peer exception rule). Below that:
   the *Access rules* table: add (node id, or flip **all nodes** on, + allow/block + optional ports) / delete; wildcard rows
@@ -132,6 +136,21 @@ Consequences worth knowing:
 The CLI's `peers` command talks to the running instance over HTTP (it needs its web token); `access-rules list|add|remove`
 edits the JSON file directly, which is why it works even when you want a rule applied *before* starting the client.
 
+## The LAN-direct lane (plan #178)
+
+Peers whose devices sit in the same local network (both seeing each other's announced RFC1918 endpoints as on-link)
+exchange data-plane frames directly instead of through the server — lower latency, no server bandwidth consumed, and
+traffic keeps flowing even while the server is down once a session exists (or the outage directory cache can rebuild
+it). You see the relation as the **LAN** badge in the Devices list; `idnet-client-linux doctor` names the path per peer
+(`online — relay | lan | lan, direct`).
+
+- **Switching it off** (client-local): `idnet-client-linux --direct off …` for a run, or the `direct` key in `routing.json`
+  (`off`; anything else keeps the default `lan`). A peer whose *own* client is off never takes the direct path and
+  announces no candidates; your badge for it disappears too (the announcement rides the directory).
+- **Badge says LAN but the path reads `relay`:** the peer's candidate addresses are not on-link from here (VPN, container
+  NAT, another VLAN, or you are the one behind a guest Wi-Fi isolation) or `direct = off` is set locally — both fall back
+  to the relay by design, and nothing about the overlay address changes.
+
 ## Troubleshooting "I can't reach my peer"
 
 1. **Is the tunnel up at all?** Desktop: web UI status / `idnet-client-linux peers`; Android: main screen shows connected + IP.
@@ -152,7 +171,8 @@ edits the JSON file directly, which is why it works even when you want a rule ap
    auto / a node as the target, which puts every app but the "this device" groups' in the tunnel; an app in a "this device"
    group never reaches peers.
 6. **Desktop firewall/iptables**: idnet installs `ip rule` policy routing for full tunnel (Linux slots 96–101); a broken
-   state can blackhole overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect.
+   state can blackhole overlay traffic — run `idnet-client-linux cleanup-routing`, disconnect, reconnect. The same command
+   sweeps stale LAN-direct `/32` escape routes a killed run left (`mesh-direct-routes.json`).
 
 ## What this is NOT
 

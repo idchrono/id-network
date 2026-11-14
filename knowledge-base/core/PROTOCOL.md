@@ -4,7 +4,7 @@ title: Wire protocol (v1) normative spec
 description: Byte-level wire protocol specification for second implementations, pinned by golden test vectors — the client ↔ server session layer (Noise IK, session-sealed control / UDP / data-link) and the inner relay envelope.
 tags: [protocol, wire-format, spec, session, noise-ik]
 status: stable
-generated: { by: agent/claude-opus-5-5, at: 2026-11-03T01:35:43+05:00 }
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
 sources:
   - id: plan-per-client-keys
     resource: https://github.com/idchrono/id-network/issues/17
@@ -45,6 +45,9 @@ sources:
   - id: notify-framing
     resource: tests/IdNet.Tests/UpdateNotifyFramingTests.cs
     title: update-notify round-trip (with/without Announcement) + unknown-discriminator skip on a live stream
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # idnet wire protocol (v1) — normative spec for second implementations
@@ -206,7 +209,7 @@ Session_Transport_Frame_Layout (keys = Derive(k1 = 01×32, k2 = 02×32, h = 03×
 ## Control plane (inside the session)
 
 Inner framing: `[4-byte big-endian length][UTF-8 JSON]`, one polymorphic object per frame, discriminator property `"t"` written **first** — carried one-per-[transport frame](#control-transport-frame), except `register` / `registered`, which are the m1 / m2 payloads. Unknown types must be ignored, not fatal. Types: `register` (m1 payload) / `registered` (m2 payload) / `peer-joined` / `peer-left` / `update-notify` / `select-gateway` / `ping` (node→server keepalive) — server replies to ping with a `pong` on the same stream; any received frame refreshes liveness / `data-link` / `data-link-ok` (only on a [data-link](#tcp-data-link-optional-data-plane-transport)) / `rekey-init` / `rekey-ok` ([rekey](#rekey-rekey-init--rekey-ok)). There is no `rejected` type: the server refuses only before m2, silently. Optional version fields (`register.clientVersion`, `registered.serverVersion`, peer-entry `clientVersion`) carry each side's build stamp and are omitted when null. The optional `registered.Update` field (`{"Version","BaseUrl","Artifacts":{platform→sha256}}`) announces client artifacts published on the server's public download endpoint for self-update; it is a FIELD, not a new message type (no discriminator change), omitted when the server has no published artifacts or downloads are disabled. Integrity: within this protocol the per-platform SHA-256 map travels only over this authenticated channel while files come from the unauthenticated `baseUrl`, so a MITM can swap files but cannot forge their hashes. Since plan #38 current clients take offers only from the `manifest.json` of their update source (outside this protocol); the announcement stores `BaseUrl` as that ONE source (#53), triggers an immediate check, and its hashes cross-check a manifest read from that same root — a mismatch rejects the offer. When that announcement changes during a live session — catalog publish/delete reload, the server's public update source changed in its admin UI, or its web mesh listener bound / rebound / stopped (re-stamping the default mesh-root `BaseUrl`) — the server broadcasts `update-notify` (`{"t":"update-notify","Announcement":{…}}`; `Announcement` has exactly the shape of `registered.Update`, omitted when null); clients apply it through the same value-deduped path as their registration seed, and a missing/null `Announcement` means nothing is announced (it does not clear the update source or a standing offer).
- The required `registered.DataToken` field (lowercase hex of 32 random bytes) is the credential that opens a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)).
+ The required `registered.DataToken` field (lowercase hex of 32 random bytes) is the credential that opens a TCP data-link (see [TCP data-link](#tcp-data-link-optional-data-plane-transport)). Both `register` and each peer entry (`PeerEntry`) may carry an optional `lanAddresses`: up to 8 `"ip:port"` strings, RFC1918 only, canonicalized and deduped by the server before redistribution (`LanEndpoints.Sanitize`) — the member's LAN-direct candidate endpoints (plan #178). Absent or empty means the member publishes none (its client has `direct = off` or no LAN interface). This is the only peer address the directory has ever carried since #15 removed `endpoints`.
 
 Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the link dead after 60 s without any inbound frame; server evicts members silent >45 s (authoritative presence). Server closes all control connections on shutdown so clients observe EOF immediately.
 
@@ -214,7 +217,18 @@ Liveness contract: node sends `"t":"ping"` every 15 s of silence and treats the 
 
 Every inner datagram (the plaintext of a [session datagram](#udp-and-data-link-datagram)): `[magic u32 BE = "IDN1" (0x49444E31)][type u8][srcId 16B][dstId 16B][body...]`. A plain `Wire` datagram is never sent or accepted on the wire — it always travels inside the session seal.
 Types: `1 HsInit`, `2 HsReply` (bodies are Noise m1/m2; an unanswered handshake attempt is re-initiated after ~8 s), `3 Data` (CipherState frame, see below — a zero-length payload inside the encrypted frame is a keepalive probe: it refreshes the receiver's liveness clock but is deliberately **not** answered in kind — an echo is itself a probe and two answering nodes would bounce empty frames at line rate forever — and it is never written to the TUN), `6 WhoAmI` (empty body; server replies type `7` with body = encoded endpoint and records the sender's observed address); `4` and `5` are **reserved** (the retired plaintext peer-to-peer Ping/Pong) — never reuse them, receivers drop them as unknown types. A sweep every 20 s (`Options.KeepaliveInterval`) probes idle peers; a session with no *authenticated* reply for 3× that interval while we keep sending is torn down and re-handshaked (a restarted peer's reset counters would otherwise fail AEAD silently forever).
-The data plane is relay-only: a node sends every peer-directed datagram to the server, never to a peer's address, and the server [re-seals](#udp-and-data-link-datagram) any non-WhoAmI datagram for `dstId`'s member (its data-link when bound, else the member's last observed UDP source). Endpoint encoding (the `WhoAmIResp` body): `[family u8 0=v4|1=v6][addr][port u16 BE]`.
+The data plane is relay-first: a node sends every peer-directed datagram to the server, and the server [re-seals](#udp-and-data-link-datagram) any non-WhoAmI datagram for `dstId`'s member (its data-link when bound, else the member's last observed UDP source). The one exception is the [LAN-direct data plane](#lan-direct-data-plane-plan-178) below: frames to a same-subnet peer may additionally — or, once pinned, exclusively — travel as **unsealed** envelopes straight to that peer's LAN address. Endpoint encoding (the `WhoAmIResp` body): `[family u8 0=v4|1=v6][addr][port u16 BE]`.
+
+## LAN-direct data plane (plan #178)
+
+Peers whose hosts share a local subnet may exchange data-plane frames without the server. Normative rules:
+
+- **Envelope.** A direct frame is the **bare** `Wire` datagram — `[magic][type][srcId][dstId][body]` — written straight to the peer's LAN `ip:port`. There is NO client ↔ server session seal around it (the recipient has no way to open one — the server is not on this path); security stays exactly the end-to-end Noise XK session inside, unchanged from the relayed path. Only types `1 HsInit`, `2 HsReply`, `3 Data` ever appear on the LAN wire; `4`/`5` remain never-sent, `6`/`7` (`WhoAmI`) remain node → server only.
+- **Candidates.** Each client announces `lanAddresses` (see [Control plane](#control-plane-inside-the-session)); the recipient treats a candidate as usable only when its address is on one of its own hosts' live local prefixes (the on-link predicate). Traffic to a peer is always relayed AND dual-sent to every on-link candidate until an authenticated `Data` frame from one candidate PINS the peer to that single endpoint; thereafter direct-only (a socket failure falls back to relay and re-duals). The pin drops on `peer-left`, on a changed `lanAddresses` announcement, and on a failed direct send.
+- **Handshakes ride the relay** while the control connection is up (dual-copy of `HsInit` included); raw `HsInit` is sent directly only in outage mode.
+- **Outage mode.** `HsInit` arriving raw (unsealed, on the LAN) is answered only while the control connection is DOWN, only from a source address present in that member's cached `lanAddresses` (directory cache `mesh-cache.json`, path `Options.DirectoryCachePath`), only when the source is on-link, and under a token bucket (default 5/min per source, 10/min global). A node with a live control connection never answers a raw handshake — it is exactly the pin-or-relay regime above.
+- **Keepalives are never sent directly** and are never answered on the direct path: liveness stays bound to the relayed keepalive rule (empty `Data` not answered in kind), so an idle direct session simply falls back after teardown — no new liveness machinery.
+- **`direct = off`** (client-local) must produce traffic byte-identical to the relay-only build: no candidates announced, none honored, nothing sent directly.
 
 ## TCP data-link (optional data-plane transport)
 

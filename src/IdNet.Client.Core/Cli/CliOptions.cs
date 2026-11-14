@@ -17,6 +17,9 @@ public sealed record StartOptions(
     // Plan tcp-data-transport: --transport udp|tcp overrides routing.json's machine-wide choice for this run (any role,
     // exit node included); null = not given, so routing.json decides at each connect.
     DataTransport? Transport = null,
+    // Plan lan-direct #178: --direct off|lan overrides routing.json's machine-wide LAN direct policy for this run;
+    // null = not given, so routing.json decides at each connect.
+    bool? Direct = null,
     // Plan log-levels-serilog: file/ring/UI minimum — explicit --log-level beats env IDNET_LOG_LEVEL, default debug (both resolved here).
     LogLevel LogLevel = IdNetLogging.DefaultLevel,
     // Plan sqlite-storage-and-server-dashboard task 13: the RAW --log-level value when the flag was given (null when absent) — ClientHost's
@@ -51,6 +54,7 @@ internal static class CliOptions
         var exitNodeFlag = false;
         bool? autoUpdateFlag = null; // plan client-auto-update: explicit --auto-update on|off — wins over IDNET_AUTO_UPDATE, which wins over update-settings.json
         DataTransport? transport = null; // plan tcp-data-transport: explicit --transport udp|tcp — wins over routing.json for this run
+        bool? direct = null; // plan lan-direct #178: explicit --direct off|lan — wins over routing.json for this run
         string? logLevelFlag = null; // plan log-levels-serilog: explicit --log-level — wins over IDNET_LOG_LEVEL
 
         for (var i = 0; i < args.Length; i++)
@@ -120,6 +124,24 @@ internal static class CliOptions
                     }
 
                     break;
+                case "--direct": // plan lan-direct #178: LAN direct policy for this run; routing.json keeps its own value
+                    if (++i >= args.Length)
+                    {
+                        return (null, "error: --direct needs 'off' or 'lan'");
+                    }
+
+                    direct = (args[i]).Trim().ToLowerInvariant() switch
+                    {
+                        "off" => false,
+                        "lan" => true,
+                        _ => (bool?)null,
+                    };
+                    if (direct is null)
+                    {
+                        return (null, $"error: --direct '{args[i]}' is not 'off' or 'lan'");
+                    }
+
+                    break;
                 case "--log-level": // plan log-levels-serilog: file/ring/UI minimum for this run; validated below together with the env fallback
                     if (++i >= args.Length)
                     {
@@ -179,7 +201,7 @@ internal static class CliOptions
             return (null, $"{logLevelError}\n{usage}");
         }
 
-        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, logLevel, logLevelFlag, configFromDeepLink), null);
+        return (new StartOptions(configPath, webPort, webOff, webHost, webToken, exitNodeFlag, autoUpdate, transport, direct, logLevel, logLevelFlag, configFromDeepLink), null);
     }
 
     /// <summary>Tri-state boolean flag value shared by the --auto-update argument and the IDNET_AUTO_UPDATE env var:

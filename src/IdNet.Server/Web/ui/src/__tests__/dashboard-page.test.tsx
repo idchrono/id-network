@@ -109,7 +109,7 @@ describe("Dashboard tab", () => {
 // The per-device traffic table on the Devices tab (plan #84 task 07 moved it there; every assertion is the one the
 // Dashboard tests held — rows, exit sub-lines, footnote).
 describe("Device traffic table on Devices", () => {
-    it("per-device rows show both months with the exit subset only where non-zero, and no relay-only footnote", async () => {
+    it("per-device rows show both months with the exit subset only where non-zero, and the direct-path footnote", async () => {
         const { view } = await renderAuthedDevices({ "/api/dashboard": full });
         const root = view.container;
         const headers = [...root.querySelectorAll("#traffic thead th")].map((th) => th.textContent);
@@ -121,9 +121,9 @@ describe("Device traffic table on Devices", () => {
         expect(rows[0].cells[1].querySelector(".dash-exit-sub")?.textContent).toContain("exit ↑400 B ↓500 B"); // exit sub-line where non-zero
         expect(rows[0].cells[2].querySelector(".dash-exit-sub")).toBeNull(); // previous month had no exit traffic
         expect(rows[1].cells[0].textContent).toContain("bb02cc03…"); // unknown id falls back to its short nodeIdHex
-        // the data plane is relay-only, so the ledger sees all traffic — the old "only relayed traffic is counted" caveat is gone
-        expect(root.textContent).not.toContain("only traffic relayed through this server is counted");
-        expect(root.textContent).not.toMatch(/direct peer.to.peer/);
+        // plan lan-direct #178: same-subnet peers move frames directly — the ledger goes partially blind again, and the
+        // honest footnote #15 retired is restored (the same spot and wording it had before the relay-only commit 3e5209cc)
+        expect(root.textContent).toContain("only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here.");
     });
 
     it("renders below the clients table on the same page (AC1: read next to the device list)", async () => {

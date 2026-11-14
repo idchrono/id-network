@@ -207,7 +207,7 @@ public sealed class WinPlatform : IClientPlatform, IClientDiagnostics, ILeakGuar
 
     /// <summary>Crash recovery for the <c>cleanup-routing</c> command: restore any adapter-DNS override a killed process left
     /// behind (state file), flush the full-tunnel /1 halves, and remove per-destination local-exit routes from their state file.</summary>
-    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinLeakGuard.Remove(GuardStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes) + the guard's rules/policy a killed guarded run left behind (plan leak-guard-desktop)
+    public void CleanupRouting() { WinDnsOverride.Remove(DnsStatePath); WinLeakGuard.Remove(GuardStatePath); WinNetConfig.CleanupRouting(); LocalExitRouter.CleanupLeftovers(this); DohProviderRoutes.CleanupLeftovers(this); DirectEndpointRoutes.CleanupLeftovers(this); } // + DoH provider host routes (plan client-dns-modes) + the guard's rules/policy a killed guarded run left behind (plan leak-guard-desktop)
 
     /// <summary>The DNS-override snapshot's home — next to routing.json, one shared file (only one session runs at a time).</summary>
     private static string DnsStatePath => ConfigPaths.File("dns-override.json");

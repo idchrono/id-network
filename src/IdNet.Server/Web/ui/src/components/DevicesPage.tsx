@@ -73,6 +73,7 @@ export default function DevicesPage() {
                     <EmptyState id="traffic-empty" className={traffic.rows.length > 0 ? "hidden" : undefined}>
                         no traffic has been relayed for these months yet.
                     </EmptyState>
+                    <p className="dim">only traffic relayed through this server is counted — direct peer-to-peer transfers are not visible here.</p> {/* plan lan-direct #178: the footnote #15 retired — LAN-direct frames cross neither the relay nor relayed= */}
                 </Panel>
             )}
         </Stack>

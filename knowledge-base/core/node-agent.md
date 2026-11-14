@@ -1,10 +1,10 @@
 ---
 type: Component
 title: Node agent (MeshNode)
-description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-only data plane and control-heartbeat RTT.
+description: Core mesh engine (MeshNode) owning TUN, encrypted sessions, packet forwarding over the relay-first data plane (with the LAN-direct lane for same-subnet peers) and control-heartbeat RTT.
 tags: [core, engine, mesh]
 status: stable
-generated: { by: agent/qwen3.8-flash-next, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:45:00+05:00 }
 sources:
   - id: tun-errno
     resource: src/IdNet.Core/Tun/Tun.cs
@@ -42,6 +42,9 @@ sources:
   - id: client-host-cli
     resource: src/IdNet.Client.Core/App/ClientHost.cs
     title: shared client program — command dispatch, the bare-start / deep-link gates and cleanup-routing's leftover verification (plan #71)
+  - id: plan-lan-direct
+    resource: https://github.com/idchrono/id-network/issues/178
+    title: 'Data plane: LAN-direct — peers in the same subnet talk directly, bypassing the relay'
 ---
 
 # Node agent (`MeshNode`)
@@ -93,22 +96,32 @@ Per-datagram dispatch lives in `HandleDatagramAsync(buffer, link)`, shared by th
 - **Responder** (`OnHandshakeInit`): `Handshake.Respond(m1, ourPriv)` (throws on forged input → dropped) → set ciphers → reply `HsReply` (through the relay, like every frame).
 - **Stale-session recovery** (`KeepaliveSweepAsync`): a session where authenticated replies stopped while we keep sending (peer restarted — its replay window/keys reset, so every frame now fails its AEAD silently forever) is torn down after ~60 s (3× the 20 s keepalive interval): ciphers and any pending handshake dropped, the next packet re-handshakes. Nothing about the peer's address needs fixing on our side — the relay already follows the restarted peer's fresh `ObservedUdp` (its first `WhoAmI` or relayed frame). The sweep also probes: idle session-ready peers get an encrypted empty-payload Data keepalive, which keeps the session's liveness clock and our NAT binding toward the server fresh.
 
-## Relay-only data plane (`SendFrameAsync`)
-Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — is sealed under our session (`SealDatagram`: udp-c2s, or link-c2s on a data-link) and goes to the **server**, which opens it, re-seals it under the recipient's session and relays it by `dstId` (plan #15 removed the direct peer-to-peer path; #17 made the outer seal per client):
+## Data plane: relay + LAN-direct (`SendFrameAsync`)
+Every outbound data-plane frame — `HsInit`, `HsReply`, `Data` and the empty-`Data` keepalive — is sealed under our session (`SealDatagram`: udp-c2s, or link-c2s on a data-link) and goes to the **server**, which opens it, re-seals it under the recipient's session and relays it by `dstId` (plan #15 removed the old P2P path; #17 made the outer seal per client; #178 re-opened a *same-subnet* lane beside the relay — see [LAN-direct lane](#lan-direct-lane-plan-178)):
 
 - `ActiveTransport == Tcp` → enqueue on the [data-link](#data-plane-transport-udp--tcp-data-link) (a down link drops and counts the frame — handshake retries and keepalives heal it);
 - otherwise → UDP from the node's single socket to `Options.ServerUdp`.
 
-There is no other send target: the node keeps no per-peer endpoint state, the directory carries no peer addresses, and a frame is never addressed to a peer's own IP. The server delivers to the destination's data-link when one is bound, else to its `ObservedUdp` — the source the server last saw from that member (`WhoAmI` or any frame it relayed for it), see [server.md](../server/server.md#udp-loop-whoami--relay). Consequences: every client↔client byte crosses the server twice (counted in its `relayed=` heartbeat counter and the traffic ledger), NAT type no longer matters (a client only needs outbound UDP to the server, or the tcp transport), and the server learns traffic volume and timing between members — but never plaintext: sessions stay end-to-end between the two peers. The receiving code is identical for both carriers — relay transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
+Relay is always the baseline send target. The one extra target is a pinned same-subnet peer: once `DirectEp` is set (see [LAN-direct lane](#lan-direct-lane-plan-178) below), `Data` frames go there **instead of** the relay (with relay rescue if the direct send throws). Otherwise the server delivers to the destination's data-link when one is bound, else to its `ObservedUdp` — the source the server last saw from that member (`WhoAmI` or any frame it relayed for it), see [server.md](../server/server.md#udp-loop-whoami--relay). Consequences: client↔client bytes cross the server twice (counted in its `relayed=` heartbeat counter and the traffic ledger) for every peer that is not a live direct peer, NAT type no longer matters (a client only needs outbound UDP to the server, or the tcp transport), and the server learns traffic volume and timing between relayed members — but never plaintext: sessions stay end-to-end between the two peers. The receiving code is identical for every carrier — transparency lives entirely in routing, not new message types (see [wire-protocol.md](wire-protocol.md)).
 
 **Socket exemption** is unchanged and still needed: under a full tunnel the UDP socket (and the control / data-link sockets) is `TryMark`ed (SO_MARK, Linux) or passed to `ProtectSocket` (Android `VpnService.protect`), and the per-OS server bypass route (Linux fwmark rule, macOS / Windows server escape route) keeps the relay traffic out of our own TUN.
+
+## LAN-direct lane (plan #178)
+
+A same-subnet peer can be reached without the server. The node keeps, per peer, `LanCandidates` (the `PeerEntry.LanAddresses` claim: RFC1918 `ip:port`s the peer announced and the server sanitized) and `DirectEp` (the live pin).
+
+- **On-link predicate** (`IsOnLink`): the candidate address falls in one of this host's live non-loopback, non-TUN IPv4 prefixes (30 s cache; `Options.LocalSubnetsProvider` injects CIDRs for tests). Announcements change → the on-link set is recomputed and any stale pin drops.
+- **Dual-copy then pin** (UDP transport only): while unpinned, a `Data` frame goes to the relay AND to every on-link candidate as a bare unsealed `Wire` envelope (the payload's Noise frame is the same as over the relay); the first candidate whose frame arrives **authenticated** (AEAD opens) pins the peer, and everything after flows direct-only. A failed direct send clears the pin back to dual/relay. Keepalives never take the direct path, and a stale keepalive teardown clears the pin.
+- **Announcement surface**: `MeshPeer.SameSubnet` (candidates on-link OR pinned — shown even with `direct = off`, it is a reachability fact) and `DirectActive` (traffic is actually bypassing the server now) drive the desktop Devices list's `LAN` badge and the doctor's `peer-path` wording (`online — relay | lan | lan, direct`). The active per-peer endpoint set is also reported to the platform (`Options.DirectEndpointsChanged`): macOS/Windows add `/32` escape routes around their full tunnel (`DirectEndpointRoutes`, cleanup-routing sweeps its `mesh-direct-routes.json`); Linux/Android escape by socket mark/protection instead.
+- **Outage mode** (control down, `Options.Direct` on, UDP transport): the node answers **raw** LAN `HsInit` handshakes only from a source address equal to one of that member's **cached** candidates while on-link, throttled by `LanHandshakeBudget` (default 5/min per source, 10/min global). The cache is `mesh-cache.json` (`Options.DirectoryCachePath`, written on every directory change and read at startup before dialing, mode 0600) — so a same-subnet session can (re)handshake and keep working while the server is down. Initiating during outage: when control is down, `StartHandshakeAsync` sends its `HsInit` raw to the on-link candidates too.
+- **Switches & counters**: `direct = off|lan` (client-local: `RoutingSettings` key `direct`, CLI `--direct off`; `off` must be byte-identical to the relay-only build). The stats heartbeat grows `, direct tx=… rx=…` (bare direct frames sent/received, `TrafficStats.DirectFramesSent/DirectFramesReceived`); with `direct = off` the suffix is absent.
 
 ## Data-plane transport (UDP / TCP data-link)
 
 `Options.Transport` (`DataTransport { Udp, Tcp }`, default `Udp`; plan tcp-data-transport) is a manual "UDP is bad here" switch. With `Tcp`, every data-plane frame — handshakes, `Data`, keepalives — rides ONE TCP connection to the coordination server (the **data-link**, on the control port), and the server relays it exactly as it relays UDP. Wire details: [wire-protocol.md](wire-protocol.md#tcp-data-link-optional-data-plane-carrier), normative: [PROTOCOL.md](PROTOCOL.md#tcp-data-link-optional-data-plane-transport).
 
 - **Effective transport.** `ActiveTransport` follows `Options.Transport` once registered (every `Registered` carries the required `DataToken` that opens the link); before the first registration it reads `Udp`. It is settled in `ApplyRegistration` BEFORE `OverlayIp` is published, so hosts that wait for the overlay IP read a final value.
-- **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). Like every node, its traffic to peers and exits always transits the server.
+- **No UDP at all.** `SendFrameAsync` picks the link whenever `ActiveTransport == Tcp`, and `WhoAmILoopAsync` skips its probe, so a tcp node sends **zero UDP datagrams** (pinned by tests). The LAN-direct lane is part of that rule: `SendFrameAsync` only ever dual-copies or pins when `ActiveTransport == Udp`, so a tcp node's traffic to peers and exits always transits the server.
 - **Link lifecycle.** After every successful (re)registration `RestartDataLink` tears down the old link and starts a supervisor bound to the new token: dial `ServerControlTcp` (socket `TryMark`ed on Linux full tunnel and passed to `ProtectSocket` on Android, both before connect — like the control socket; `NoDelay`, `SO_KEEPALIVE`), send `DataLinkHello` in a sealed opening frame under the session's link-c2s key (`DataLinkFraming.SealOpening`), await a `DataLinkAccepted` that opens under link-s2c (10 s budget for dial + hello + accept), then run a reader (`HandleDatagramAsync` per frame) and a single writer draining a bounded send queue (1024 frames, drop-oldest — producers never block). A link lost while control stays up is re-dialled with the same token, backoff 1→2→4…30 s; a refusal (close instead of accept) ends the supervisor until the next registration brings a fresh token. Control loss stops the link (it belongs to the dead registration); `DisposeAsync` closes it. While the link is down, frames are dropped and counted — handshake retries and keepalives heal the session.
 - **Diagnostics.** Event lines only: `transport: tcp data-link up to …`, `… down (…) — reconnecting in Ns`, `… failed (…) — retrying in Ns`, `… refused by the server — waiting for the next registration`, (no per-frame route trace). The stats heartbeat gains `link tx=… rx=… up|down` and `transport=tcp|udp`, and its `drops … data-link=N` counter carries the link drops; link bytes also count into the wire tx/rx totals (`TrafficCounters.LinkFrameSent/Received`, `DropDataLink`).
 - **Trade-offs.** TCP-over-TCP: helps where loss is UDP-specific (policing, aggressive UDP NAT timeouts), can be worse than UDP on randomly lossy links (outer head-of-line blocking + double retransmission); all of a node's peers share one stream. See [deploy-run.md](../guides/deploy-run.md#tcp-data-plane-transport).

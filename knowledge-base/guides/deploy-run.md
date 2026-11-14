@@ -4,7 +4,7 @@ title: Deploy and run
 description: 'End-to-end deployment: server deploy over SSH, VPS hardening, release publishing, client join, verification, revocation, transport and log-level choice, backups, update/rollback.'
 tags: [deployment, operations, guide, systemd, sudo, firewall, hardening]
 status: stable
-generated: { by: agent/qwen3.8-flash, at: 2026-11-12T17:45:00+05:00}
+generated: { by: agent/qwen3.8-flash-next, at: 2026-11-14T05:50:00+05:00 }
 sources:
   - id: plan-132-per-platform-retention
     resource: https://github.com/idchrono/id-network/issues/132
@@ -375,8 +375,9 @@ Diagnostics follow the log level only — there is no separate verbose switch (`
   config is outdated / the server key changed; import a new config" and stops retrying. The server logs the reason
   (`tcp: … refused silently — <reason>` and `[mesh] ! refused … : <reason>`; a wrong server key logs `handshake failed (…)
   — closing silently`). Revoke + re-add the device and import the new config.
-- **NAT type does not matter**: the data plane is relay-only — every frame goes client → server → client — so a client
-  needs only outbound UDP to the server's port (or the [tcp transport](#tcp-data-plane-transport)). The server's
+- **NAT type does not matter for the relay**: frames go client → server → client, so a client needs only outbound UDP to
+  the server's port (or the [tcp transport](#tcp-data-plane-transport)); only same-subnet peers take the [#178 LAN-direct
+  lane](../core/PROTOCOL.md#lan-direct-data-plane-plan-178), and that needs no NAT traversal either — one shared LAN. The server's
   per-minute `udp: rx=… relayed=… dropped=…` debug line shows relaying; `dropped=` growth means it has no known
   endpoint/link for the destination yet.
 - **Server restart**: live membership and sessions are in-memory; all nodes re-register with a fresh handshake
@@ -398,8 +399,9 @@ the desktop log then shows `mesh up: … · tcp→udp (server lacks data-link)`)
 - **TCP-over-TCP caveat**: on randomly lossy links inner TCP flows can do WORSE than over UDP (the outer TCP stream
   blocks every peer behind one lost segment — head-of-line — and both layers retransmit). All of a client's peers
   share its one link.
-- **Server load**: the transport does not change WHAT transits the VPS (with the relay-only data plane every client's
-  traffic does, either way); tcp adds one TCP connection per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
+- **Server load**: the transport does not change WHAT transits the VPS (every client's relayed traffic does, either way —
+  only #178 LAN-direct frames skip it, and those exist only between same-subnet udp clients); tcp adds one TCP connection
+  per tcp client and the TCP stream processing. Watch bandwidth/CPU; the server logs `data-link: rx=… relayed=… dropped=…` every minute and the admin UI's
   clients table marks online tcp clients with a `tcp` badge.
 - **How to set it**: desktop — Connection page transport selector (or `"Transport": "tcp"` in
   `~/.config/idnet/routing.json`, `/root/.config/idnet/` for the service), or `--transport udp|tcp` for one run
@@ -570,7 +572,7 @@ script — remove it by hand (`sudo ufw delete allow 8789/tcp`).
   to loopback (`127.0.0.1:8123:81`). A proxy that is *not* in Docker (native nginx, `network_mode: host`) needs
   `sudo ufw allow 80/tcp && sudo ufw allow 443/tcp` by hand.
 - **Embedded exit node**: its mesh socket's ephemeral UDP port needs no rule — the exit rides a loopback data-link, and
-  every member reaches it through the server relay (the data plane is relay-only).
+  every member reaches it through the server relay (a mesh member is never on the server's LAN; LAN-direct does not apply).
 - **Cloud firewall**: still open the idnet ports (and 80/443 for a reverse proxy) in the provider's firewall if it
   has one — `--firewall` only manages the host.
 - **Preview** without changing anything — the deploy's dry run prints the exact remote command, and the script has

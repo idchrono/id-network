@@ -19,8 +19,8 @@ public class DiagChecksDataPlaneTests
     private static readonly DateTime BaseStart = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     /// <summary>A diag peer row: online by default, liveness knobs per test (online flag / last-seen stamp).</summary>
-    private static DiagPeerPath Peer(string name, bool online = true, DateTime? lastSeenUtc = null)
-        => new($"node-{name}", name, online, lastSeenUtc);
+    private static DiagPeerPath Peer(string name, bool online = true, DateTime? lastSeenUtc = null, bool sameSubnet = false, bool directActive = false)
+        => new($"node-{name}", name, online, lastSeenUtc, sameSubnet, directActive); // lan-direct fields optional — the pre-#178 rows are plain relay peers
 
     /// <summary>A live-session stats frame carrying only the drops under observation (counters otherwise flat).</summary>
     private static StatsSnapshot SnapWithDrops(StatsDrops drops)
@@ -67,13 +67,25 @@ public class DiagChecksDataPlaneTests
         var result = await new PeerPathCheck().RunAsync(PeerCtx(peers, SnapWithDrops(drops)), CancellationToken.None);
 
         Assert.Equal(DiagStatus.Pass, result.Status);
-        Assert.Contains("alice: online", result.Detail);
-        Assert.Contains("bob: online", result.Detail);
+        Assert.Contains("alice: online — relay", result.Detail); // plan lan-direct #178: every peer names its path now; no lan relation → relay
+        Assert.Contains("bob: online — relay", result.Detail);
         Assert.Contains("stable", result.Detail);
-        Assert.DoesNotContain("direct", result.Detail); // relay-only data plane: no per-peer path wording left
-        Assert.DoesNotContain("relay", result.Detail);
+        Assert.DoesNotContain("lan", result.Detail); // no same-subnet peers in this fixture
         Assert.DoesNotContain("candidate", result.Detail);
         Assert.Null(result.Hint);
+    }
+
+    [Fact]
+    public async Task PeerPath_Reports_Lan_And_Direct_Per_Peer()
+    {
+        // plan lan-direct #178: a same-subnet peer says lan; once an authenticated frame pinned the direct line, it says so.
+        var peers = new[] { Peer("alice"), Peer("nas", sameSubnet: true), Peer("laptop", sameSubnet: true, directActive: true) };
+        var result = await new PeerPathCheck().RunAsync(PeerCtx(peers), CancellationToken.None);
+
+        Assert.Equal(DiagStatus.Pass, result.Status); // the lan path is information, never a warning
+        Assert.Contains("alice: online — relay", result.Detail);
+        Assert.Contains("nas: online — lan", result.Detail);
+        Assert.Contains("laptop: online — lan, direct", result.Detail);
     }
 
     [Fact]

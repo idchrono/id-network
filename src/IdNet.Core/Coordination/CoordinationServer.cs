@@ -148,6 +148,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         public string DirectoryName = "";
         public bool IsGateway = gateway;        // advertises internet exit for full-tunnel clients
         public List<string>? LanSubnets;        // physical LAN CIDRs this exit node reaches (plan exit-node-lan-access): sanitized at registration, same authority as IsGateway — null for non-gateways
+        public List<string>? LanAddresses;      // plan lan-direct #178: this member's declared LAN endpoints ("ip:port" of its UDP data socket), sanitized at registration (LanEndpoints.Sanitize) — null when none or an old client never sent them
         public string? ClientVersion;           // app build stamp reported at registration (diagnostics only)
         public TcpClient? ControlConn;
         public Stream? ControlStream; // the member's sealed control stream (its ControlSession) — never write raw to ControlConn.GetStream(): every server->client frame must ride the session
@@ -658,6 +659,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
             member.IsGateway = reg.Gateway;
             _traffic?.SetMember(reg.NodeIdHex, present: true, gateway: reg.Gateway);    // task 07 mirror: registration is the ONLY place members appear / flip their gateway flag — synchronous under this gate so exit classification can never diverge from what AccountExitTraffic sees on the table
             member.LanSubnets = SanitizeLanSubnets(reg);                                // plan exit-node-lan-access: advertised only while the gateway role is active; malformed entries are dropped, never fatal to registration
+            member.LanAddresses = LanEndpoints.Sanitize(reg.LanAddresses);              // plan lan-direct #178: self-declared LAN endpoints, sanitized like LAN advertisements (RFC1918 only, cap 8) but with NO gateway gate — every member may declare; absent = pre-lan-direct client
             member.ClientVersion = reg.ClientVersion; // newest build wins across reconnects
             member.DataToken = RandomNumberGenerator.GetBytes(32); // plan tcp-data-transport: fresh per registration — a previous registration's token no longer opens links
             replaced = member.ControlConn is { } old && old != client ? old : null; // an older live connection of this node: its session is superseded
@@ -1187,6 +1189,7 @@ public sealed class CoordinationServer : IAsyncDisposable, INetworkRegistry, IDe
         Hostname = m.Hostname ?? "",
         Gateway = m.IsGateway,
         LanSubnets = m.LanSubnets is { Count: > 0 } l ? [.. l] : null,                   // plan exit-node-lan-access: the advertised LANs ride every directory broadcast too; omitted when empty
+        LanAddresses = m.LanAddresses is { Count: > 0 } a ? [.. a] : null,               // plan lan-direct #178: the sanitized LAN endpoint claims ride the directory; omitted when none — presence is the direct-capability marker
         ClientVersion = m.ClientVersion,
     };
 

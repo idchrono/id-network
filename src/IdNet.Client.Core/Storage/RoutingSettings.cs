@@ -33,6 +33,7 @@ public sealed class RoutingSettings : IDisposable
     private List<ExitNodeRule> _exitRules;
     private List<string> _domainGroupsOff; // plan static-exit-node-groups: gateways whose DOMAIN rules are switched off (["&lt;nodeId&gt;", "local", …]); a rule whose gateway is listed here stays stored but never compiles into the policy
     private string? _transport; // null = never set (pre-feature file) or set back to udp — treated as udp; only an explicit "tcp" lands in the file (plan tcp-data-transport)
+    private string? _direct;    // null = never set (pre-feature file) or set back to lan — treated as on; only an explicit "off" lands in the file (plan lan-direct #178)
     private List<AppGroup> _appGroups; // plan static-exit-node-groups: app assignments COLLECTED PER GATEWAY (Name = Gateway, Enabled always null — the off switch lives in _appGroupsOff). Stored flat as ExitNodes.Apps ([{App, Gateway}]); empty = no app assigned.
     private List<string> _appGroupsOff; // plan static-exit-node-groups: gateways whose APP assignments are switched off; may carry "" (the follow-the-target bucket)
     private bool? _appRulesEnabled;    // plan traffic-rules-switches: the App rules section switch — null = on (missing key), false = off; only false lands in the file
@@ -83,7 +84,7 @@ public sealed class RoutingSettings : IDisposable
         }
 
         MigrateLegacy(_path); // the one-time dns-forwarding rename (plan dns-forwarding #135) — before anything reads the file
-        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
+        (_localSubnets, _advertisedSubnets, _observeDns, _dnsMode, _dnsProviders, _defaultExitNode, _exitRules, _domainGroupsOff, _transport, _direct, _appGroups, _appGroupsOff, _appRulesEnabled, _domainRulesEnabled, _internetFilter) = LoadAll(_path); // a corrupt file reseeds defaults rather than crashing the client
         ApplyPolicyLocked();
         ApplyFilterLocked();
         StartWatcher();
@@ -309,6 +310,35 @@ public sealed class RoutingSettings : IDisposable
         _ => null,
     };
 
+    /// <summary>The LAN direct-path policy for the next connect (plan lan-direct #178): on (the default — same-subnet peers
+    /// get a dual-copy and can pin a direct line) or off (relay-only, byte-identical to the pre-feature client). One
+    /// machine-wide choice, applied at CONNECT time only — a live session keeps the policy it connected with. A missing
+    /// key (pre-feature files), an explicit <c>lan</c>, or an unrecognized hand edit reads as on.</summary>
+    public bool Direct { get { lock (_gate) { return _direct is null; } } }
+
+    /// <summary>The name of the direct policy — the value routing.json stores and the CLI takes (not exposed on <c>/api/routing</c>).</summary>
+    public string DirectName => Direct ? "lan" : "off";
+
+    /// <summary>Sets the direct policy (<c>off</c> | <c>lan</c>, case-insensitive) and persists it. Only an explicit off
+    /// lands in the file — lan removes the key, so a machine that never disables direct keeps the exact old file shape.
+    /// No re-apply: the value shapes the next connect only. Returns an error message, or null when persisted.</summary>
+    public string? SetDirect(string? direct)
+    {
+        var v = (direct ?? "").Trim().ToLowerInvariant();
+        if (v is not ("off" or "lan"))
+        {
+            return $"unknown direct '{direct?.Trim()}' — use off or lan";
+        }
+
+        lock (_gate)
+        {
+            _direct = v == "off" ? "off" : null; // null serializes as NO key (WhenWritingNull) — lan is the shape a pre-feature file already has
+            PersistLocked();
+        }
+
+        return null;
+    }
+
     /// <summary>The app assignments collected PER GATEWAY (plan static-exit-node-groups): one <see cref="AppGroup"/> per gateway in
     /// first-seen order — <c>Name</c> is the gateway itself, <c>Enabled</c> reflects <see cref="AppGroupsOff"/> (the STORED view: switched-off
     /// gateways included, flagged). Each gateway owns its member apps (Android package names / Linux desktop ids), every app assigned to at
@@ -414,6 +444,8 @@ public sealed class RoutingSettings : IDisposable
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ExitNodesBlock? ExitNodes,
         // Data-plane transport (plan tcp-data-transport): omitted unless tcp — a machine that never switches keeps the exact old file shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Transport = null,
+        // LAN direct path (plan lan-direct #178): omitted unless off — a machine that never disables it keeps the exact old file shape.
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Direct = null,
         // Section switches (plan traffic-rules-switches): written only when off (false) — on is NO key, so every pre-feature and
         // all-on file keeps its exact shape.
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? AppRulesEnabled = null,
@@ -716,6 +748,7 @@ public sealed class RoutingSettings : IDisposable
             _dnsMode = fresh.Value.Dns;         // a hand edit that drops the key resets to the default at the next connect
             _dnsProviders = fresh.Value.Providers;
             _transport = fresh.Value.Transport;   // likewise: a dropped key resets to udp at the next connect
+            _direct = fresh.Value.Direct;         // plan lan-direct #178: a dropped key turns direct back on at the next connect
             _appGroups = fresh.Value.AppGroups;     // a hand edit that drops ExitNodes.Apps clears the app assignments (no app assigned)
             _defaultExitNode = fresh.Value.Default;
             _exitRules = fresh.Value.Rules;
@@ -789,11 +822,11 @@ public sealed class RoutingSettings : IDisposable
     /// normalized here: an unknown mode or an unresolvable provider from a hand edit reads as null (= the defaults), so garbage never
     /// reaches connect. App assignments (<see cref="ReadApps"/>): <c>ExitNodes.Apps</c> + <c>ExitNodes.AppGroupsOff</c>, none when absent.
     /// The switches (plan traffic-rules-switches) load normalized: a section key reads as off only when it is <c>false</c>.</summary>
-    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
+    private static (List<string> Subnets, List<string> Advertised, bool? Observe, string? Dns, List<string>? Providers, string? Default, List<ExitNodeRule> Rules, List<string> DomainGroupsOff, string? Transport, string? Direct, List<AppGroup> AppGroups, List<string> AppGroupsOff, bool? AppRulesEnabled, bool? DomainRulesEnabled, InternetFilter InternetFilter)? TryLoadAll(string path)
     {
         if (!File.Exists(path))
         {
-            return ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, InternetFilter.Off);
+            return ([DefaultLan], [], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
         }
 
         try
@@ -813,6 +846,8 @@ public sealed class RoutingSettings : IDisposable
                 ReadOffList(shape?.ExitNodes?.DomainGroupsOff),
                 // Normalized like the DNS keys: only an explicit tcp survives; udp or an unknown value reads as null (= udp).
                 ParseTransport(shape?.Transport) == DataTransport.Tcp ? "tcp" : null,
+                // LAN direct (plan lan-direct #178): only an explicit "off" survives; lan or garbage reads as null (= on).
+                string.Equals(shape?.Direct?.Trim(), "off", StringComparison.OrdinalIgnoreCase) ? "off" : null,
                 // App assignments (plan static-exit-node-groups): ExitNodes.Apps is the truth, AppGroupsOff the per-gateway switch; absent = none.
                 ReadApps(shape?.ExitNodes?.Apps),
                 ReadOffList(shape?.ExitNodes?.AppGroupsOff),
@@ -826,7 +861,7 @@ public sealed class RoutingSettings : IDisposable
     }
 
     /// <summary>Load with defaults on any failure — first start.</summary>
-    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, [], [], null, null, InternetFilter.Off);
+    private static (List<string>, List<string>, bool?, string?, List<string>?, string?, List<ExitNodeRule>, List<string>, string?, string?, List<AppGroup>, List<string>, bool?, bool?, InternetFilter) LoadAll(string path) => TryLoadAll(path) ?? ([DefaultLan], [], null, null, null, null, [], [], null, null, [], [], null, null, InternetFilter.Off);
 
     /// <summary>A gateway off-list as loaded (plan static-exit-node-groups): entries trimmed, deduped ordinally; <c>""</c> (the
     /// follow-the-target bucket) is a legitimate member. Absent → none.</summary>
@@ -919,7 +954,7 @@ public sealed class RoutingSettings : IDisposable
             FileShape shape;
             lock (_gate) // re-entrant for the callers already holding it; SetLocalSubnets/SetAdvertisedSubnets persist after releasing it
             {
-                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport,
+                shape = new FileShape(new List<string>(_localSubnets), _advertisedSubnets.Count > 0 ? [.. _advertisedSubnets] : null, _observeDns, _dnsMode, _dnsProviders is { Count: > 0 } dp ? [.. dp] : _dnsProviders is { Count: 0 } ? [] : null, BuildBlock(_defaultExitNode, _exitRules, _appGroups, _domainGroupsOff, _appGroupsOff), _transport, _direct,
                     _appRulesEnabled, _domainRulesEnabled, BuildFilterBlock(_internetFilter));
             }
 

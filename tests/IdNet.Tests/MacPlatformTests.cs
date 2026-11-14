@@ -66,6 +66,16 @@ public class MacPlatformTests
         Assert.False(platform.GetProperty("apps").GetBoolean()); // not wired by ClientHost here → no inventory published yet (see the app-group tests below)
     }
 
+    // ---- per-destination /32 escape routes (plan lan-direct #178) — the direct-endpoint owner's platform side ---------
+
+    [Fact]
+    public void Direct_Route_Without_A_Session_Is_Refused_And_Removal_Is_Quiet()
+    {
+        var ex = Assert.Throws<Exception>(() => Platform.AddDirectRoute(IPAddress.Parse("192.168.50.7"))); // no captured physical gateway — the guard fires before any route call (safe off-macOS): direct endpoints only get rows inside a full-tunnel session
+        Assert.Contains("physical gateway", ex.Message);
+        Platform.RemoveDirectRoute(IPAddress.Parse("192.168.50.7")); // destination-matched delete needs no stored state — cleanup and crash recovery call it with none (RunIpcQuiet never throws)
+    }
+
     // ---- traffic-rule app groups (plan macos-app-groups, phase 1) -----------------------------------------------
 
     private const byte Tcp = 6;

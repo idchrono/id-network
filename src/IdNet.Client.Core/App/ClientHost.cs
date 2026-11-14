@@ -177,6 +177,9 @@ public static class ClientHost
         // Plan tcp-data-transport: --transport wins over routing.json for this run (null = the file decides at each connect).
         app.TransportOverride = opts.Transport;
 
+        // Plan lan-direct #178: --direct wins over routing.json for this run (null = the file decides at each connect).
+        app.DirectOverride = opts.Direct;
+
         // The running instance's side of a deep link: fetch + import only (no auto-connect), and the AppLog line is
         // visible live in the web ui's log tail over SSE.
         instance.UrlReceived += url => _ = Task.Run(async () =>
